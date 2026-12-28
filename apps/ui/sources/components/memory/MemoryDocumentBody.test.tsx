@@ -3272,6 +3272,95 @@ describe('MemoryDocumentBody', () => {
     },
   );
 
+  it('recovers Undo after the read following a committed Forget fails', async () => {
+    const topic = 'Build';
+    const original = fact('refresh-failure', 'Use the build script.');
+    const ref = await seedDocument({
+      v: 1,
+      index: [],
+      topics: [{ title: topic, summary: 'Build details', facts: [original] }],
+    });
+    const screen = await renderDocument(ref, { topic });
+    const boundary = homes.artifacts(serverId);
+    const path = '/v1/artifacts/' + ref.artifactId;
+    let failArchivedRead = true;
+    homes.answer(serverId, 'GET ' + path, { select: async (_input, request) => {
+      if (failArchivedRead && storedBody(ref).topics.some((section) =>
+        section.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1 && section.facts.some(({ id }) => id === original.id))) {
+        return { status: 503, body: { error: 'temporarily_unavailable' } };
+      }
+      const response = await boundary.handle(path, request.init);
+      return { status: response!.status, body: await response!.json() };
+    } });
+    const actions: readonly ItemAction[] = screen.findByType(ItemRowActions).props.actions;
+    await React.act(async () => {
+      actions.find((action) => action.id === 'forget')!.onPress!();
+    });
+    await settled(() => expect(screen.findByTestId('memory.unavailable') ?? screen.findByTestId('memory.refused')).toBeTruthy());
+    expect(storedBody(ref).topics.find((section) => section.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1)?.facts).toEqual([original]);
+    expect(screen.findByType(MemoryDocumentBody).props.source).toMatchObject({ status: 'unavailable', stale: true, target: null });
+    await forgetOutcome(screen);
+    const undo = readPresentationNotice()?.undo;
+    expect(undo).toBeTruthy();
+
+    failArchivedRead = false;
+    await React.act(async () => { undo!.run(); });
+    await settled(() => {
+      expect(screen.findByType(MemoryDocumentBody).props.source.status).toBe('ready');
+      expect(screen.findByTestId(`memory.fact.${original.id}`)).toBeTruthy();
+    });
+    expect(await readMemory(ref, topic)).toMatchObject({ topic: { facts: [original] } });
+    expect(await readMemory(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toMatchObject({ topic: { facts: [] } });
+  });
+
+  it('recovers Undo through Retry after the Home refuses the first restore', async () => {
+    const topic = 'Build';
+    const original = fact('restore-refusal', 'Use the build script.');
+    const ref = await seedDocument({
+      v: 1,
+      index: [],
+      topics: [{ title: topic, summary: 'Build details', facts: [original] }],
+    });
+    const screen = await renderDocument(ref, { topic });
+    const actions: readonly ItemAction[] = screen.findByType(ItemRowActions).props.actions;
+    await React.act(async () => {
+      actions.find((action) => action.id === 'forget')!.onPress!();
+    });
+    await forgetOutcome(screen);
+    const undo = readPresentationNotice()?.undo;
+    expect(undo).toBeTruthy();
+    const archived = storedBody(ref);
+    expect(archived.topics.find((section) => section.title === MEMORY_ARCHIVE_TOPIC_TITLE_V1)?.facts).toEqual([original]);
+    const afterForget = (await readMemory(ref, topic)).revision;
+
+    const boundary = homes.artifacts(serverId);
+    const path = '/v1/artifacts/' + ref.artifactId;
+    let refuseRestore = true;
+    homes.answer(serverId, 'POST ' + path, { select: async (_input, request) => {
+      if (refuseRestore) return { status: 403, body: { error: 'forbidden' } };
+      const response = await boundary.handle(path, request.init);
+      return { status: response!.status, body: await response!.json() };
+    } });
+    await React.act(async () => { undo!.run(); });
+    await settled(() => expect(screen.findByTestId('memory.refused')).toBeTruthy());
+    expect(storedBody(ref)).toEqual(archived);
+    expect(readPresentationNotice()).toBeNull();
+    expect(screen.findByTestId('memory.restore.duplicate')).toBeNull();
+    expect(screen.findByTestId('memory.restore.save')).toBeTruthy();
+
+    refuseRestore = false;
+    await screen.pressByTestIdAsync('memory.restore.save');
+    await settled(() => {
+      expect(screen.findByTestId('memory.restore.save')).toBeNull();
+      expect(screen.findByTestId(`memory.fact.${original.id}`)).toBeTruthy();
+    });
+    expect(await readMemory(ref, topic)).toMatchObject({
+      revision: { bodyVersion: afterForget.bodyVersion + 1 },
+      topic: { facts: [original] },
+    });
+    expect(await readMemory(ref, MEMORY_ARCHIVE_TOPIC_TITLE_V1)).toMatchObject({ topic: { facts: [] } });
+  });
+
   it('an Undo that meets a related saved fact asks the duplicate choice in place and restores with it', async () => {
     const ref = await seedDocument({
       v: 1,

@@ -16,6 +16,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MemoryScopeTargetV1 } from '@happier-dev/protocol/actions/executor/types';
+import { MemoryMutationResultV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import {
   MEMORY_ARCHIVE_TOPIC_TITLE_V1,
   isMemoryFactRenewableV1,
@@ -258,7 +259,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
   const [viewingFactId, setViewingFactId] = React.useState<string | null>(null);
   // The edited fact's expiry: an explicit Never or a date, written with its text (C6 renew).
   const [expiryDraft, setExpiryDraft] = React.useState<ExpiryDraft | null>(null);
-  // An Undo whose restore met a related saved fact: the same comparison asks before it comes back.
+  // The archived fact stays in this draft while Undo needs a retry or a duplicate choice.
   const [restoring, setRestoring] = React.useState<Readonly<{
     fact: MemoryFactV1; target: MemoryDocumentTarget; topic?: string;
   }> | null>(null);
@@ -283,7 +284,12 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
 
   const refresh = source.refresh;
   const settle = React.useCallback(
-    async (run: () => Promise<ActionExecuteResult>): Promise<Readonly<{ applied: boolean; outcome: ReturnType<typeof readMemoryActionOutcome>; target: MemoryDocumentTarget | null }>> => {
+    async (run: () => Promise<ActionExecuteResult>): Promise<Readonly<{
+      applied: boolean;
+      outcome: ReturnType<typeof readMemoryActionOutcome>;
+      target: MemoryDocumentTarget | null;
+      result: ActionExecuteResult | null;
+    }>> => {
       setBusy(true);
       setNotice(null);
       try {
@@ -312,10 +318,10 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
         // A conflict hands back the current version; show it and keep what was typed. A review saved
         // nothing, so the document is not read again under the open comparison.
         const target = outcome !== 'refused' && outcome !== 'review' ? await refresh() : null;
-        return { applied: outcome === 'applied' || receipt !== null, outcome, target };
+        return { applied: outcome === 'applied' || receipt !== null, outcome, target, result };
       } catch {
         setNotice('refused');
-        return { applied: false, outcome: 'refused', target: null };
+        return { applied: false, outcome: 'refused', target: null, result: null };
       } finally {
         setBusy(false);
       }
@@ -451,7 +457,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
       if (!target) return;
       fireAndForget(
         (async () => {
-          const { applied, target: restoreTarget } = await settle(async () => {
+          const { applied, target: refreshedTarget, result } = await settle(async () => {
             const result = await memoryDocumentActions.forget(target, fact.id);
             // Only the accepted forget collapses the row, and before the refreshed view drops it.
             if (readMemoryActionOutcome(result) === 'applied') {
@@ -464,6 +470,10 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
             return result;
           });
           if (!applied) return;
+          // A failed refresh leaves the display stale. The write receipt still names the archived version.
+          const committed = !refreshedTarget && result?.ok ? MemoryMutationResultV1Schema.safeParse(result.result) : null;
+          const revision = committed?.success ? committed.data.revision : undefined;
+          const restoreTarget = refreshedTarget ?? (revision ? { ...target, expectedRevision: revision } : null);
           if (!restoreTarget) {
             setNotice('refused');
             return;
@@ -486,13 +496,13 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
                 }
                 // Undo puts the row back in place: it stops leaving and returns with the restored view.
                 setCollapsing((list) => list.filter((entry) => entry.fact.id !== fact.id));
-                // A restore that needs a duplicate choice opens it in place, under this document's custody.
+                // Retry and duplicate choice use the same archived fact under this document's custody.
                 setDraftCustody(draftCustodyRef.current);
                 setRestoring({ fact, target: restoreTarget, ...(restoreTopic === undefined ? {} : { topic: restoreTopic }) });
                 fireAndForget(
                   (async () => {
                     const { outcome } = await settle(() => memoryDocumentActions.restore(restoreTarget, fact.id, restoreTopic));
-                    if (outcome !== 'review') setRestoring(null);
+                    if (outcome !== 'review' && outcome !== 'refused') setRestoring(null);
                   })(),
                   { tag: 'MemoryDocumentBody.undoForget' },
                 );
