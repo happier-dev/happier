@@ -40,6 +40,7 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { registerSessionListingRoutes } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
+import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
 import { remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
@@ -228,6 +229,7 @@ describe('session.handoff managed-wake authorization (composed)', () => {
         machinesRoutes(app);
         registerSessionListingRoutes(app);
         registerAccountEncryptionRoutes(app);
+        registerProjectAccountRowRoutes(app);
         registerRemoteMcpRoutes(app, { dispatch });
         registerExternalActionRoutes(app);
         await app.ready();
@@ -263,6 +265,34 @@ describe('session.handoff managed-wake authorization (composed)', () => {
             const root = await mint(actionId, { ...seal(actionId, input), handoffAdmission });
             expect(root.binding).toMatchObject({ credentialId: pat.tokenId, handoffAdmission });
             await expectSourceReads(root);
+
+            const linkedRoot = await mint(actionId, {
+                ...seal(actionId, { ...input, workspaceAction: { kind: 'linked_workspace' } }),
+                handoffAdmission,
+            });
+            const topologyPath = '/v1/account/project-rows/list';
+            const topologyKinds = ['workspace-ref', 'relationship-graph'];
+            const readTopology = async (authorization: ExternalActionExecutionAuthorizationV1, body: unknown) =>
+                app.inject({ method: 'POST', url: topologyPath, payload: JSON.stringify(body), headers: {
+                    'content-type': 'application/json',
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    ...await signHttpRequest({ authorization, effectActionId: authorization.binding.actionId,
+                        method: 'POST', path: topologyPath, body, daemonToken,
+                        installationId: source.installationId, privateKey: source.keys.secretKey }),
+                } });
+            for (const body of [
+                { kinds: topologyKinds },
+                { kinds: topologyKinds, serverId: 'other-home' },
+                { kinds: [...topologyKinds, 'project-session-defaults'], serverId: homeId },
+                { kinds: topologyKinds, serverId: homeId, includeAuthoringSession: true },
+            ]) {
+                const refused = await readTopology(linkedRoot, body);
+                expect(refused.statusCode, refused.body).toBe(401);
+                expect(refused.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+            }
+            const topology = await readTopology(linkedRoot, { kinds: topologyKinds, serverId: homeId });
+            expect(topology.statusCode, topology.body).toBe(200);
+            expect(topology.json()).toMatchObject({ status: 'listed', rows: [], coverage: 'complete' });
 
             const sibling = await readPeer(root, unrelated.machineId);
             expect(sibling.statusCode, sibling.body).toBe(401);

@@ -7583,9 +7583,12 @@ export async function verifyExternalActionDomainExecutionRequest(
         // The route keeps the requester's own access.
         const sourceSessionRead = handoff && isExactSessionDetailHttpRead(proof, handoff.sessionId)
             && await isSessionReadFromItsMachine(verified, proof, handoff.sessionId);
-        const child = managedWakeRead || handoffDestinationHostFacts || sourceSessionRead ? null
+        const workspaceTopologyRead = handoff && verified.boundMachineSigned && verified.binding.machineId === handoff.sourceMachineId
+            && proof.method.toUpperCase() === 'POST' && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`
+            && sameManagedInput(proof.body, { kinds: ['workspace-ref', 'relationship-graph'], serverId: verified.binding.serverIdentityId });
+        const child = managedWakeRead || handoffDestinationHostFacts || sourceSessionRead || workspaceTopologyRead ? null
             : ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(proof.body);
-        if (!managedWakeRead && !handoffDestinationHostFacts && !sourceSessionRead
+        if (!managedWakeRead && !handoffDestinationHostFacts && !sourceSessionRead && !workspaceTopologyRead
             && (verified.binding.actionId !== 'session.handoff' || !verified.binding.handoffAdmission
                 || verified.binding.handoffPreflight
                 || proof.method.toUpperCase() !== 'POST' || !child?.success

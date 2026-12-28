@@ -393,7 +393,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
               : authorization ? { authorization, effectActionId: authorization.binding.actionId }
                 : { credentials, publication: 'installed' as const }),
             serverId: workspaceAccountServerId, signal: hostInput.signal,
-            selection: { kinds: ['workspace-ref', 'relationship-graph'] },
+            selection: { kinds: ['workspace-ref', 'relationship-graph'], serverId: workspaceAccountServerId },
           }),
           readWorkspaceSyncChildMachineFacts({
             serverId: workspaceAccountServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl(), credentials,
