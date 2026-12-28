@@ -365,6 +365,69 @@ describe('AgentInput (history navigation)', () => {
     expect(mocks.historyReset).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the next draft and acknowledges Enter while the previous send is in flight', async () => {
+    const { AgentInput } = await import('./AgentInput');
+    const { readPresentationNotice, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+    const sent: string[] = [];
+    let finishAdmission: () => void = () => { throw new Error('No admission started'); };
+
+    function Composer() {
+      const [value, setValue] = React.useState('');
+      const [isSending, setIsSending] = React.useState(false);
+      return (
+        <AgentInput
+          value={value}
+          placeholder="p"
+          onChangeText={setValue}
+          isSending={isSending}
+          onSend={(options) => {
+            sent.push(options?.inputTextOverride ?? value);
+            setValue('');
+            setIsSending(true);
+            finishAdmission = () => setIsSending(false);
+          }}
+          autocompleteKinds={[]}
+          autocompleteSuggestions={async () => []}
+        />
+      );
+    }
+
+    const screen = await renderScreen(<Composer />);
+    try {
+      const type = async (text: string) => {
+        await act(async () => findMultiTextInput(screen).props.onChangeText(text));
+      };
+      const enter = async (text: string) => {
+        let handled = false;
+        await act(async () => {
+          handled = findMultiTextInput(screen).props.onKeyPress({
+            key: 'Enter',
+            inputState: { text, selection: { start: text.length, end: text.length } },
+          });
+        });
+        return handled;
+      };
+
+      await type('first message');
+      expect(await enter('first message')).toBe(true);
+      expect(sent).toEqual(['first message']);
+
+      await type('next message');
+      const handled = await enter('next message');
+      expect(sent).toEqual(['first message']);
+      expect(findMultiTextInput(screen).props.value).toBe('next message');
+      expect(handled).toBe(true);
+      expect(readPresentationNotice()).toMatchObject({ message: 'agentInput.sendAlreadyInProgress' });
+
+      await act(async () => finishAdmission());
+      expect(await enter('next message')).toBe(true);
+      expect(sent).toEqual(['first message', 'next message']);
+    } finally {
+      retirePresentationNotice();
+      await screen.unmount();
+    }
+  });
+
   it('routes direct and form contributed slash selections through the existing command-menu selection controller', async () => {
     const directAction = {
       identity: { pluginId: 'acme.alpha', localId: 'review' },

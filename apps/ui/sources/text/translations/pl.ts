@@ -12114,6 +12114,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         cancel: 'Anuluj bieżącą operację',
     },
     stopCodingTurn: "Zatrzymaj turę programowania",
+    sendAlreadyInProgress: "Trwa wysyłanie poprzedniej wiadomości. Spróbuj ponownie, gdy przycisk Wyślij będzie dostępny.",
     pressAgainToStop: "Naciśnij ponownie, aby zatrzymać",
       nonSteerableSend: {
         title: 'Agent jest zajęty',

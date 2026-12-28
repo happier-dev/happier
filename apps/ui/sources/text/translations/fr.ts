@@ -12118,6 +12118,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         cancel: 'Annuler l’opération en cours',
     },
     stopCodingTurn: "Arrêter le tour de code",
+    sendAlreadyInProgress: "Le message précédent est toujours en cours d’envoi. Réessayez quand le bouton Envoyer sera disponible.",
     pressAgainToStop: "Appuyez de nouveau pour arrêter",
       nonSteerableSend: {
         title: 'L’agent est occupé',

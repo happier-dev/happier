@@ -11942,6 +11942,7 @@ export const zhHans: TranslationStructure = {
         cancel: '取消当前操作',
     },
     stopCodingTurn: "停止编码轮次",
+    sendAlreadyInProgress: "上一条消息仍在发送。请在发送按钮可用后重试。",
     pressAgainToStop: "再次按下即可停止",
       nonSteerableSend: {
         title: '智能体正忙',

@@ -123,6 +123,7 @@ import { useComposerKeepsFocusAfterSend } from './hooks/useComposerKeepsFocusAft
 import { buildAgentInputSendMenuItems } from './agentInputSendOptions';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/connectionManager';
 import { Theme } from '@/theme';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { t } from '@/text';
 import { Metadata } from '@happier-dev/session-core/state';
 import {
@@ -1925,9 +1926,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     }, []);
     const lastControlledValueRef = React.useRef(readText());
     const composerInputSubmitLocked = props.composerInputLock !== null && props.composerInputLock !== undefined;
-    const sendActionDisabled = Boolean(
-        readOnly || props.disabled || props.isSendDisabled || props.isSending || composerInputSubmitLocked,
-    );
+    const enterSendDisabled = Boolean(readOnly || props.disabled || props.isSendDisabled || composerInputSubmitLocked);
+    const sendActionDisabled = enterSendDisabled || props.isSending === true;
     const onSendProp = props.onSend;
     const controlsOnly = props.inputPresentation === 'controlsOnly';
     const submitEnabled = !readOnly && onSendProp !== undefined && !controlsOnly;
@@ -2023,6 +2023,17 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (redirectBlocked) return;
         handleSend(redirectTargets ? { permissionRedirect: redirectTargets } : undefined);
     }, [handleSend, redirectBlocked, redirectTargets]);
+    const handleEnterSend = React.useCallback(() => {
+        if (props.isSending) {
+            publishPresentationNotice({
+                key: 'composer-send-in-progress',
+                severity: 'info',
+                message: t('agentInput.sendAlreadyInProgress'),
+            });
+            return;
+        }
+        handlePrimarySend();
+    }, [handlePrimarySend, props.isSending]);
 
     const effectiveChipDensity = React.useMemo<'auto' | 'labels' | 'icons'>(() => {
         if (agentInputChipDensity === 'icons') {
@@ -4445,7 +4456,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         const enterAction = resolveComposerEnterAction(event, {
             enterToSendEnabled,
             hasSendableInput,
-            sendActionDisabled,
+            sendActionDisabled: enterSendDisabled,
             platformOS: Platform.OS,
         });
 
@@ -4487,13 +4498,12 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const handleSubmitEditing = React.useCallback(() => {
         if (Platform.OS === 'web') return;
-        if (!enterToSendEnabled) return;
-        if (sendActionDisabled) return;
+        if (!enterToSendEnabled || enterSendDisabled) return;
         const hasSendableInput = resolveLiveInputTextStatus(inputRef.current?.getText?.() ?? inputStateRef.current.text).hasText || hasSendableNonText
             || props.armedContinuationTarget != null || props.armedRouteContinuation != null;
         if (!hasSendableInput) return;
-        handlePrimarySend();
-    }, [enterToSendEnabled, handlePrimarySend, hasSendableNonText, props.armedContinuationTarget, props.armedRouteContinuation, sendActionDisabled]);
+        handleEnterSend();
+    }, [enterSendDisabled, enterToSendEnabled, handleEnterSend, hasSendableNonText, props.armedContinuationTarget, props.armedRouteContinuation]);
 
     const submitBehavior = React.useMemo<MultiTextInputSubmitBehavior | undefined>(() => {
         if (Platform.OS === 'web') return undefined;

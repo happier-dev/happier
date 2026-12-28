@@ -12512,6 +12512,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         cancel: 'Annulla l’operazione in corso',
     },
     stopCodingTurn: "Interrompi turno di programmazione",
+    sendAlreadyInProgress: "Il messaggio precedente è ancora in invio. Riprova quando il pulsante Invia sarà disponibile.",
     pressAgainToStop: "Premi di nuovo per fermare",
       nonSteerableSend: {
         title: 'L\'agente è occupato',

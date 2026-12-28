@@ -10209,6 +10209,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             cancel: '取消目前操作',
         },
         stopCodingTurn: '停止編碼回合',
+        sendAlreadyInProgress: '上一則訊息仍在傳送。請在傳送按鈕可用後重試。',
         pressAgainToStop: '再按一次即可停止',
         nonSteerableSend: {
             title: '代理程式忙碌中',

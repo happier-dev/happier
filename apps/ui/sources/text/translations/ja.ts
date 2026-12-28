@@ -12589,6 +12589,7 @@ localTailscale: {
         cancel: '現在の操作をキャンセル',
     },
     stopCodingTurn: "コーディングターンを停止",
+    sendAlreadyInProgress: "前のメッセージを送信中です。送信できるようになったら、もう一度お試しください。",
     pressAgainToStop: "もう一度押すと停止します",
       nonSteerableSend: {
         title: 'エージェントは処理中です',

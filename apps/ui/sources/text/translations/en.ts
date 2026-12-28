@@ -13180,6 +13180,7 @@ const enAgentInput = {
     cancel: 'Cancel the current operation',
   },
   stopCodingTurn: 'Stop coding turn',
+  sendAlreadyInProgress: 'Still sending the previous message. Try again when Send is ready.',
   pressAgainToStop: 'Press again to stop',
   nonSteerableSend: {
     title: 'Agent is busy',

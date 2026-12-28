@@ -11624,6 +11624,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             cancel: 'Cancel·la l’operació actual',
         },
         stopCodingTurn: 'Atura el torn de programació',
+        sendAlreadyInProgress: 'Encara s’està enviant el missatge anterior. Torna-ho a provar quan es pugui enviar.',
         pressAgainToStop: 'Torna a prémer per aturar',
         nonSteerableSend: {
             title: 'L\'agent està ocupat',

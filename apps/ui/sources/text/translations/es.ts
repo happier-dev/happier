@@ -12282,6 +12282,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         cancel: 'Cancelar la operación actual',
     },
     stopCodingTurn: "Detener turno de programación",
+    sendAlreadyInProgress: "El mensaje anterior aún se está enviando. Vuelve a intentarlo cuando puedas enviar.",
     pressAgainToStop: "Vuelve a pulsar para detener",
       nonSteerableSend: {
         title: 'El agente está ocupado',

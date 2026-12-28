@@ -12305,6 +12305,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             cancel: 'Aktuellen Vorgang abbrechen',
         },
         stopCodingTurn: 'Coding-Turn stoppen',
+        sendAlreadyInProgress: "Die vorherige Nachricht wird noch gesendet. Versuche es erneut, sobald Senden verfügbar ist.",
         pressAgainToStop: "Zum Stoppen erneut drücken",
         nonSteerableSend: {
             title: 'Der Agent ist beschäftigt',
