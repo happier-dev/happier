@@ -545,7 +545,9 @@ digit shortcuts and swipe. A hosted-web realm has no such host and draws the pub
 them. Plugin drags carry a `plugin:<id>/saved-views` item through the same `EntityFlatReorder`, and
 the plugin's `onReorder` settles the move. Space mutations use the existing settings
 operation writer's typed `collection_space` intent and CAS rebase, preserving
-unrelated winning edits.
+unrelated winning edits. If the Home already shows a Space as removed, confirming
+its deletion again refreshes the local catalog without another settings write.
+A list still showing that Space returns to its default view.
 
 Space taps, shortcuts and swipes synchronously select through
 `selectCollectionSpace`, without Settings Action admission or an Account-settings

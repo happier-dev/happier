@@ -25,13 +25,21 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
         || mutation.op === 'reorder' && (mutation.spaceId === defaultId || mutation.beforeSpaceId === defaultId);
     const defaultSpace = needsDefault
         ? readCollectionSpaceDefaultV1(entityKind, await context.readSettings()) : undefined;
-    let accepted: CollectionSpacesV1 | undefined;
+    let accepted: { catalog: CollectionSpacesV1; changed: boolean } | undefined;
     let reason = 'space_not_found';
     try {
         await context.mutateSettings(settings => {
             const reduced = reduceCollectionSpacesV1(settings.collectionSpacesV1, operation, defaultSpace ? { [entityKind]: defaultSpace } : {});
-            if (!reduced.ok) { reason = reduced.reason; throw new SpaceMutationRejected(); }
-            accepted = reduced.value;
+            if (!reduced.ok) {
+                if (mutation.op === 'delete' && reduced.reason === 'space_not_found') {
+                    // The Home already has the requested state. Its no-op result also refreshes this client.
+                    accepted = { catalog: settings.collectionSpacesV1, changed: false };
+                    return {};
+                }
+                reason = reduced.reason;
+                throw new SpaceMutationRejected();
+            }
+            accepted = { catalog: reduced.value, changed: true };
             // The reducer is typed readonly; the catalog's admitted JSON value carries the same shape.
             return { collectionSpacesV1: reduced.value as typeof settings.collectionSpacesV1 };
         }, { rebaseOnConflict: true });
@@ -50,7 +58,7 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
     }
     // Once the definition is gone, its memberships are invisible. Cleanup cannot undo the deletion.
     const execute = context.services?.executeSettingsOwnerAction;
-    if (accepted && entityKind === 'review' && mutation.op === 'delete' && execute && context.actionContext) {
+    if (accepted?.changed && entityKind === 'review' && mutation.op === 'delete' && execute && context.actionContext) {
         try {
             const cleanup = await execute({ actionId: 'collection.space.membership.set', input: {
                 resourceKind: 'artifact', operation: 'delete_space', spaceId: mutation.spaceId,
@@ -63,7 +71,7 @@ export async function invokeCollectionSpaceSetting(entityKind: CollectionEntityK
             log.log('Review space membership cleanup failed.');
         }
     }
-    return accepted ? { status: 'completed' as const, value: accepted as CollectionSpacesV1 & import('@/components/settings/catalog/settingDeclarations').SettingValue }
+    return accepted ? { status: 'completed' as const, value: accepted.catalog as CollectionSpacesV1 & import('@/components/settings/catalog/settingDeclarations').SettingValue }
         : { status: 'unavailable' as const, reason: 'setting_not_bound' };
 }
 
