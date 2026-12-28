@@ -324,7 +324,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         modalPrompt.mockImplementation(async () => null);
     });
 
-    it('dispatches Sharing only while Session Info presents it', async () => {
+    it('reopens Sharing from the palette and shortcut while Session Info presents it', async () => {
         sessionSharingEnabled = true;
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const { SessionInfoBody } = await import('@/components/sessions/info/SessionInfoBody');
@@ -413,15 +413,37 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
             await vi.waitFor(() => expect(presenterKeys()).toContain('session.info.sharing'));
             expect(published.keyboard!.isCommandAvailable(sharingId)).toBe(true);
             vi.mocked(router.push).mockClear();
-            dispatch.mockClear();
-            await act(async () => { await findRow(sharingId)!.action(); });
-            expect(router.push).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('collaborationFocus=access'));
-            expect(dispatch).not.toHaveBeenCalled();
-
-            vi.mocked(router.push).mockClear();
-            await act(async () => { expect(published.keyboard!.executeCommand(sharingId)).toBe(true); });
-            expect(router.push).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('collaborationFocus=access'));
-            expect(dispatch).toHaveBeenCalledTimes(1);
+            const openFromPalette = async () => { await findRow(sharingId)!.action(); };
+            const openFromShortcut = () => { expect(keyboard.executeCommand(sharingId)).toBe(true); };
+            for (const [open, dispatches] of [[openFromPalette, 0], [openFromShortcut, 1]] as const) {
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    modalShow.mockClear();
+                    dispatch.mockClear();
+                    await act(async () => { await open(); });
+                    expect(dispatch).toHaveBeenCalledTimes(dispatches);
+                    await vi.waitFor(() => expect(modalShow).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        chrome: expect.objectContaining({ testID: 'session-share-modal' }),
+                        props: { target: address, focusTarget: 'access' },
+                    })));
+                    const { component: Share, props } = modalShow.mock.calls[0]![0] as {
+                        component: React.ComponentType<import('@/modal/types').CustomModalInjectedProps>;
+                        props: Record<string, unknown>;
+                    };
+                    const onClose = vi.fn();
+                    const sheet = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+                        <AppPaneProvider><Share {...props} onClose={onClose} /></AppPaneProvider>
+                    </InjectedAuthProvider>);
+                    try {
+                        await vi.waitFor(() => expect(sheet.findByTestId('session-access-editor:collaboration:session-access-done')).toBeTruthy());
+                        await sheet.pressByTestIdAsync('session-access-editor:collaboration:session-access-done');
+                        expect(onClose).toHaveBeenCalledTimes(1);
+                    } finally {
+                        await sheet.unmount();
+                    }
+                    expect(screen.findByTestId('session-info-sharing')).toBeTruthy();
+                }
+            }
+            expect(router.push).not.toHaveBeenCalled();
         } finally {
             dispatch.mockRestore();
             await screen.unmount();

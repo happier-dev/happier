@@ -50,6 +50,7 @@ import { getAgentCore, isBundledAgentId } from '@/agents/catalog/catalog';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { getAgentVendorResumeId } from '@/agents/runtime/resumeCapabilities';
 import { useSessionCollaborationDestinationEntryAdmitted } from '@/hooks/session/useSessionCollaborationAvailability';
+import { showSessionShareSheet } from '@/components/sessions/collaboration/showSessionShareSheet';
 import { useOpenSessionCollaboration } from '@/components/sessions/collaboration/useOpenSessionCollaboration';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import {
@@ -316,16 +317,13 @@ function SessionInfoContent({
     () => ({ serverId: sessionServerId, sessionId: session.id }),
     [session.id, sessionServerId],
   );
-  // People opens the destination's default mode; Sharing asks it for the Access focus target.
   const openSessionCollaboration = useOpenSessionCollaboration({
     target: collaborationTarget,
     replace: presentation === 'route',
   });
-  const openSessionSharing = useOpenSessionCollaboration({
-    target: collaborationTarget,
-    replace: presentation === 'route',
-    focusTarget: 'access',
-  });
+  const openSessionSharing = React.useCallback(() => {
+    showSessionShareSheet({ target: collaborationTarget, focusTarget: 'access' });
+  }, [collaborationTarget]);
   const showAutomations = useAutomationsSupport({ scopeKind: 'spawn', serverId: sessionServerId }).enabled;
   // A session whose Agent the presentation reader cannot name has no brand to
   // show. Substituting the product default would present it as Claude's.
@@ -1357,7 +1355,6 @@ function SessionInfoContent({
         </ItemGroup>
       ) : null}
 
-      {/* People and access: navigation only; the People pane owns who hears about it and access. */}
       {!contentUnavailable &&
       (collaborationAdmitted || sessionActionTarget.isOwnedByCurrentUser) ? (
         <ItemGroup title={t('sessionPages.info.peopleTitle')}>
