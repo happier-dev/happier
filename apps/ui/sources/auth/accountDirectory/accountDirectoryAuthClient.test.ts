@@ -669,6 +669,38 @@ describe('accountDirectoryAuthClient', () => {
         await expectRestartedDirectoryCustodyToOpen(target, new Uint8Array(32).fill(11), new Uint8Array(32).fill(71));
     });
 
+    it('signs in with an existing key and keeps explicit generated-key signup available', async () => {
+        const { service } = directory;
+        serveDirectoryKeyChallenge();
+        const { authenticateSelectedAccountServiceWithGeneratedKey, authenticateSelectedAccountServiceWithKey } =
+            await import('./accountDirectoryKeyAuth');
+        const target = { endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId };
+        const authority = {
+            endpointUrl: service.endpointUrl, serverIdentityId: service.serverIdentityId,
+            canonicalServerUrl: service.canonicalServerUrl, capability: service.capability, snapshot: service.snapshot,
+        };
+        const requests: { requireExistingAccount?: boolean; proofSuite: string }[] = [];
+        network.routes.set('/v1/auth/account-directory', (_endpoint, _path, init) => {
+            const { requireExistingAccount, proofSuite } = JSON.parse(String(init?.body));
+            requests.push({ requireExistingAccount, proofSuite });
+            return json({ token: 'restricted-directory-token' });
+        });
+
+        const signedIn = await authenticateSelectedAccountServiceWithKey({
+            service: authority, secret: new Uint8Array(32).fill(11),
+        });
+        expect(signedIn.kind).toBe('authenticated');
+        const provisioned = await authenticateSelectedAccountServiceWithGeneratedKey({ service: authority });
+        expect(provisioned.kind).toBe('authenticated');
+        await expect(TokenStorage.accountDirectoryAuthCredentials.get(target))
+            .resolves.toEqual({ token: 'restricted-directory-token' });
+
+        expect(requests).toHaveLength(2);
+        expect(requests[0]).toMatchObject({ requireExistingAccount: true });
+        expect(requests[1]).toMatchObject({ proofSuite: 'ed25519' });
+        expect(requests[1]?.requireExistingAccount).toBeUndefined();
+    });
+
     it('links a Home after recovery-key sign-in to a Plain Account Service', async () => {
         const { service, home } = directory;
         const accountId = 'plain-directory-account';

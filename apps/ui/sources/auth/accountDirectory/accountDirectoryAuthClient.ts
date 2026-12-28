@@ -624,6 +624,7 @@ export const accountDirectoryAuthClient = {
                 ...keyProof,
                 proofSuite: input.action === 'provision' ? 'ed25519' : 'discover',
                 credentialTarget: 'account_directory',
+                ...(input.action === 'provision' ? {} : { requireExistingAccount: true as const }),
             }).catch((error: unknown) => {
                 if (error instanceof HappyError && error.status !== undefined) {
                     const parsed = AccountDirectoryRouteErrorResponseV1Schema.safeParse({ error: error.code });

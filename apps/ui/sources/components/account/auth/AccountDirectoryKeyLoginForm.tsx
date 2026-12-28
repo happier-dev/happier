@@ -11,6 +11,8 @@ import {
 } from '@/auth/accountDirectory/accountDirectoryKeyAuth';
 import type { AccountDirectoryAuthTransport, AccountServiceEmailPasswordExecution, VerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { AccountServicePasswordForm, type AccountServicePasswordFormView } from './AccountServicePasswordForm';
+import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
+import { HappyError } from '@/utils/errors/errors';
 import { SecretKeyEntryForm } from '@/components/account/restore/SecretKeyEntryForm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -160,6 +162,12 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
 
     const submit = React.useCallback(async (key: Readonly<{ secret: Uint8Array; locator?: Uint8Array }>) => {
         const result = await authenticate(key);
+        if (result.kind === 'failed' && result.error instanceof HappyError && result.error.code === 'account-not-found') {
+            return {
+                kind: 'failed' as const,
+                message: authenticationErrorMessage(result.error, props.service.endpointUrl) ?? undefined,
+            };
+        }
         return result.kind === 'stopped'
             ? { kind: 'cancelled' as const }
             : result.kind === 'invalid_key'
@@ -169,7 +177,7 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
                     : result.kind === 'failed' || result.kind === 'unavailable' || result.kind === 'relink_required'
                         ? { kind: 'failed' as const, message: describeKeySignInFailure(result)?.title }
             : { kind: 'completed' as const };
-    }, [authenticate]);
+    }, [authenticate, props.service.endpointUrl]);
 
     React.useEffect(() => {
         if (props.mode !== 'provision' || generatedProvisionRef.current) return;

@@ -43,6 +43,7 @@ import {
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createBrowserResponse } from '@/dev/testkit/fixtures/browserResponse';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { t } from '@/text';
 
 import {
   createProviderAccountUsageRecordKey,
@@ -874,6 +875,37 @@ it('signing in again restores the original content key on a device that saved th
     sessionTitle: oldSessionTitle,
     usageObservedAtMs: account.older.observedAtMs,
   });
+});
+
+it('refuses an unknown Account Service key without creating an Account', async () => {
+  database.resetEnv({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'self' });
+  await openNewDevice();
+  const service = await discoverService();
+  const before = await db.account.count();
+  const onResult = vi.fn();
+  screen = await renderScreen(
+    <AuthProvider initialCredentials={null}>
+      <AccountDirectoryKeyLoginForm
+        service={service}
+        serviceName="Service"
+        intent={enterOwnHome}
+        onBack={() => {}}
+        onResult={onResult}
+      />
+    </AuthProvider>,
+  );
+  await typeRecoveryKey(formatRecoveryKey(randomBytes(32)));
+  await vi.waitFor(() => expect(onResult).toHaveBeenCalled(), { timeout: integrationTimeout });
+  expect(await db.account.count()).toBe(before);
+  expect(onResult).toHaveBeenCalledWith({
+    kind: 'failed',
+    error: expect.objectContaining({ kind: 'auth', code: 'account-not-found', status: 401 }),
+  });
+  await vi.waitFor(() => {
+    expect(screen!.findByTestId('restore-manual-secret-error'), describeScreen()).not.toBeNull();
+  }, { timeout: integrationTimeout });
+  expect(screen!.getTextContent()).toContain(t('errors.recoveryKeyAccountNotFound', { home: homeUrl }));
+  expect(screen!.findByTestId('restore-manual-create-account')).toBeNull();
 });
 
 it('publishes the Home label after a generated Account Service sign-up and opens it on another device', async () => {
