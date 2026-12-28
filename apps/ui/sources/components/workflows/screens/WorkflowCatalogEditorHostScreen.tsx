@@ -110,10 +110,11 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
         : formatTriggerSetSentence(triggers);
     const addressedMachines = useMachineListForServer(accountLifetime?.scope.serverId ?? '', accountLifetime !== undefined && open);
     const machines = accountLifetime === undefined ? focusedMachines : addressedMachines ?? [];
-    const { recentMachinePaths } = useWorkflowEditorAccountMemory(accountLifetime, { workspaceRefs: false });
+    const { recentMachinePaths, workspaceRefs } = useWorkflowEditorAccountMemory(accountLifetime, { workspaceRefs: open });
     const [focusedLifetime] = React.useState(captureActiveServerAccountScopeLifetime);
     const lifetime = accountLifetime === undefined ? focusedLifetime : accountLifetime;
     const serverIdForMachines = accountLifetime?.scope.serverId ?? props.serverId;
+    const projectDirectoryContext = { serverId: serverIdForMachines ?? null, workspaceRefs };
     const [target, setTarget] = React.useState<WorkflowAuthoringTarget | null>(() => {
         const state = getStorage().getState();
         const activeServerId = getActiveServerSnapshot().serverId;
@@ -186,7 +187,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
     };
     const admit = async (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[], directory?: string) => {
         if (!isCurrent() || sessionBound || runTarget === null || runTarget.directory.trim().length === 0) return;
-        const project = chooseSession || directory === undefined || isWorkflowPoolProject(runTarget) ? runTarget : withWorkflowRunDirectory(runTarget, directory);
+        const project = chooseSession || directory === undefined || isWorkflowPoolProject(runTarget) ? runTarget : withWorkflowRunDirectory(runTarget, directory, projectDirectoryContext);
         if (!chooseSession && runNow.retainedRequest === null && !isWorkflowPoolProject(project) && project !== target) setTarget(project);
         const accepted = await runNow.runNow({
             source: catalogSource,
@@ -211,7 +212,7 @@ function CatalogDefinition(props: Readonly<{ plugin: WorkflowPluginSourceV1 | Bu
         preview: plugin.description ?? '', values, onChangeValues: changeValues, rawTextValues, onChangeRawTextValues: setRawTextValues,
         machineId: shownPool ? null : shownTarget?.machineId ?? null, directory: shownPool ? shownPool.directory : shownTarget && isWorkflowTriggerProject(shownTarget) ? shownTarget.directory : null, serverId: props.serverId,
         ...(retained || chooseSession || shownPool ? {} : { onChangeDirectory: (directory: string) => setTarget(current => current && isWorkflowTriggerProject(current)
-            ? withWorkflowRunDirectory(current, directory) : current) }),
+            ? withWorkflowRunDirectory(current, directory, projectDirectoryContext) : current) }),
         retainedRequest: retained,
         ...(chooseSession ? {} : { startPlacement: { target: shownTarget, machines, machineName: shownMachineName,
             pool: shownPool,

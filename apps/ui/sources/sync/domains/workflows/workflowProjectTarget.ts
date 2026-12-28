@@ -85,8 +85,12 @@ export function endsWorkflowWithoutFolder(project: WorkflowTriggerProjectV1): bo
 }
 
 /** A folder typed for a Run. A cloud computer that isn't made yet has no folder to choose. */
-export function withWorkflowRunDirectory(target: WorkflowTriggerProjectV1, directory: string): WorkflowTriggerProjectV1 {
-    return target.machineId === undefined ? target : { ...target, directory };
+export function withWorkflowRunDirectory(
+    target: WorkflowTriggerProjectV1,
+    directory: string,
+    context: ProjectMutationContext,
+): WorkflowTriggerProjectV1 {
+    return setWorkflowProjectDirectory({ ...context, current: target, directory });
 }
 
 /** True when the accepted/authored project placement targets a managed or configured Sandbox rather than direct Machine execution. */

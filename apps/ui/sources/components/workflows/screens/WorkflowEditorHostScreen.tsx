@@ -746,7 +746,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // The contextual default comes from the canonical New Session resolver, and
     // only when it produces a genuinely valid choice (UX §2.3). A reviewed copy
     // keeps its predecessor's accepted target instead.
-    const accountMemory = useWorkflowEditorAccountMemory(props.accountLifetime, { workspaceRefs: false });
+    const accountMemory = useWorkflowEditorAccountMemory(props.accountLifetime);
+    const workspaceRefServerId = activeAccountScope?.serverId ?? null;
+    const projectDirectoryContext = React.useMemo(() => ({
+        serverId: workspaceRefServerId,
+        workspaceRefs: accountMemory.workspaceRefs,
+    }), [workspaceRefServerId, accountMemory.workspaceRefs]);
     const recentMachinePaths = accountMemory.recentMachinePaths as
         | ReadonlyArray<Readonly<{ machineId?: string | null; path?: string | null }>>
         | undefined;
@@ -766,7 +771,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const starterProject = definitionDraftSeed?.sessionTarget === undefined ? null : resolveStarterProject(definitionDraftSeed.sessionTarget);
     const [projectTarget, setProjectTargetState] = React.useState<WorkflowTriggerProjectV1 | null>(() => {
         const target = definitionDraftSeed?.project ?? rememberedProject ?? reviewedRunSeed?.project ?? newSessionProject ?? starterProject;
-        return target && reviewInputSeed.directory !== undefined ? withWorkflowRunDirectory(target, reviewInputSeed.directory) : target;
+        return target && reviewInputSeed.directory !== undefined ? withWorkflowRunDirectory(target, reviewInputSeed.directory, projectDirectoryContext) : target;
     });
     const savedProjectTargetRef = React.useRef(projectTarget);
     const authoredProjectTargetRef = React.useRef(false);
@@ -787,11 +792,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // A delayed Account projection may replace only the contextual seed,
         // never a Machine/path the person or a mounted Action already authored.
         if (definitionDraftSeed?.project !== undefined || rememberedProject === null || authoredProjectTargetRef.current) return;
-        const target = reviewInputSeed.directory === undefined ? rememberedProject : withWorkflowRunDirectory(rememberedProject, reviewInputSeed.directory);
+        const target = reviewInputSeed.directory === undefined ? rememberedProject : withWorkflowRunDirectory(rememberedProject, reviewInputSeed.directory, projectDirectoryContext);
         savedProjectTargetRef.current = target;
         seededContextualTargetRef.current = true;
         setProjectTargetState(target);
-    }, [definitionDraftSeed?.project, rememberedProject, reviewInputSeed.directory]);
+    }, [definitionDraftSeed?.project, rememberedProject, projectDirectoryContext, reviewInputSeed.directory]);
     // Run as is one page-level, Run-scoped choice. A reviewed copy keeps the
     // runtime its predecessor actually accepted rather than silently reverting
     // to the protocol default. Which runtimes are offered is projected from the
@@ -916,7 +921,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         offeredTriggerPlaceRef.current = false;
         const seededProjectTarget = withdrawn ? null : definitionDraftSeed?.project ?? rememberedProject ?? nextReviewedRunSeed?.project ?? newSessionProject ?? starterProject;
         const nextProjectTarget = seededProjectTarget && nextReviewInputSeed.directory !== undefined
-            ? withWorkflowRunDirectory(seededProjectTarget, nextReviewInputSeed.directory) : seededProjectTarget;
+            ? withWorkflowRunDirectory(seededProjectTarget, nextReviewInputSeed.directory, projectDirectoryContext) : seededProjectTarget;
         setProjectTargetState(nextProjectTarget);
         savedProjectTargetRef.current = nextProjectTarget;
         authoredProjectTargetRef.current = false;
@@ -992,10 +997,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // visibly unresolved and Run now states that as its blocking reason.
         if (contextual === null) return;
         seededContextualTargetRef.current = true;
-        const target = reviewInputSeed.directory === undefined ? contextual : withWorkflowRunDirectory(contextual, reviewInputSeed.directory);
+        const target = reviewInputSeed.directory === undefined ? contextual : withWorkflowRunDirectory(contextual, reviewInputSeed.directory, projectDirectoryContext);
         savedProjectTargetRef.current = target;
         setProjectTargetState((current) => removedMachineId === undefined ? current ?? target : target);
-    }, [accountLifetime, activeAccountScope, initializationKey, machines, projectMachineRemoved, projectTarget?.machineId, recentMachinePaths, reviewInputSeed.directory, triggers.set, triggers.status]);
+    }, [accountLifetime, activeAccountScope, initializationKey, machines, projectMachineRemoved, projectDirectoryContext, projectTarget?.machineId, recentMachinePaths, reviewInputSeed.directory, triggers.set, triggers.status]);
     const approvals = useWorkflowApprovalStarts({ triggers, workflow: useWorkflowEditorSelector(draftStore, readWorkflowApprovalProfileId),
         machineId: projectTarget?.machineId ?? null, scope: accountLifetime?.scope });
     const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
@@ -1250,7 +1255,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             openAdmittedRun(planStartedRunId, accountLifetime.scope.serverId);
             return;
         }
-        const ownRunTarget = retained === null && startTarget && directory !== undefined ? withWorkflowRunDirectory(startTarget, directory) : startTarget;
+        const ownRunTarget = retained === null && startTarget && directory !== undefined ? withWorkflowRunDirectory(startTarget, directory, projectDirectoryContext) : startTarget;
         const runProjectTarget = testStepProject ?? runPool ?? ownRunTarget;
         if (retained === null && (runProjectTarget === null || runProjectTarget.directory.trim().length === 0)) return;
         if (retained === null && !testStepProject && runPool === null && ownRunTarget !== startTarget) setProjectTarget(ownRunTarget);
@@ -1382,7 +1387,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             return;
         }
         openAdmittedRun(admitted.run.id, lifetime.scope.serverId);
-    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, startTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, reviewIsTestStep, saved?.definitionId, setProjectTarget, testDraft, testStep, testStepProject]);
+    }, [accountLifetime, captureSourceGeneration, draftStore, executionTarget, pendingRunId, projectDirectoryContext, startTarget, router, runAsTargets, runNow, runPool, planReview, reviewedRunSeed, ownedPlanOriginId, reportBack, reviewIsTestRun, reviewIsTestStep, saved?.definitionId, setProjectTarget, testDraft, testStep, testStepProject]);
 
     const [runWaitsForStart, setRunWaitsForStart] = React.useState(false);
     const runOpenedByLinkRef = React.useRef(false);
@@ -1401,14 +1406,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         runNow.clearRefusal();
         // The composer starts by itself when a press on Run now leaves nothing to fill in or choose.
         if (!authoredProjectTargetRef.current && projectTarget !== null && reviewInputSeed.directory !== undefined) {
-            setProjectTarget(withWorkflowRunDirectory(projectTarget, reviewInputSeed.directory));
+            setProjectTarget(withWorkflowRunDirectory(projectTarget, reviewInputSeed.directory, projectDirectoryContext));
         }
         setTestDraft(testingDraft);
         setTestStep(null);
         // Without edit access only the sheet can change where it runs.
         setRunWaitsForStart(runOpenedByLinkRef.current || !(testingDraft ? canStartTestFromPress : canEditDefinition));
         setInputSheetOpen(true);
-    }, [canEditDefinition, canStartTestFromPress, draftStore, navigateWithFocusReturn, pendingRunId, projectTarget, reviewInputSeed.directory, runNow, setProjectTarget]);
+    }, [canEditDefinition, canStartTestFromPress, draftStore, navigateWithFocusReturn, pendingRunId, projectTarget, projectDirectoryContext, reviewInputSeed.directory, runNow, setProjectTarget]);
 
     const handleRunNow = React.useCallback(() => openDraftRunReview(false), [openDraftRunReview]);
     const handleTestRun = React.useCallback(() => openDraftRunReview(true), [openDraftRunReview]);
@@ -1563,7 +1568,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         machineId: reviewProject?.machineId ?? null,
         directory: reviewProject?.directory ?? null,
         ...(runRetained || fixedReviewProject || runPool ? {} : { onChangeDirectory: (directory: string) => {
-            if (projectTarget) changeReviewedProject(withWorkflowRunDirectory(projectTarget, directory));
+            if (projectTarget) changeReviewedProject(withWorkflowRunDirectory(projectTarget, directory, projectDirectoryContext));
         } }),
         machineName: whereMachineName,
         machineHomeDir: whereHomeDir,
@@ -1608,7 +1613,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         pendingComputer: runNow.pendingComputer,
         reconciling: runNow.stateFor(pendingRunId ?? '') === 'reconciling',
         startProblem: runNow.refusal,
-    }), [activeAccountScope?.serverId, clearRefusal, defaultConversation, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, fixedReviewProject, runReviewDraft, inputRawTextValues, inputValues, machines, pendingRunId, projectTarget, reviewProject, runPool, shownTarget, retainedDefinition, startTarget, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, reviewIsTestStep, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
+    }), [activeAccountScope?.serverId, clearRefusal, defaultConversation, definitionDraftDirty, descriptionDraftDirty, description, dismissInputSheet, executionTarget, fixedReviewProject, runReviewDraft, inputRawTextValues, inputValues, machines, pendingRunId, projectTarget, projectDirectoryContext, reviewProject, runPool, shownTarget, retainedDefinition, startTarget, whereHomeDir, whereMachineName, runNow, runRetained, saved?.definitionId, startRun, planReview, ownedPlanOriginId, planOriginName, reportShown, planPending, reviewIsTestRun, reviewIsTestStep, testStep, canEditDefinition, bodyDraftStore, changeReviewedEngine, changeReviewedProject, authoringHost.authoringFacts]);
 
     const runComposer = useWorkflowRunComposerModal({ open: inputSheetOpen, props: inputModalProps, waitForStart: runWaitsForStart,
         anchorRef: reviewIsTestRun ? testRunAnchorRef : runNowAnchorRef,

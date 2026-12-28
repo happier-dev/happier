@@ -1594,11 +1594,21 @@ describe('editor workflow composer', () => {
         expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(0);
     });
 
-    it.each(['input', 'default'] as const)('adopts a prepared Hunt %s Cwd into its editable project folder', async source => {
+    it.each([
+        { source: 'input', edited: '/edited/hunt-repository', workspaceRefId: 'second-checkout' },
+        { source: 'default', edited: '/prepared/hunt-repository/', workspaceRefId: 'first-checkout' },
+    ])('submits the checkout binding for a prepared Hunt $source Cwd changed to $edited', async ({ source, edited, workspaceRefId }) => {
         const { resolveBuiltinWorkflowDefinitionV1 } = await import('@happier-dev/protocol/workflows/builtins/catalog');
         const { storeWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const builtin = resolveBuiltinWorkflowDefinitionV1('repository-review')!.definition;
         const directory = '/prepared/hunt-repository';
+        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: [
+            { v: 1, id: 'first-checkout', serverId: appliedHome.serverId, machineId: 'machine-1', rootPath: directory,
+                label: null, createdAtMs: 1, lastOpenedAtMs: null },
+            { v: 1, id: 'second-checkout', serverId: appliedHome.serverId, machineId: 'machine-1', rootPath: '/edited/hunt-repository',
+                label: null, createdAtMs: 1, lastOpenedAtMs: null },
+        ] });
         const definition = source === 'default' ? { ...builtin, inputs: builtin.inputs.map(input => input.name === 'cwd'
             ? { ...input, required: false, default: directory } : input) } : builtin;
         const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({ name: 'Prepared Hunt', definition,
@@ -1608,7 +1618,9 @@ describe('editor workflow composer', () => {
         runStart.mockImplementation(async request => ({ admission: 'created', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
         const screen = await renderScreen(<AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId }} /></AppPaneProvider>);
         const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
-        expect(screen.root.findByType(WorkflowEditorBody).props.projectTarget).toEqual({ machineId: 'machine-1', directory });
+        const body = screen.root.findByType(WorkflowEditorBody);
+        expect(body.props.projectTarget).toMatchObject({ machineId: 'machine-1', directory });
+        await act(async () => { body.props.onChangeProjectTarget?.({ machineId: 'machine-1', directory, workspaceRefId: 'first-checkout' }); });
         await screen.pressByTestIdAsync('workflow-editor-run-now');
         const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
         await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(1));
@@ -1618,14 +1630,13 @@ describe('editor workflow composer', () => {
         // U8 R10 item 4: the folder chip owns Cwd; it is not a second composer text field.
         expect(screen.findByTestId('new-session-composer-input')).toBeNull();
         expect(screen.findByTestId('workflow-start-where-chip-folder')).not.toBeNull();
-        const edited = '/edited/hunt-repository';
         const changeDirectory = composer.props.onChangeDirectory;
         if (!changeDirectory) throw new Error('Expected the Hunt review to allow editing its folder');
         await act(async () => changeDirectory(edited));
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('workflow-run-inputs-run');
         await vi.waitFor(() => expect(runStart.mock.calls.map(([request, project]) => ({ inputs: request.inputs, project }))).toEqual([
-            { inputs: expect.objectContaining({ cwd: edited }), project: { machineId: 'machine-1', directory: edited } },
+            { inputs: expect.objectContaining({ cwd: edited }), project: { machineId: 'machine-1', directory: edited, workspaceRefId } },
         ]));
         await screen.unmount();
     });
