@@ -590,8 +590,12 @@ it('collects deliberate Docker settings through the mounted native Software list
     await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.software.listing.input.daemonConfig').length).toBeGreaterThan(0));
     const { Switch } = await import('@/components/ui/forms/Switch');
     for (const config of [{}, { icc: false, 'no-new-privileges': true }]) {
-        await act(async () => { changeTextTestInstance(screen.findByTestId('store.software.listing.input.daemonConfig'), JSON.stringify(config)); });
+        const input = () => screen.findByTestId('store.software.listing.input.daemonConfig')!;
+        await act(async () => { changeTextTestInstance(input(), JSON.stringify(config)); });
         await flushHookEffects();
+        // The text stays as typed while the person is in the field; leaving it lays the value out.
+        expect(input().props.value).toBe(JSON.stringify(config));
+        await act(async () => { input().props.onBlur!(); });
         expect(screen.findByTestId('store.software.listing.input.daemonConfig').props.value).toBe(JSON.stringify(config, null, 2));
         const targetSwitch = screen.root.findAllByType(Switch).find(node => node.props.accessibilityLabel === 'Docker host')!;
         await act(async () => { targetSwitch.props.onValueChange(true); });

@@ -7,6 +7,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '../fixtures/acco
 import { createRootLayoutFeaturesResponse } from '../fixtures/featureFixtures';
 import { createPlainProjectAccountRowListFixture } from '../fixtures/projectAccountRows';
 import { createEmptyAccountBootstrapHttpResponse } from '../fixtures/accountBootstrapHttpBoundary';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from './artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary, type SessionOpsNetworkBoundary } from './sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from './syncSingletonLoader';
@@ -157,6 +158,8 @@ export async function createArtifactInventoryDemandHarness(options?: Readonly<{
                     : Response.json({ error: 'artifact_not_found' }, { status: 404 });
             }
             if (path === '/v1/feed') return Response.json({ items: [], hasMore: false });
+            // Runs that wait for the person are read even while Workflows are off; this Account has none.
+            if (path === WORKFLOW_RUN_STORAGE_HTTP_PATH) return Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
             return createEmptyAccountBootstrapHttpResponse(path + url.search, init);
         });
         await loadSyncSingletonForTests();

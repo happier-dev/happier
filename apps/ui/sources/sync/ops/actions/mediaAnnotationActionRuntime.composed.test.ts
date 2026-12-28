@@ -16,6 +16,7 @@ import { registerBrowserContextAnnotationAdapter, readRegisteredBrowserContextAn
 import { createBrowserContextState } from '@/sync/domains/browser/context/state';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control/state';
 import type { SkiaMockBoundary } from '@/dev/testkit/mocks/skia';
+import type { MediaStageItem } from '@/components/ui/media/stage/mediaStageItems';
 import { installQuickBase64Boundary } from '@/dev/testkit/mocks/quickBase64';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
 
@@ -223,8 +224,10 @@ describe('annotation Actions through the real composer occurrence', () => {
         const { useMediaStageAnnotation } = await import('@/components/ui/media/stage/useMediaStageAnnotation');
         const mounted = await mount();
         const edit = mounted.stageEdit()!;
-        const stage = await renderHook(() => useMediaStageAnnotation({ kind: 'image', title: 'source.png', edit,
-            source: { enabled: true, source: { kind: 'uri', uri: 'blob:picture' } } }));
+        // An open stage keeps one item for its picture; marks belong to that item.
+        const item: MediaStageItem = { kind: 'image', title: 'source.png', edit,
+            source: { enabled: true, source: { kind: 'uri', uri: 'blob:picture' } } };
+        const stage = await renderHook(() => useMediaStageAnnotation(item));
         try {
             await act(async () => { await stage.getCurrent().enter({ uri: 'blob:picture', width: 6144, height: 10 }); });
             const initial = stage.getCurrent().session!.initial;

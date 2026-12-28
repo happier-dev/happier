@@ -979,13 +979,16 @@ describe('shared workspace filesystem Action admission', () => {
                 await vi.waitFor(() => expect(storage.getState().getWorkspaceScmSnapshotError(scope)).not.toBeNull());
 
                 phase = 'authenticating';
+                const readsBeforeReturn = directoryReads;
                 pushPresence(true);
                 await view.rerender({ online: true });
                 await vi.waitFor(() => {
-                    expect(view.getCurrent().tree.rootErrorCode).toBe('admission_unavailable');
+                    expect(directoryReads).toBeGreaterThan(readsBeforeReturn);
                     expect(view.getCurrent().git.error).not.toBeNull();
                     expect(view.getCurrent().history.stale).toBe(true);
                 });
+                // A refused refresh keeps the rows the person already sees.
+                expect(view.getCurrent().tree).toMatchObject({ rootErrorCode: null, nodes: [expect.objectContaining({ name: 'before.txt' })] });
                 phase = 'ready';
                 const replacement = { ...before, runtimeId: 'replacement-runtime', pid: 2, startedAt: now };
                 push('update', { id: 'controller-running-update', seq: 1, createdAt: Date.now(),

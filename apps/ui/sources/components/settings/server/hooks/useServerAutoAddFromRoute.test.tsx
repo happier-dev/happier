@@ -83,9 +83,10 @@ describe('route-supplied Home connection', () => {
     it('does not persist or finish an insecure route address when confirmation is declined', async () => {
         const before = snapshot(profiles.listServerProfiles());
         const beforeActiveId = profiles.getActiveServerId();
-        const props = input('http://home.example.test');
+        const props = input('http://192.168.1.20:3005');
         props.confirmInsecureHttp.mockResolvedValue(false);
         const state = await connectFromRoute(props);
+        expect(props.confirmInsecureHttp).toHaveBeenCalledOnce();
         expect(snapshot(profiles.listServerProfiles())).toEqual(before);
         expect(profiles.getActiveServerId()).toBe(beforeActiveId);
         expect(state).toEqual({ isConnecting: false, result: { kind: 'declined' }, error: null });

@@ -869,7 +869,7 @@ describe('Sync mounted Artifact inventory demand', () => {
             await vi.waitFor(() => expect(summary).toEqual({ count: 0, needsYouCount: 0, hasContent: false }));
             expect(model?.openApprovals).toEqual([]);
             expect(model?.openAccountNotices).toEqual([]);
-            expect(model?.showCaughtUp).toBe(true);
+            await vi.waitFor(() => expect(model?.showCaughtUp).toBe(true));
             expect(fixture.pages).toEqual([{ kinds: JSON.stringify(kinds), headers: 0 }]);
             const cursorState = await fixture.readChangesCursorState();
             expect({ persisted: cursorState.persisted, live: cursorState.live }, JSON.stringify(cursorState))
@@ -884,7 +884,7 @@ describe('Sync mounted Artifact inventory demand', () => {
             fixture.listFailure = null;
             await act(async () => { model?.artifactSource.retry(); });
             await vi.waitFor(() => expect(summary).toEqual({ count: 0, needsYouCount: 0, hasContent: false }));
-            expect(model?.showCaughtUp).toBe(true);
+            await vi.waitFor(() => expect(model?.showCaughtUp).toBe(true));
         } finally { releaseBodies.resolve(); releaseRetry.resolve(); fixture.holdList = null; await screen.unmount(); }
     }, 120_000);
 
@@ -959,7 +959,7 @@ describe('Sync mounted Artifact inventory demand', () => {
                 fixture.inventory = fixture.inventory.filter(row => row.kindHint === 'markdown');
                 await screen.pressByTestIdAsync('inbox.artifacts_retry');
                 await vi.waitFor(() => expect(summary).toEqual({ count: 0, needsYouCount: 0, hasContent: false }));
-                expect(model?.showCaughtUp).toBe(true);
+                await vi.waitFor(() => expect(model?.showCaughtUp).toBe(true));
             }
         } finally { await screen.unmount(); }
     }, 120_000);
