@@ -2185,6 +2185,35 @@ describe('MemoryDocumentBody', () => {
     expect(displayed.target?.isCurrent()).toBe(false);
   });
 
+  it('opens Share on the Home that supplied the memory document', async () => {
+    const original = await seedDocument({ v: 1, index: [], topics: [] });
+    const foreignHome = await homes.addHome({
+      name: 'Foreign memory', serverUrl: 'https://memory-sharing.test', accountId: 'foreign-a', active: false,
+    });
+    homes.answer(foreignHome, '/v1/account/encryption/currentness', {
+      body: createPlainAccountEncryptionCurrentnessFixture(),
+    });
+    const stored = homes.artifacts(serverId).read(original.artifactId)!;
+    const created = await homes.artifacts(foreignHome).handle('/v1/artifacts', {
+      method: 'POST',
+      body: JSON.stringify({ id: stored.id, header: stored.header, body: stored.body, dataEncryptionKey: stored.dataEncryptionKey }),
+    });
+    expect(created?.ok).toBe(true);
+    homes.answer(serverId, '/v1/artifacts/' + original.artifactId, { status: 404, body: { error: 'artifact_not_found' } });
+    const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
+    installHomeGovernanceBoundaries(homes);
+    setRuntimeFetch(homes.request);
+    const screen = await renderScreen(<InjectedAuthProvider credentials={connection.credentials}>
+      <MemoryDocumentScreen artifactId={original.artifactId} serverId={foreignHome} />
+    </InjectedAuthProvider>);
+    await settled(() => expect(screen.findByTestId('memory-document.share')).toBeTruthy());
+    await screen.pressByTestIdAsync('memory-document.share');
+    expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+      artifactId: original.artifactId, scope: { serverId: foreignHome, accountId: 'foreign-a' },
+    }) }));
+    expect(storage.getState().profileScope).toEqual({ serverId: homeIdentity, accountId: 'account-a' });
+  });
+
   it('retires a foreign Home memory view when its credentials change without changing the focused Account', async () => {
     const original = await seedDocument({
       v: 1,

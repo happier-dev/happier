@@ -297,6 +297,7 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
         publish({ mutation: 'idle', uncertainCreate: uncertainDraft !== null,
             ...(state.selectedId === sourceId ? { issue: code,
                 ...(code === 'home_unreachable' || code === 'source_save_failed' ? { detailStatus: 'offline' as const } : {}) } : {}) });
+        return code;
     }
     const controller = {
         applySourceChanges(changes: readonly ProjectSourceRowChangeHintV1['projectSourceChange'][], detailOnly: boolean): boolean {
@@ -612,7 +613,11 @@ export function createProjectSourcesController(scope: ServerAccountScope, execut
                 else domainFailure(result, current.id);
                 publish({ mutation: 'idle' });
                 return result;
-            } catch (error) { if (!disposed) mutationFailure(error, current.id); return null; }
+            } catch (error) {
+                if (disposed) return null;
+                const code = mutationFailure(error, current.id);
+                return code === 'approval_pending' ? null : { ok: false as const, error: code };
+            }
         },
         async moveToTeam(teamId: string) {
             const current = state.current;

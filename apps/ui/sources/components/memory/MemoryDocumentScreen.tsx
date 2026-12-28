@@ -226,17 +226,19 @@ export const MemoryDocumentScreen = React.memo(function MemoryDocumentScreen(
     />
   ) : undefined;
   // Sharing is the document's own share sheet, offered to whoever may change who sees it.
-  const canShare = !props.topic && (documentAccess === 'owner' || documentAccess === 'admin');
+  const documentCustody = source.draftCustody;
+  const canShare = !props.topic && documentCustody !== null && (documentAccess === 'owner' || documentAccess === 'admin');
   const share = React.useCallback((event?: unknown) => {
-    if (!view) return;
+    if (!view || !documentCustody?.isCurrent()) return;
     showDocumentShareSheet({
       anchor: resolvePressTriggerAnchor(event),
       artifactId: props.artifactId,
+      scope: documentCustody.scope,
       kind: null,
       name: view.title,
       ...(project ? { subtitle: t('memoryContext.memory.projectScope', { project: project.name }) } : {}),
     });
-  }, [project, props.artifactId, view]);
+  }, [documentCustody, project, props.artifactId, view]);
   const headerActions = props.topic ? undefined : (canShare || rememberButton) ? (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
       {canShare ? (
