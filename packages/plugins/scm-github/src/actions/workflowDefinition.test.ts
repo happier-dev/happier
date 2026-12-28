@@ -1,8 +1,20 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parseGithubWorkflowDefinitionV1 } from './workflowDefinition.js';
 import { validateGithubWorkflowInputsV1 } from './dispatch.js';
 
 describe('supplied GitHub workflow bytes', () => {
+  it('offers text dispatch and local jobs for the roadmap workflow', () => {
+    const source = readFileSync(new URL('../../../../../.github/workflows/roadmap-add-to-project.yml', import.meta.url));
+    const definition = parseGithubWorkflowDefinitionV1(source);
+    expect(definition).toMatchObject({
+      dispatchable: true, triggers: ['issues', 'workflow_dispatch'],
+      inputs: [{ name: 'issue_number', type: 'string', required: true }],
+      jobs: [{ id: 'add-to-project', needs: [], runsOn: ['ubuntu-24.04'] }],
+    });
+    expect(() => validateGithubWorkflowInputsV1(definition, { issue_number: '27' })).not.toThrow();
+  });
+
   it('preserves omission for native input names that overlap object prototype fields', () => {
     const definition = parseGithubWorkflowDefinitionV1('on: {workflow_dispatch: {inputs: {constructor: {type: string}}}}');
     expect(() => validateGithubWorkflowInputsV1(definition, {})).not.toThrow();
@@ -44,6 +56,7 @@ jobs:
     'on: {workflow_dispatch: {inputs: {x: {type: choice, options: [a, a]}}}}',
     'on: {workflow_dispatch: {inputs: {x: {type: choice, options: [a], default: b}}}}',
     'on: {workflow_dispatch: {inputs: {x: {type: secret}}}}',
+    'on: {workflow_dispatch: {inputs: {x: {type: null}}}}',
   ])('refuses a malformed or unsupported input form rather than inventing empty inputs', source => {
     expect(() => parseGithubWorkflowDefinitionV1(source)).toThrow();
   });

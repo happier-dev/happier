@@ -22,7 +22,7 @@ const mounted: PluginUiTestkit[] = [];
 afterEach(async () => { await act(async () => { for (const fixture of mounted.splice(0)) await fixture.dispose(); }); });
 
 /** Host scope and Action transport only; activation, mounted parser, reads, page and Form are real. */
-async function mount(subPath: string, trigger: 'manual' | 'events' | 'unavailable' | 'removed-input' = 'manual', branch: string | null = 'main', selectedListed = true) {
+async function mount(subPath: string, trigger: 'manual' | 'events' | 'unavailable' | 'removed-input' = 'manual', branch: string | null = 'main', selectedListed = true, paged = false) {
   const entries = new Map<string, { value: unknown; dispose(): void }>();
   function acquire<T>(key: string, create: () => { value: T; dispose(): void }) {
     if (!entries.has(key)) entries.set(key, create());
@@ -78,6 +78,11 @@ async function mount(subPath: string, trigger: 'manual' | 'events' | 'unavailabl
             dispatched = true;
             return { kind: 'confirmed', affected: { repository, workflowId: '42', ref: 'release/current', run: { ...native.run.ref, runId: '999' } }, receipt: { id: '999' } };
           }
+          if (paged && id === GITHUB_CI_ACTION_IDS_V1.listWorkflows) {
+            const next = input !== null && typeof input === 'object' && 'cursor' in input && input.cursor === 'next-workflows';
+            return { kind: 'value', value: { ...page, continuation: next ? null : 'next-workflows',
+              rows: [next ? { id: '43', name: 'Nightly', nativeState: 'active' } : { id: '42', name: 'CI', nativeState: 'active' }] } };
+          }
           const rows = id === GITHUB_CI_ACTION_IDS_V1.listWorkflows
             ? [...(selectedListed ? [{ id: '42', name: 'CI', nativeState: 'active' }] : []), { id: '43', name: 'Nightly', nativeState: 'active' }]
             : id === GITHUB_CI_ACTION_IDS_V1.listRuns ? [
@@ -131,6 +136,24 @@ describe('Actions trigger and lens parity', () => {
     expect(await fixture.queryByRole('button', { name: 'Run workflow' })).toBeUndefined();
     if (trigger === 'events') { await fixture.getByText('push, pull_request'); }
     expect(calls.filter(call => call.id === GITHUB_CI_ACTION_IDS_V1.listEnvironments || call.id === GITHUB_CI_ACTION_IDS_V1.dispatchWorkflow)).toEqual([]);
+  });
+
+  it('loads the workflow on the next page while filtering and offers it for hosted runs', async () => {
+    const { fixture, control, calls } = await mount('workflows', 'manual', 'main', true, true);
+    await fixture.getByText('CI');
+    await act(async () => { await control({ kind: 'setQuery', query: 'night' }); });
+    await fixture.getByText('No workflows match in the loaded results');
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Load more' })); });
+    await fixture.getByText('Nightly');
+    expect(calls.filter(call => call.id === GITHUB_CI_ACTION_IDS_V1.listWorkflows).map(call => call.input)).toEqual([
+      expect.not.objectContaining({ cursor: expect.anything() }),
+      expect.objectContaining({ cursor: 'next-workflows' }),
+    ]);
+    expect(await fixture.queryByRole('button', { name: 'Load more' })).toBeUndefined();
+    await act(async () => { await control({ kind: 'setQuery', query: 'missing workflow' }); });
+    await fixture.getByText('No workflows match');
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Run workflow' })); });
+    await fixture.findByRole('menuitem', { name: 'Nightly' });
   });
 
   it('searches workflows through the same field as runs, so the toolbar keeps its shape across lenses', async () => {

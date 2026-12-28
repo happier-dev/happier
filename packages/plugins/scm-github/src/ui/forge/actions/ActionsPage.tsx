@@ -455,7 +455,9 @@ function ActionsBody({
         branch={branch}
         localRun={localRun}
         translate={translate}
-        workflows={workflows?.rows ?? null}
+        headSha={commit?.headSha ?? null}
+        page={workflows}
+        loadMore={workflowsLease?.loadMore ?? null}
         runs={runs?.rows ?? []}
         status={workflowsStatus}
         location={location}

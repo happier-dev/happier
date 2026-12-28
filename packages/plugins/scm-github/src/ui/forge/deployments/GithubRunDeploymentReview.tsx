@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/forge-ci/ui';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
 import type { ForgeCiRunV1 } from '@happier-dev/triage-protocol/ci/v1';
-import { useGithubDeploymentReviewV1 } from '../../actions/useGithubDeploymentReview.js';
+import { isGithubDeploymentWaitingRunV1, useGithubDeploymentReviewV1 } from '../../actions/useGithubDeploymentReview.js';
 import { GithubDeploymentReviewForm } from './GithubDeploymentReviewForm.js';
 
 /**
@@ -32,7 +32,7 @@ export function GithubRunDeploymentReview({
     useForgeCiQueryV1(reads, 'listDeployments', {
       repository,
       runId: run.ref.runId,
-    }),
+    }, isGithubDeploymentWaitingRunV1(run)),
   );
   const attempt = run.currentAttempt?.attemptId;
   const environmentId = pending?.rows.find((row) => row.eligible)?.id;

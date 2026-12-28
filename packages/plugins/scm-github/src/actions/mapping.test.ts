@@ -41,7 +41,8 @@ it('projects admitted fork approval provenance without turning a generic deploym
   const repository = { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' } as const;
   const native = { id: 81, run_attempt: 2, head_sha: 'a'.repeat(40), event: 'pull_request', status: 'action_required',
     actor: { login: 'contributor' }, repository: { full_name: repository.repository }, head_repository: { full_name: 'contributor/example-app' } };
-  expect(mapGithubRun(native, repository)).toMatchObject({ headSha: native.head_sha, forkApproval: {
+  expect(mapGithubRun(native, repository)).toMatchObject({ headSha: native.head_sha,
+    state: { phase: 'waiting', outcome: null, nativeLabel: 'action_required', outcomeBucket: 'pending' }, forkApproval: {
     required: true, contributor: 'contributor', sourceRepository: { ...repository, repository: 'contributor/example-app' },
   } });
   expect(mapGithubRun({ ...native, status: 'waiting' }, repository)).not.toHaveProperty('forkApproval');

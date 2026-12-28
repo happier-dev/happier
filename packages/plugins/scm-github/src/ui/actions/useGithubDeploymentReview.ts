@@ -1,4 +1,5 @@
 import type { ForgeCiReadsV1 } from '@happier-dev/forge-ci/runtime';
+import type { ForgeCiRunV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { useForgeCiQueryV1, useForgeCiQueryStatusV1, useForgeCiQueryValueV1 } from '@happier-dev/forge-ci/ui';
 import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
@@ -11,6 +12,10 @@ export type GithubDeploymentReviewActionV1 = Readonly<{
   action: PluginContributionRef;
   input: ForgeCiActionInputByOperationV1['approveDeployment'];
 }>;
+
+export function isGithubDeploymentWaitingRunV1(run: ForgeCiRunV1): boolean {
+  return run.state.phase === 'waiting' && run.state.nativeLabel === 'waiting';
+}
 
 /** One data binding for Actions, the Inbox app page and phone; the UI lane composes the form. */
 export function useGithubDeploymentReviewV1(input: Readonly<{

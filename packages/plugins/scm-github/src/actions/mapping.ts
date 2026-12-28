@@ -24,7 +24,7 @@ export function mapGithubCiState(raw: Readonly<Record<string, unknown>>): ForgeC
   const conclusion = text(raw.conclusion) ?? null;
   const phase = status === 'completed' ? 'completed' : status === 'in_progress' ? 'running'
     : status === 'queued' || status === 'requested' || status === 'pending' ? 'queued'
-      : status === 'waiting' ? 'waiting' : 'unknown';
+      : status === 'waiting' || status === 'action_required' ? 'waiting' : 'unknown';
   if (phase === 'unknown') return { phase, outcome: 'unknown', nativeLabel: status, outcomeBucket: 'unknown' };
   const outcomeBucket = readGithubCheckOutcomeV1({ status, conclusion });
   if (phase !== 'completed') return { phase, outcome: null, nativeLabel: status, outcomeBucket };

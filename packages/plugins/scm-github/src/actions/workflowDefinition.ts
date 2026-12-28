@@ -37,7 +37,7 @@ export function parseGithubWorkflowDefinitionV1(bytes: Uint8Array | string): Git
     const fields = definition.inputs == null ? {} : githubRecord(definition.inputs);
     for (const [name, value] of Object.entries(fields)) {
       const field = githubRecord(value);
-      const type = field.type;
+      const type = field.type === undefined ? 'string' : field.type;
       if (type !== 'string' && type !== 'boolean' && type !== 'number' && type !== 'choice' && type !== 'environment') throw new GithubWorkflowDefinitionError(`Input ${name} has an unsupported type.`);
       if (field.required !== undefined && typeof field.required !== 'boolean') throw new GithubWorkflowDefinitionError(`Input ${name} has invalid required metadata.`);
       if (field.description !== undefined && typeof field.description !== 'string') throw new GithubWorkflowDefinitionError(`Input ${name} has an invalid description.`);

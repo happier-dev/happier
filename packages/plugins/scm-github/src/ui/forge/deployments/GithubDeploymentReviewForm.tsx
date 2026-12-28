@@ -28,6 +28,8 @@ type Review = ReturnType<typeof useGithubDeploymentReviewV1>;
 type Outcome = Readonly<{
   decision: 'approve' | 'reject';
   result: ForgeCiMutationResultV1;
+  environmentNames: string;
+  comment: string;
 }> | null;
 
 /**
@@ -84,7 +86,15 @@ export function GithubDeploymentReviewForm({
           if (isPluginActionConfirmationDeclined(projected)) return;
           const result = projectForgeCiMutationExecutionV1(descriptor.input, projected);
           if (result === null) return;
-          setOutcome({ decision, result });
+          setOutcome({
+            decision,
+            result,
+            environmentNames: eligible
+              .filter((row) => descriptor.input.environmentIds.includes(row.id))
+              .map((row) => row.environment.name)
+              .join(', '),
+            comment: descriptor.input.comment.trim(),
+          });
           if (result.kind === 'confirmed' || result.kind === 'accepted') {
             await Promise.all([review.runStatus.refresh(), review.pendingStatus.refresh()]);
           }
@@ -96,10 +106,6 @@ export function GithubDeploymentReviewForm({
     outcome !== null &&
     (outcome.result.kind === 'confirmed' || outcome.result.kind === 'accepted')
   ) {
-    const names = eligible
-      .filter((row) => environmentIds.includes(row.id))
-      .map((row) => row.environment.name)
-      .join(', ');
     return (
       <Banner
         tone="neutral"
@@ -110,17 +116,15 @@ export function GithubDeploymentReviewForm({
             ? t(
                 'plugins.github.deploymentReview.approved',
                 'You approved {environments}',
-                { environments: names },
+                { environments: outcome.environmentNames },
               )
             : t(
                 'plugins.github.deploymentReview.rejected',
                 'You rejected {environments}',
-                { environments: names },
+                { environments: outcome.environmentNames },
               )
         }
-        {...(comment.trim() === ''
-          ? {}
-          : { description: `“${comment.trim()}”` })}
+        {...(outcome.comment === '' ? {} : { description: `“${outcome.comment}”` })}
       />
     );
   }

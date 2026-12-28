@@ -73,7 +73,7 @@ export function localActPermissionKindV1(
   snapshot: NonNullable<FormValue['snapshot']>,
 ): PermissionKind {
   const preference = snapshot.inspection?.preference;
-  if (!preference) return 'loading';
+  if (!preference) return !snapshot.loading && snapshot.inspectionError !== null ? 'unavailable' : 'loading';
   if (snapshot.permissionPending) return 'busy';
   if (snapshot.permissionNeedsObservation) return 'unknown';
   const permissionResult = snapshot.permissionResult?.ok ? snapshot.permissionResult.result : null;
