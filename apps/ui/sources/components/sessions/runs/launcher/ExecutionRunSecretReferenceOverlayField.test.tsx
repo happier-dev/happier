@@ -4,7 +4,7 @@ import { AIBackendProfileSchema } from '@happier-dev/protocol/profiles/backendPr
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { indexedDB, IDBKeyRange } from 'fake-indexeddb';
 
-import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resetSavedSecretCatalogEngineForTests, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
@@ -93,18 +93,19 @@ async function setup(options: Readonly<{ multiRequirement?: boolean; machineId?:
 
 describe('ExecutionRunSecretReferenceOverlayField', () => {
     it.each(['unsupported', 'failure', 'absent'] as const)('settles %s Machine env reads truthfully in both secret presenters', async outcome => {
-        let settle!: (value: unknown) => void;
-        previewReply = () => new Promise(resolve => { settle = resolve; });
+        const preview = createDeferred<unknown>();
+        previewReply = () => preview.promise;
         const { screen } = await setup({ machineId: 'machine-1' });
         await vi.waitFor(() => expect(rpcRequests.some(request => request.method.endsWith('preview-env'))).toBe(true));
         expect(screen.getTextContent()).toContain(t('profiles.requirements.checking'));
-        await act(async () => settle(outcome === 'unsupported'
+        await act(async () => preview.resolve(outcome === 'unsupported'
             ? { error: RPC_ERROR_MESSAGES.METHOD_NOT_FOUND, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }
             : outcome === 'failure' ? { error: 'Machine environment read failed' }
                 : { policy: 'redacted', values: { OPENAI_API_KEY: { isSet: false, display: 'unset' } } }));
         const unavailable = outcome !== 'absent';
         const modal = await renderScreen(<SecretRequirementModal profile={profile} secretEnvVarName="OPENAI_API_KEY"
-            machineId="machine-1" accountScope={home!.scope} defaultSecretId={null} onResolve={() => {}} onClose={() => {}} />);
+            machineId="machine-1" machineServerId={home!.scope.serverId} accountScope={home!.scope}
+            defaultSecretId={null} onResolve={() => {}} onClose={() => {}} />);
         await vi.waitFor(() => {
             const machineOption = modal.findAllByType(DropdownMenu)[0]!.props.items.find((item: { id: string }) => item.id === 'machine');
             expect({

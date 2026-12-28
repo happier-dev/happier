@@ -595,7 +595,15 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         response: PluginAccountAvailabilityMaterializationsReadResponseV1Schema.parse({
           availabilityCursor: 1,
           inventoryComplete: true,
-          intentCensus: { availabilityCursor: 1, pluginIds: [], intentReads: [], failedPluginIds: [] },
+          intentCensus: {
+            availabilityCursor: 1,
+            pluginIds: installed.map(([pluginId]) => pluginId),
+            intentReads: installed.map(([pluginId]) => ({ pluginId, response: {
+              availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+              release: null, uiArtifacts: [], packageAssets: [],
+            } })),
+            failedPluginIds: [],
+          },
           snapshots: [{
             machineId,
             serverIdentityId: STORAGE_HOME_IDENTITY,
@@ -633,6 +641,7 @@ describe('Settings › Storage (storage-view lab scenes 1–4)', () => {
         expect(row(`${beta}/notes`)?.props.accessibilityLabel).toContain(`${beta}/notes`);
         expect(secondary(`${gamma}/notes`)).toBeNull();
         expect(secondary(`${removed}/notes`)).toBeNull();
+        expect(availabilityRequests).toHaveLength(1);
 
         await screen.pressByTestIdAsync('storage:shape:map');
         const findMap = () => screen.findHostByTestId('storage:map');
