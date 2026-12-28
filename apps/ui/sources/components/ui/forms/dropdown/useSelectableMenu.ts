@@ -39,6 +39,7 @@ export function useSelectableMenu(params: {
     onRequestClose: () => void;
     initialSelectedId?: string | null;
     onCreateItem?: ((query: string) => void) | null;
+    shouldShowCreateItem?: (query: string) => boolean;
     createItemFactory?: ((query: string) => Omit<SelectableMenuItem, 'id'>) | null;
     /**
      * When true, the menu can start with no highlighted item (`selectedIndex = -1`).
@@ -91,22 +92,20 @@ export function useSelectableMenu(params: {
         }
         const filtered = [...titleMatches, ...descriptionMatches, ...exits];
 
-        if (filtered.length === 0) {
-            if (params.onCreateItem) {
-                const queryText = searchQuery.trim();
-                const createItem = params.createItemFactory
-                    ? params.createItemFactory(queryText)
-                    : { title: `${t('dropdown.createItem.prefix')} "${queryText}"` };
-                return [{
-                    id: '__create_category__',
-                    title: '',
-                    items: [{ id: CREATE_ITEM_ID, ...createItem }],
-                }];
-            }
-            return [];
+        const categories = groupByCategory(filtered, params.categoryTitles);
+        const queryText = searchQuery.trim();
+        if (params.onCreateItem && (params.shouldShowCreateItem?.(queryText) ?? filtered.length === 0)) {
+            const createItem = params.createItemFactory
+                ? params.createItemFactory(queryText)
+                : { title: `${t('dropdown.createItem.prefix')} "${queryText}"` };
+            categories.push({
+                id: '__create_category__',
+                title: '',
+                items: [{ id: CREATE_ITEM_ID, ...createItem }],
+            });
         }
-        return groupByCategory(filtered, params.categoryTitles);
-    }, [allItemsRaw, filter, params.categoryTitles, params.createItemFactory, params.onCreateItem, searchQuery]);
+        return categories;
+    }, [allItemsRaw, filter, params.categoryTitles, params.createItemFactory, params.onCreateItem, params.shouldShowCreateItem, searchQuery]);
 
     const { allItems, itemIndexById } = useMemo(() => {
         const allItems = filteredCategories.flatMap((c) => c.items);

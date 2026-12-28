@@ -64,7 +64,7 @@ describe('WorkspaceScmBranchPopover', () => {
         expect(scrollView).toBeTruthy();
     });
 
-    it('routes the create branch row to the create callback', async () => {
+    it('offers creation beside partial matches and excludes an exact local branch', async () => {
         const { WorkspaceScmBranchPopover } = await import('./WorkspaceScmBranchPopover');
         const onCreateBranch = vi.fn();
         const onSelectItem = vi.fn();
@@ -74,7 +74,10 @@ describe('WorkspaceScmBranchPopover', () => {
                 open
                 onOpenChange={vi.fn()}
                 currentBranch="main"
-                branchItems={[]}
+                branchItems={[
+                    { id: 'branch:feature-two', title: 'feature-two', category: 'sessionGitBranches.category.branches' },
+                    { id: 'branch:origin/feature', title: 'origin/feature', category: 'sessionGitBranches.category.remote' },
+                ]}
                 worktreeItems={[]}
                 onSelectItem={onSelectItem}
                 onCreateBranch={onCreateBranch}
@@ -83,7 +86,7 @@ describe('WorkspaceScmBranchPopover', () => {
 
         const search = screen.findHostByTestId('workspace-scm-branch-popover-search')!;
         act(() => {
-            search.props.onChangeText('feature/new');
+            search.props.onChangeText('feature');
         });
 
         const createRow = screen.tree.findByProps({ testID: 'dropdown-option-__create__' } as never);
@@ -91,7 +94,15 @@ describe('WorkspaceScmBranchPopover', () => {
             createRow.props.onPress();
         });
 
-        expect(onCreateBranch).toHaveBeenCalledWith('feature/new');
+        expect(onCreateBranch).toHaveBeenCalledWith('feature');
+        act(() => {
+            search.props.onChangeText('feature-two');
+        });
+        expect(screen.findByTestId('dropdown-option-__create__')).toBeNull();
+        act(() => {
+            search.props.onChangeText('origin/feature');
+        });
+        expect(screen.findByTestId('dropdown-option-__create__')).toBeTruthy();
         expect(onSelectItem).not.toHaveBeenCalled();
     });
     it('keeps the user’s scroll when a branch is hovered and brings the keyboard choice into view', async () => {
