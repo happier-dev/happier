@@ -452,11 +452,13 @@ describe('ApprovalInboxCard', () => {
     const published = createWorkflowPublicationApprovalArtifact({ id: 'artifact-1', runId: 'run-1', scope: { serverId: serverIdB, accountId: 'alice' } });
     const base = JSON.parse(published.body);
     const request = ApprovalRequestV2Schema.parse({ ...base, actionArgs: { ...base.actionArgs,
-      content: { ...base.actionArgs.content, parts: [{ t: 'text', text: '**Verdict: yes.**\n\nThe rest.' }] } } });
+      content: { ...base.actionArgs.content, parts: [
+        { t: 'mention', participant: { kind: 'session', sessionId: 'session-1' } },
+        { t: 'text', text: ' **Verdict: yes.**\n\nThe rest.' }] } } });
     const artifact = { ...published, body: JSON.stringify(request) } satisfies DecryptedArtifact;
     const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} inlineActionLabel="Review" onPress={() => {}} />);
     const text = screen.getTextContent();
-    expect(text).toContain('Verdict: yes.');
+    expect(text).toContain('@Secondary Home session Verdict: yes.');
     expect(text).not.toContain('**');
     expect(text).not.toContain('The rest.');
     expect(text).toContain(t('session.collaboration.discussion.draftReview.post'));

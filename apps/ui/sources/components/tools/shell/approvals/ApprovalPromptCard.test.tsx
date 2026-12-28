@@ -2142,6 +2142,26 @@ describe('ApprovalPromptCard', () => {
         expect(text.split(answer)).toHaveLength(2);
     });
 
+    it('shows whom an Agent\'s Discussion draft would mention', async () => {
+        const { createWorkflowPublicationApprovalArtifact } = await import('@/dev/testkit/fixtures/workflowPublicationApprovalFixture');
+        const reviewer = createSessionFixture();
+        storage.getState().applySessions([createSessionFixture({
+            id: 'reviewer', serverId: homeId, metadata: { ...reviewer.metadata!, name: 'Release reviewer' },
+        })]);
+        const request = JSON.parse(createWorkflowPublicationApprovalArtifact({
+            id: 'approval-1', runId: 'run-1', scope: { serverId: homeId, accountId: 'account-1' },
+        }).body);
+        const approval = ApprovalRequestSchema.parse({ ...request, actionArgs: { ...request.actionArgs,
+            content: { ...request.actionArgs.content, parts: [
+                { t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } },
+                { t: 'text', text: ' please check this.' },
+            ] } } });
+        const screen = await renderCard(approval, { chrome: 'inline' });
+        const text = screen.getTextContent();
+        expect(text).toContain('@Release reviewer');
+        expect(text).toContain('please check this.');
+    });
+
     it('folds a long Discussion draft behind Show more', async () => {
         const { createWorkflowPublicationApprovalArtifact } = await import('@/dev/testkit/fixtures/workflowPublicationApprovalFixture');
         const request = JSON.parse(createWorkflowPublicationApprovalArtifact({

@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter, type Href } from 'expo-router';
 import { approvalArtifactBodyMatchesHeaderV1, type ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { DiscussionDraftAnswer, readDiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
+import { DiscussionDraftAnswer, useDiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/failedApprovalDismissal';
@@ -101,7 +101,7 @@ function Card(props: Readonly<{
   const decision = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId);
   const titleInput = readApprovalArtifactTitleInput(artifact, props.parsed, [sessionId]);
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
-  const draftApproval = React.useMemo(() => readDiscussionDraftApproval(request), [request]);
+  const draftApproval = useDiscussionDraftApproval(request, props.serverId);
   const draft = draftApproval !== null;
   // Who is waiting leads the card (lab T2-A), as the list line names them; a request that names no one keeps the
   // Action's own title with the generic line.

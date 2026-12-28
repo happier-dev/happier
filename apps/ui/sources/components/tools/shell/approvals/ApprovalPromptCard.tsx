@@ -43,7 +43,7 @@ import { useFailedApprovalDismissal } from './failedApprovalDismissal';
 import { ActionApprovalFieldsCard, ApprovalTechnicalDetails } from '@/components/approvals/ActionApprovalFieldsCard';
 import { DeploymentRequestFacts, readDeploymentRequest } from '@/components/approvals/DeploymentRequestFacts';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
-import { DiscussionDraftAnswer, readDiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
+import { DiscussionDraftAnswer, useDiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { PromptDocApprovalDiff } from '@/components/approvals/PromptDocApprovalDiff';
 import { ArtifactEditProposalReview } from '@/components/artifacts/ArtifactEditProposal';
 import { ComputerActionApprovalCard, readComputerActLine } from '@/components/approvals/ComputerActionApprovalCard';
@@ -409,7 +409,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const review = useActionApprovalReview(reviewedBindingRequest, approvalHome.serverId);
     const { petImport } = review;
     // An agent's private Discussion draft reads as the answer it would post, as in the Discussion thread.
-    const discussionDraft = React.useMemo(() => readDiscussionDraftApproval(props.approval), [props.approval]);
+    const discussionDraft = useDiscussionDraftApproval(props.approval, approvalHome.serverId ?? null);
     const draftAnswer = props.approval.status === 'open' ? discussionDraft?.answer ?? null : null;
     const approveAdmission = review.admission;
     const executionFailure = React.useMemo(

@@ -6,9 +6,13 @@ import { DiscussionTextMessageContentV1Schema } from '@happier-dev/protocol/disc
 import { isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { firstMarkdownProse, stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
 
+import { projectDiscussionMessageReferences } from '@/components/discussions/discussionTimelineProjection';
+import { useDiscussionSessionLabelProjection } from '@/components/discussions/discussionSessionLabel';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 /**
@@ -25,10 +29,12 @@ export type DiscussionDraftApproval = Readonly<{
     declineLabel: string;
 }>;
 
+type DraftSessionLabels = Pick<NonNullable<Parameters<typeof projectDiscussionMessageReferences>[1]>, 'session' | 'isSessionVisible'>;
+
 /** Null when the request is not a Discussion publication. */
-export function readDiscussionDraftApproval(request: ApprovalRequest): DiscussionDraftApproval | null {
+export function readDiscussionDraftApproval(request: ApprovalRequest, labels: DraftSessionLabels = {}): DiscussionDraftApproval | null {
     if (!isSessionDiscussionApprovalPublicationV1(request)) return null;
-    const answer = readDraftAnswerText(request.actionArgs);
+    const answer = readDraftAnswerText(request.actionArgs, labels);
     return {
         answer,
         firstLine: answer === null ? null : firstMarkdownProse(answer) || stripMarkdown(answer) || null,
@@ -37,11 +43,27 @@ export function readDiscussionDraftApproval(request: ApprovalRequest): Discussio
     };
 }
 
-function readDraftAnswerText(actionArgs: unknown): string | null {
+/** The draft with the Sessions it mentions named as the Discussion names them. */
+export function useDiscussionDraftApproval(request: ApprovalRequest | null, serverId: string | null): DiscussionDraftApproval | null {
+    const addresses = React.useMemo(() => {
+        const ids = new Set<string>();
+        if (request) readDiscussionDraftApproval(request, { session: id => { ids.add(id); return null; } });
+        return [...ids].map(sessionId => ({ serverId, sessionId }));
+    }, [request, serverId]);
+    const names = useSessionDisplayNameProjections(addresses, useDiscussionSessionLabelProjection(true));
+    const isSessionVisible = useSessionRecordingVisibility();
+    return React.useMemo(() => request ? readDiscussionDraftApproval(request, {
+        session: id => names[addresses.findIndex(address => address.sessionId === id)] ?? null,
+        isSessionVisible: sessionId => isSessionVisible({ serverId, sessionId }),
+    }) : null, [addresses, isSessionVisible, names, request, serverId]);
+}
+
+/** Everything the draft would post, mentions included: what the person can't see here they would post unread. */
+function readDraftAnswerText(actionArgs: unknown, labels: DraftSessionLabels): string | null {
     const content = typeof actionArgs === 'object' && actionArgs !== null && 'content' in actionArgs
         ? DiscussionTextMessageContentV1Schema.safeParse(actionArgs.content) : null;
-    const text = content?.success
-        ? content.data.parts.flatMap(part => part.t === 'text' ? [part.text] : []).join('').trim() : '';
+    const text = content?.success ? projectDiscussionMessageReferences(content.data, labels).parts
+        .map(part => typeof part === 'string' ? part : part.marker).join('').trim() : '';
     return text.length > 0 ? text : null;
 }
 

@@ -28,7 +28,7 @@ import { readApprovalSessionName, useApprovalSessionReading } from '@/components
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
-import { readDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
+import { useDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
 import { resolveHomeListDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -254,10 +254,7 @@ export const ApprovalInboxCard = React.memo(
     // Where it comes from follows what it is about on the line under the title: the Workflow or session that asked, or its Machine, unless
     // the title already names it as the request's own subject.
     const requester = workflowRun?.name ?? askingSession ?? originMachineLabel;
-    const draft = React.useMemo(
-      () => parsedApproval?.family === 'built_in' ? readDiscussionDraftApproval(parsedApproval.request) : null,
-      [parsedApproval],
-    );
+    const draft = useDiscussionDraftApproval(parsedApproval?.family === 'built_in' ? parsedApproval.request : null, serverId || null);
     const lead = React.useMemo(
       () => parsedApproval?.family === 'built_in' ? readApprovalLead(parsedApproval.request) : null,
       [parsedApproval],
