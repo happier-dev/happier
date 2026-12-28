@@ -1138,7 +1138,8 @@ export async function buildCliBinaryArtifactSupportPayload({
       'utf8',
     );
   }
-  await finalizeRuntimeArtifactPayload(payloadDir, target);
+  // Only a complete CLI payload includes the standalone Node executable.
+  await finalizeRuntimeArtifactPayload(payloadDir, target, { omitSharpMusl: preserveCompilePayloadAssets });
   const supportHash = createHash('sha256');
   for (const name of ['node_modules', 'tools']) {
     hashRequiredSupportInputPath({

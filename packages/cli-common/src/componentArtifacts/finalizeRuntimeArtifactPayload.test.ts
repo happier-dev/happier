@@ -648,6 +648,34 @@ describe('finalizeRuntimeArtifactPayload', () => {
         });
     });
 
+    it.each(CLI_BINARY_TARGETS.filter(target => target.os === 'linux'))(
+        'requires only glibc for the main linux-$arch archive and both variants for optional components', async (target) => {
+            const main = await createTempDir();
+            const component = await createTempDir();
+            const scope = 'node_modules/sharp/node_modules/@img';
+            const glibc = [`sharp-libvips-linux-${target.arch}`, `sharp-linux-${target.arch}`];
+            const musl = [`sharp-libvips-linuxmusl-${target.arch}`, `sharp-linuxmusl-${target.arch}`];
+            for (const root of [main, component]) {
+                for (const name of [...glibc, ...musl]) {
+                    const path = join(root, scope, name);
+                    await mkdir(path, { recursive: true });
+                    await writeFile(join(path, 'package.json'), JSON.stringify({ name: `@img/${name}` }));
+                }
+                await writeFile(join(root, 'node_modules/sharp/package.json'), JSON.stringify({ name: 'sharp' }));
+            }
+
+            await finalizeRuntimeArtifactPayload(main, target, { omitSharpMusl: true });
+            expect((await readdir(join(main, scope))).sort()).toEqual(glibc);
+            await finalizeRuntimeArtifactPayload(main, target, { omitSharpMusl: true });
+
+            await finalizeRuntimeArtifactPayload(component, target, { pruneDependencyDeclarations: true });
+            expect((await readdir(join(component, scope))).sort()).toEqual([...glibc, ...musl].sort());
+            await rm(join(component, scope, musl[0]), { recursive: true });
+            await expect(finalizeRuntimeArtifactPayload(component, target, { pruneDependencyDeclarations: true }))
+                .rejects.toThrow(`@img/${musl[0]}`);
+        },
+    );
+
     it.each([
         {
             packageRoot: 'node_modules/sharp',

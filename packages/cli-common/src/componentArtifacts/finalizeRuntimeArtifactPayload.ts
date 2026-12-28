@@ -32,14 +32,14 @@ async function readDirectories(directory: string) {
   })).filter((entry) => entry.isDirectory());
 }
 
-function resolveSharpTargetOptionalPackageNames(target: BinaryTarget): readonly string[] {
+function resolveSharpTargetOptionalPackageNames(target: BinaryTarget, omitSharpMusl: boolean): readonly string[] {
   const platform = target.os === 'windows' ? 'win32' : target.os;
   return target.os === 'linux'
     ? [
         `sharp-linux-${target.arch}`,
-        `sharp-linuxmusl-${target.arch}`,
         `sharp-libvips-linux-${target.arch}`,
-        `sharp-libvips-linuxmusl-${target.arch}`,
+        // The standalone CLI embeds glibc Node. Optional components can run under musl Node.
+        ...(omitSharpMusl ? [] : [`sharp-linuxmusl-${target.arch}`, `sharp-libvips-linuxmusl-${target.arch}`]),
       ]
     : [
         `sharp-${platform}-${target.arch}`,
@@ -80,7 +80,7 @@ async function assertTargetOptionalPackages(params: Readonly<{
   }
 }
 
-function shouldKeepTargetOptionalPackage(directory: string, target: BinaryTarget): boolean | null {
+function shouldKeepTargetOptionalPackage(directory: string, target: BinaryTarget, sharpPackages: readonly string[]): boolean | null {
   const name = basename(directory);
   const parent = basename(dirname(directory));
 
@@ -93,9 +93,7 @@ function shouldKeepTargetOptionalPackage(directory: string, target: BinaryTarget
     /^sharp(?:-libvips)?-(?:darwin|linux|linuxmusl|win32)-(?:x64|arm64|arm|ia32|ppc64|riscv64|s390x)$/.test(name)
     || /^sharp-(?:(?:freebsd|webcontainers)-)?wasm32$/.test(name)
   )) {
-    // The release install materializes every locked optional package. Linux
-    // artifacts support both glibc and musl, so retain both libc variants.
-    return resolveSharpTargetOptionalPackageNames(target).includes(name);
+    return sharpPackages.includes(name);
   }
 
   if (/^sherpa-onnx-(?:darwin|linux|win)-(?:x64|arm64)$/.test(name) && parent === 'node_modules') {
@@ -105,7 +103,9 @@ function shouldKeepTargetOptionalPackage(directory: string, target: BinaryTarget
   return null;
 }
 
-async function projectNativePackage(directory: string, target: BinaryTarget, nodeModulesDirectory: string): Promise<boolean> {
+async function projectNativePackage(
+  directory: string, target: BinaryTarget, nodeModulesDirectory: string, sharpPackages: readonly string[],
+): Promise<boolean> {
   const platform = target.os === 'windows' ? 'win32' : target.os;
   const name = basename(directory);
   const parent = basename(dirname(directory));
@@ -124,7 +124,7 @@ async function projectNativePackage(directory: string, target: BinaryTarget, nod
     await assertTargetOptionalPackages({
       consumerDirectory: directory,
       nodeModulesDirectory,
-      packageNames: resolveSharpTargetOptionalPackageNames(target),
+      packageNames: sharpPackages,
       scope: '@img',
       target,
     });
@@ -138,7 +138,7 @@ async function projectNativePackage(directory: string, target: BinaryTarget, nod
       target,
     });
   }
-  const keepTargetOptionalPackage = shouldKeepTargetOptionalPackage(directory, target);
+  const keepTargetOptionalPackage = shouldKeepTargetOptionalPackage(directory, target, sharpPackages);
   if (keepTargetOptionalPackage === false) {
     await rm(directory, { recursive: true, force: true });
     return false;
@@ -223,8 +223,10 @@ async function projectNativePackage(directory: string, target: BinaryTarget, nod
   return true;
 }
 
-async function projectNativePackages(directory: string, target: BinaryTarget, nodeModulesDirectory: string): Promise<void> {
-  if (!await projectNativePackage(directory, target, nodeModulesDirectory)) return;
+async function projectNativePackages(
+  directory: string, target: BinaryTarget, nodeModulesDirectory: string, sharpPackages: readonly string[],
+): Promise<void> {
+  if (!await projectNativePackage(directory, target, nodeModulesDirectory, sharpPackages)) return;
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return [];
     throw error;
@@ -233,7 +235,7 @@ async function projectNativePackages(directory: string, target: BinaryTarget, no
   await Promise.all(entries.map(async (entry) => {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) {
-      await projectNativePackages(path, target, nodeModulesDirectory);
+      await projectNativePackages(path, target, nodeModulesDirectory, sharpPackages);
     }
   }));
 }
@@ -647,7 +649,7 @@ async function projectPublicSdkGovernanceFiles(payloadDir: string): Promise<void
 export async function finalizeRuntimeArtifactPayload(
   payloadDir: string,
   target?: BinaryTarget,
-  options: Readonly<{ pruneDependencyDeclarations?: boolean }> = {},
+  options: Readonly<{ pruneDependencyDeclarations?: boolean; omitSharpMusl?: boolean }> = {},
 ): Promise<void> {
   const payloadStats = await lstat(payloadDir);
   if (!payloadStats.isDirectory() || payloadStats.isSymbolicLink()) {
@@ -679,7 +681,9 @@ export async function finalizeRuntimeArtifactPayload(
   }
   if (target) {
     await projectRuntimePackageContents(payloadDir, options);
-    await projectNativePackages(join(payloadDir, 'node_modules'), target, join(payloadDir, 'node_modules'));
+    const nodeModulesDirectory = join(payloadDir, 'node_modules');
+    const sharpPackages = resolveSharpTargetOptionalPackageNames(target, options.omitSharpMusl === true);
+    await projectNativePackages(nodeModulesDirectory, target, nodeModulesDirectory, sharpPackages);
     await projectCliRuntimeAssets(payloadDir, target);
     await projectPublicSdkGovernanceFiles(payloadDir);
   }
