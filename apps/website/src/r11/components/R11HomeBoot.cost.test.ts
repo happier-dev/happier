@@ -4,6 +4,8 @@ import { expect, it } from 'vitest';
 
 it('loads the headline and the page in one Home boot wave, and each scene only when it comes near', async () => {
     const mode = 'development';
+    // The workspace packages come from their sources, for the configuration and for the build.
+    await import(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href);
     const loaded = await loadConfigFromFile({ command: 'build', mode, isSsrBuild: false, isPreview: false },
         resolve('vite.config.ts'));
     if (!loaded) throw new Error('The Website build config did not load');
@@ -13,6 +15,7 @@ it('loads the headline and the page in one Home boot wave, and each scene only w
         configFile: false,
         mode,
         logLevel: 'error',
+        resolve: { ...config.resolve, conditions: ['happier-source', 'module', 'browser', 'development|production'] },
         build: {
             ...config.build,
             write: false,

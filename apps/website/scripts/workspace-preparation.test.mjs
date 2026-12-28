@@ -11,7 +11,7 @@ test('protocol-backed website source commands prepare their canonical workspace 
     scripts['prepare:workspace-deps'],
     'node ../../scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs --for-component=apps/website --skip-plugin-publication',
   );
-  for (const command of ['generate:plugin-manifest-schema', 'generate:marketplace-catalog', 'test:local', 'typecheck:local']) {
+  for (const command of ['generate:plugin-manifest-schema', 'generate:marketplace-catalog', 'typecheck:local']) {
     assert.equal(scripts[`pre${command}`], 'pnpm --silent run prepare:workspace-deps', command);
   }
 });
