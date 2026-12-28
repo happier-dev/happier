@@ -113,8 +113,10 @@ describe('Workflow block menu at the real modal/menu boundary', () => {
                 if (input === 'pointer') {
                     remove.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
                     remove.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+                    remove.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+                } else {
+                    remove.click();
                 }
-                remove.click();
             });
             await vi.waitFor(async () => {
                 await act(async () => {});

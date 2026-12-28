@@ -391,7 +391,7 @@ function pointerPress(node: HTMLElement) {
   const event = { bubbles: true, cancelable: true, button: 0, clientX: 4, clientY: 4 };
   node.dispatchEvent(new MouseEvent('mousedown', { ...event, buttons: 1 }));
   node.dispatchEvent(new MouseEvent('mouseup', { ...event, buttons: 0 }));
-  node.dispatchEvent(new MouseEvent('click', { ...event, buttons: 0 }));
+  node.dispatchEvent(new MouseEvent('click', { ...event, buttons: 0, detail: 1 }));
 }
 async function flush() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); }); }
 function optionId(target: typeof codexTarget | typeof apiTarget) {

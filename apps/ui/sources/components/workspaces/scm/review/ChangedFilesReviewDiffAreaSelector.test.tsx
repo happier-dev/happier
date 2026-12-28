@@ -41,7 +41,8 @@ it('chooses a diff area from one menu and retains trailing actions for a single 
         await act(async () => {
             const item = document.querySelector<HTMLElement>('[data-testid="scm-review-diff-area-pending"]');
             item?.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
-            item?.click();
+            item?.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
+            item?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
         });
         await vi.waitFor(() => expect(onChange).toHaveBeenCalledWith('pending'));
         expect(onChange).toHaveBeenCalledTimes(1);
