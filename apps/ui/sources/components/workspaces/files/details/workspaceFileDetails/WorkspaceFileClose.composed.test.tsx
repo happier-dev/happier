@@ -27,6 +27,8 @@ vi.mock('@/sync/domains/transfers/runtime/transferRuntime', async importOriginal
     ...await importOriginal<typeof import('@/sync/domains/transfers/runtime/transferRuntime')>(),
     callDaemonWorkspaceStatFileRpc: transport.stat,
 }));
+// The question before Close is the App's own dialog only on web.
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 // Test Renderer cannot paint DOM portals or mount Radix's DOM effects. Keep the app's entire modal path real.
