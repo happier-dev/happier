@@ -386,6 +386,36 @@ describe('AgentInput (attachments drag overlay)', () => {
         expect(onAttachmentsAdded).toHaveBeenCalledWith([file]);
     });
 
+    it.each([
+        ['drop', true], ['drop', false], ['paste', true], ['paste', false],
+    ] as const)('preserves both same-metadata attachments on %s (with transfer items: %s)', async (gesture, withItems) => {
+        const admitted: File[] = [];
+        const rendered = await renderAgentInput(files => { admitted.push(...files); });
+        const files = ['first', 'other'].map(content => new File([content], 'notes.txt', {
+            type: 'text/plain', lastModified: 1,
+        }));
+        const event = new Event(gesture, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, gesture === 'drop' ? 'dataTransfer' : 'clipboardData', {
+            value: {
+                files,
+                items: withItems ? files.map(file => ({ kind: 'file', getAsFile: () => file })) : [],
+                types: ['Files'],
+                getData: () => '',
+            },
+        });
+        const target = gesture === 'drop' ? rendered.dropSurface
+            : rendered.container.querySelector('[data-testid="new-session-composer-input"]')!;
+        await act(async () => { target.dispatchEvent(event); });
+
+        const contents = await Promise.all(admitted.map(file => new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsText(file);
+        })));
+        expect(contents).toEqual(['first', 'other']);
+    });
+
     it('uses DataTransfer item files when the dropped FileList is empty', async () => {
         const onAttachmentsAdded = vi.fn();
         const rendered = await renderAgentInput(onAttachmentsAdded);
