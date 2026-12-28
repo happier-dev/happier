@@ -1147,6 +1147,25 @@ it.each(['Session', 'Run'] as const)('shows a failed Codex image tool with its r
   } finally { await conversation.dispose(); }
 }));
 
+it('shows the cleaned native launch refusal when Codex exits before startup', () => withCodexEngine(async engine => {
+  const run = await startRun(engine, 'First message');
+  try {
+    expect((await run.outcome()).status).toBe('failed');
+    const error = run.readRun()?.error;
+    expect(error?.runtimeIssueV1?.failureCause?.providerErrorMessage)
+      .toContain('refusing to launch: no account has room under the 95% threshold');
+    const message = presentExecutionRunFailureSummary(error)?.summary;
+    expect(message).toContain('refusing to launch: no account has room under the 95% threshold');
+    expect(message).toContain('[REDACTED_PATH]');
+    expect(message).not.toContain('private-config.toml');
+    expect(message).not.toContain('fake-starter-secret');
+  } finally { await run.dispose(); }
+}, undefined, undefined, false, { nativeProcessResult: {
+  termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
+  stdout: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+  stderr: new TextEncoder().encode('refusing to launch: no account has room under the 95% threshold, usage limit reached, resets at 2027-01-01T10:00:00Z (/home/person/private-config.toml); Bearer fake-starter-secret'),
+} }));
+
 it('keeps the typed start refusal on the failed background Run, which the App reads instead of the text', async () => {
   await withCodexEngine(async engine => {
     engine.vendor.refuseStart('Your plan does not include this model. Bearer fake-vendor-secret-token');

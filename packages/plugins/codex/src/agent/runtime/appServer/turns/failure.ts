@@ -273,7 +273,8 @@ function projectCodexAppServerFailureCause(
   const turnResponseMessage = cause.phase === 'turn'
     ? spendLimit ? (providerResponseMessage ?? vendorMessage)?.split(/[\r\n\u2028\u2029]/u, 1)[0] : providerResponseMessage
     : undefined;
-  const message = turnResponseMessage ?? vendorMessage;
+  const startupTransportFailure = isCodexAppServerStartupPhase(cause.phase) && cause.code === 'agent_startup_transport_failed';
+  const message = turnResponseMessage ?? vendorMessage ?? (startupTransportFailure ? cause.providerErrorMessage : undefined);
   const vendorPreview = message
     ? projectPluginFailureText(new Error(message)).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
     : undefined;
@@ -299,7 +300,7 @@ function projectCodexAppServerFailureCause(
   const preview = startupDetails ? STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview
     : rpcRefusal ? (isCodexAppServerStartupPhase(cause.phase) && vendorPreview)
       || `Codex rejected ${request}${rpcCode === undefined ? '' : ` (JSON-RPC ${rpcCode})`}.`
-      : turnResponseMessage ? vendorPreview : undefined;
+      : turnResponseMessage || startupTransportFailure ? vendorPreview : undefined;
   return {
     ...facts,
     ...(typedTurnResponse && !httpTurnResponse && !applicationRejection && !startupDetails && requestId
@@ -336,6 +337,13 @@ export function readCodexAppServerFailureCause(
     ...startupDetails,
     ...(submissionRejection ? { providerErrorCode: submissionRejection.providerErrorCode } : {}),
   }), rejection, startupDetails);
+}
+
+export function readCodexAppServerFailureLogFacts(error: unknown): CodexFailureCause {
+  const cause = readCodexAppServerFailureCause(error);
+  if (cause.code !== 'agent_startup_transport_failed') return cause;
+  const { providerErrorMessage: _providerErrorMessage, ...facts } = cause;
+  return facts;
 }
 
 export function readCodexAppServerFailureCode(error: unknown): string | null {
@@ -867,16 +875,21 @@ export function createCodexAppServerTurnFailure(
   const structuredTurnResponse = phase === 'turn' && payload?.hasStructuredProviderError === true;
   const nativeStartup = isCodexAppServerStartupPhase(phase);
   const failedNativeTurn = readRecord(readRecord(params.value)?.turn)?.status === 'failed';
+  const startupFailure = readCodexAppServerStartupFailure(params.value);
+  const stderr = nativeStartup && (rawCode === 'PLUGIN_EXEC_CLIENT_EXITED'
+    || (startupFailure?.phase === 'socket_wait' && startupFailure.reason === 'process_exited'))
+    ? readRecord(params.value)?.stderrPreview : undefined;
   const vendorMessage = startRejection?.method === 'thread/start'
     ? projectPluginFailureText(params.value)
-    : phase === 'turn' && (failedNativeTurn || (payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)))
-      ? payload?.message?.split(/[\r\n\u2028\u2029]/u, 1)[0] : undefined;
+    : typeof stderr === 'string'
+      ? stderr.trim().split(/[\r\n\u2028\u2029]/u, 1)[0]
+      : phase === 'turn' && (failedNativeTurn || (payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)))
+        ? payload?.message?.split(/[\r\n\u2028\u2029]/u, 1)[0] : undefined;
   const daemonPreparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
     readRecord(readRecord(params.value)?.details)?.cause,
   );
   const preparationCause = retainedCause?.preparationCause
     ?? (daemonPreparationCause.success ? daemonPreparationCause.data : undefined);
-  const startupFailure = readCodexAppServerStartupFailure(params.value);
   const nativeClientFailure = rawCode === 'PLUGIN_EXEC_CLIENT_EXITED' || rawCode === 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR';
   const phaseCode =
     nativeStartup

@@ -139,6 +139,7 @@ import {
   readCodexAppServerTurnFailureDiagnostic,
   readCodexAppServerRetryReason,
   readCodexAppServerFailureCause,
+  readCodexAppServerFailureLogFacts,
   readCodexAppServerProviderError,
   readCodexAppServerRuntimeIssueSource,
   readCodexAppServerStartupFailure,
@@ -3486,7 +3487,7 @@ export function createCodexAppServerRuntime(
         phase: execNotStarted ? 'client_start' : 'thread_open', inputNotDispatched: true });
       Object.assign(failure, { runtimeIssueV1: buildCodexAppServerTurnFailureIssue(failure) });
       params.host.logger.warn('Codex app-server turn preparation failed', {
-        ...buildCodexAppServerSafeErrorIdentity(execNotStarted ? error : failure), ...readCodexAppServerFailureCause(failure),
+        ...buildCodexAppServerSafeErrorIdentity(execNotStarted ? error : failure), ...readCodexAppServerFailureLogFacts(failure),
       });
       // Host Exec evidence describes this launch only. This preparation boundary
       // additionally proves that this input has not reached turn/start.

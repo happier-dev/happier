@@ -121,7 +121,9 @@ export function prepareTranscriptMessageBody(
             || (presentedIssue?.unexplained && message.meta?.runtimeIssueHasNativeReason))
         ? formatSessionFailureLine([showNativeReason ? message.text : presentedIssue.transcriptSummary])
         : readAgentStartupFailureCode(runtimeIssue?.code) !== null
-        ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
+        ? (showNativeReason
+            ? formatSessionFailureLine([message.text])
+            : formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage))
         // A refused model change reads as its status; the Agent's own words wait in the row's Details.
         : readSessionModelTransitionFailureStatus(runtimeIssue?.code) !== null
             ? formatSessionFailureLine([presentedIssue?.message])

@@ -53,6 +53,7 @@ import {
   isCodexAppServerRejectedStartModelEntitlementError,
   readCodexAppServerStartRejection,
   readCodexAppServerFailureCause,
+  readCodexAppServerFailureLogFacts,
   readCodexAppServerFailureCode,
   readCodexAppServerRuntimeIssueSource,
   readCodexAppServerPrimaryFailure,
@@ -375,7 +376,8 @@ function createSanitizedNativeStartupError(error: unknown, phase: 'client_start'
   // copying either exception's raw cause, paths, addresses or values.
   const details = readAgentStartupFailureDetails(failure);
   const failureCause = readCodexAppServerFailureCause(failure);
-  const message = code === 'agent_startup_rpc_rejected' && failureCause.providerErrorMessage
+  const message = (code === 'agent_startup_rpc_rejected' || code === 'agent_startup_transport_failed')
+    && failureCause.providerErrorMessage
     ? `${code}: ${failureCause.providerErrorMessage}`
     : `${code}: ${readSessionStartupFailurePreview(code) ?? 'Agent startup failed'}.${startupFailure ? ` ${JSON.stringify(startupFailure)}` : ''}`;
   // The host preserves structured startup facts through the public PluginError
@@ -408,7 +410,7 @@ function logCodexNativeStartupFailure(error: unknown, logger: LoggerService,
   const causeCode = (sanitized as Error & { code?: string }).code;
   const fields = { stage, ...buildCodexAppServerSafeErrorIdentity(error),
     ...(causeCode ? { causeCode } : {}),
-    failureCause: readCodexAppServerFailureCause(sanitized),
+    failureCause: readCodexAppServerFailureLogFacts(sanitized),
   };
   const startupFailure = readCodexAppServerStartupFailure(sanitized);
   logger.warn('Codex native startup failed', { ...fields, ...(startupFailure ? { startupFailure } : {}) });

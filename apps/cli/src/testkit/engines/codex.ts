@@ -48,7 +48,8 @@ type CodexEngine = SimulatedEngine & {
 /** Codex's app server, its default route, over its own JSON-RPC socket. */
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
   stdioMaxFrameBytes?: number, connectedAccount = false,
-  approvals?: Readonly<{ nativeVersion?: string; configRequirements?: { allowedApprovalsReviewers: readonly string[] } }>) => {
+  fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
+    'nativeVersion' | 'configRequirements' | 'nativeProcessResult'>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -269,7 +270,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
       } });
   }, {
-    ...approvals,
+    ...fixtureOptions,
     ...(stdioMaxFrameBytes === undefined ? {} : { stdioMaxFrameBytes }),
     ...(connectedAccount ? { processEnv: connectedAccountEnvironment,
       accountRead: () => ({ account: { type: 'chatgpt', planType: 'plus' } }) } : {}),

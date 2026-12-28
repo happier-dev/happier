@@ -412,6 +412,10 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         && (failureCause?.phase === 'thread_open' || (!issue && failureCause?.phase === 'client_start'))) {
         return failureCause.providerErrorMessage?.trim() || message;
     }
+    if ((code === 'agent_startup_transport_failed' || failureCause?.code === 'agent_startup_transport_failed')
+        && (failureCause?.phase === 'client_start' || failureCause?.phase === 'thread_open')) {
+        return failureCause.providerErrorMessage?.trim() || message;
+    }
     if (failureCause?.phase === 'client_start'
         && (failureCause.actionCause?.phase === 'capabilities.preflight.models'
             && failureCause.actionCause.errorCode === 'plugin_exec_system_tool_unavailable'

@@ -304,7 +304,7 @@ describe('native Codex attachment preparation', () => {
     }, { logger, nativeProxyStderr: 'PRIVATE_PROXY_STDERR /PRIVATE_SOCKET' });
   });
 
-  it('keeps native process stderr private in the warning and runner diagnostic', async () => {
+  it('shows cleaned native process stderr to the runner while keeping it out of the warning', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession }) => {
       const failure: unknown = await openConfiguredSession().catch(error => error);
@@ -312,15 +312,16 @@ describe('native Codex attachment preparation', () => {
       expect(diagnostic).toMatchObject({ originalCode: 'agent_startup_transport_failed',
         reason: 'agent_startup_transport_failed', failureCause: {
           phase: 'client_start',
+          providerErrorMessage: expect.stringContaining('Could not load [REDACTED_PATH]'),
         } });
       expect(logger.warn).toHaveBeenCalledWith('Codex native startup failed', expect.objectContaining({
-        failureCause: diagnostic.failureCause,
+        failureCause: expect.objectContaining({ phase: 'client_start', code: 'agent_startup_transport_failed' }),
       }));
-      expect(diagnostic.failureCause).not.toHaveProperty('providerErrorMessage');
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('Could not load');
       expect(JSON.stringify([diagnostic, logger.warn.mock.calls])).not.toContain('PRIVATE_');
     }, { logger, nativeProcessResult: {
       termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
-      stdout: new Uint8Array(), stderr: new TextEncoder().encode('PRIVATE_STDERR /PRIVATE_SOCKET'),
+      stdout: new Uint8Array(), stderr: new TextEncoder().encode('Could not load /home/person/PRIVATE_CONFIG.toml: Bearer PRIVATE_TOKEN\nPRIVATE_OTHER_LINE'),
       stdoutTruncated: false, stderrTruncated: false,
     } });
   });

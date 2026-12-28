@@ -160,6 +160,17 @@ it.each(['details', 'unknown-only'] as const)('shows which Agent CLI version a S
     expect(result).toBe(reason);
 });
 
+it('shows the native process reason when an Agent exits during startup', async () => {
+    await useLanguage('en');
+    const code = 'agent_startup_transport_failed';
+    const reason = 'Could not load [REDACTED_PATH]: unclosed array';
+    const failed = issue({ code, source: 'agent_session_error', failureCause: {
+        phase: 'client_start', code, failureReason: 'unknown', providerErrorMessage: reason,
+    } });
+    expect(presentSessionStartupFailureCause(code, failed)).toBe(reason);
+    expect(presentExecutionRunFailureSummary({ code, runtimeIssueV1: failed }).summary).toBe(reason);
+});
+
 it('shows a background Run its known start refusal, and the closed line only without one', async () => {
     await useLanguage('en');
     const reason = 'Your plan does not include this model.';

@@ -305,6 +305,16 @@ describe('known-cause failure rows whose Agent line carries only the code', () =
 });
 
 describe('rows about what the provider refused', () => {
+    it('shows a private native startup refusal when the public issue only carries its code', () => {
+        const reason = 'Could not load [REDACTED_PATH]: unclosed array';
+        const text = `Codex turn failed: ${reason}`;
+        const meta: AgentTextMessage['meta'] = { source: 'runtime', runtimeIssueHasNativeReason: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'agent_startup_transport_failed',
+                source: 'agent_session_error', occurredAt: 100, agentId: 'codex',
+                failureCause: { code: 'agent_startup_transport_failed', phase: 'thread_open', failureReason: 'unknown' } } };
+        expect(resolveTranscriptMessageDisplayText(agent({ meta, text })).text).toContain(reason);
+    });
+
     it('says how to recover from a provider authentication refusal in a Run transcript', () => {
         const text = 'Provider turn failed: Authentication failed';
         const meta: AgentTextMessage['meta'] = { source: 'runtime', runtimeIssueHasNativeReason: true,

@@ -159,7 +159,7 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
   });
 
-  it('keeps native process stderr private while retaining the closed startup category', () => {
+  it('retains the cleaned first line of stdio startup stderr and the closed startup category', () => {
     const nativeError = Object.assign(new Error('PRIVATE_UNBOUNDED_MESSAGE'), {
       code: 'PLUGIN_EXEC_CLIENT_EXITED',
       stderrPreview: `CODEX_HOME does not exist; Bearer private-native-token; ${'x'.repeat(2_001)}`,
@@ -168,8 +168,10 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(failure).toMatchObject({ code: 'agent_startup_transport_failed', details: { failureCause: {
       phase: 'client_start', code: 'agent_startup_transport_failed',
     } } });
-    expect(readCodexAppServerFailureCause(failure)).not.toHaveProperty('providerErrorMessage');
-    expect(JSON.stringify(failure)).not.toMatch(/PRIVATE_UNBOUNDED_MESSAGE|private-native-token|CODEX_HOME does not exist/);
+    const preview = readCodexAppServerFailureCause(failure).providerErrorMessage;
+    expect(preview).toContain('CODEX_HOME does not exist');
+    expect(preview).toContain('[REDACTED]');
+    expect(JSON.stringify(failure)).not.toMatch(/PRIVATE_UNBOUNDED_MESSAGE|private-native-token/);
     expect(readCodexAppServerFailureCause(new Error('PRIVATE_NATIVE_MESSAGE'))).not.toHaveProperty('providerErrorMessage');
   });
 
