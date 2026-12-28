@@ -8463,6 +8463,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               noApprovalsSoFar: "目前已載入的回合中沒有審批。",
               noErrors: "此工作階段中沒有失敗的步驟。",
               noErrorsSoFar: "目前已載入的回合中沒有失敗的步驟。",
+              noQuestions: '此工作階段中沒有問題。',
               machineOffline: ({ machine }: { machine: string }) => `${machine} 已離線`,
               sessionOffline: "此工作階段已離線",
               backToTime: ({ time }: { time: string }) => `回到 ${time}`,

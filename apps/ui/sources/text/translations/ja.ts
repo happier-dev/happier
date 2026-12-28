@@ -10274,6 +10274,7 @@ localTailscale: {
       noApprovalsSoFar: "これまでに読み込んだターンに承認はありません。",
       noErrors: "このセッションに失敗したステップはありません。",
       noErrorsSoFar: "これまでに読み込んだターンに失敗したステップはありません。",
+      noQuestions: 'このセッションに質問はありません。',
       machineOffline: ({ machine }: { machine: string }) => `${machine} はオフラインです`,
       sessionOffline: "このセッションはオフラインです",
       backToTime: ({ time }: { time: string }) => `${time} に戻る`,

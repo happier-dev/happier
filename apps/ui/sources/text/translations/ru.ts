@@ -10511,6 +10511,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       noApprovalsSoFar: "В загруженных шагах нет разрешений.",
       noErrors: "В этой сессии нет неудачных этапов.",
       noErrorsSoFar: "В загруженных шагах нет неудачных этапов.",
+      noQuestions: 'В этой сессии нет вопросов.',
       machineOffline: ({ machine }: { machine: string }) => `${machine} не в сети`,
       sessionOffline: "Эта сессия не в сети",
       backToTime: ({ time }: { time: string }) => `Назад к ${time}`,

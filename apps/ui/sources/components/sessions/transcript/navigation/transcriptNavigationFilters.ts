@@ -94,10 +94,11 @@ const FACT_FILTERS: readonly TranscriptNavigationFilter[] = ['approvals', 'quest
 export function resolveTranscriptNavigationFilterChips(
     summary: TranscriptNavigationSummary,
     active: TranscriptNavigationFilter,
+    hasEarlierTranscript = false,
 ): readonly TranscriptNavigationFilter[] {
     const chips: TranscriptNavigationFilter[] = ['all', 'pinned'];
     for (const filter of FACT_FILTERS) {
-        if (summary.counts[filter] > 0 || filter === active) chips.push(filter);
+        if (summary.counts[filter] > 0 || filter === active || (filter === 'questions' && hasEarlierTranscript)) chips.push(filter);
     }
     return chips;
 }

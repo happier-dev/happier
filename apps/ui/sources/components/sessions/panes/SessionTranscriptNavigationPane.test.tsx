@@ -128,12 +128,12 @@ describe('SessionTranscriptNavigationPane', () => {
         expect(screen.getTextContent()).toContain('Run the tests');
     });
 
-    it('loads older approval and failure facts after the outline reaches its beginning', async () => {
+    it('loads older questions, approvals and failures after the outline reaches its beginning', async () => {
         const { SessionTranscriptNavigationPane } = await import('./SessionTranscriptNavigationPane');
         const { SessionMessagesPageV1Schema } = await import('@happier-dev/protocol');
         const { sync } = await import('@/sync/sync');
         storage.setState({
-            sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: runtime.serverId, seq: 6 }) },
+            sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: runtime.serverId, seq: 10 }) },
             sessionMessages: {},
         });
         const prompt = (seq: number, text: string) => ({
@@ -144,9 +144,15 @@ describe('SessionTranscriptNavigationPane', () => {
             id: `tool-${seq}`, seq, localId: null, createdAt: seq * 1000,
             content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'test-agent', data } } },
         });
-        const turn = (seq: number, text: string) => {
+        const turn = (seq: number, text: string, questionResult: 'approved' | 'canceled') => {
             const callId = `call-${seq}`;
+            const questionCallId = `question-${seq}`;
             return [
+                tool(seq + 4, {
+                    type: 'tool-result', callId: questionCallId, output: 'Done',
+                    permissions: { result: questionResult, date: (seq + 4) * 1000 },
+                }),
+                tool(seq + 3, { type: 'tool-call', callId: questionCallId, name: 'AskUserQuestion', input: {} }),
                 tool(seq + 2, {
                     type: 'tool-result', callId, output: 'Failed', isError: true,
                     permissions: { result: 'approved', date: (seq + 2) * 1000 },
@@ -161,9 +167,9 @@ describe('SessionTranscriptNavigationPane', () => {
             const outline = path.searchParams.get('projection') === 'turns';
             const older = path.searchParams.has('beforeSeq');
             return Response.json(SessionMessagesPageV1Schema.parse({
-                messages: outline ? [prompt(1, 'Older prompt')] : older ? turn(1, 'Older prompt') : turn(4, 'Recent prompt'),
+                messages: outline ? [prompt(1, 'Older prompt')] : older ? turn(1, 'Older prompt', 'canceled') : turn(6, 'Recent prompt', 'approved'),
                 hasMore: !outline && !older,
-                nextBeforeSeq: !outline && !older ? 4 : null,
+                nextBeforeSeq: !outline && !older ? 6 : null,
             }));
         });
         expect(await sync.ensureSessionVisibleForMessageRoute('session-1', {
@@ -179,8 +185,16 @@ describe('SessionTranscriptNavigationPane', () => {
         expect(screen.findByTestId('nav-partial-action'), screen.getTextContent()).toBeTruthy();
         await screen.pressByTestIdAsync('nav-filter:errors');
         expect(screen.findByTestId('nav-partial-action'), screen.getTextContent()).toBeTruthy();
-        await screen.pressByTestIdAsync('nav-partial-action');
+        await screen.pressByTestIdAsync('nav-filter:questions');
+        expect(screen.getTextContent()).toContain('Recent prompt');
+        expect(screen.getTextContent()).not.toContain('Older prompt');
+        await screen.pressByTestIdAsync('nav-load-earlier-action');
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toContain('Older prompt');
+            expect(screen.findByTestId('nav-load-earlier-action')).toBeNull();
+        });
 
+        await screen.pressByTestIdAsync('nav-filter:errors');
         await vi.waitFor(() => {
             expect(screen.getTextContent()).toContain('Older prompt');
             expect(screen.findByTestId('nav-filter-end')).toBeTruthy();

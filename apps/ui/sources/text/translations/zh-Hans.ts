@@ -9657,6 +9657,7 @@ export const zhHans: TranslationStructure = {
       noApprovalsSoFar: "目前已加载的回合中没有审批。",
       noErrors: "此会话中没有失败的步骤。",
       noErrorsSoFar: "目前已加载的回合中没有失败的步骤。",
+      noQuestions: '此会话中没有问题。',
       machineOffline: ({ machine }: { machine: string }) => `${machine} 已离线`,
       sessionOffline: "此会话已离线",
       backToTime: ({ time }: { time: string }) => `回到 ${time}`,

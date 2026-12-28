@@ -10567,6 +10567,7 @@ const enSession = {
     noApprovalsSoFar: 'No approvals in the turns loaded so far.',
     noErrors: 'No failed steps in this session.',
     noErrorsSoFar: 'No failed steps in the turns loaded so far.',
+    noQuestions: 'No questions in this Session.',
     machineOffline: ({ machine }: { machine: string }) =>
       `${machine} is offline`,
     sessionOffline: 'This session is offline',
