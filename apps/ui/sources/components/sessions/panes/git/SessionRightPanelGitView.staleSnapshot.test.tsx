@@ -4,6 +4,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createScmCapabilities, type ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { registerMountedWorkspaceAction } from '@/components/appShell/workspace/workspaceActionRuntime';
+import { WorkspaceNavigationProvider } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
+import { projectChangedFilesAsScmSnapshot, type ScmFileStatus } from '@/scm/scmStatusFiles';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '../sessionPaneRuntimeTestHarness';
@@ -31,6 +35,15 @@ function createSnapshot(isRepo = true): ScmWorkingSnapshot {
         totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
     };
 }
+
+function changedFile(fullPath: string): ScmFileStatus {
+    return { fullPath, fileName: fullPath, filePath: '', status: 'modified', isIncluded: false, linesAdded: 1, linesRemoved: 1 };
+}
+
+function createSnapshotWithChangedFile(fullPath: string): ScmWorkingSnapshot {
+    const changed = projectChangedFilesAsScmSnapshot([changedFile(fullPath)], { projectKey: 'm1:/repo', rootPath: '/repo' });
+    return { ...createSnapshot(), entries: changed.entries, totals: changed.totals };
+}
 beforeEach(() => {
     storage.getState().applySessions([createSessionFixture({
         id: 's1', serverId: runtime.serverId, active: true,
@@ -45,6 +58,46 @@ async function render() {
 }
 
 describe('SessionRightPanelGitView (stale snapshot)', () => {
+    it('keeps the SCM repository root on the admitted changed-file address when the Session cwd is nested', async () => {
+        const session = storage.getState().sessions.s1;
+        if (!session?.metadata) throw new Error('Expected the Session fixture workspace metadata');
+        storage.getState().applySessions([{ ...session, metadata: { ...session.metadata, path: '/repo/sub' } }]);
+        storage.getState().updateSessionProjectScmSnapshot('s1', createSnapshotWithChangedFile('artifact-root.txt'), runtime.serverId);
+        const { SessionRightPanelGitView } = await import('./SessionRightPanelGitView');
+        const { SessionRightPanelGitCommitTab } = await import('./SessionRightPanelGitCommitTab');
+        const admitted = vi.fn(async () => ({ ok: true as const }));
+        const unregister = registerMountedWorkspaceAction(admitted);
+        try {
+            const navigation = {
+                active: true,
+                state: createWorkspaceState({ id: 'session', target: { kind: 'session', params: { id: 's1' } }, pinned: true, preview: false }),
+                canGoBack: false, canGoForward: false, openHref: () => false,
+                activateTab: () => {}, closeTab: () => {}, closeTabs: () => {}, dispatch: () => {},
+                navigationForTab: () => ({ push: () => {}, replace: () => {}, back: () => {} }),
+                registerBackStep: () => () => {}, back: () => {}, forward: () => {},
+            };
+            const screen = await renderScreen(<WorkspaceNavigationProvider value={navigation}><runtime.Wrapper>
+                <SessionRightPanelGitView sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" />
+            </runtime.Wrapper></WorkspaceNavigationProvider>);
+            await act(async () => {
+                screen.findByType(SessionRightPanelGitCommitTab).props.onFilePress(changedFile('artifact-root.txt'));
+                await Promise.resolve();
+            });
+            await vi.waitFor(() => expect(admitted).toHaveBeenCalledWith(expect.objectContaining({
+                actionId: 'workspace.tabs.open',
+                input: {
+                    file: {
+                        target: { kind: 'session', sessionId: 's1', serverId: runtime.serverId },
+                        path: 'artifact-root.txt', rootPath: '/repo', view: 'changes', changesScope: { kind: 'workingTree' },
+                    },
+                    mode: 'preview',
+                },
+            })));
+        } finally {
+            unregister();
+        }
+    });
+
     it.each([true, false])('keeps the cached repository answer (%s) visible when refresh fails', async (isRepo) => {
         storage.getState().updateSessionProjectScmSnapshot('s1', createSnapshot(isRepo), runtime.serverId);
         const screen = await render();

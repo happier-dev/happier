@@ -1433,7 +1433,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         reducedMotion,
     });
     // Track's agent caret and wash (P5 §3.10): where this Session's agent writes in this file now.
-    const trackPresence = useTrackPresenceForPath(filePath);
+    const trackPresence = useTrackPresenceForPath(filePath, scope.rootPath);
     const trackPresenceText = trackPresence && !trackPresence.region && !fileContent?.isBinary ? fileContent?.content : undefined;
     const agentPresence = React.useMemo(() => {
         if (!trackPresence) return null;

@@ -156,8 +156,17 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
                 leading={<Icon name="path" size={14} color={theme.colors.text.secondary} />} />
         </View>
     ), [displayMenu, openWalkThrough, theme.colors.text.secondary]);
+    const session = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
+    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
+    const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
+    const agent = agentId ? getAgentCore(agentId) : null;
+    const agentName = agent ? formatAgentLikeIdForDisplay(agent.id) : null;
+    const scmSnapshot = useSessionProjectScmSnapshot(props.sessionId, props.serverId);
+    const lastGoodScmSnapshot = useLastNonNullValue(scmSnapshot, { resetKey: props.scopeId });
+    const effectiveScmSnapshot = scmSnapshot ?? lastGoodScmSnapshot;
     const defaultOpenDetails = useSessionRightPanelGitOpenDetails(pane, { sessionId: props.sessionId,
-        serverId: props.serverId ?? resolveServerIdForSessionIdFromLocalCache(props.sessionId) ?? undefined });
+        serverId: props.serverId ?? resolveServerIdForSessionIdFromLocalCache(props.sessionId) ?? undefined,
+        rootPath: effectiveScmSnapshot?.repo.rootPath ?? undefined });
     // Open (or a second tap) jumps to that commit in the Commits view; the view scrolls it into place.
     const openCommitPlan = React.useCallback((groupId?: string) => {
         pane.openDetailsTab(createSessionScmReviewDetailsTab({ comparison: { kind: 'workingTree' }, view: 'commits' }), { intent: 'pinned' });
@@ -184,15 +193,6 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const openCommitInDetails = React.useCallback((sha: string) => {
         openCommitInDetailsRef.current(sha);
     }, []);
-
-    const session = useSessionListRenderableWithServerScope(props.serverId, props.sessionId);
-    const ownerMetadata = session ? readSessionOwnerMetadataView(session) : null;
-    const agentId = resolveAgentIdFromSessionMetadata(ownerMetadata);
-    const agent = agentId ? getAgentCore(agentId) : null;
-    const agentName = agent ? formatAgentLikeIdForDisplay(agent.id) : null;
-    const scmSnapshot = useSessionProjectScmSnapshot(props.sessionId, props.serverId);
-    const lastGoodScmSnapshot = useLastNonNullValue(scmSnapshot, { resetKey: props.scopeId });
-    const effectiveScmSnapshot = scmSnapshot ?? lastGoodScmSnapshot;
     useSessionRealtimeScmTranscriptConsumer({ serverId: props.serverId ?? null, sessionId: props.sessionId }, effectiveScmSnapshot);
     const scmSnapshotError = useSessionProjectScmSnapshotError(props.sessionId, props.serverId);
     const inFlightScmOperation = useSessionProjectScmInFlightOperation(props.sessionId, props.serverId);

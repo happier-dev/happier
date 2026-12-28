@@ -252,17 +252,19 @@ it.each([true, false])('leaves phone Details through the real comparison Back wi
 
 it.each(['git', 'viewer', 'track'] as const)('opens phone Details through workspace navigation and returns to the conversation from %s', async (entry) => {
     const watch = entry !== 'git';
+    const changedPath = entry === 'git' ? 'artifact-root.txt' : 'alpha.txt';
+    const sessionRootPath = entry === 'git' ? '/tmp/repo/sub' : '/tmp/repo';
     const fileText = 'export const alpha = 1;\n';
     const read = entry === 'track' ? await (await import('@/dev/testkit/harness/externalActionAccountHttpBoundary'))
         .createExternalActionAccountHttpBoundary({ serverUrl: 'https://phone-git.test', serverIdentityId: 'srv_phone_watch',
             accountId: 'alice', machineId: 'm1', tokenEpoch: 0, actionId: 'daemon.filesystem.readFile',
             execute: () => ({ success: true, content: Buffer.from(fileText).toString('base64') }) }) : null;
     const snapshot = fileViewSnapshot({ rootPath: '/tmp/repo', entries: [{
-        path: 'alpha.txt', kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
+        path: changedPath, kind: 'modified', includeStatus: 'unmodified', pendingStatus: 'modified',
         hasIncludedDelta: false, hasPendingDelta: true, previousPath: null,
         stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false },
     }] });
-    fixture = await createSessionFilesViewFixture({ serverUrl: 'https://phone-git.test', rootPath: '/tmp/repo',
+    fixture = await createSessionFilesViewFixture({ serverUrl: 'https://phone-git.test', rootPath: sessionRootPath,
         ...(read ? { serverIdentityId: 'srv_phone_watch' } : {}), rpc: request =>
         request.method === 'scm.status.snapshot' ? { success: true, snapshot }
             : request.method === 'scm.diff.file' ? { success: true, diff: '--- a/alpha.txt\n+++ b/alpha.txt\n@@ -1 +1 @@\n-before\n+after\n' }
@@ -425,7 +427,33 @@ it.each(['git', 'viewer', 'track'] as const)('opens phone Details through worksp
             await measure();
             expect(screen.findHostByTestId('session-rightpanel-git-walkthrough')).not.toBeNull();
         });
-        await screen.pressByTestIdAsync('session-rightpanel-git-walkthrough');
+        const { SessionRightPanelGitCommitTab } = await import('@/components/sessions/panes/git/SessionRightPanelGitCommitTab');
+        const { registerMountedWorkspaceAction } = await import('@/components/appShell/workspace/workspaceActionRuntime');
+        const admitted = vi.fn(async () => ({ ok: true as const }));
+        const unregister = registerMountedWorkspaceAction(admitted);
+        try {
+            await act(async () => {
+                screen.tree.findByType(SessionRightPanelGitCommitTab).props.onFilePress({
+                    fullPath: changedPath, fileName: changedPath, filePath: '', status: 'modified', isIncluded: false,
+                    linesAdded: 1, linesRemoved: 0,
+                });
+                await Promise.resolve();
+            });
+            await vi.waitFor(() => expect(admitted).toHaveBeenCalledWith(expect.objectContaining({
+                actionId: 'workspace.tabs.open',
+                input: {
+                    file: {
+                        target: { kind: 'session', sessionId: 's1', serverId: fixture.session.serverId },
+                        path: changedPath, rootPath: '/tmp/repo', view: 'changes', changesScope: { kind: 'workingTree' },
+                    },
+                    mode: 'preview',
+                },
+            })));
+        } finally {
+            unregister();
+            await screen.unmount();
+        }
+        return;
     }
     await flushHookEffects({ cycles: 20 });
     await measure();

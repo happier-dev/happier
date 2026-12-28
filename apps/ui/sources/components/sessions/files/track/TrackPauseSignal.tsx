@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
 import type { TrackPauseReason, TrackRegion } from './trackAgentEditsController';
 
@@ -11,6 +12,7 @@ const TrackPauseSignalContext = React.createContext<TrackPauseSignal | null>(nul
  * `anchorText` (the text the edit replaces) in the content it holds.
  */
 export type TrackPresence = Readonly<{
+    rootPath: string | null;
     path: string;
     region?: TrackRegion;
     anchorText?: string;
@@ -33,10 +35,13 @@ export function useTrackPauseSignal() {
     return React.useContext(TrackPauseSignalContext);
 }
 
-/** The agent's presence in the file `path`, or null when Track is not drawing it there. */
-export function useTrackPresenceForPath(path: string): TrackPresence | null {
+/** The agent's presence at this workspace file address, or null when Track is not drawing it there. */
+export function useTrackPresenceForPath(path: string, rootPath: string): TrackPresence | null {
     const presence = React.useContext(TrackPresenceContext);
-    return presence && presence.path === path ? presence : null;
+    if (!presence || presence.path !== path) return null;
+    const presenceRoot = normalizeWorkspaceRootPathV1(presence.rootPath);
+    const fileRoot = normalizeWorkspaceRootPathV1(rootPath);
+    return presenceRoot !== null && presenceRoot === fileRoot ? presence : null;
 }
 
 /** Bind these at user event boundaries, rather than observing programmatic viewport changes. */
@@ -57,7 +62,7 @@ export function useTrackInputHandlers() {
  * replaces sits now (its first occurrence). Null when neither places it; the tab dot and header still say so.
  */
 export function resolveTrackPresenceLines(
-    presence: TrackPresence,
+    presence: Pick<TrackPresence, 'region' | 'anchorText'>,
     content: string | null | undefined,
 ): Readonly<{ startLine: number; endLine: number }> | null {
     if (presence.region) return { startLine: presence.region.startLine, endLine: presence.region.endLine };
