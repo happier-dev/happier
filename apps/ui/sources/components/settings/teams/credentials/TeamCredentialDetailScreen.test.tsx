@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -121,6 +122,23 @@ describe('TeamCredentialDetailScreen', () => {
             expect(screen.getTextContent()).toContain('application_response');
             expect(screen.getTextContent()).toContain('403');
         }
+    });
+
+    it('says that this Account cannot open the name of an encrypted share', async () => {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada',
+            teamsEnabled: true, credentialResourcesEnabled: true,
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
+        harness.answer(serverId, GET_PATH, { body: teamCredentialResourceFixture({
+            custodianAccountId: 'account-grace', sourceOwnerDisplayName: 'Grace Hopper', source: null, sourcePresentation: null, readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+            displayName: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null },
+        }) });
+        const screen = await renderScreen(<TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainTitle'));
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.plainHint');
+        expect(screen.getTextContent()).toContain('session.sharing.sharedBy(name=Grace Hopper)');
     });
 
     it('renders a deep-linked administration resource that is absent from the first list page', async () => {

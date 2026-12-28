@@ -27,6 +27,7 @@ import { useSourceSetupRequirementNames, type SourceSetupRequirementRead } from 
 import {
   deliveryModeLabel,
   recipientDeliveryMode,
+  resourceSharerLabel,
   resourceStateLabel,
 } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { TeamSection } from '@/components/settings/teams/TeamSection';
@@ -555,6 +556,7 @@ function TeamSetupPlanPage(
       requirements={requirements}
       sharedKeys={sharedKeys}
       keyDisplayNames={resources.credentialDisplayNames}
+      lockedKeyLabel={resources.lockedCredentialLabel}
       firstTask={firstTask}
       unavailableTasks={taskSelection?.unavailable}
       onStartSession={startSession}
@@ -606,6 +608,8 @@ export function TeamSetupPageView(
     requirements?: ReturnType<typeof useSourceSetupRequirementNames>;
     sharedKeys: TeamSetupResources['credentials']['resources'];
     keyDisplayNames: Readonly<Record<string, string | null>>;
+    /** Why this Account can't open a key's name. */
+    lockedKeyLabel?: TeamSetupResources['lockedCredentialLabel'];
     /** The Team's suggested task, offered once setup is done; it opens the ordinary composer, never a launch. */
     firstTask: TeamSetupFirstTaskView | null;
     unavailableTasks?: ProjectSourceOnboardingTaskSelectionV1['unavailable'];
@@ -1033,14 +1037,16 @@ export function TeamSetupPageView(
         >
           {props.sharedKeys.map((resource) => {
             const mode = recipientDeliveryMode(resource);
-            const subtitle = [mode ? deliveryModeLabel(mode) : null, resourceStateLabel(resource.readiness)]
+            // Without its name, a key says who shared it.
+            const sharer = props.keyDisplayNames[resource.id] === null ? resourceSharerLabel(resource) : null;
+            const subtitle = [sharer, mode ? deliveryModeLabel(mode) : null, resourceStateLabel(resource.readiness)]
               .filter((part): part is string => Boolean(part)).join(' · ');
             return (
               <Item
                 key={resource.id}
                 testID={`team-setup-key:${resource.id}`}
                 icon={<Icon name="key" size={20} color={theme.colors.text.secondary} />}
-                title={props.keyDisplayNames[resource.id] ?? t('teams.credentials.title')}
+                title={props.keyDisplayNames[resource.id] ?? props.lockedKeyLabel?.(resource.displayName)?.title ?? t('teams.credentials.title')}
                 subtitle={subtitle || undefined}
                 detail={t('teams.join.setupPage.keyShared')}
                 showChevron={false}

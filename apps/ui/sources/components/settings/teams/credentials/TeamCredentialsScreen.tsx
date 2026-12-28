@@ -15,6 +15,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t, usePreferredLanguage } from '@/text';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
 
@@ -44,7 +45,10 @@ import { useTeamCredentialsProjection } from './useTeamCredentialsProjection';
 export const CredentialRow = React.memo(function CredentialRow(props: Readonly<{
     address: TeamAddress;
     resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1;
-    displayName: string | null;
+    /** Absent while the name is being opened; `null` when this Account can't open it. */
+    displayName: string | null | undefined;
+    /** What stands in place of a name this Account can't open. */
+    lockedTitle: string | null;
     language: string;
     /** The cause the list states once above its rows, so this row does not repeat it. */
     sharedState: string | null;
@@ -52,22 +56,27 @@ export const CredentialRow = React.memo(function CredentialRow(props: Readonly<{
     share?: TeamCredentialShareState | null;
 }>) {
     const router = useRouter();
-    const { address, resource, displayName, sharedState } = props;
+    const { address, resource, sharedState } = props;
+    const name = props.displayName ?? props.lockedTitle;
     const registry = useProjectedConnectedServicesRegistry();
     // Whether the Home disclosed this resource's audience and policy to this
     // viewer is the resource's own `capabilities`, which the presentation owner
     // reads: a member is shown empty grant lists and masked policy defaults
     // because they are not theirs to see, and the Team-wide management flag
     // does not answer that question for one resource.
-    const summaryLines = resourceAdministrationSummaryLines(resource, sharedState, props.share);
+    // Without its name, a row says who shared it and for which service.
+    const service = resource.sourcePresentation?.kind === 'connected_service' ? resource.sourcePresentation.service : null;
+    const unnamed = props.displayName === null
+        ? { serviceName: service && resolveQualifiedConnectedServiceRegistryDisplayName(registry, service, t) } : null;
+    const summaryLines = resourceAdministrationSummaryLines(resource, sharedState, props.share, unnamed);
     return (
         <Item
             testID={`team-credentials-row:${resource.id}`}
-            title={displayName ?? t('teams.credentials.title')}
-            icon={<ConnectedServiceMark service={resource.sourcePresentation?.kind === 'connected_service' ? resource.sourcePresentation.service : null} legacyServiceId={resourceConnectedServiceMarkId(resource, registry)} size="row" />}
+            title={name ?? t('teams.credentials.title')}
+            icon={<ConnectedServiceMark service={service} legacyServiceId={resourceConnectedServiceMarkId(resource, registry)} size="row" />}
             subtitle={summaryLines.join('\n')}
             subtitleLines={0}
-            accessibilityLabel={resourceAccessibilityLabel(resource, displayName, { share: props.share })}
+            accessibilityLabel={resourceAccessibilityLabel(resource, name, { share: props.share, unnamed })}
             onPress={() => router.push(teamCredentialDetailPath(address, resource.id))}
         />
     );
@@ -121,7 +130,7 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
     const language = usePreferredLanguage();
     const [search, setSearch] = React.useState('');
     const [filter, setFilter] = React.useState<TeamCredentialResourceListFilterV1>('all');
-    const { featureEnabled, projection, hasRows, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
+    const { featureEnabled, projection, hasRows, rows, displayNames, lockedName, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
     const showSearch = rows.length >= 10 || projection.hasMore || search.length > 0;
     const shares = useTeamCredentialShareStates(context.scope, rows);
     // What only this person can put right is read together, first; the rest keeps the list's order.
@@ -241,7 +250,8 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
             key={resource.id}
             address={context.address}
             resource={resource}
-            displayName={displayNames[resource.id] ?? null}
+            displayName={displayNames[resource.id]}
+            lockedTitle={lockedName(resource)?.title ?? null}
             language={language}
             sharedState={groupState}
             share={shares.stateFor(resource)}

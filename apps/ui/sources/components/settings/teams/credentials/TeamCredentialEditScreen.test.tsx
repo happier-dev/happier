@@ -11,11 +11,15 @@ import {
 } from '@happier-dev/protocol/machines/pools/v1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialUsageLimitListInputV1Schema, type TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { PrivateLabelStoredV1Schema, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { accountDisplayProfileFixture, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { teamCredentialDisplayNameBinding } from '@/sync/ops/teams/teamCredentialLabels';
 import {
     applyTeamCredentialResource,
     applyTeamCredentialResourcesPage,
@@ -80,6 +84,10 @@ function poolView(id: string, name: string, connectedCount: number): MachinePool
         availability: { state: 'known', connectedCount, enabledCount: 1 },
     };
 }
+
+const encryptedAccountCredentials = {
+    token: createAccountTokenForTests('account-ada'), secret: encodeBase64(new Uint8Array(32).fill(5), 'base64url'),
+};
 
 function lastCredentialUpdateInput() {
     return TeamCredentialResourceUpdateInputV1Schema.parse(harness.requestsFor(CREDENTIAL_UPDATE_PATH).at(-1)?.input);
@@ -178,6 +186,12 @@ async function renderEditor(params?: Readonly<{
     usageLimits?: readonly TeamCredentialUsageLimitV1[];
     requestPolicySupportUnavailable?: boolean;
     resourceOverrides?: Parameters<typeof teamCredentialResourceFixture>[0];
+    /** The older row this device still holds from the list, from before a save. */
+    heldFromList?: Parameters<typeof teamCredentialResourceFixture>[0];
+    /** The person's Account keeps its content end-to-end encrypted on this device. */
+    encryptedAccount?: boolean;
+    /** Holds the answer this device needs before it can open an encrypted name. */
+    nameStillOpening?: Promise<unknown>;
     automationScopeBoundary?: Readonly<{ current: () => boolean; allow: () => void }>;
 }>) {
     const serverId = await harness.addHome({
@@ -187,8 +201,16 @@ async function renderEditor(params?: Readonly<{
         teamsEnabled: true,
         credentialResourcesEnabled: true,
         machinePoolsEnabled: params?.poolsEnabled !== false,
+        ...(params?.encryptedAccount ? {
+            accountEncryptionMode: 'e2ee' as const,
+            credentials: encryptedAccountCredentials,
+        } : {}),
     });
     await harness.selectHomes([serverId]);
+    if (params?.nameStillOpening) {
+        const opening = params.nameStillOpening;
+        harness.answer(serverId, '/v1/account/encryption', { select: async () => { await opening; return undefined; }, body: { mode: 'e2ee', updatedAt: 0 } });
+    }
     harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: 'account-ada' }) });
     harness.answer(serverId, '/v1/account/private-labels/recipient-census', {
         body: PrivateLabelRecipientCensusResponseV1Schema.parse({ contentEncryptionMode: 'plain', recipients: [] }),
@@ -312,7 +334,7 @@ async function renderEditor(params?: Readonly<{
     applyTeamCredentialResourcesPage({
         scope,
         address,
-        resources: [resource],
+        resources: [params?.heldFromList ? { ...resource, ...teamCredentialResourceFixture({ ...params.resourceOverrides, ...params.heldFromList }) } : resource],
         viewer: teamCredentialViewerFixture({ manageCredentials: true }),
         observedAt: 1,
     });
@@ -329,7 +351,7 @@ async function renderEditor(params?: Readonly<{
         />,
     );
     const screen = await mount();
-    if (params?.limitsRefusal) return { screen, firstPoolId, secondPoolId, resource, serverId, mount };
+    if (params?.limitsRefusal || params?.nameStillOpening) return { screen, firstPoolId, secondPoolId, resource, serverId, mount };
     await waitForHomeGovernance(() => expect(collectRenderedTestIds(screen.tree.toJSON()), JSON.stringify({
         text: screen.getTextContent(), requests: harness.requests.map(request => request.path),
     }))
@@ -1120,6 +1142,36 @@ describe('TeamCredentialEditScreen broker placement', () => {
         expect(lastCredentialUpdateInput().replacement).not.toHaveProperty('displayName');
     });
 
+    it('shows the values saved since when only an older row was held, without a conflict', async () => {
+        const { screen } = await renderEditor({
+            section: 'access',
+            resourceOverrides: { revision: 4, allMembersAllowedRoutes: ['brokered'] },
+            heldFromList: { revision: 3, allMembersAllowedRoutes: null },
+        });
+        await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-audience-everyone')?.props.detail).toBe(t('teams.credentials.delivery.brokered')));
+        expect(screen.getTextContent()).not.toContain(t('teams.credentials.edit.conflict'));
+        expect(screen.findByTestId('team-credential-edit-reload')).toBeNull();
+    });
+
+    it('replaces untouched Limits with a newer version and saves from there', async () => {
+        const { screen, serverId, resource } = await renderEditor({
+            section: 'limits', resourceOverrides: { usageCapabilities: requestLimitCapabilities }, usageLimits: [usageLimit('monthly')],
+        });
+        harness.answer(serverId, LIMITS_LIST_PATH, { body: { limits: [{ ...usageLimit('monthly'), maximum: '70' }], nextCursor: null } });
+        const newer = { ...resource, revision: resource.revision + 1 };
+        harness.answer(serverId, CREDENTIAL_GET_PATH, { body: newer });
+        act(() => applyTeamCredentialResource({
+            scope: { serverId, accountId: 'account-ada' }, address: { serverId, teamId: 'team-1' }, resource: newer, observedAt: 4,
+        }));
+        expect(screen.getTextContent()).not.toContain(t('teams.credentials.edit.conflict'));
+        await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-limit-edit:monthly')?.props.subtitle).toContain('70'));
+        await screen.pressByTestIdAsync('team-credential-limit-edit:monthly');
+        act(() => screen.changeTextByTestId('team-credential-limit-maximum', '50'));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        expect(lastCredentialUpdateInput().expectedRevision).toBe(newer.revision);
+    });
+
     it('does not present its own acknowledged Access save as another writer’s change', async () => {
         const { screen, serverId, resource } = await renderEditor({ section: 'access' });
         const revision = resource.revision + 1;
@@ -1184,6 +1236,80 @@ it('keeps saved request restrictions when support is unavailable', async () => {
     const save = screen.findByTestId('team-credential-edit-save');
     expect(save?.props.accessibilityState?.disabled ?? save?.props.disabled).toBe(true);
     expect(harness.requestsFor(CREDENTIAL_UPDATE_PATH)).toHaveLength(0);
+});
+
+describe('TeamCredentialEditScreen with a name this Account cannot open', () => {
+    // What the Home sends an Admin about somebody else's encrypted share: no source, and a name without their key.
+    const lockedShare: Parameters<typeof teamCredentialResourceFixture>[0] = {
+        custodianAccountId: 'account-grace',
+        sourceOwnerDisplayName: 'Grace Hopper',
+        displayName: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null },
+        sourcePresentation: null,
+        readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' },
+        usageCapabilities: requestLimitCapabilities,
+    };
+
+    it('opens and saves Access without touching the name', async () => {
+        const { screen } = await renderEditor({ section: 'access', sourceOwner: false, resourceOverrides: lockedShare });
+        await screen.pressByTestIdAsync('team-credential-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        expect(lastCredentialUpdateInput().replacement).toMatchObject({ allMembersAllowedRoutes: ['brokered'] });
+        expect(lastCredentialUpdateInput().replacement).not.toHaveProperty('displayName');
+    });
+
+    it('opens and saves Limits without touching the name', async () => {
+        const { screen } = await renderEditor({ section: 'limits', sourceOwner: false, resourceOverrides: lockedShare, usageLimits: [usageLimit('monthly')] });
+        await screen.pressByTestIdAsync('team-credential-limit-edit:monthly');
+        act(() => screen.changeTextByTestId('team-credential-limit-maximum', '50'));
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        expect(lastCredentialUpdateInput().replacement?.usageLimitDelta?.upserts).toEqual([
+            expect.objectContaining({ id: 'monthly', maximum: '50' }),
+        ]);
+        expect(lastCredentialUpdateInput().replacement).not.toHaveProperty('displayName');
+    });
+
+    it('opens Request policy', async () => {
+        const { screen } = await renderEditor({ section: 'request_policy', sourceOwner: false, resourceOverrides: lockedShare });
+        expect(screen.findByTestId('team-credential-edit-loading')).toBeNull();
+    });
+
+    it.each([
+        { encryptedAccount: false, title: 'artifacts.browser.locked.plainTitle' },
+        { encryptedAccount: true, title: 'common.unavailable' },
+    ] as const)('opens and saves the whole editor and says why the name is closed (encrypted Account=$encryptedAccount)', async ({ encryptedAccount, title }) => {
+        const { screen } = await renderEditor({ sourceOwner: false, resourceOverrides: lockedShare, usageLimits: [usageLimit('monthly')], encryptedAccount });
+        await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-edit-name-locked')?.props.title).toBe(t(title)));
+        expect(screen.findByTestId('team-credential-edit-name')).toBeNull();
+        await screen.pressByTestIdAsync('team-credential-edit-use-policy:team_context_required');
+        await screen.pressByTestIdAsync('team-credential-edit-save');
+        await vi.waitFor(() => expect(routerBack).toHaveBeenCalledOnce());
+        expect(lastCredentialUpdateInput().replacement).toMatchObject({ sessionUsePolicy: 'team_context_required' });
+        expect(lastCredentialUpdateInput().replacement).not.toHaveProperty('displayName');
+    });
+
+    it('keeps loading while the name is still being opened', async () => {
+        const dataKey = new Uint8Array(32).fill(27);
+        const encryption = await createEncryptionFromAuthCredentials(encryptedAccountCredentials);
+        const envelope = {
+            encryptedDataKey: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'private-label' }), 'base64'),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey),
+        };
+        const { content } = sealPrivateLabelV1({ mode: 'e2ee', binding: teamCredentialDisplayNameBinding('resource-1'), value: 'Evening key', dataKey,
+            recipients: [{ accountId: 'account-ada', envelope }], randomBytes: length => new Uint8Array(length).fill(19) });
+        const keys = createDeferred<void>();
+        const { screen } = await renderEditor({
+            sourceOwner: false, encryptedAccount: true, nameStillOpening: keys.promise,
+            resourceOverrides: { ...lockedShare, displayName: { content, recipientEnvelope: envelope }, capabilities: { manageLimits: false } },
+        });
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/account/encryption').length).toBeGreaterThan(0));
+        expect(screen.findByTestId('team-credential-edit-loading')).not.toBeNull();
+        expect(screen.findByTestId('team-credential-edit-name-locked')).toBeNull();
+        await act(async () => keys.resolve());
+        await waitForHomeGovernance(() => expect(screen.findByTestId('team-credential-edit-name')?.props.value).toBe('Evening key'));
+    });
 });
 
 describe('TeamCredentialEditScreen disclosure narrowing', () => {

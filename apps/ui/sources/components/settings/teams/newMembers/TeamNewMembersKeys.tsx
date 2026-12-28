@@ -32,7 +32,7 @@ export function TeamNewMembersKeys(props: Readonly<{ context: TeamSectionContext
     const sources = props.sources ?? NO_SOURCES;
     const router = useRouter();
     const { theme } = useUnistyles();
-    const { featureEnabled, projection, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context);
+    const { featureEnabled, projection, rows, displayNames, lockedName, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context);
     const requirements = useSourceSetupRequirementNames(context.scope, sources, true);
     const needed = React.useMemo(() => {
         const byName = new Map<string, string[]>();
@@ -118,7 +118,8 @@ export function TeamNewMembersKeys(props: Readonly<{ context: TeamSectionContext
                     key={resource.id}
                     address={context.address}
                     resource={resource}
-                    displayName={displayNames[resource.id] ?? null}
+                    displayName={displayNames[resource.id]}
+                    lockedTitle={lockedName(resource)?.title ?? null}
                     language={getPreferredLanguage()}
                     sharedState={null}
                 />

@@ -29,6 +29,8 @@ import { QualifiedPoolDetail } from '../pools/QualifiedPoolDetail';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { QualifiedPoolDraft, type QualifiedPoolDraftSubmission, type QualifiedPoolSharedCandidate } from '../pools/QualifiedPoolDraftView';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
+import { resourceSharerLabel } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { useLockedTeamLabel } from '@/components/settings/teams/useLockedTeamLabel';
 import { teamCredentialDetailPath } from '@/components/settings/teams/teamsRoutes';
 import type { QualifiedPoolDetailMutations } from '../pools/QualifiedPoolDetailView';
 import type {
@@ -194,6 +196,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         enabled: props.teamCredentialResourcesEnabled === true && poolsAvailable
             && (focus?.kind === 'group' || focus?.kind === 'newPool'),
     });
+    const lockedLabel = useLockedTeamLabel(sharedCatalog.scope, sharedCatalog.resources.map(resource => resource.displayName));
     const sharedPoolCandidates = React.useMemo<readonly QualifiedPoolSharedCandidate[]>(() =>
         sharedCatalog.resources.flatMap(resource => {
             const source = resource.sourcePresentation;
@@ -202,11 +205,13 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
             const key = `${resource.teamId}:${resource.id}`;
             return [{
                 teamCredential: { teamId: resource.teamId, resourceId: resource.id },
-                title: sharedCatalog.displayNames[resource.id] || t('teams.credentials.title'),
-                subtitle: sharedCatalog.teamNameById[resource.teamId],
+                title: sharedCatalog.displayNames[resource.id] || lockedLabel(resource.displayName)?.title || t('teams.credentials.title'),
+                // Without its name, a share says who shared it.
+                subtitle: [sharedCatalog.teamNameById[resource.teamId], sharedCatalog.displayNames[resource.id] === null ? resourceSharerLabel(resource) : null]
+                    .filter(Boolean).join(' · ') || undefined,
                 eligible: resource.poolMemberEligible === true && sharedCatalog.resourceStatusByKey.get(key)?.kind === 'current',
             }];
-        }), [service.localId, service.pluginId, sharedCatalog.displayNames, sharedCatalog.resourceStatusByKey, sharedCatalog.resources, sharedCatalog.teamNameById]);
+        }), [lockedLabel, service.localId, service.pluginId, sharedCatalog.displayNames, sharedCatalog.resourceStatusByKey, sharedCatalog.resources, sharedCatalog.teamNameById]);
     /** Drill into an account or a pool as a real stack entry. */
     const openFocus = React.useCallback((next: ConnectedAccountSettingsRouteFocus) => {
         const route = buildConnectedAccountSettingsRoute(service, next);

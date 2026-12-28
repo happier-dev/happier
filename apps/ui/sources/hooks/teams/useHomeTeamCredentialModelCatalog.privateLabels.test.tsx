@@ -11,6 +11,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { useHomeTeamCredentialModelCatalog } = await import('./useHomeTeamCredentialModelCatalog');
 const { SessionModelPicker } = await import('@/components/sessions/modelPicker/SessionModelPicker');
+const { TeamCredentialCatalogSettingsGroup } = await import('@/components/settings/teams/credentials/TeamCredentialCatalogSettingsGroup');
 const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
 const { buildNewSessionConnectedServicesSelectionListModel } = await import('@/components/sessions/new/components/buildNewSessionConnectedServicesSelectionListModel');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
@@ -29,6 +30,33 @@ afterEach(async () => {
     resetTeamsSnapshotsForTests();
     resetTeamActionClientForTests();
     await home.reset();
+});
+
+describe('Team catalog private labels in the settings groups', () => {
+    it('names a share this Account cannot open by the reason and by who shared it', async () => {
+        const serverId = await home.addHome({ name: 'Muse Home', serverUrl: 'https://muse-labels.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture({ id: 'team-1' })], nextCursor: null } });
+        const resources = [['muse-one', 'Grace Hopper'], ['muse-two', 'Alan Turing']].map(([id, sourceOwnerDisplayName]) => TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id, teamId: 'team-1', resourceRevision: 1, sourceOwnerDisplayName,
+            displayName: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(40).fill(7), 'base64') }, recipientEnvelope: null },
+            readiness: { kind: 'broker_unavailable' }, recoveryAction: 'source_owner_action',
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [], providerModels: [],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.muse', localId: 'muse-account' } },
+        }));
+        home.answer(serverId, '/v1/teams/credential-resources/entitled/list', { body: { resources, nextCursor: null } });
+        home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { body: { resources, nextCursor: null, failures: [] } });
+        function Group() {
+            const catalog = useHomeTeamCredentialModelCatalog({ serverId, enabled: true, declarationProjection: null });
+            return <TeamCredentialCatalogSettingsGroup title="Shared" sourceKind="connected_service" catalog={catalog} onOpen={vi.fn()} />;
+        }
+        const screen = await renderScreen(<Group />);
+        const row = (id: string) => screen.findAllByTestId(`team-credential-catalog-resource:team-1:${id}`)[0];
+        await waitForHomeGovernance(() => expect(row('muse-one')?.props.title).toBe(t('artifacts.browser.locked.plainTitle')));
+        expect(row('muse-one')?.props.subtitle).toContain(t('session.sharing.sharedBy', { name: 'Grace Hopper' }));
+        expect(row('muse-two')?.props.subtitle).toContain(t('session.sharing.sharedBy', { name: 'Alan Turing' }));
+    });
 });
 
 describe('Team catalog private labels in the model picker', () => {

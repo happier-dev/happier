@@ -4,6 +4,7 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useMachinePreset, useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import type { TeamSectionContext } from '@/components/settings/teams/teamSectionContext';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
+import { useLockedTeamLabel } from '@/components/settings/teams/useLockedTeamLabel';
 import { useTeamCredentialResourceCatalog } from '@/hooks/teams/useTeamCredentialResources';
 import { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
@@ -100,12 +101,14 @@ export function useTeamSetupResources(context: TeamSetupResourceContext) {
     const credentialDisplayNames = useOpenedTeamCredentialDisplayNames({
         scope: context.scope, resources: credentials.resources, enabled: credentialsEnabled,
     });
+    const lockedCredentialLabel = useLockedTeamLabel(context.scope, credentials.resources.map(resource => resource.displayName));
     return {
         ...summary,
         ...sourceKinds,
         credentials,
         credentialsEnabled,
         credentialDisplayNames,
+        lockedCredentialLabel,
     };
 }
 

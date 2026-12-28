@@ -21,6 +21,8 @@ import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 
 export type HomeTeamCredentialModelCatalog = Readonly<{
+    /** The Account on the Home whose shares these are. */
+    scope: ServerAccountScope | null;
     resources: readonly TeamCredentialResourceCatalogEntryV1[];
     declarationContext: ProviderDeclarationContext;
     /** Locally opened recipient labels; wire rows remain intact for model projection. */
@@ -317,5 +319,5 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
             ...(!condition || condition.retryable ? { onRefresh: () => { void reload(); } } : {}),
         };
     }, [catalog.condition, enabled, reload]);
-    return React.useMemo(() => ({ ...catalog, declarationContext, displayNames, probe }), [catalog, declarationContext, displayNames, probe]);
+    return React.useMemo(() => ({ ...catalog, scope, declarationContext, displayNames, probe }), [catalog, scope, declarationContext, displayNames, probe]);
 }

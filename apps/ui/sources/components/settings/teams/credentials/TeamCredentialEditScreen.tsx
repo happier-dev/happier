@@ -86,7 +86,8 @@ async function prepareCredentialEditDisplayName(input: Readonly<{
         if (input.changedName === null && displayName.legacyPlaintext !== true
             && matchesPrivateLabelContentModeV1(await account.resolveAccountMode(), displayName.content)) return undefined;
         const name = input.changedName ?? input.currentName;
-        if (name === null) return null;
+        // A name this Account can't read and didn't enter stays as the Home holds it.
+        if (name === null) return undefined;
         return await createPrivateLabelClientForActionAccountContext(account).seal({
             owner: { kind: 'team', teamId: input.teamId },
             binding: teamCredentialDisplayNameBinding(input.resource.id),
@@ -230,11 +231,13 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         setNotice(null);
     }, [targetKey]);
 
-    // The Home's answer seeds the draft once. Re-seeding on every refresh would
-    // reset the fields under someone who is typing in them.
+    // The Home's answer seeds the draft, and a newer version replaces a draft nobody has edited. An edited
+    // draft is never re-seeded: that would reset the fields under someone who is typing in them.
+    const edited = resourceDraft.isDirty || limitEditor !== null;
     React.useEffect(() => {
-        if (!resource || view.displayName === null) return;
-        if (basis !== null) {
+        // Only the full editor holds the name; a name that can't be opened here leaves everything else editable.
+        if (!resource || (showFull && view.nameOpening)) return;
+        if (basis !== null && (edited || resource.revision <= basis)) {
             if (showLimits && resource.revision === basis && limits.status === 'ready') {
                 resourceDraft.appendLoadedLimits(limits.rows);
             }
@@ -243,19 +246,20 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
         if (showLimits && resource.capabilities.manageLimits && limits.status !== 'ready') return;
         // The readable-copies choice starts from what the sharer chose, never from a guess.
         if (showFull && shareState?.kind === 'loading') return;
-        resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName, limits.rows, recordedReadableCopies(shareState)));
+        resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName ?? '', limits.rows, recordedReadableCopies(shareState)));
         setBasis(resource.revision);
-    }, [resource, basis, limits.rows, limits.status, shareState, showFull, showLimits, view.displayName]);
+    }, [resource, basis, edited, limits.rows, limits.status, shareState, showFull, showLimits, view.displayName, view.nameOpening]);
 
     const trimmed = name.trim();
-    const nameValid = trimmed.length > 0 && trimmed.length <= NAME_MAX_LENGTH;
+    // A draft that started without a readable name has no name to edit, and so none to check or save.
+    const nameEditable = showFull && resourceDraft.baseline.name !== '';
+    const nameValid = !nameEditable || (trimmed.length > 0 && trimmed.length <= NAME_MAX_LENGTH);
     const isDirty = resource !== null && basis !== null && resourceDraft.isDirty;
     const draftChanged = isDirty;
     const discardDraft = React.useCallback(() => {
         if (resource === null) return;
-        if (view.displayName === null) return;
         setLimitEditor(null);
-        resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName, limits.rows, recordedReadableCopies(shareState)));
+        resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName ?? '', limits.rows, recordedReadableCopies(shareState)));
         setNotice(null);
     }, [limits.rows, resource, resourceDraft, shareState, view.displayName]);
     const { allowSavedNavigation } = useUnsavedDraftNavigationGuard({
@@ -339,7 +343,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     // its unsaved values, disabled, rather than letting a second save race it.
     const busy = saving || view.writesSuspended;
     const atBasisRevision = resource.revision === basis;
-    const movedUnderEditor = !saving && resource.revision > basis;
+    const movedUnderEditor = !saving && edited && resource.revision > basis;
     const sourceCustodian = resource.custodianAccountId === context.scope.accountId && resource.source !== null;
     const canSetQuotaVisibility = sourceCustodian && resource.quotaVisible !== undefined
         && (source?.kind === 'connected_account' || source?.kind === 'connected_pool');
@@ -435,7 +439,8 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     return (
         <>
             {props.section === undefined && resource.capabilities.managePolicy ? <ItemGroup title={t('teams.credentials.edit.nameLabel')}>
-                <Item title={t('teams.credentials.edit.nameLabel')} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="team-credential-edit-name" value={name} onChangeText={(value) => patchResourceDraft({ name: value })} placeholder={t('teams.credentials.edit.namePlaceholder')} accessibilityLabel={t('teams.credentials.edit.nameLabel')} maxLength={NAME_MAX_LENGTH} editable={!busy} />} />
+                {nameEditable ? <Item title={t('teams.credentials.edit.nameLabel')} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="team-credential-edit-name" value={name} onChangeText={(value) => patchResourceDraft({ name: value })} placeholder={t('teams.credentials.edit.namePlaceholder')} accessibilityLabel={t('teams.credentials.edit.nameLabel')} maxLength={NAME_MAX_LENGTH} editable={!busy} />} />
+                    : <Item testID="team-credential-edit-name-locked" title={view.lockedName?.title ?? t('common.unavailable')} subtitle={view.lockedName?.hint} subtitleLines={0} showChevron={false} />}
             </ItemGroup> : null}
 
             {props.section === undefined && sourceCustodian ? (
@@ -759,9 +764,9 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                         onPress={() => {
                             // Adopting the Home's current values is an explicit
                             // choice, never something a refresh does silently.
-                            if (view.displayName === null) return;
+                            if (showFull && view.nameOpening) return;
                             setLimitEditor(null);
-                            resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName, limits.rows, recordedReadableCopies(shareState)));
+                            resourceDraft.reset(teamCredentialResourceDraftFromSummary(resource, view.displayName ?? '', limits.rows, recordedReadableCopies(shareState)));
                             setBasis(resource.revision);
                             setNotice(null);
                         }}

@@ -773,7 +773,7 @@ const ResourceUsage = React.memo(function ResourceUsage(props: Readonly<{
     const view = useTeamCredentialResourceView({ ...props, includeRecipient: true, failureTestIDPrefix: 'team-credential-usage-resource' });
     return <CredentialUsage scope={props.context.scope} address={props.context.address}
         target={{ resourceId: props.resourceId }} view={view} featureEnabled={view.featureEnabled}
-        displayName={view.displayName ?? t('teams.credentials.title')} />;
+        displayName={view.displayName ?? view.lockedName?.title ?? t('teams.credentials.title')} />;
 });
 
 export const TeamCredentialUsageScreen = React.memo(function TeamCredentialUsageScreen(props: Readonly<{

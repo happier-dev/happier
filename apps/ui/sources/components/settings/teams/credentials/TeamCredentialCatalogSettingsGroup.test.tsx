@@ -13,7 +13,7 @@ import { Item } from '@/components/ui/lists/Item';
 afterEach(standardCleanup);
 
 /** The catalog reads what Providers declare for the Account; no model picker is probing here. */
-const accountDeclarations = { declarationContext: { kind: 'account' as const }, probe: undefined };
+const accountDeclarations = { scope: null, declarationContext: { kind: 'account' as const }, probe: undefined };
 const label = (value: string) => ({ content: { t: 'plain' as const, v: value }, recipientEnvelope: null });
 
 describe('TeamCredentialCatalogSettingsGroup', () => {

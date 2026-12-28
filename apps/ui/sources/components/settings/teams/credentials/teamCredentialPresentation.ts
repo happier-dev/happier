@@ -110,6 +110,15 @@ export function sourceKindLabel(source: TeamCredentialSourceBindingV1 | TeamCred
     }
 }
 
+/** Who shared a credential, where the Home disclosed it. */
+export function resourceSharerLabel(resource: Readonly<{ sourceOwnerDisplayName: string | null }>): string | null {
+    const name = resource.sourceOwnerDisplayName?.trim();
+    return name ? t('session.sharing.sharedBy', { name }) : null;
+}
+
+/** A row whose name this Account can't open: the service it is for, when known, helps to tell it from the next one. */
+export type UnnamedCredentialRow = Readonly<{ serviceName: string | null }>;
+
 /** The source family of a resource. A shared connection its owner's computer hasn't described yet still is one. */
 export function resourceSourceLabel(resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1): string {
     const source = ('capabilities' in resource ? resource.source : null) ?? resource.sourcePresentation;
@@ -228,16 +237,18 @@ export function sessionUsePolicyLabel(policy: TeamCredentialSessionUsePolicyV1):
 function resourceRowFacts(
     resource: TeamCredentialResourceSummaryV1 | TeamCredentialResourceCatalogEntryV1,
     share: TeamCredentialShareState | null = null,
+    unnamed: UnnamedCredentialRow | null = null,
 ): Readonly<{ identity: readonly string[]; state: readonly string[] }> {
     const administration = 'capabilities' in resource ? resource : null;
     const recipientDelivery = 'allowedRoutes' in resource ? recipientDeliveryMode(resource) : null;
     const identity = [
+        unnamed?.serviceName ?? null,
         resourceSourceLabel(resource),
         administration
             ? administration.capabilities.manageAudience ? resourceDeliverySummary(administration) : null
             : recipientDelivery ? deliveryModeLabel(recipientDelivery) : null,
         // Only the person's own share has a state on this device.
-        share === null ? null : t('teams.credentials.sharedByYou'),
+        share !== null ? t('teams.credentials.sharedByYou') : unnamed ? resourceSharerLabel(resource) : null,
     ].filter((part): part is string => part !== null && part !== '');
     // A list asks no computer, so a connection nobody was asked about has no state to report.
     if (isTeamCredentialSourceUnobserved(resource) && administration === null) return { identity, state: [] };
@@ -259,9 +270,9 @@ export function resourceAccessibilityLabel(
     displayName: string | null,
     // The Home's per-resource `capabilities` is the one viewer-authority gate;
     // a caller cannot widen or narrow what this viewer was told.
-    options?: Readonly<{ audienceKnown?: boolean; share?: TeamCredentialShareState | null }>,
+    options?: Readonly<{ audienceKnown?: boolean; share?: TeamCredentialShareState | null; unnamed?: UnnamedCredentialRow | null }>,
 ): string {
-    const facts = resourceRowFacts(resource, options?.share);
+    const facts = resourceRowFacts(resource, options?.share, options?.unnamed);
     return [displayName ?? t('teams.credentials.title'), ...facts.identity, ...facts.state].join(', ');
 }
 
@@ -277,8 +288,9 @@ export function resourceAdministrationSummaryLines(
     sharedState: string | null = null,
     /** How the viewer's own share stands: it needs them before the Home refuses anybody. */
     share: TeamCredentialShareState | null = null,
+    unnamed: UnnamedCredentialRow | null = null,
 ): readonly string[] {
-    const facts = resourceRowFacts(resource, share);
+    const facts = resourceRowFacts(resource, share, unnamed);
     // A usable resource says nothing about its state: only a state that needs someone earns a line.
     if (share?.kind !== 'share_again' && resourceState(resource) === 'available') return [facts.identity.join(' · ')];
     const state = facts.state.join('\n');

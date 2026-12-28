@@ -6,6 +6,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup, type ItemGroupProps } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
+import { useLockedTeamLabel } from '../useLockedTeamLabel';
 import { teamsUnavailableHomeReason } from '../teamsDirectoryViewState';
 import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { t } from '@/text';
@@ -16,6 +17,7 @@ import {
     deliveryModeLabel,
     recipientDeliveryMode,
     resourceStateLabel,
+    resourceSharerLabel,
     resourceSourceLabel,
     teamCredentialRecoveryLabel,
     teamCredentialRecoveryPresentation,
@@ -47,6 +49,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         return [...unique.values()];
     }, [props.catalog.resources, props.sourceKind]);
     const displayNames = props.catalog.displayNames;
+    const lockedLabel = useLockedTeamLabel(props.catalog.scope, resources.map(resource => resource.displayName));
     const orderedResources = React.useMemo(() => [...resources].sort((left, right) => {
         const leftName = displayNames[left.id];
         const rightName = displayNames[right.id];
@@ -86,7 +89,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
     ) : null : null;
 
     const rows = orderedResources.map((resource) => {
-        const displayName = displayNames[resource.id] ?? t('teams.credentials.title');
+        const displayName = displayNames[resource.id] ?? lockedLabel(resource.displayName)?.title ?? t('teams.credentials.title');
         const status = props.catalog.resourceStatusByKey.get(`${resource.teamId}:${resource.id}`) ?? { kind: 'pending' as const };
         const resourceCurrent = status.kind === 'current';
         // The catalog row never decides who may repair a resource: every
@@ -110,8 +113,10 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
         const delivery = mode ? deliveryModeLabel(mode) : null;
         const confidence = resource.providerModels.some(row => row.confidence === 'account_unverified')
             ? teamCredentialCatalogConfidenceLabel({ confidence: 'account_unverified' }) : null;
+        // Without its name, a row says who shared it.
+        const sharer = displayNames[resource.id] === null ? resourceSharerLabel(resource) : null;
         // One message per state: a recovery its state sentence already says is not said twice.
-        const subtitle = [teamName, delivery, state, confidence, recoveryLabel && state?.includes(recoveryLabel) ? null : recoveryLabel]
+        const subtitle = [teamName, sharer, delivery, state, confidence, recoveryLabel && state?.includes(recoveryLabel) ? null : recoveryLabel]
             .filter((part): part is string => Boolean(part)).join(' · ');
         return (
             <Item
@@ -129,6 +134,7 @@ export const TeamCredentialCatalogSettingsGroup = React.memo(function TeamCreden
                 accessibilityLabel={[
                     displayName,
                     teamName,
+                    sharer,
                     resourceSourceLabel(resource),
                     delivery,
                     state,

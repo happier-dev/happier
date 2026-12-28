@@ -42,6 +42,7 @@ import {
     recipientDeliveryMode,
     requestPolicySummary,
     resourceDeliverySummary,
+    resourceSharerLabel,
     resourceStateLabel,
     sessionUsePolicyLabel,
     resourceSourceLabel,
@@ -224,15 +225,15 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
     const registry = useProjectedConnectedServicesRegistry();
     const sharedBy = view.resource?.custodianAccountId === context.scope.accountId
         ? t('teams.credentials.sharedByYou')
-        : named?.sourceOwnerDisplayName ? t('session.sharing.sharedBy', { name: named.sourceOwnerDisplayName }) : null;
+        : named ? resourceSharerLabel(named) : null;
     const frame = (body: React.ReactNode) => (
         <>
             <PageHeader
                 testID="team-credential-header"
                 alwaysShowTitle
-                title={view.displayName ?? t('teams.credentials.title')}
+                title={view.displayName ?? view.lockedName?.title ?? t('teams.credentials.title')}
                 leading={named ? <ConnectedServiceMark service={named.sourcePresentation?.kind === 'connected_service' ? named.sourcePresentation.service : null} legacyServiceId={resourceConnectedServiceMarkId(named, registry)} size="page" /> : undefined}
-                description={sharedBy ?? t('teams.pages.credentialDetail')}
+                description={[sharedBy, view.lockedName?.hint].filter(Boolean).join(' · ') || t('teams.pages.credentialDetail')}
             />
             {props.conditionBanners}
             {body}

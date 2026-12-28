@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema, TeamCredentialResourceDiscoveryPageV1Schema, type TeamCredentialResourceListFilterV1 } from '@happier-dev/protocol/teams';
 
 import { act, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialResourceFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
@@ -173,6 +174,33 @@ describe('TeamCredentialsScreen', () => {
             expect(destination.pathname).toBe('/teams/team-1/sign-in');
             expect(destination.searchParams.get('serverId')).toBe(serverId);
         }
+    });
+
+    it('tells shares with names this Account cannot open apart by who shared them', async () => {
+        const serverId = await addHome();
+        const lockedShare = (id: string, custodianAccountId: string, sourceOwnerDisplayName: string) => teamCredentialResourceFixture({
+            id, custodianAccountId, sourceOwnerDisplayName, source: null, allMembersAllowedRoutes: ['direct'],
+            displayName: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null },
+            ...(id === 'resource-1' ? { sourcePresentation: null, readiness: { kind: 'broker_unavailable', reason: 'projection_unavailable' } } : {}),
+        });
+        harness.answer(serverId, CREDENTIALS_LIST_PATH, { body: {
+            resources: [
+                lockedShare('resource-1', 'account-grace', 'Grace Hopper'), lockedShare('resource-2', 'account-alan', 'Alan Turing'),
+                teamCredentialResourceFixture({ id: 'resource-3', custodianAccountId: 'account-alan', sourceOwnerDisplayName: 'Alan Turing', source: null }),
+            ],
+            viewer: teamCredentialViewerFixture({ manageCredentials: true }), nextCursor: null,
+        } });
+        const screen = await renderCredentials(serverId);
+        const row = (id: string) => screen.findAllByTestId(`team-credentials-row:${id}`)[0];
+        await vi.waitFor(() => expect(row('resource-1')?.props.title).toBe('artifacts.browser.locked.plainTitle'));
+        expect(row('resource-1')?.props.subtitle.split('\n')[0]).toBe('teams.credentials.source.providerConnection · teams.credentials.delivery.direct · session.sharing.sharedBy(name=Grace Hopper)');
+        // The service is known without the name: it says which account this is.
+        expect(row('resource-2')?.props.subtitle).toBe('Subscription · teams.credentials.source.connectedAccount · teams.credentials.delivery.direct · session.sharing.sharedBy(name=Alan Turing)');
+        expect(row('resource-1')?.props.accessibilityLabel).toContain('artifacts.browser.locked.plainTitle, ');
+        expect(row('resource-1')?.props.accessibilityLabel).toContain('session.sharing.sharedBy(name=Grace Hopper)');
+        // A readable row stays as it was.
+        expect(row('resource-3')?.props.title).toBe('Claude Enterprise');
+        expect(row('resource-3')?.props.subtitle).not.toContain('session.sharing.sharedBy');
     });
 
     it('opens aggregate usage for a credential administrator even with no shared credentials', async () => {
