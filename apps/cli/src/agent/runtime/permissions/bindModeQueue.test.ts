@@ -486,8 +486,8 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(current).toBe('default');
     expect(harness.getMetadata().permissionMode).toBe('default');
     expect(rejected.mock.calls.map(([info]) => info)).toMatchObject([
-      { localIds: ['native-false'], reason: 'unsupported_action' },
-      { localIds: ['native-true'], reason: 'unsupported_action' },
+      { localIds: ['native-false'], reason: 'session_input_target_unavailable' },
+      { localIds: ['native-true'], reason: 'session_input_target_unavailable' },
     ]);
     expect((await queue.waitForMessagesAndGetAsString())?.message).toMatchObject({
       text: 'primary before\nprimary after', localIds: ['primary-before', 'primary-after'],
