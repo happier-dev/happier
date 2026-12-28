@@ -25,6 +25,7 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { isExpoPushNotificationChannelEnabled } from '@happier-dev/protocol/account/settings/accountSettings';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -55,6 +56,7 @@ import { createEncryptionFromAuthCredentials, holdsReplacedAccountKeys } from '@
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { homeTransportFields, type HomeTransportFields } from '@/sync/runtime/homeCarrier';
 import { resolveServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
+import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 import {
     reconcileHomeRemoteAlertEnrollment,
 } from '@/sync/engine/account/homeRemoteAlertEnrollment';
@@ -592,9 +594,14 @@ async function deletePushTokenThroughHomeTransport(params: Readonly<{
     transport: Awaited<ReturnType<typeof resolveServerScopedTransport>>;
 }>): Promise<boolean> {
     try {
+        const request = createServerRequestForExplicitServerScope({
+            serverUrl: params.transport.canonicalServerUrl, token: params.credentials.token,
+            ...homeTransportFields(params.transport),
+        });
         await deletePushTokenApi(params.credentials, params.token, {
             apiEndpoint: params.transport.canonicalServerUrl,
-            ...homeTransportFields(params.transport),
+            request: (path, init) => request(path, init, { retry: 'none', timeoutMs: DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS },
+                async response => response.ok ? bufferResponse(response) : response),
         });
         return true;
     } catch {

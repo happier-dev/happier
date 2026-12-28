@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 
 // The desktop's system-task bridge is the boundary for this computer's services; off the desktop
 // (every other case here) the real runtime has no local bridge and the disconnect is not applicable.
@@ -15,10 +16,23 @@ vi.mock('@/components/systemTasks/systemTasksRuntime', async (importOriginal) =>
     const actual = await importOriginal<typeof import('@/components/systemTasks/systemTasksRuntime')>();
     return { ...actual, getSystemTasksRunner: () => (desktopRunner.runner ?? actual.getSystemTasksRunner()) as never };
 });
-const nativeBindings = vi.hoisted(() => ({ active: false, bindings: new Map<string, string>() }));
+const nativeBindings = vi.hoisted(() => ({
+    active: false,
+    bindings: new Map<string, string>(),
+    stopEndpoint: vi.fn(async (_handle: string) => {}),
+}));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     get homeClientCertificateNative() {
         return nativeBindings.active ? {
+            async prepareBinding(origin: string) {
+                const bindingId = nativeBindings.bindings.get(origin);
+                return bindingId ? { status: 'ready', bindingId } : { status: 'unbound' };
+            },
+            async startEndpoint(_origin: string, bindingId: string) {
+                return { handle: bindingId, port: 49_151, capability: 'local-certificate-admission' };
+            },
+            stopEndpoint: nativeBindings.stopEndpoint,
+            async isEndpointListening() { return true; },
             async removeBinding(origin: string) {
                 const previousBindingId = nativeBindings.bindings.get(origin) ?? null;
                 nativeBindings.bindings.delete(origin);
@@ -152,20 +166,44 @@ describe('removeServerProfileUiAction', () => {
         }
     });
 
-    it('removes only the target profile and credential before best-effort push cleanup settles', async () => {
+    it.each(['unused', 'saved again', 'choosing a replacement', 'waiting for a hanging gateway'] as const)('returns before push cleanup and settles certificate cleanup when the Home is %s', async (afterForget) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const localStorageHandle = installLocalStorageMock();
+        const origin = 'https://removed.example.test';
+        nativeBindings.active = true;
+        nativeBindings.bindings.set(origin, 'removed-certificate');
         let releaseCleanup!: () => void;
         const cleanupGate = new Promise<void>((resolve) => { releaseCleanup = resolve; });
-        const fetchSpy = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
-            if (init?.method === 'DELETE') await cleanupGate;
+        const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            if (init?.method === 'DELETE') {
+                const isLastToken = String(input).includes('%5Blast%5D');
+                if (afterForget === 'waiting for a hanging gateway') {
+                    const signal = init.signal;
+                    const pending = new Promise<void>((resolve, reject) => {
+                        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+                        void cleanupGate.then(resolve);
+                    });
+                    if (isLastToken) {
+                        // This request delivers headers but its response body stalls.
+                        return new Response(new ReadableStream({
+                            start(controller) {
+                                void pending.then(() => controller.close(), error => controller.error(error));
+                            },
+                        }), { status: 200 });
+                    }
+                    await pending;
+                } else {
+                    await cleanupGate;
+                }
+                if (isLastToken) return Response.json({}, { status: 500 });
+            }
             return Response.json({ success: true });
         });
         vi.stubGlobal('fetch', fetchSpy);
 
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const removedProfile = await profiles.upsertServerProfile({
-            serverUrl: 'https://removed.example.test',
+            serverUrl: origin,
             name: 'Removed',
         });
         const retainedProfile = await profiles.upsertServerProfile({
@@ -191,6 +229,7 @@ describe('removeServerProfileUiAction', () => {
 
         const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
         let removalSettled = false;
+        if (afterForget === 'waiting for a hanging gateway') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         const removal = removeServerProfileUiAction({
             profileId: removedProfile.id,
             serverUrl: removedProfile.serverUrl,
@@ -198,35 +237,62 @@ describe('removeServerProfileUiAction', () => {
             removalSettled = true;
             return result;
         });
-        await vi.waitFor(() => expect(fetchSpy.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(true));
-
-        expect(profiles.getServerProfileById(removedProfile.id)).toBeNull();
-        expect(profiles.getServerProfileById(retainedProfile.id)).not.toBeNull();
-        await expect(TokenStorage.getCredentialsForServerUrl(
-            removedProfile.serverUrl,
-            { serverId: removedProfile.id },
-        )).resolves.toBeNull();
-        await expect(TokenStorage.getCredentialsForServerUrl(
-            retainedProfile.serverUrl,
-            { serverId: retainedProfile.id },
-        )).resolves.toMatchObject({ token: 'retained-token' });
-
         try {
-            await vi.waitFor(() => expect(removalSettled).toBe(true));
+            try {
+                await vi.waitFor(() => expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === 'DELETE')).toHaveLength(2));
+                expect(profiles.getServerProfileById(removedProfile.id)).toBeNull();
+                expect(profiles.getServerProfileById(retainedProfile.id)).not.toBeNull();
+                await expect(TokenStorage.getCredentialsForServerUrl(
+                    removedProfile.serverUrl,
+                    { serverId: removedProfile.id },
+                )).resolves.toBeNull();
+                await expect(TokenStorage.getCredentialsForServerUrl(
+                    retainedProfile.serverUrl,
+                    { serverId: retainedProfile.id },
+                )).resolves.toMatchObject({ token: 'retained-token' });
+
+                await vi.waitFor(() => expect(removalSettled).toBe(true));
+                expect(nativeBindings.bindings.get(origin)).toBe('removed-certificate');
+                if (afterForget === 'saved again') {
+                    await profiles.upsertServerProfile({ serverUrl: origin, name: 'Saved again' });
+                } else if (afterForget === 'choosing a replacement') {
+                    nativeBindings.bindings.set(origin, 'replacement-certificate');
+                } else if (afterForget === 'waiting for a hanging gateway') {
+                    await vi.advanceTimersByTimeAsync(DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS);
+                    const deletes = fetchSpy.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+                    expect(deletes.map(([, init]) => init?.signal?.aborted)).toEqual([true, true]);
+                    expect(nativeBindings.bindings.has(origin)).toBe(false);
+                }
+            } finally {
+                releaseCleanup();
+                await removal;
+            }
+
+            const deleteCalls = fetchSpy.mock.calls.filter(([, init]) => init?.method === 'DELETE');
+            expect(deleteCalls).toHaveLength(2);
+            expect(new Set(deleteCalls.map(([url]) => String(url)))).toEqual(new Set([
+                'http://127.0.0.1:49151/v1/push-tokens/ExponentPushToken%5Bcurrent%5D',
+                'http://127.0.0.1:49151/v1/push-tokens/ExponentPushToken%5Blast%5D',
+            ]));
+            for (const [, init] of deleteCalls) {
+                const headers = new Headers(init?.headers);
+                expect(headers.get('Authorization')).toBe('Bearer removed-token');
+                expect(headers.get('x-happier-home-client-certificate-admission')).toBe('local-certificate-admission');
+            }
+
+            await vi.waitFor(() => expect(nativeBindings.stopEndpoint).toHaveBeenCalledWith('removed-certificate'));
+            if (afterForget === 'saved again') {
+                expect(nativeBindings.bindings.get(origin)).toBe('removed-certificate');
+            } else if (afterForget === 'choosing a replacement') {
+                expect(profiles.getServerProfileById(removedProfile.id)).toBeNull();
+                expect(nativeBindings.bindings.get(origin)).toBe('replacement-certificate');
+            } else {
+                await vi.waitFor(() => expect(nativeBindings.bindings.has(origin)).toBe(false));
+            }
         } finally {
-            releaseCleanup();
-            await removal;
+            if (afterForget === 'waiting for a hanging gateway') vi.useRealTimers();
+            localStorageHandle.restore();
         }
-
-        const deleteCalls = fetchSpy.mock.calls.filter(([, init]) => init?.method === 'DELETE');
-        expect(deleteCalls).toHaveLength(2);
-        expect(new Set(deleteCalls.map(([url]) => String(url)))).toEqual(new Set([
-            'https://removed.example.test/v1/push-tokens/ExponentPushToken%5Bcurrent%5D',
-            'https://removed.example.test/v1/push-tokens/ExponentPushToken%5Blast%5D',
-        ]));
-        expect(new Headers(deleteCalls[0]?.[1]?.headers).get('Authorization')).toBe('Bearer removed-token');
-
-        localStorageHandle.restore();
     });
 
     it('releases the HTTPS origin association only when its last saved Home is forgotten', async () => {

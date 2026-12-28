@@ -215,6 +215,11 @@ export function isManagedHomeClientCertificateLocked(origin: string): boolean {
     return readOrganizationCertificate(origin, 'home')?.locked === true;
 }
 
+export async function readSavedHomeClientCertificateBindingId(origin: string): Promise<string | null> {
+    const binding = await native?.prepareBinding(origin, null).catch(() => null);
+    return binding?.status === 'ready' ? binding.bindingId : null;
+}
+
 export async function readHomeClientCertificateBinding(origin: string) {
     await initializeMobileOrganizationPolicy();
     const managed = readOrganizationCertificate(origin, 'home');
