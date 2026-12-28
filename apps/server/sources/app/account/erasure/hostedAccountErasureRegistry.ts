@@ -37,7 +37,7 @@ const participants = {
 
 const outsideServices = ['billing', 'backup_vault', 'deployment_access'] as const satisfies readonly ServiceStep[];
 
-function outsideErasureServiceRemoved(step: OutsideStep, env: NodeJS.ProcessEnv): boolean {
+function outsideErasureServiceMissing(step: OutsideStep, env: NodeJS.ProcessEnv): boolean {
     switch (step) {
         case 'billing':
             return !readServerConfigRaw(env, BILLING_SERVER_CONFIG.POLAR_ACCESS_TOKEN)
@@ -55,8 +55,8 @@ export function makeInitialOutsideAccountErasure(
     brokerOperations: PrivateProvisionBrokerLifecycleRequestV1[], env: NodeJS.ProcessEnv,
 ): OutsideErasure {
     const pending: OutsideStep[] = outsideServices.filter(step =>
-        step === 'backup_vault' || !outsideErasureServiceRemoved(step, env));
-    // Existing operation references still need an unconfirmed notice if the destination was removed.
+        step === 'backup_vault' || !outsideErasureServiceMissing(step, env));
+    // Work the Broker already holds stays pending even while its settings are missing.
     if (brokerOperations.length) pending.push('cloud_machines');
     return { phase: 'outside', pending, brokerOperations };
 }
@@ -69,17 +69,11 @@ export function readOutsideAccountErasure(value: string): OutsideErasure | null 
 
 /** Retry each unfinished outside effect independently against its existing authority. */
 export async function finishHostedAccountErasure(input: HostedAccountErasure, marker: Marker, outside: OutsideErasure) {
+    // Settings may be missing for one sweep, so only the service's own answer finishes its step.
     const pending: OutsideStep[] = [];
-    const unconfirmed: AccountErasureExternalStepV1[] = [];
     let brokerOperations = outside.brokerOperations;
     for (const step of outside.pending) {
-        const removed = outsideErasureServiceRemoved(step, input.env);
         if (step === 'cloud_machines') {
-            if (removed) {
-                unconfirmed.push(step);
-                brokerOperations = [];
-                continue;
-            }
             const signal = new AbortController().signal;
             const remaining: PrivateProvisionBrokerLifecycleRequestV1[] = [];
             for (const operation of brokerOperations) {
@@ -97,15 +91,14 @@ export async function finishHostedAccountErasure(input: HostedAccountErasure, ma
             if (remaining.length === 0) continue;
         } else {
             try {
-                if ((step === 'backup_vault' || !removed) && await participants[step](input)) continue;
+                if (await participants[step](input)) continue;
             } catch {
-                // A failed outside participant leaves its own step pending while configured.
+                // A failed outside participant leaves its own step pending.
             }
         }
-        if (!removed) pending.push(step);
-        unconfirmed.push(step);
+        pending.push(step);
     }
-    for (const step of unconfirmed) {
+    for (const step of pending) {
         warn({ module: 'account-erasure', participant: step }, 'Outside Account erasure remains unconfirmed');
     }
     try {
@@ -121,5 +114,5 @@ export async function finishHostedAccountErasure(input: HostedAccountErasure, ma
         // The committed marker remains retryable. Keep the physical purging result.
         warn({ module: 'account-erasure' }, 'Outside Account erasure progress could not be recorded');
     }
-    return unconfirmed;
+    return pending;
 }

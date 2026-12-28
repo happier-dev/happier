@@ -11663,9 +11663,9 @@ erasure owner at startup and on its regular sweep. It needs no signed-in device
 or recovery key. Blob locators stay available while Home deletion is pending.
 The purge replaces the retirement intent with the minimum references for
 unfinished outside steps in the same transaction. The retention worker
-retries each configured step separately and clears the marker once those
-steps settle or their services are removed. A removed service is reported
-as unconfirmed. The Home's age-based retention settings do not govern this
+retries each step separately and clears the marker once every service has
+confirmed its step. A step whose service settings are missing stays pending and
+is reported as unconfirmed. The Home's age-based retention settings do not govern this
 already admitted deletion. Hosted Analytics uses the existing tombstone for
 each removed Environment's Source partition. The purge commits it with the
 Home deletion. The Environment retention sweep retries unfinished partitions

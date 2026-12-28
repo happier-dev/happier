@@ -968,15 +968,19 @@ describe('private provision broker arm route', () => {
                             return;
                         }
                         if (removeBrokerAfterErasure) {
+                            // Both settings are missing for one sweep, then the same Broker is back.
+                            const origin = process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN;
+                            const submitToken = process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN;
                             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', undefined);
                             vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', undefined);
-                            billingAvailable = true;
                             outsideAttempts.length = 0;
                             await finishPendingAccountErasures();
                             expect(outsideAttempts).toEqual(['billing']);
-                            await expect(db.simpleCache.findUnique({ where: marker })).resolves.toBeNull();
+                            const retained = await db.simpleCache.findUniqueOrThrow({ where: marker });
+                            expect(JSON.parse(retained.value)).toEqual(JSON.parse(pending.value));
                             expect(sandboxAbsent).toBe(false);
-                            return;
+                            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', origin);
+                            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submitToken);
                         }
                         const otherAccount = await createRotatedE2eeAccount({ seed: 93 });
                                         const otherSecret = new Uint8Array(32).fill(105);
@@ -1009,6 +1013,7 @@ describe('private provision broker arm route', () => {
                         const nativeCalls = requests.length;
                         await finishPendingAccountErasures();
                         expect(homeRequests).toHaveLength(2);
+                        expect(accountCloses).toEqual([false, true]);
                         const erasureCleanup = { ...lifecycle, intent: 'cleanup', erasureAccountId: accountId };
                         expect(homeRequests).toEqual([erasureCleanup, erasureCleanup]);
                         const foreignCleanup = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
