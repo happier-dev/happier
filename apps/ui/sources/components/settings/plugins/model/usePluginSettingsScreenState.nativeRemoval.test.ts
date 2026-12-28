@@ -259,7 +259,7 @@ async function renderRemovalOwner(
             execute: async (input, context) => {
                 actionRequests.push({ actionId: 'plugins.install', envelope: ExternalActionRequestEnvelopeV1Schema.parse(context.envelope) });
                 await options.beforeActionResponse?.(context.signal);
-                if (options.installRegistryRequirement) {
+                if (options.installRegistryRequirement && catalogRows.revision('registry-sources') === 1) {
                     return ActionExecuteFailureSchema.parse({
                         ok: false, errorCode: 'plugin_registry_profile_required', error: 'plugin_registry_profile_required',
                         details: options.installRegistryRequirement,
@@ -302,6 +302,13 @@ async function renderRemovalOwner(
             return { protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1, data: {
                 installedPlugins, ...(options.development ? { developmentActions: { create: true }, developmentStatus } : {}),
             } } } };
+        }
+        if (request.method === RPC_METHODS.DAEMON_NPM_REGISTRY_PROFILES_GET && options.installRegistryRequirement) {
+            return { status: 'success', snapshot: { protocolVersion: 1, revision: 1, pausedSources: [], profiles: [{
+                profileId: 'registry_test', displayName: 'Test registry', origin: options.installRegistryRequirement.registryOrigin,
+                scopes: [], useAsDefault: false, allowPrivateNetwork: false, hasCredentials: true,
+                authenticationState: 'configured', availability: 'available', lastSuccessfulCheckAtMs: null, updatedAtMs: 1,
+            }] } };
         }
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
             protocolVersion: 1,
@@ -469,7 +476,7 @@ async function renderRemovalOwner(
         publishHomeAccountChange(scope.serverId, [artifactId], { changeKinds: ['artifact'] });
         return result;
     };
-    return { hook, requests, actionRequests, storage, scope, machine, publishMachine, publishAccountEnabled, catalog, censusReads, artifacts, decideInstall, nativeExecutions, nativeInvocations,
+    return { hook, requests, actionRequests, storage, scope, machine, publishMachine, publishAccountEnabled, catalog, catalogRows, censusReads, artifacts, decideInstall, nativeExecutions, nativeInvocations,
         nativeApprovalProofs, nativeInstallCommitCount: () => nativeInstallCommits };
 }
 
@@ -639,29 +646,45 @@ describe('Plugin install/update originating approval state', () => {
         }
     });
 
-    it('opens registry selection when the receiving daemon requires a profile before catalog install', async () => {
-        const requirement = { registryOrigin: 'https://nldw4-5-40-40.tailfce179.ts.net:39178',
-            packageName: '@qa-l12/dash104-provider', registryProfileId: null };
-        const { hook, catalog, actionRequests, nativeInstallCommitCount } = await renderRemovalOwner('disable', [], {
-            catalog: true, browse: true, installRegistryRequirement: requirement,
+    it('loads profiles on the requesting Machine and resumes Quick Install from cold Browse', async () => {
+        const requirement = { registryOrigin: 'https://registry.example.test',
+            packageName: 'example-compute', registryProfileId: null };
+        const { hook, catalog, catalogRows, actionRequests, nativeInstallCommitCount } = await renderRemovalOwner('disable', [], {
+            catalog: true, browse: true, management: false, installRegistryRequirement: requirement,
         });
         const { ModalProvider } = await import('@/modal');
         const screen = await renderSettingsView(React.createElement(ModalProvider));
-        await act(async () => hook.getCurrent().openDiscoverListing({
-            sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
-        }));
-        await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.sourceId === catalog.source.id)).toBe(true));
+        await act(async () => hook.getCurrent().setSelectedDiscoverSourceId(catalog.source.id));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().canRunDiscoverActions
+            && hook.getCurrent().discoverEntries.some(entry => entry.sourceId === catalog.source.id)).toBe(true));
+        expect(hook.getCurrent().daemonAdministrationAvailable).toBe(false);
         await act(async () => {
-            hook.getCurrent().runCatalogAction({ method: 'install', pluginId: 'example.compute', sourceId: catalog.source.id });
+            hook.getCurrent().installFromBrowse({ pluginId: 'example.compute', sourceId: catalog.source.id });
         });
         await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
         await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.registrySelection.body')).not.toBeNull());
         expect(boundary.alert).not.toHaveBeenCalled();
         expect(nativeInstallCommitCount()).toBe(0);
-        await act(async () => { screen.pressByTestId('settings.plugins.registrySelection.cancel'); });
-        await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight('example.compute')).toBe(false));
-        expect(actionRequests).toHaveLength(1);
-        expect(nativeInstallCommitCount()).toBe(0);
+        await waitForControl(screen, 'settings.plugins.registries.profile.registry_test');
+        expect(boundary.rpc.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
+            machineId: 'controller-1', method: RPC_METHODS.DAEMON_NPM_REGISTRY_PROFILES_GET,
+        }));
+        const bindingId = `settings.plugins.registries.marketplaceBinding.${catalog.source.id}`;
+        const binding = () => screen.findAll(node => node.props.testID === bindingId && typeof node.props.onSelect === 'function')[0];
+        await waitForHomeGovernance(() => expect(binding()?.props.items).toContainEqual(
+            expect.objectContaining({ id: 'registry_test' }),
+        ));
+        await act(async () => binding()!.props.onSelect('registry_test'));
+        await waitForHomeGovernance(() => expect(catalogRows.read('registry-sources').value).toMatchObject({
+            sources: [expect.objectContaining({ id: catalog.source.id, npmRegistryProfileId: 'registry_test' })],
+        }));
+        const continueId = 'settings.plugins.registrySelection.continue';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(continueId)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(continueId);
+        await vi.waitFor(() => expect(nativeInstallCommitCount()).toBe(1));
+        expect(actionRequests).toHaveLength(2);
+        expect(actionRequests[1]?.envelope.target).toEqual(actionRequests[0]?.envelope.target);
+        expect(actionRequests[1]?.envelope.input).toEqual(actionRequests[0]?.envelope.input);
     });
 
     it('binds a bulk Install press to the original Machines after the selection changes', async () => {

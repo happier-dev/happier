@@ -765,7 +765,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
                             machine: initialTarget.machine.id,
                             server: initialTarget.serverId,
                         },
-                        daemonOperationsAvailable: daemonAdministrationAvailable,
+                        daemonOperationsAvailable: administrationTargetSelection.canExecute,
                         targetSelection: administrationTargetSelection,
                     });
                     // The profile dialog owns source mutation and its existing revision publication.
@@ -812,7 +812,7 @@ export function usePluginSettingsScreenState(params: Readonly<{
             }
         })();
         return settlement;
-    }, [administrationTargetSelection, daemonAdministrationAvailable, catalog.resolveInstallEntry, executionTarget, installedExecution.execute, captureMutationPublication, isPluginActionInFlight, markPluginActionFinished, markPluginActionStarted, reportUnknownMutation, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
+    }, [administrationTargetSelection, catalog.resolveInstallEntry, executionTarget, installedExecution.execute, captureMutationPublication, isPluginActionInFlight, markPluginActionFinished, markPluginActionStarted, reportUnknownMutation, refreshPluginTruth, resolveCurrentExecutionTarget, selectedMachineScopeKey]);
 
     const installFromBrowse = React.useCallback((listing: PluginListingRouteParams) => {
         if (!canRunDiscoverActions) return;
