@@ -551,6 +551,22 @@ it('keeps historical errors in the graph and Routes when the saved check window 
   expect(screen.getTextContent()).toContain('2.4% errors');
 });
 
+it.each([[2.5, '$2.50'], [undefined, null]])('heads Spend with the newest hour only, priced (%s) or not', async (value, latest) => {
+  const config: TelemetryKeyFlowConfigV1 = { ...keyFlow, measure: { kind: 'spend', costMode: 'api_equivalent' },
+    threshold: { operator: 'above', value: 5 } };
+  const history: TelemetryMetricsReadResultV1 = { ...read, routes: [], trend: [
+    { since: NOW - 2 * HOUR, until: NOW - HOUR, unit: 'USD', count: 4, value: 1.25 },
+    { since: NOW - HOUR, until: NOW, unit: 'USD', count: 3, ...(value === undefined ? {} : { value }) },
+  ] };
+  const screen = await renderScreen(
+    <ServiceCheckCollectorTrendReaderContext.Provider value={async () => history}>
+      <ItemList><ServiceCheckDetail row={row('keyFlow', config)} nowMs={NOW} /></ItemList>
+    </ServiceCheckCollectorTrendReaderContext.Provider>,
+  );
+  const { TelemetryChartHead } = await import('./TelemetryChartHead');
+  expect(screen.findHostByTestId('services.check.keyFlow.latency')?.findByType(TelemetryChartHead).props.latest).toBe(latest);
+});
+
 it('draws separate error traces across a six-hour gap and leaves space through now', async () => {
   const interval = read.trend[0]!;
   // Keep each contiguous stroke resolvable at this chart width.
