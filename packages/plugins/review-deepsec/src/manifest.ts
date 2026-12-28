@@ -91,7 +91,7 @@ export const DEEPSEC_PLUGIN = definePlugin({
       title: { key: 'deepSec.options.count.title', fallback: 'Count files' },
       description: { key: 'deepSec.options.count.description', fallback: 'Count files before applying the file limit or starting a paid investigation.' },
       scopes: ['machine'],
-      surfaces: ['ui', 'plugin'],
+      surfaces: ['ui', 'agent', 'plugin'],
       dangerLevel: 'safe',
       readOnly: true,
       hostAccess: ['deepsec-process', 'deepsec-workspace'],

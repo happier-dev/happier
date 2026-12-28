@@ -52,7 +52,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
     [CLAWPATCH_COUNT_ACTION]: {
       title: optionText('countSlices', 'Count slices'),
       description: optionText('countSlicesDescription', 'Count slices selected for this Hunt before any paid review.'),
-      scopes: ['machine'], surfaces: ['ui', 'plugin'], dangerLevel: 'safe', readOnly: true,
+      scopes: ['machine'], surfaces: ['ui', 'agent', 'plugin'], dangerLevel: 'safe', readOnly: true,
       hostAccess: ['clawpatch-workspace', 'clawpatch-process'],
       operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation: 'supported', presentation: { onStart: 'current' } },
       inputSchema: {
