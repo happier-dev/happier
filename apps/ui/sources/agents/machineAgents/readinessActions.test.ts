@@ -280,7 +280,7 @@ describe('readiness user intents through mounted Actions', () => {
         expect(boundary.rpc).not.toHaveBeenCalled();
         expect(second.getCurrent()).toMatchObject({ phase: 'failed', failure: 'action_disabled', terminalId: null });
         home.answer(addressed.serverId, '/v2/account/settings', { body: { version: 2, content: { t: 'plain', v: {} } } });
-        await act(async () => { await first.getCurrent().checkAgain(); });
+        await act(async () => { await first.getCurrent().restart(); });
         expect(second.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'first-login' });
         await waitForHomeGovernance(() => expect(statusReads()).toBe(1));
         home.answer(addressed.serverId, '/v2/account/settings', { body: { version: 3, content: { t: 'plain', v: {

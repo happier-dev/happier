@@ -267,7 +267,7 @@ export function useAgentSignIn(target: Readonly<{ serverId?: string | null; mach
     if ((operation === 'cancel' || operation === 'restart') && !entry.terminalId && entry.opening) await entry.opening;
     const terminalId = entry.terminalId;
     if (operation === 'cancel' && !terminalId) return;
-    const actionOperation = !terminalId && (operation === 'restart' || operation === 'status' && entry.state.phase === 'failed') ? 'start' : operation;
+    const actionOperation = !terminalId && operation === 'restart' ? 'start' : operation;
     if (!boundTarget.lifetime.isCurrent()) return;
     const reviewLaunch = actionOperation === 'start' || actionOperation === 'restart' ? review.current : undefined;
     const selectedLaunchId = operation === 'start' ? launchId : entry.state.launchId;

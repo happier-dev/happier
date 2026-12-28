@@ -19,6 +19,7 @@ import { t } from '@/text';
 export type AgentSignInTerminalHandlers = Readonly<{
     onOpenUrl: (url: string) => void;
     onCheckAgain: () => void;
+    onRetryStart?: () => void;
     onCopyDeviceCode?: () => void;
     onStartSession?: () => void;
     onClose: () => void;
@@ -96,7 +97,7 @@ function SidePanel(props: AgentSignInTerminalViewProps) {
             <DeviceCode value={props.deviceCode} onCopy={handlers.onCopyDeviceCode} testID={testID} />
             {session.authUrl ? <AuthUrl url={session.authUrl} onOpen={handlers.onOpenUrl} testID={testID} /> : null}
             {session.failure ? (
-                <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} onCheckAgain={handlers.onCheckAgain} testID={testID} />
+                <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} handlers={handlers} testID={testID} />
             ) : (
                 <>
                     {session.phase !== 'failed' ? <WaitingLine startedAtMs={session.startedAtMs} /> : null}
@@ -146,8 +147,14 @@ function SignInSheet(props: AgentSignInTerminalViewProps) {
                         <RoundButton testID={`${testID}.openUrl`} title={t('machineAgents.openSignInPage')} onPress={() => handlers.onOpenUrl(session.authUrl!)} />
                     ) : null}
                     {session.failure ? (
-                        <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} onCheckAgain={handlers.onCheckAgain} testID={testID} />
-                    ) : session.phase !== 'failed' ? <WaitingLine startedAtMs={session.startedAtMs} /> : null}
+                        <SignInFailureLine agentTitle={props.agentTitle} failure={session.failure} handlers={handlers} testID={testID} />
+                    ) : session.phase !== 'failed' ? (
+                        <>
+                            <WaitingLine startedAtMs={session.startedAtMs} />
+                            <RoundButton testID={`${testID}.checkAgain`} size="small" display="inverted"
+                                title={t('machineAgents.checkAgain')} onPress={handlers.onCheckAgain} />
+                        </>
+                    ) : null}
                 </>
             )}
             <ExpandableItem
@@ -166,7 +173,7 @@ function SignInSheet(props: AgentSignInTerminalViewProps) {
 }
 
 /** One cause, one line, one next step, on the panel's own text edge. */
-function SignInFailureLine(props: Readonly<{ agentTitle: string; failure: string | null | undefined; onCheckAgain: () => void; testID: string }>) {
+function SignInFailureLine(props: Readonly<{ agentTitle: string; failure: string | null | undefined; handlers: AgentSignInTerminalHandlers; testID: string }>) {
     const message = (() => {
         const decision = props.failure ? formatApprovalDecisionFailureLabel(props.failure) : null;
         if (decision) return decision;
@@ -192,7 +199,9 @@ function SignInFailureLine(props: Readonly<{ agentTitle: string; failure: string
                 size="line"
                 kind="error"
                 title={message}
-                action={{ label: t('machineAgents.checkAgain'), onPress: props.onCheckAgain, testID: `${props.testID}.checkAgain` }}
+                action={props.handlers.onRetryStart
+                    ? { label: t('common.retry'), onPress: props.handlers.onRetryStart, testID: `${props.testID}.retryStart` }
+                    : { label: t('machineAgents.checkAgain'), onPress: props.handlers.onCheckAgain, testID: `${props.testID}.checkAgain` }}
             />
         </HappierBodyEdgeContext.Provider>
     );

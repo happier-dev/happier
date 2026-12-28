@@ -162,6 +162,31 @@ describe('shared Agent sign-in', () => {
       expect(presenter.getCurrent()).toMatchObject({ signInScope: null });
     } finally { await presenter.unmount(); }
   });
+  it('rechecks a failed status read without launching and starts only on an explicit retry', async () => {
+    let reads = 0;
+    boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
+      if (method === 'daemon.agents.signIn.status') {
+        if (++reads === 1) throw new Error('status unavailable');
+        return { status: 'signedOut', installed: true, checkedAt: Date.now(), nativeLogin: 'login_terminal', connectedServices: [] };
+      }
+      if (method === 'daemon.agents.signIn.prepare') return { method: 'native', launch: { kind: 'agent_login', agentId: 'codex' } };
+      if (method === 'daemon.terminal.ensure') return { ok: true, terminalId: 'status-retry-login', reused: false };
+      throw new Error(method);
+    });
+    const presenter = await renderHook(() => useAgentSignIn({ serverId, machineId: 'status-retry', agentId: 'codex' }));
+    try {
+      await act(async () => { await presenter.getCurrent().checkAgain(); });
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'failed', terminalId: null });
+      await act(async () => { await presenter.getCurrent().checkAgain(); });
+      expect(reads).toBe(2);
+      expect(boundary.rpc.mock.calls.map(([request]) => request.method)).toEqual([
+        'daemon.agents.signIn.status', 'daemon.agents.signIn.status',
+      ]);
+      await act(async () => { await presenter.getCurrent().restart(); });
+      expect(presenter.getCurrent()).toMatchObject({ phase: 'waiting', terminalId: 'status-retry-login' });
+    } finally { await presenter.unmount(); }
+  });
+
   it('reads scope when the terminal opens and does no background work while waiting', async () => {
     vi.useFakeTimers();
     let signedIn = false;
