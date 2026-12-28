@@ -3527,7 +3527,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const fr: Copy = {
     encryptionModeDescription: "Chiffre le contenu de ton compte avant son envoi à ton Home.",
     enableEncryptionConfirmTitle: "Activer le chiffrement de bout en bout",
-    enableEncryptionConfirmSummary: "Le contenu de ton compte sera chiffré. Garde ta clé de récupération pour ouvrir le contenu chiffré sur un autre appareil. Associe de nouveau les ordinateurs que tu as associés quand le chiffrement était désactivé. L’historique d’utilisation des services connectés est supprimé.",
+    enableEncryptionConfirmSummary: "Le contenu de ton compte sera chiffré. Ce Home pourra toujours lire tes sessions non chiffrées, y compris tout ce que tu y ajouteras. Lance une nouvelle session pour utiliser le chiffrement de bout en bout. Garde ta clé de récupération pour ouvrir le contenu chiffré sur un autre appareil. Associe de nouveau les ordinateurs que tu as associés quand le chiffrement était désactivé. L’historique d’utilisation des services connectés est supprimé.",
     encryptionRecoveryKeyRequired: "Saisis ta clé de récupération pour continuer. La clé reste sur cet appareil.",
     encryptionStaysOnHere: "Ce Home ne permet pas de désactiver ensuite le chiffrement.",
     encryptionUpdateRequired: "Mets à jour Happier sur cet appareil, puis réactive le chiffrement de bout en bout.",

@@ -3449,7 +3449,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const ja: Copy = {
     encryptionModeDescription: "アカウントのコンテンツを Home に送信する前に暗号化します。",
     enableEncryptionConfirmTitle: "エンドツーエンド暗号化を有効にする",
-    enableEncryptionConfirmSummary: "アカウントのコンテンツが暗号化されます。別のデバイスで暗号化されたコンテンツを開くには、リカバリーキーを保管してください。暗号化がオフの間にペアリングしたコンピューターは、もう一度ペアリングしてください。 接続済みサービスの利用履歴は削除されます。",
+    enableEncryptionConfirmSummary: "アカウントのコンテンツが暗号化されます。暗号化されていないセッションは、後から追加する内容も含め、この Home で引き続き読み取れます。エンドツーエンド暗号化を使うには、新しいセッションを開始してください。別のデバイスで暗号化されたコンテンツを開くには、リカバリーキーを保管してください。暗号化がオフの間にペアリングしたコンピューターは、もう一度ペアリングしてください。 接続済みサービスの利用履歴は削除されます。",
     encryptionRecoveryKeyRequired: "続けるにはリカバリーキーを入力してください。キーはこのデバイスに留まります。",
     encryptionStaysOnHere: "このHomeでは、暗号化を後からオフに戻すことはできません。",
     encryptionUpdateRequired: "このデバイスで Happier を更新してから、もう一度エンドツーエンド暗号化を有効にしてください。",

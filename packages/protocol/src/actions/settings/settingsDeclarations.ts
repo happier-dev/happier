@@ -163,7 +163,7 @@ export function readAccountEncryptionConversionApprovalCopyV1(input: unknown) {
     return {
       titleKey: 'settingsAccount.enableEncryptionConfirmTitle',
       summaryKey: 'settingsAccount.enableEncryptionConfirmSummary',
-      summary: 'Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.',
+      summary: 'Your Account content will be encrypted. Your unencrypted Sessions stay readable to this Home, including anything you add to them. Start a new Session to use end-to-end encryption. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.',
     } as const;
   }
   return {

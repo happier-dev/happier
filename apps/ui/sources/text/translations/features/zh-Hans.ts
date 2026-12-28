@@ -3394,7 +3394,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const zhHans: Copy = {
     encryptionModeDescription: "将账户内容发送到 Home 之前先加密。",
     enableEncryptionConfirmTitle: "开启端到端加密",
-    enableEncryptionConfirmSummary: "你的账户内容将被加密。请保管好恢复密钥，以便在其他设备上打开加密内容。请重新配对在加密关闭期间配对的电脑。 已连接服务的使用历史记录将被删除。",
+    enableEncryptionConfirmSummary: "你的账户内容将被加密。此 Home 仍可读取你未加密的会话，包括之后添加到这些会话中的内容。要使用端到端加密，请开始新会话。请保管好恢复密钥，以便在其他设备上打开加密内容。请重新配对在加密关闭期间配对的电脑。 已连接服务的使用历史记录将被删除。",
     encryptionRecoveryKeyRequired: "输入恢复密钥以继续。密钥保留在此设备上。",
     encryptionStaysOnHere: "此 Home 不允许之后再关闭加密。",
     encryptionUpdateRequired: "请先在此设备上更新 Happier，然后重新开启端到端加密。",

@@ -3491,7 +3491,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const ca: Copy = {
     encryptionModeDescription: "Xifra el contingut del compte abans d’enviar-lo al teu Home.",
     enableEncryptionConfirmTitle: "Activa el xifratge d’extrem a extrem",
-    enableEncryptionConfirmSummary: "El contingut del teu compte es xifrarà. Desa la clau de recuperació per obrir el contingut xifrat en un altre dispositiu. Torna a aparellar els ordinadors que vas aparellar mentre el xifratge estava desactivat. Se suprimeix l’historial d’ús dels serveis connectats.",
+    enableEncryptionConfirmSummary: "El contingut del teu compte es xifrarà. Aquest Home podrà continuar llegint les teves sessions sense xifrar i tot el que hi afegeixis. Inicia una sessió nova per fer servir el xifratge d’extrem a extrem. Desa la clau de recuperació per obrir el contingut xifrat en un altre dispositiu. Torna a aparellar els ordinadors que vas aparellar mentre el xifratge estava desactivat. Se suprimeix l’historial d’ús dels serveis connectats.",
     encryptionRecoveryKeyRequired: "Introdueix la clau de recuperació per continuar. La clau es queda en aquest dispositiu.",
     encryptionStaysOnHere: "Aquesta Home no et permet tornar a desactivar el xifratge.",
     encryptionUpdateRequired: "Actualitza Happier en aquest dispositiu i torna a activar el xifratge d’extrem a extrem.",

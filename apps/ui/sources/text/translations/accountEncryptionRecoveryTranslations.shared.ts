@@ -7,7 +7,7 @@ export type Copy = typeof en;
 export const en = {
     encryptionModeDescription: "Encrypt your Account content before it’s sent to your Home.",
     enableEncryptionConfirmTitle: "Turn on end-to-end encryption",
-    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.",
+    enableEncryptionConfirmSummary: "Your Account content will be encrypted. Your unencrypted Sessions stay readable to this Home, including anything you add to them. Start a new Session to use end-to-end encryption. Keep your recovery key to open encrypted content on another device. If you paired any computers while encryption was off, you’ll need to pair them again. Connected-service usage history is deleted.",
     encryptionRecoveryKeyRequired: "Enter your recovery key to continue. The key stays on this device.",
     encryptionStaysOnHere: "This Home doesn’t let you turn encryption off again.",
     encryptionUpdateRequired: "Update Happier on this device, then turn on end-to-end encryption again.",

@@ -3415,7 +3415,7 @@ const en = Shared_accountEncryptionRecoveryTranslations.en;
 const zhHant: Copy = {
     encryptionModeDescription: "將帳戶內容傳送到 Home 前先加密。",
     enableEncryptionConfirmTitle: "開啟端對端加密",
-    enableEncryptionConfirmSummary: "你的帳戶內容將會加密。請妥善保管復原金鑰，以便在其他裝置上開啟加密內容。請重新配對在加密關閉期間配對的電腦。 已連線服務的使用記錄將會刪除。",
+    enableEncryptionConfirmSummary: "你的帳戶內容將會加密。此 Home 仍可讀取你未加密的工作階段，包括之後新增到這些工作階段的內容。若要使用端對端加密，請開始新的工作階段。請妥善保管復原金鑰，以便在其他裝置上開啟加密內容。請重新配對在加密關閉期間配對的電腦。 已連線服務的使用記錄將會刪除。",
     encryptionRecoveryKeyRequired: "輸入復原金鑰以繼續。金鑰會留在此裝置上。",
     encryptionStaysOnHere: "此 Home 不允許之後再關閉加密。",
     encryptionUpdateRequired: "請先在此裝置上更新 Happier，然後重新開啟端對端加密。",
