@@ -497,6 +497,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const lockedDiscussions = { active: false, archived: false };
   let discussionState: 'active' | 'archived' = 'active';
   let loadingPage = false;
+  let activePages = 0;
   const emptyProjection = { comments: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['comments']>,
     proposals: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['proposals']> };
   let projected: (typeof emptyProjection & { checkoutWork?: DesignWorkV1 }) | undefined = emptyProjection;
@@ -605,29 +606,62 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     projectDiscussion(discussion);
   }
 
-  async function loadDiscussions(initial?: DesignEditorMountInput['initialDiscussions']) {
-    if (!artifact || loadingPage || !root || input.signal.aborted) return;
+  async function loadDiscussions(initial?: DesignEditorMountInput['initialDiscussions'], refreshActive = false) {
+    if (!artifact || loadingPage || !root || observationSignal.aborted) return;
     const { ref } = artifact;
     loadingPage = true;
-    const state = discussionState;
-    delete discussionErrors[state];
-    const firstPage = cursors[state] == null;
-    render();
+    const displayedState = discussionState;
+    const state = refreshActive ? 'active' : displayedState;
+    let cursor = refreshActive ? null : cursors[state];
+    const firstPage = cursor == null;
+    if (!refreshActive) {
+      delete discussionErrors[state];
+      render();
+    }
+    const before = refreshActive ? [...discussions.values()].filter(thread => !thread.resolved) : [];
     try {
-      const page = await (initial ?? readDesignCanvasDiscussions(input.executeAction, ref, { state, cursor: cursors[state] }, observationSignal));
-      if (!root || input.signal.aborted || !page) return;
-      for (const thread of page.threads) adoptListedDiscussion(thread);
-      lockedDiscussions[state] = page.locked || (!firstPage && lockedDiscussions[state]);
-      cursors[state] = page.next;
+      type Page = NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>;
+      const pages: Page[] = [];
+      const pageCount = refreshActive ? Math.max(1, activePages) : 1;
+      do {
+        const page = await ((pages.length === 0 ? initial : undefined)
+          ?? readDesignCanvasDiscussions(input.executeAction, ref, { state, cursor }, observationSignal));
+        if (!root || observationSignal.aborted || !page) return;
+        pages.push(page);
+        cursor = page.next;
+      } while (cursor && pages.length < pageCount);
+
+      const threads = pages.flatMap(page => page.threads);
+      for (const thread of threads) adoptListedDiscussion(thread);
+      lockedDiscussions[state] = pages.some(page => page.locked) || (!firstPage && lockedDiscussions[state]);
+      cursors[state] = cursor;
+      if (state === 'active') activePages = firstPage ? pages.length : activePages + pages.length;
+      // A missing active thread may still be beyond the range read, or hidden on an incomplete page.
+      if (refreshActive && !cursor && !pages.some(page => page.locked || page.incomplete)) {
+        const listed = new Set(threads.map(thread => thread.first.discussionId));
+        for (const discussion of before) {
+          const id = discussion.first.discussionId;
+          if (!discussion.resolved && discussions.get(id) === discussion && !listed.has(id)) {
+            discussions.delete(id);
+            if (selectedThread?.discussion.discussionId === id) selectedThread = undefined;
+            projected = undefined;
+          }
+        }
+      }
+      return threads;
     } catch (error) {
-      if (root && !input.signal.aborted) {
+      if (!refreshActive && root && !observationSignal.aborted) {
         const message = await failureText(error, say('plugins.design.ui.designDiscussionsCouldNotBe', 'Design discussions could not be read.'), input.presentFailure, observationSignal);
         if (root && !observationSignal.aborted) discussionErrors[state] = message;
       }
     } finally {
       loadingPage = false;
-      if (root && !input.signal.aborted) {
-        if (state !== discussionState) void loadDiscussions();
+      if (root && !observationSignal.aborted) {
+        if (displayedState !== discussionState) void loadDiscussions();
+        if (changedAgain && !readingChanges && !loadingPage) {
+          changedAgain = false;
+          void readChangedDiscussions();
+        }
         render();
       }
     }
@@ -661,10 +695,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   let readingChanges = false;
   let changedAgain = false;
-  /** Read the newest page again. Threads that are already here keep what they show. */
+  /** Refresh the loaded active pages when the host reports a change. */
   async function readChangedDiscussions() {
     if (!root || observationSignal.aborted || (!artifact && !linkReviewReading && !linkReview.length)) return;
-    if (readingChanges) { changedAgain = true; return; }
+    if (readingChanges || loadingPage) { changedAgain = true; return; }
     readingChanges = true;
     try {
       // An empty review cannot be watched by ID, even when publishing reserved one.
@@ -672,21 +706,19 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       await Promise.all(linkReview.filter(({ link, discussionId }) => !link.cloudDestination && !discussionId)
         .map(({ link }) => refreshLinkReviewComments(link, undefined, undefined, observationSignal)));
       if (!artifact || !root || observationSignal.aborted) return;
-      const page = await readDesignCanvasDiscussions(input.executeAction, artifact.ref, { state: 'active', cursor: null }, observationSignal);
-      if (!root || observationSignal.aborted || !page) return;
-      for (const thread of page.threads) adoptListedDiscussion(thread);
-      lockedDiscussions.active = page.locked;
-      render();
+      if (loadingPage) { changedAgain = true; return; }
+      const threads = await loadDiscussions(undefined, true);
+      if (!root || observationSignal.aborted || !threads) return;
       const named = initialProposal;
       if (named && input.initialProposalRef && selectedThread?.discussion.discussionId !== named.discussion.discussionId
-          && !page.threads.some(thread => thread.first.discussionId === named.discussion.discussionId && thread.first.id === named.messageId)) {
+          && !threads.some(thread => thread.first.discussionId === named.discussion.discussionId && thread.first.id === named.messageId)) {
         await refreshInitialProposal();
       }
     } catch {
       // The next change, or opening Comments, reads them again.
     } finally {
       readingChanges = false;
-      if (changedAgain) { changedAgain = false; void readChangedDiscussions(); }
+      if (changedAgain && !loadingPage) { changedAgain = false; void readChangedDiscussions(); }
     }
   }
 

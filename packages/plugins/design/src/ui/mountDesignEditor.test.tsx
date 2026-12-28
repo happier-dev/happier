@@ -2171,6 +2171,65 @@ describe('hosted Design editor mounted observation', () => {
         }, expect.anything());
     });
 
+    it('removes remotely resolved pins and retains threads that move onto a later page', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const row = (discussionId: string, text: string, archivedAt: number | null, messageSeq = 1) => ({
+            id: discussionId, ownerAccountId: 'designer', encryptionMode: 'plain', title: 'Design comments',
+            anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+            creationLocalId: null, messageSeq, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt,
+            capabilities: { postMessages: archivedAt === null, rename: true, archive: archivedAt === null, restore: archivedAt !== null,
+                askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+            latestMessage: { id: `${discussionId}-1`, seq: 1, localId: null, authorAccountId: 'designer', accountActor: null, producerV1: null, createdAt: 1 },
+            firstMessage: { id: `${discussionId}-1`, seq: 1, discussionId, createdAt: 1, localId: null, authorAccountId: 'designer', accountActor: null,
+                producerV1: null, mentionedAccountIds: [], messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-1` },
+                content: { kind: 'canvas_node_comment', node: { v: 1, ref, baseRevision: revision, frameId: 'pricing-page',
+                    frameRevision: work.frames['pricing-page']!.frameRevision, nodeId: layerIdByName(work, 'pricing-page', 'Start a Team') },
+                    content: { v: 1, parts: [{ t: 'text', text }] } } },
+        });
+        const first = row('first', 'First comment', null);
+        const newer = row('newer', 'Newer comment', null);
+        const older = row('older', 'Older comment', null);
+        let pages = [[first], [older]];
+        let listChanged!: () => void;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
+        const executeAction = async (id: string, value: JsonValue) => {
+            if (id !== 'discussion.list') throw new Error(id);
+            const { state, cursor } = DiscussionListQueryV1Schema.parse(value);
+            if (state === 'archived') return emptyDiscussions;
+            const page = cursor ? 1 : 0;
+            return { ...emptyDiscussions, discussions: pages[page] ?? [], nextCursor: pages[page + 1] ? 'next' : null };
+        };
+        await act(async () => { detach = mountDesignEditor({
+            element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
+            watchDiscussions: async (_artifactId, listener) => { listChanged = listener; return { dispose() {} }; },
+            onStatus() {},
+        }); });
+        const pins = () => [...host.querySelectorAll('.dce-pin')].map(pin => pin.getAttribute('aria-label'));
+        expect(pins()).toHaveLength(1);
+        pages = [[newer], [first, older]];
+        await act(async () => listChanged());
+        expect(pins()).toHaveLength(2);
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+            .find(button => button.textContent?.trim().startsWith('Comments'))!.click());
+        await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')]
+            .find(button => button.textContent?.trim() === 'Load more comments')!.click());
+        expect(pins()).toHaveLength(3);
+        pages = [[newer], [older]];
+        await act(async () => listChanged());
+        expect(pins()).toHaveLength(2);
+        pages = [[]];
+        await act(async () => listChanged());
+        expect(pins()).toHaveLength(0);
+    });
+
     it('shows a reaction that changed on an older comment while its thread was closed', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');

@@ -154,6 +154,7 @@ export async function readDesignCanvasDiscussions(
     if (result.serverId !== ref.serverId) return undefined;
     return {
         next: result.nextCursor,
+        incomplete: result.incomplete,
         // Older comments whose key hasn't reached this reader yet. The list never says what they are about.
         locked: result.discussions.some(thread => !thread.keyReadiness),
         threads: result.discussions.flatMap(thread => {
