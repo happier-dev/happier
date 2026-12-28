@@ -185,6 +185,7 @@ export function storeVaultField(input: PluginSecretSourceStoreRequestV1, context
         const store = async (item: string): Promise<boolean> => {
             const fields = { [STORED_FIELD]: input.value };
             // Without versions Vault replaces silently, so look first; with versions it refuses an existing name itself.
+            // The look also refuses a token that could write here but never read the secret back.
             if (!mount.versioned) {
                 try { await readFields(vault, mount, item); return false; }
                 catch (error) { if (!(error instanceof Refusal && error.code === 'not_found')) throw error; }
@@ -196,7 +197,9 @@ export function storeVaultField(input: PluginSecretSourceStoreRequestV1, context
             }
             return true;
         };
-        for (const item of [name, `${name}-${crypto.randomUUID().slice(0, 8)}`]) {
+        const ownName = `${name}-${crypto.randomUUID().slice(0, 8)}`;
+        // Without versions two people can look at the same free name at once, so a new secret there always gets a name of its own.
+        for (const item of mount.versioned ? [name, ownName] : [ownName]) {
             if (await store(item)) return { ok: true, account: input.account, reference: `${encodePath(`${mount.path}/${item}`)}#${STORED_FIELD}` };
         }
         throw new Refusal('acquisition_failed');

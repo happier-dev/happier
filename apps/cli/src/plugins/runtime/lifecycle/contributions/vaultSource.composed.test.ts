@@ -96,8 +96,16 @@ describe('HashiCorp Vault secret source', () => {
             references.push(stored.reference);
             expect(await host.acquire({ contribution, account, reference: stored.reference })).toEqual({ ok: true, value });
         }
-        expect(references[1]).toBe(`${vaultId}/a-b#value`);
+        expect(references[1]).toMatch(vaultId === 'old' ? /^old\/a-b-[0-9a-f]{8}#value$/ : /^secret\/a-b#value$/);
         expect(secrets[`${vaultId}/Deploy key`]).toEqual({ value: 'private-existing' });
+    });
+
+    it.each(['secret', 'old'])('keeps two secrets of one title saved at the same moment (%s)', async vaultId => {
+        const { host, contribution, account } = await start(kvServer({ secrets: {} }));
+        const values = ['private-first', 'private-second'];
+        const stored = await Promise.all(values.map(value => host.store(contribution, { account, vaultId, title: 'Deploy key', value })));
+        expect(await Promise.all(stored.map(result => result.ok
+            ? host.acquire({ contribution, account, reference: result.reference }) : result))).toEqual(values.map(value => ({ ok: true, value })));
     });
 
     it('sends the token only to the server in the person\'s own settings', async () => {

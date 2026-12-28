@@ -14173,6 +14173,8 @@ empty destinations for Store-in and export. Field-only plugins remain supported;
 the picker derives their destinations from fields at its existing read owner.
 The 1Password source uses `op vault list` independently of item enumeration.
 Vault and Infisical list their mounts and their project environments the same way.
+A Vault KV version 1 mount can't refuse a name already taken, so a new secret there always gets
+a short suffix; version 2 keeps the plain title when it is free.
 Store returns an Account and
 field reference; it never returns the written value. The SDK's public schema
 and activation ABI also serve external plugin authors.
