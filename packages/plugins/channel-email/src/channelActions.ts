@@ -115,7 +115,7 @@ export async function setupEmailChannels(input: unknown, context: PluginInvocati
   const mailbox = normalizeEmailAddress(setup.mailbox);
   if (mailbox === null) throw new PluginError({ code: 'email_configuration_invalid', message: 'Enter one mailbox address.' });
   const { credentialRef, resendReceivingAddress: receivingAddressInput, ...fields } = setup;
-  const resendReceivingAddress = receivingAddressInput === undefined ? undefined : normalizeEmailAddress(receivingAddressInput);
+  const resendReceivingAddress = receivingAddressInput?.trim() ? normalizeEmailAddress(receivingAddressInput) : undefined;
   if (resendReceivingAddress === null) throw new PluginError({ code: 'email_configuration_invalid', message: 'Enter one Resend receiving address.' });
   const config = EMAIL_CONFIG_SCHEMA.parse({ ...fields, mailbox,
     ...(resendReceivingAddress === undefined ? {} : { resendReceivingAddress }),

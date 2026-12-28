@@ -27,6 +27,7 @@ export const EMAIL_SETUP_INPUT_SCHEMA = defineProtocolObject({
   transport: transport.optional(),
   transportConfig: defineProtocolJsonValue().optional(),
   credentialRef: QualifiedConnectedAccountRefSchema,
+  resendReceivingAddress: defineProtocolString().optional(),
 }, { policy: 'closed' });
 
 export const EMAIL_CONFIG_SCHEMA = defineProtocolObject({

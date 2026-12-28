@@ -65,6 +65,26 @@ describe('Resend inbound webhook', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each(['', '  '])('uses the mailbox for a cleared Resend address (%j)', async resendReceivingAddress => {
+    const fixture = await createEmailTransportFixture();
+    try {
+      const setup = { ...config, credentialRef, resendInbound: true };
+      const omittedAddress = await fixture.invoke(EMAIL_CHANNEL_ACTION_IDS.setup, setup);
+      expect(omittedAddress).toMatchObject({ recommendedTransport: 'durablePush' });
+      await expect(fixture.invoke(EMAIL_CHANNEL_ACTION_IDS.setup, { ...setup, resendReceivingAddress }))
+        .resolves.toEqual(omittedAddress);
+    } finally { await fixture.dispose(); }
+  });
+
+  it('rejects a malformed nonblank Resend receiving address', async () => {
+    const fixture = await createEmailTransportFixture();
+    try {
+      await expect(fixture.invoke(EMAIL_CHANNEL_ACTION_IDS.setup, {
+        ...config, credentialRef, resendInbound: true, resendReceivingAddress: 'not an address',
+      })).rejects.toMatchObject({ code: 'email_configuration_invalid' });
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([
     { to: mailbox, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
     { to: mailbox, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true, birthMessage: true },
