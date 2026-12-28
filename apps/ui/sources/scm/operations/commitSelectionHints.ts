@@ -26,5 +26,5 @@ export function isFileSelectedForCommit(input: Readonly<{
 }>): boolean {
     return isAtomicCommitStrategy(input.commitStrategy)
         ? input.atomicSelectionPaths.has(input.file.fullPath)
-        : input.file.isIncluded === true;
+        : (input.file.hasIncludedDelta ?? input.file.isIncluded) === true;
 }

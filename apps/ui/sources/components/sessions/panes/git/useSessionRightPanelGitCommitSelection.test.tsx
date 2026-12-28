@@ -61,7 +61,7 @@ describe('useSessionRightPanelGitCommitSelection', () => {
     });
     it('keeps the commit checkboxes meaning staged changes while a proposal is selected (lab WT4-C2: a view state only)', async () => {
         const ordinaryPaths = ['src/ordinary.ts'];
-        const files = [scmFile('src/ordinary.ts'), { ...scmFile('src/proposed.ts'), isIncluded: true }, { ...scmFile('src/other-staged.ts'), isIncluded: true }];
+        const files = [scmFile('src/ordinary.ts'), { ...scmFile('src/proposed.ts'), hasIncludedDelta: true }, { ...scmFile('src/other-staged.ts'), isIncluded: true }];
         const hook = await renderHook(() => useSessionRightPanelGitCommitSelection({
             sessionId: 's1', sessionPath: '/repo', scmSnapshot: null, scmWriteEnabled: true, scmCommitStrategy: 'git_staging',
             commitSelectionPaths: ordinaryPaths, commitSelectionPatches: [], changedFiles: files,
