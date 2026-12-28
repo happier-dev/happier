@@ -151,10 +151,17 @@ export function TriageFixPullRequests(props: Readonly<{
   const others = state.candidates.filter((candidate) => candidate !== lead);
   // Linking one more is a rare correction beside a fix that already stands: it joins Unlink behind the card's ⋯.
   const linkItemId = (offer: TriageFixPullRequestPickV1) => `link:${refKey(offer.entryRef)}`;
+  const linkItems = offers.map((offer) => ({
+    id: linkItemId(offer),
+    label: offer.title,
+    subtitle: offer.scopeLabel,
+    ...(state.busy ? { disabled: true } : {}),
+  }));
   const linkOffer = (offer: TriageFixPullRequestPickV1 | undefined) => {
     if (offer === undefined || state.busy) return;
     state.link({ entryRef: offer.entryRef, display: { title: offer.title, scopeLabel: offer.scopeLabel } });
   };
+  const selectLink = (id: string) => linkOffer(offers.find((offer) => linkItemId(offer) === id));
   const linkMenu = (
     <Menu
       open={menuOpen}
@@ -165,8 +172,8 @@ export function TriageFixPullRequests(props: Readonly<{
       triggerIcon="add"
       triggerAccessibilityLabel={linkLabel}
       // Two pull requests may share a title; the repository under each tells them apart.
-      items={offers.map((offer) => ({ id: refKey(offer.entryRef), label: offer.title, subtitle: offer.scopeLabel }))}
-      onSelect={(id) => linkOffer(offers.find((candidate) => refKey(candidate.entryRef) === id))}
+      items={linkItems}
+      onSelect={selectLink}
     />
   );
 
@@ -253,13 +260,13 @@ export function TriageFixPullRequests(props: Readonly<{
                       groups: [{
                         id: 'link',
                         accessibilityLabel: linkLabel,
-                        items: offers.map((offer) => ({ id: linkItemId(offer), label: offer.title, ...(state.busy ? { disabled: true } : {}) })),
+                        items: linkItems,
                       }],
                       showGroupLabels: true,
                     })}
                     onSelect={(id) => {
                       if (id === 'unlink') { if (!state.busy) state.unlink(lead.entryRef); return; }
-                      linkOffer(offers.find((offer) => linkItemId(offer) === id));
+                      selectLink(id);
                     }}
                   />
                 </Row>
