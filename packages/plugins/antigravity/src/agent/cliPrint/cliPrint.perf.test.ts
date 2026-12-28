@@ -146,6 +146,34 @@ describe('Antigravity cliPrint high-leverage cost contracts', () => {
     }
   });
 
+  it('links and relinks without opening the transcript for its title', async () => {
+    const brainDir = await mkdtemp(join(tmpdir(), 'happier-agy-perf-identity-'));
+    try {
+      const remoteSessionId = 'conversation-identity';
+      await createConversation(brainDir, remoteSessionId, [
+        JSON.stringify({ step_index: 0, type: 'USER_INPUT', text: 'Prompt' }),
+      ]);
+      const contribution = createAntigravityExternalSessionsContribution({});
+      const request = {
+        source: { kind: 'antigravityCliPrint', brainDir },
+        remoteSessionId,
+        signal: new AbortController().signal,
+      };
+      resetMetrics();
+      fsMetrics.recording = true;
+      const linked = await contribution.resolveLinkIdentity(request);
+      if (!linked.ok) throw new Error(linked.code);
+      const relinked = await contribution.resolveLinkedIdentity({
+        ...request, source: linked.value.source, linkData: linked.value.linkData,
+      });
+      fsMetrics.recording = false;
+      expect(relinked).toEqual(linked);
+      expect(fsMetrics.openCalls).toBe(0);
+    } finally {
+      await rm(brainDir, { recursive: true, force: true });
+    }
+  });
+
   it('tails incrementally without re-reading the full file and shares one FD across page and read-after', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-agy-perf-jsonl-'));
     try {
