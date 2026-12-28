@@ -260,10 +260,13 @@ export function ProfilesList(props: ProfilesListProps) {
     React.useEffect(() => {
         if (!selectionStore) return;
         const rows = [...groups.favoriteProfiles, ...groups.customProfiles, ...groups.sharedProfiles, ...groups.builtInProfiles];
+        const saved = props.groupByOwner ? owner.visibleGroups.flatMap(group => group.items) : [...groups.customProfiles, ...groups.sharedProfiles];
+        // A range follows this order, so it is the one the rows are drawn in.
+        const shown = owner.owner ? saved : [...groups.favoriteProfiles, ...saved, ...groups.builtInProfiles];
         selectionStore.updateScope({ scopeKey: selectionStore.getSnapshot().scopeKey,
-            visibleOrderedKeys: (owner.owner ? owner.visibleGroups.flatMap(group => group.items) : rows).map(profile => profile.id),
+            visibleOrderedKeys: shown.map(profile => profile.id),
             eligibleKeys: rows.filter(profile => !profile.isBuiltIn).map(profile => profile.id) });
-    }, [selectionStore, groups, owner.owner, owner.visibleGroups]);
+    }, [selectionStore, groups, owner.owner, owner.visibleGroups, props.groupByOwner]);
 
     const isDefaultEnvironmentFavorite = groups.favoriteIds.has('');
     // A picker selects one choice; a page lists them, so it draws no selection.
