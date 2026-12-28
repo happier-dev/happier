@@ -26516,6 +26516,7 @@ const it = completeWorkspaceSyncTranslation({
         destinationNeedsPreparation: 'La cartella di destinazione deve essere preparata prima di avviare la sincronizzazione.',
         gitPreparationFailed: 'Una di queste cartelle non è un repository Git, quindi i suoi file sotto controllo di versione non possono essere sincronizzati. Scegli Tutti i file, poi riprova.',
         authorizationExpired: 'L’autorizzazione dell’area di lavoro è scaduta. Avvia di nuovo l’operazione.',
+        rootInUse: 'Questa cartella è in uso. Chiudi l’altra app o interrompi l’altro collegamento che la usa, poi riprova.',
         rootNoLongerAuthorized: 'La cartella dell’area di lavoro è cambiata e non è più autorizzata. Controlla il collegamento prima di riprovare.',
         conflictNeedsAttention: 'Questo conflitto è cambiato. Aggiornalo prima di scegliere una versione.',
         requesterAccessUnavailable: "Happier non ha potuto ripristinare l’accesso a questo collegamento di sincronizzazione. Verifica di usare l’account originale o chiedi a un gestore della macchina di controllare l’accesso.",

@@ -270,6 +270,7 @@ export function createDaemonWorkspaceSyncRuntime(
     ...(dependencies.observeEntryAtTarget ? { observeEntryAtTarget: dependencies.observeEntryAtTarget } : {}),
     ...(dependencies.assertConflictResolutionAuthorized ? { assertConflictResolutionAuthorized: dependencies.assertConflictResolutionAuthorized } : {}),
     ...(dependencies.onStatusPublished ? { onStatusPublished: dependencies.onStatusPublished } : {}),
+    onRelationshipOwnershipLost: () => { void applySnapshot(getSnapshot()); },
   });
   const handoffAdapter = createWorkspaceSyncHandoffAdapter({
     sync: controller,

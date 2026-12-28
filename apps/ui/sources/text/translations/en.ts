@@ -16476,6 +16476,7 @@ const enWorkspaceSync = {
       'One of these folders isn’t a Git repository, so its version-controlled files can’t sync. Choose All files, then try again.',
     authorizationExpired:
       'Workspace authorization expired. Start the operation again.',
+    rootInUse: 'This folder is in use. Close the other app or stop the other link using it, then retry.',
     rootNoLongerAuthorized:
       'The workspace folder changed and is no longer authorized. Review the link before retrying.',
     conflictRecoveryNeeded: 'Sync is paused until conflict recovery finishes.',

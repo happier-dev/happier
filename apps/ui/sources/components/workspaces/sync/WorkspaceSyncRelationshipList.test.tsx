@@ -371,6 +371,18 @@ describe('WorkspaceSyncRelationshipRow', () => {
         expect(statusOf(screen)).toMatchObject({ text: 'workspaceSync.error.needsAttention', tone: 'bad', action: 'retry' });
     });
 
+    it.each([
+        ['workspace_root_in_use', 'workspaceSync.error.rootInUse'],
+        ['workspace_root_ownership_lost', 'workspaceSync.error.rootNoLongerAuthorized'],
+    ])('shows a recovery step for a paused link with %s', async (errorCode, text) => {
+        const summary = createSummary(0);
+        if (!summary.status) throw new Error('Expected relationship status');
+        const screen = await renderScreen(<WorkspaceSyncRelationshipRow
+            summary={{ ...summary, status: { ...summary.status, state: 'paused', errorCode } }} />);
+
+        expect(statusOf(screen)).toMatchObject({ text, action: 'retry' });
+    });
+
     it('retries a paused link held for conflict recovery through Enable', async () => {
         mountedExecuteSpy.mockResolvedValueOnce({ ok: true, result: { v: 1, relationshipId: 'relationship-1', enabled: true } });
         const summary = createSummary(0);

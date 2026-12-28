@@ -136,7 +136,7 @@ describe('workspaceSyncPresentation', () => {
         expect(resolveWorkspaceSyncErrorTranslationKey('engine_problems')).toBe('workspaceSync.error.needsAttention');
         // A pause or resume refused while the controller is still settling the link (observed live on nl3).
         expect(resolveWorkspaceSyncErrorTranslationKey('relationship_not_ready')).toBe('workspaceSync.error.needsAttention');
-        expect(resolveWorkspaceSyncErrorTranslationKey('workspace_root_in_use')).toBe('workspaceSync.error.needsAttention');
+        expect(resolveWorkspaceSyncErrorTranslationKey('workspace_root_in_use')).toBe('workspaceSync.error.rootInUse');
         expect(resolveWorkspaceSyncErrorTranslationKey('peer_unavailable')).toBe('workspaceSync.error.machineOffline');
         expect(resolveWorkspaceSyncErrorTranslationKey('future-error')).toBeNull();
         expect(resolveWorkspaceSyncErrorTranslationKey(null)).toBeNull();

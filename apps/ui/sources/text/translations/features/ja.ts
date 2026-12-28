@@ -26446,6 +26446,7 @@ const ja = completeWorkspaceSyncTranslation({
         destinationNeedsPreparation: '同期を開始する前に宛先フォルダーの準備が必要です。',
         gitPreparationFailed: 'どちらかのフォルダーが Git リポジトリではないため、バージョン管理されたファイルを同期できません。「すべてのファイル」を選んで、もう一度お試しください。',
         authorizationExpired: 'ワークスペースの承認期限が切れました。操作をもう一度開始してください。',
+        rootInUse: 'このフォルダーは使用中です。使用している別のアプリを閉じるか、別のリンクを停止してから、再試行してください。',
         rootNoLongerAuthorized: 'ワークスペースフォルダーが変更され、承認対象ではなくなりました。再試行する前にリンクを確認してください。',
         conflictNeedsAttention: 'この競合は変更されています。バージョンを選ぶ前に更新してください。',
         requesterAccessUnavailable: "Happier はこの同期リンクへのアクセスを復元できませんでした。元のアカウントを使用していることを確認するか、マシンの管理者にアクセス権の確認を依頼してください。",

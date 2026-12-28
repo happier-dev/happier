@@ -50,6 +50,7 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.gitPreparationFailed'
     | 'workspaceSync.error.authorizationExpired'
     | 'workspaceSync.error.rootNoLongerAuthorized'
+    | 'workspaceSync.error.rootInUse'
     | 'workspaceSync.error.conflictRecoveryNeeded'
     | 'workspaceSync.error.conflictNeedsAttention'
     | 'workspaceSync.error.updateRequired'
@@ -214,7 +215,10 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
         case 'root_changed':
         case 'root_not_authorized':
         case 'workspace_root_unsafe':
+        case 'workspace_root_ownership_lost':
             return 'workspaceSync.error.rootNoLongerAuthorized';
+        case 'workspace_root_in_use':
+            return 'workspaceSync.error.rootInUse';
         case 'workspace_sync_topology_invalid': return 'workspaceSync.error.topologyInvalid';
         case 'workspace_sync_recovery_needed': return 'workspaceSync.error.conflictRecoveryNeeded';
         case 'conflict_changed':
@@ -251,7 +255,6 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
             return 'workspaceSync.error.dependenciesUnavailable';
         case 'engine_problems':
         case 'relationship_not_ready':
-        case 'workspace_root_in_use':
             return 'workspaceSync.error.needsAttention';
         default:
             return null;

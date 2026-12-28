@@ -1048,7 +1048,7 @@ it.skipIf(process.platform !== 'linux')('creates a second Worker copy after reco
 });
 
 /** An encrypted person's links between their own two computers. The stored sign-in is what a restarted daemon reads. */
-async function createOwnEncryptedLinks(accountKey: 'with' | 'without') {
+async function createOwnEncryptedLinks(accountKey: 'with' | 'without', mode?: 'keep_synced') {
   executionBoundary.member = false;
   const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, remoteTarget: true,
     sourceCustodianAccountId: 'member-a', targetCustodianAccountId: 'member-a', accountMode: 'e2ee', targetResourceMode: 'e2ee',
@@ -1063,7 +1063,7 @@ async function createOwnEncryptedLinks(accountKey: 'with' | 'without') {
       ...(accountKey === 'with' ? { contentRoot: deriveAccountContentRootV2(secret) } : {}) } }).credentials);
   const { purpose: _purpose, ...replica } = setup.request.actionInput;
   const link = async (operationId: string, targetPath: string) => setup.executeNativeRelationshipAction(
-    await setup.prepareInvocation({ ...setup.request, operationId, actionInput: { ...replica, targetPath } }));
+    await setup.prepareInvocation({ ...setup.request, operationId, actionInput: { ...replica, mode: mode ?? replica.mode, targetPath } }));
   await rm(setup.targetPath, { recursive: true });
   return { setup, link };
 }
@@ -1088,6 +1088,73 @@ it.skipIf(process.platform !== 'linux').each(['with', 'without'] as const)(
   await writeFile(join(setup.sourcePath, 'payload.txt'), 'changed after the restart');
   await setup.fixture.parentManagedWorkspaceSync!.flush(relationshipId);
   expect(await readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('changed after the restart');
+});
+
+it.skipIf(process.platform !== 'linux')('recovers a one-way link when the peer returns and the same source folder is free', async () => {
+  const { setup, link } = await createOwnEncryptedLinks('with', 'keep_synced');
+  const created = await link('recover-source-ownership', setup.targetPath);
+  expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { created: true } });
+  const { relationshipId } = WorkspaceSyncRelationshipCreateResultV1Schema.parse(created.ok ? created.result : {});
+  await setup.restartSourceParent();
+  const neighbor = await link('refresh-own-links', `${setup.targetPath}-neighbor`);
+  expect(neighbor, JSON.stringify(neighbor)).toMatchObject({ ok: true, result: { created: true } });
+  await setup.fixture.settleProjects();
+  const controller = setup.fixture.parentManagedWorkspaceSync;
+  const { relationships } = await controller.listRelationships({});
+  expect(relationships).toContainEqual(expect.objectContaining({
+    definition: expect.objectContaining({ relationshipId, mode: 'keep_synced' }),
+    status: expect.objectContaining({ state: 'watching' }),
+  }));
+
+  // Simulate the local ownership file disappearing after startup. The
+  // directory, saved link and target authority are the ones Create produced.
+  const custodyDirectory = setup.fixture.lockDirectory;
+  const endpointId = deriveWorkspaceSyncEndpointId(relationshipId, 'alpha');
+  const removeSourceLock = async () => {
+    const root = await realpath(setup.sourcePath);
+    for (const name of await readdir(custodyDirectory)) {
+      if (!name.endsWith('.json')) continue;
+      const path = join(custodyDirectory, name);
+      if (JSON.parse(await readFile(path, 'utf8')).canonicalRoot !== root) continue;
+      await rm(path);
+      return;
+    }
+    throw new Error('The restarted controller did not acquire the source folder');
+  };
+  await removeSourceLock();
+  await expect(controller.openExternalStream({ endpointId })).rejects.toMatchObject({ code: 'workspace_root_ownership_lost' });
+  await setup.fixture.settleProjects(setup.sourceRef.machineId);
+  await expect(controller.get(relationshipId)).resolves.toMatchObject({ state: 'watching' });
+
+  await removeSourceLock();
+  const otherOwner = await setup.fixture.probeSource();
+  if ('kind' in otherOwner) throw new Error('Fixture could not take the unowned source folder');
+  try {
+    await expect(controller.openExternalStream({ endpointId })).rejects.toMatchObject({ code: 'workspace_root_ownership_lost' });
+    await setup.fixture.settleProjects(setup.sourceRef.machineId);
+    await expect(controller.get(relationshipId)).resolves.toMatchObject({ state: 'paused', errorCode: 'workspace_root_in_use' });
+  } finally {
+    await otherOwner.release();
+  }
+
+  await setup.restartTargetParent();
+  const sockets = new Set<ReturnType<typeof createApiSessionSocketStub>>();
+  for (const result of socketIo.mock.results) {
+    if (result.type !== 'return' || !result.value) continue;
+    sockets.add(result.value);
+  }
+  for (const socket of sockets) {
+    socket.trigger('ephemeral', {
+      type: 'machine-activity', id: setup.fixture.targetRef.machineId, active: true, activeAt: Date.now(), reconnected: true,
+    });
+  }
+  await setup.fixture.settleProjects(setup.sourceRef.machineId);
+  await expect(controller.get(relationshipId)).resolves.toMatchObject({ state: 'watching' });
+  const stream = await controller.openExternalStream({ endpointId });
+  stream.destroy();
+  await writeFile(join(setup.sourcePath, 'payload.txt'), 'copied after the peer returned');
+  await controller.flush(relationshipId);
+  expect(await readFile(join(setup.targetPath, 'payload.txt'), 'utf8')).toBe('copied after the peer returned');
 });
 
 it.skipIf(process.platform !== 'linux')("a link whose private record holds no key doesn't stop the person's other links after a restart", async () => {

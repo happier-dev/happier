@@ -2069,6 +2069,10 @@ describe('WorkspaceSyncController', () => {
       expect(pause).toHaveBeenCalledWith('r1');
       expect(pause).toHaveBeenCalledWith('r2');
       await expect(controller.flush('r2')).rejects.toMatchObject({ code: 'workspace_root_ownership_lost' });
+      expect(await controller.rehydrateFromSettings([definition, second])).toEqual(expect.arrayContaining([
+        expect.objectContaining({ relationshipId: 'r1', state: 'paused', errorCode: 'workspace_root_ownership_lost' }),
+        expect.objectContaining({ relationshipId: 'r2', state: 'paused', errorCode: 'workspace_root_ownership_lost' }),
+      ]));
       expect(flush).not.toHaveBeenCalled();
     } finally {
       await controller.shutdown();

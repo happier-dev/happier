@@ -1045,7 +1045,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   return { child, get parent() { return parent; }, get parentManagedWorkspaceSync() {
     if (!parentManagedWorkspaceSync) throw new Error('The physical source managed Sync runtime is unavailable');
     return parentManagedWorkspaceSync;
-  }, prepareInput, targetPath, sourcePath, probeSource, probeTarget, workerAdmissions, nativeCarrierRuntimes,
+  }, prepareInput, targetPath, sourcePath, lockDirectory, probeSource, probeTarget, workerAdmissions, nativeCarrierRuntimes,
     settleProjects: async (machineId?: string) => {
       if (machineId !== undefined) {
         const runtime = daemonRuntimes.get(machineId);
