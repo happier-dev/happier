@@ -167,16 +167,29 @@ export type MachineAdministrationTargetSelectionOptions = Readonly<{
     rows?: 'choices' | 'selected';
 }>;
 
-function useStoredMachineAdministrationTarget(scope: AccountSettingsScope | null, selectionKey: string): MachineAdministrationTargetV1 | null {
+function useMachineAdministrationAutomaticTargetEligibility(selectionKey: string, serverId: string | undefined) {
+    // A Provider's automatic Machine choice must keep the Account that owns its draft.
+    return React.useCallback((target: MachineAdministrationTargetV1) =>
+        selectionKey !== MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers
+        || doesMachineAdministrationTargetMatchActiveAccount({ target, activeAccountServerId: serverId }),
+    [selectionKey, serverId]);
+}
+
+function useStoredMachineAdministrationTarget(
+    scope: AccountSettingsScope | null,
+    selectionKey: string,
+    canAutomaticallySelect: (target: MachineAdministrationTargetV1) => boolean,
+): MachineAdministrationTargetV1 | null {
     const explicit = useMachineAdministrationTargetPreferenceFromDevice(scope, selectionKey);
     const observed = useMachineAdministrationTargetObservation(scope, selectionKey);
-    return readSelectedMachineAdministrationTarget(explicit, observed);
+    return readSelectedMachineAdministrationTarget(explicit, observed, canAutomaticallySelect);
 }
 
 /** Consume the existing choice without mounting a picker or demanding its inventory. */
 export function useMachineAdministrationSelectedTarget(selectionKey: string): MachineAdministrationTargetV1 | null {
     const scope = useAccountSettingsScope();
-    return useStoredMachineAdministrationTarget(scope, selectionKey);
+    const canAutomaticallySelect = useMachineAdministrationAutomaticTargetEligibility(selectionKey, scope?.serverId);
+    return useStoredMachineAdministrationTarget(scope, selectionKey, canAutomaticallySelect);
 }
 
 /**
@@ -273,7 +286,11 @@ export function useMachineAdministrationTargetSelection(
     const ownMachinesOnly = options.machines === 'own';
     const expectedSettingsScope = useAccountSettingsScope();
     const writeSetting = useSettingActionWriter();
-    const selectedTarget = useStoredMachineAdministrationTarget(expectedSettingsScope, selectionKey);
+    const canAutomaticallySelect = useMachineAdministrationAutomaticTargetEligibility(
+        selectionKey,
+        options.accountScope?.serverId ?? expectedSettingsScope?.serverId,
+    );
+    const selectedTarget = useStoredMachineAdministrationTarget(expectedSettingsScope, selectionKey, canAutomaticallySelect);
     const activeAccountScope = useActiveServerAccountScope();
     const requestedInitialTarget = options.initialTarget ?? null;
     const initialTargetKey = options.initialTarget === undefined ? undefined : JSON.stringify(requestedInitialTarget);
@@ -359,8 +376,9 @@ export function useMachineAdministrationTargetSelection(
         storedTarget,
         candidates,
         allowSoleCandidate,
+        canAutomaticallySelect,
         readInventoryStatus: () => targetInventoryStatus,
-    }), [allowSoleCandidate, candidates, storedTarget, targetInventoryStatus]);
+    }), [allowSoleCandidate, canAutomaticallySelect, candidates, storedTarget, targetInventoryStatus]);
     React.useEffect(() => {
         if (storedTarget || !allowSoleCandidate || targetState.kind !== 'online') return;
         const current = storage.getState();
@@ -404,7 +422,8 @@ export function useMachineAdministrationTargetSelection(
         const target = initialTargetKey !== undefined && !initialTargetIntent.current.applied
             ? initialTarget : readSelectedMachineAdministrationTarget(
                 readMachineAdministrationTargetPreferenceFromDevice(expectedSettingsScope, selectionKey),
-                readMachineAdministrationTargetObservation(expectedSettingsScope, selectionKey));
+                readMachineAdministrationTargetObservation(expectedSettingsScope, selectionKey),
+                canAutomaticallySelect);
         selectionRevisionRef.current = advanceMachineAdministrationSelectionRevision(
             selectionRevisionRef.current,
             selectionKey,
@@ -417,7 +436,7 @@ export function useMachineAdministrationTargetSelection(
                 ...resolved,
                 selectionRevision: selectionRevisionRef.current.revision,
             });
-    }, [enabled, expectedSettingsScope, initialTarget, initialTargetKey, selectionKey, resolveScopedTarget]);
+    }, [canAutomaticallySelect, enabled, expectedSettingsScope, initialTarget, initialTargetKey, selectionKey, resolveScopedTarget]);
 
     const choicesSource = React.useMemo(() => (
         rowsMode === 'selected'
