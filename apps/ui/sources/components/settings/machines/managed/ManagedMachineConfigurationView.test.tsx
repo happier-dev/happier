@@ -4160,6 +4160,132 @@ describe('mounted managed configurator', () => {
     await screen.unmount();
   });
 
+  it.each([
+    { mode: 'setup-only', peerEdit: true },
+    { mode: 'creation-backed', peerEdit: true },
+    { mode: 'setup-only', peerEdit: false },
+    { mode: 'creation-backed', peerEdit: false },
+  ])('keeps the correct Save revision in a $mode editor (peer edit: $peerEdit)', async ({ mode, peerEdit }) => {
+    const homeId = 'srv_add_server';
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://preset-save-${mode}.example.test`,
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const creation = mode === 'creation-backed' ? {
+      launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Research bot', choices: { cpu: 2 } },
+      controller: defaultController,
+    } : undefined;
+    if (creation) await publishPresetEditorDeclaration(serverId,
+      createMachineProvisionerEditorManifestFixture({ pluginId: provisioner.contribution.pluginId, descriptor: provisioner.descriptor }));
+    const script = (body: string) => MachineSetupV1Schema.parse({ scripts: [{ body, affects: 'none' }] });
+    const initialSetup = script('echo original');
+    const base = { id: 'research', homeId, revision: 4, name: 'Research bot',
+      owner: { kind: 'account', accountId: 'owner' }, ...creation, setup: initialSetup,
+    } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
+    let stored: ManagedMachinePresetV1 = createPlainManagedMachinePresetFixture(base);
+    const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    let holdRead: ReturnType<typeof createDeferred<void>> | undefined;
+    harness.answer(serverId, '/v1/machines/presets/get', { select: async () => {
+      const preset = stored;
+      await holdRead?.promise;
+      return { body: { kind: 'found', preset } };
+    } });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
+      const request = ManagedMachinePresetUpdateInputV1Schema.parse(value);
+      if (request.expectedRevision !== stored.revision) {
+        return { status: 409, body: { kind: 'conflict', currentRevision: stored.revision } };
+      }
+      stored = applyManagedMachinePresetUpdateFixture(stored, request);
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const onPresetSaved = vi.fn();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={creation ? buildQualifiedPluginContributionKey(provisioner.contribution) : ''}
+      presetId={base.id} presetOnly onPresetSaved={onPresetSaved}
+      {...(creation ? { initialController: defaultController } : {})} />);
+    try {
+      const section = () => screen.tree.findAll(node => node.props.testID === 'managed-config.setup'
+        && typeof node.props.onChange === 'function')[0]?.props;
+      const edit = async (setup: ReturnType<typeof script>) => act(async () => section()?.onChange(setup));
+      const save = async () => {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
+        await act(async () => screen.pressByTestId('managed-config.create'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
+      };
+      const reads = () => harness.requestsFor('/v1/machines/presets/get').length;
+      const refresh = async (trigger: () => void) => {
+        const before = reads();
+        await act(async () => trigger());
+        await waitForHomeGovernance(() => expect(reads()).toBeGreaterThan(before));
+      };
+      const accountChange = () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true });
+
+      await waitForHomeGovernance(() => expect(section()?.setup, screen.getTextContent()).toEqual(initialSetup));
+      const edited = script('echo local edit');
+      await edit(edited);
+      if (peerEdit) {
+        const peerControllerName = 'Peer controller';
+        const peerFiles = { kind: 'sync', mode: 'keep_both_in_sync' } as const;
+        const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 5, setup: script('echo peer edit'),
+          ...(creation ? { controllerDisplayName: peerControllerName } : {}) });
+        if (peer.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
+        const newerPeer: ManagedMachinePresetV1 = { ...peer, revision: 6,
+          content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ ...peer.content.v,
+            projectFiles: peerFiles, credentialBroker: true }) } };
+        const review = () => refresh(() => screen.pressByTestId('managed-config.error-action'));
+        const expectConflict = async (row: ManagedMachinePresetV1) => {
+          await save();
+          expect(stored).toEqual(row);
+          expect(onPresetSaved).not.toHaveBeenCalled();
+          expect(screen.getTextContent()).toContain(t('machinePresets.conflict'));
+          expect(section()?.setup).toEqual(edited);
+        };
+        stored = peer;
+        await refresh(accountChange);
+        if (creation) await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(peerControllerName));
+
+        await expectConflict(peer);
+        await expectConflict(peer);
+        await review();
+
+        stored = newerPeer;
+        await refresh(accountChange);
+        await expectConflict(newerPeer);
+        const pendingReview = createDeferred<void>();
+        holdRead = pendingReview;
+        try {
+          await review();
+          holdRead = undefined;
+          await refresh(accountChange);
+        } finally {
+          holdRead = undefined;
+          await act(async () => pendingReview.resolve());
+        }
+        await expectConflict(newerPeer);
+        await review();
+        expect(section()?.setup).toEqual(edited);
+        await save();
+        expect(stored).toMatchObject({ revision: 7, content: { t: 'plain', v: {
+          setup: edited, projectFiles: peerFiles, credentialBroker: true,
+        } } });
+        expect(onPresetSaved).toHaveBeenCalledTimes(1);
+      } else {
+        await refresh(accountChange);
+        await save();
+        expect(stored).toMatchObject({ revision: 5, content: { t: 'plain', v: { setup: edited } } });
+        expect(onPresetSaved).toHaveBeenCalledTimes(1);
+
+        const editedAgain = script('echo second local edit');
+        await edit(editedAgain);
+        await save();
+        expect(stored).toMatchObject({ revision: 6, content: { t: 'plain', v: { setup: editedAgain } } });
+        expect(onPresetSaved).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('starts a setup-only preset from an Add-to-Preset continuation and saves the item only on Save', async () => {
     const initial = await mountAddRoute('setup-only-continuation');
     const serverId = route.params.serverId!;

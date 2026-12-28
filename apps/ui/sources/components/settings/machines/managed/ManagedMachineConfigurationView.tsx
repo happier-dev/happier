@@ -302,7 +302,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const placementUnavailable = poolUnavailableAtReview ? t('machinePresets.poolNoMachine')
         : presetControllerRow && isMachineOnline(presetControllerRow, presetControllerNowMs) === false ? t('managedMachines.controller.requiredUnnamed') : null;
     const [delegatedName, setDelegatedName] = React.useState<string | null>(null);
-    const loadedPreset = React.useRef<OpenedManagedMachinePresetV1 | null>(null);
+    const presetDraftBase = React.useRef<OpenedManagedMachinePresetV1 | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [prewarm, setPrewarm] = React.useState(false);
     // What happens to a machine created for this Session once it is archived: one more Keep it choice (owner ruling
@@ -587,7 +587,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : flowFailure.during === 'save' ? t('managedMachines.options.saveFailed') : t('managedOneOff.readFailedTitle', { provider: title });
     const failureUrl = flowFailure?.openUrl;
     // A read retries its read and a stale preset is reviewed; a refused Create or Save is retried by its own action.
-    const errorRecovery = !error ? undefined : error.code === 'conflict' ? { label: t('managedMachines.actions.review'), onPress: () => presetQuery.refresh() }
+    const errorRecovery = !error ? undefined : error.code === 'conflict' ? { label: t('managedMachines.actions.review'), onPress: () => reviewPresetConflict() }
         : error.during === 'read' ? { label: t('managedMachines.actions.tryAgain'), onPress: retry } : undefined;
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const hostedAccountMode = usePluginSurfaceAccountEncryptionMode({
@@ -623,8 +623,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         mutationAbort.current?.abort(); optionsAbort.current?.abort(); setBusy(false);
     }, []);
     const clearProtectedPreset = React.useCallback((code: string) => {
-        retirePending(); reviewed.current = null; loadedPreset.current = null;
-        setDraft(null); setPreset(null); setLimit(undefined); setSaved(null); setError(code);
+        retirePending(); reviewed.current = null; presetDraftBase.current = null;
+        setDraft(null); setSetupOnlyDraft(null); setPreset(null); setLimit(undefined); setSaved(null); setError(code);
         setAccountSetup(null); setPendingCredential(null); setTeamId('');
     }, [retirePending]);
     const readPreset = React.useMemo(() => presetClient && catalog.homeId && props.presetId
@@ -638,6 +638,16 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const presetQuery = useMachinePresetQuery({ serverId: props.serverId, homeId: catalog.homeId, presetId: props.presetId,
         binding: catalog.binding, resolution: catalog.resolution, read: readPreset, refreshRevision: readRevision, onApprovalPending,
         onAccessLost: clearProtectedPreset, onInvalidated: retry });
+    const reviewPresetConflict = () => {
+        const base = presetDraftBase.current;
+        if (!props.presetOnly || continuation || error?.during !== 'save' || !base) {
+            presetQuery.refresh();
+            return;
+        }
+        presetQuery.refreshWithResult(row => {
+            if (presetDraftBase.current === base) presetDraftBase.current = row;
+        });
+    };
     const fieldOptions = useInputFieldOptions({ requests: fieldRequests, enabled: (!props.presetOnly || presetReads) && catalogCurrent && presetQuery.sameScope && !!draft && credentialsReady && optionsInput.kind === 'ready',
         serverId: catalog.binding?.serverId ?? props.serverId, machineId: controller?.machineId, accountLifetime: catalog.binding });
     const teamDenied = !!props.presetId && (preset?.owner.kind === 'team' || !!teamId) && team.kind === 'bound'
@@ -662,24 +672,25 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         }
     }, [props.presetOnly, homeRunsPreset, homeRunsPresetPending, props.initialController, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, catalog.placementPending, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, props.initialName, props.initialCredentials, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
     React.useEffect(() => {
-        if (!presetQuery.sameScope || !hasOpenedManagedMachinePresetCreationV1(preset) || !provisioner || teamDenied) return;
+        const base = props.presetOnly ? presetDraftBase.current : preset;
+        if (!presetQuery.sameScope || !hasOpenedManagedMachinePresetCreationV1(base) || !provisioner || teamDenied) return;
         // A hand-off for this Preset resumes its unsaved draft at the revision that draft was based on.
-        const handOff = continuation?.preset?.id === preset.id ? continuation : undefined;
-        const seed = handOff?.draft.creation ?? preset;
+        const handOff = continuation?.preset?.id === base.id ? continuation : undefined;
+        const seed = handOff?.draft.creation ?? base;
         const initial = createManagedConfiguratorDraft({ provisioner, controller: seed.controllerPoolId ? undefined : catalogController ?? seed.controller,
             controllerPoolId: seed.controllerPoolId,
-            name: handOff ? handOff.draft.name : preset.name,
+            name: handOff ? handOff.draft.name : base.name,
             enrollmentIdentity: props.initialEnrollmentIdentity,
-            credentials: delegatedPreset && !props.presetOnly ? undefined : seed.launch.credentials, setup: handOff ? continuationSeed : preset.setup,
-            preparation: handOff?.draft.preparation ?? preset.preparation,
-            preset: { id: preset.id, revision: handOff?.preset?.revision ?? preset.revision, name: preset.name, retention: seed.retention, wakeOnAcceptedMessage: seed.wakeOnAcceptedMessage } });
-        setDraft(current => current ?? { ...initial, selected: { id: `preset:${preset.id}`, title: preset.name, launch: seed.launch.choices } });
+            credentials: delegatedPreset && !props.presetOnly ? undefined : seed.launch.credentials, setup: handOff ? continuationSeed : base.setup,
+            preparation: handOff?.draft.preparation ?? base.preparation,
+            preset: { id: base.id, revision: handOff?.preset?.revision ?? base.revision, name: base.name, retention: seed.retention, wakeOnAcceptedMessage: seed.wakeOnAcceptedMessage } });
+        setDraft(current => current ?? { ...initial, selected: { id: `preset:${base.id}`, title: base.name, launch: seed.launch.choices } });
         if (handOff && !continuationEntered.current) {
             continuationEntered.current = true;
-            setLimit(handOff.draft.creation ? handOff.draft.creation.simultaneousLimit?.maximum : preset.simultaneousLimit?.maximum);
+            setLimit(handOff.draft.creation ? handOff.draft.creation.simultaneousLimit?.maximum : base.simultaneousLimit?.maximum);
             if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
         }
-    }, [presetQuery.sameScope, preset, provisioner, catalogController, teamDenied, props.initialEnrollmentIdentity, delegatedPreset, continuation, continuationSeed, continuationSetup, setError]);
+    }, [presetQuery.sameScope, preset, provisioner, catalogController, teamDenied, props.initialEnrollmentIdentity, props.presetOnly, delegatedPreset, continuation, continuationSeed, continuationSetup, setError]);
 
     React.useEffect(() => {
         if (delegatedPreset && !props.presetOnly || !presetQuery.sameScope || !catalogProvisioner || !catalogPlacementAvailable || catalog.placementPending
@@ -728,10 +739,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (row) {
             const creationRow = hasOpenedManagedMachinePresetCreationV1(row) ? row : undefined;
             if (creationRow && buildQualifiedPluginContributionKey(creationRow.launch.provider) !== props.provisioner) { setError('invalid_parameters'); return; }
-            if (!loadedPreset.current) {
+            if (!presetDraftBase.current) {
+                // Capture the source row before seeding either editor. Later reads update the live row.
+                presetDraftBase.current = row;
                 setLimit(row.simultaneousLimit?.maximum); setTeamId(row.owner.kind === 'team' ? row.owner.teamId : '');
             }
-            loadedPreset.current = row;
             setPreset(row);
             if (!creationRow) {
                 setDraft(null);
@@ -745,11 +757,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 }
                 return;
             }
-            setDraft(current => current?.preset?.id === row.id ? { ...current,
+            if (!props.presetOnly) setDraft(current => current?.preset?.id === row.id ? { ...current,
                 preset: { ...current.preset, revision: row.revision, name: row.name } } : current);
         }
         if (presetQuery.state.error) setError(presetQuery.state.error);
-    }, [presetQuery.state.value, presetQuery.state.error, props.provisioner, teamDenied, createsSetupOnly, continuation, continuationSeed, continuationSetup, setError]);
+    }, [presetQuery.state.value, presetQuery.state.error, props.presetOnly, props.provisioner, teamDenied, createsSetupOnly, continuation, continuationSeed, continuationSetup, setError]);
 
     const readOptions = React.useCallback(() => {
         optionsAbort.current?.abort();
@@ -1060,6 +1072,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 continuation.onReturn(savedPreset);
                 return;
             }
+            if (props.presetOnly && presetDraftBase.current?.id === value.preset.id) {
+                presetDraftBase.current = value.preset;
+                setPreset(current => current && current.revision > value.preset.revision ? current : value.preset);
+                setDraft(current => current?.preset?.id === value.preset.id ? { ...current,
+                    preset: { ...current.preset, revision: value.preset.revision, name: value.preset.name } } : current);
+            }
             setSaved(savedPreset);
             if (props.presetOnly && props.onPresetSaved) props.onPresetSaved(savedPreset);
             else if (props.presetOnly) router.replace(`/settings/machines/presets/${encodeURIComponent(value.preset.id)}?serverId=${encodeURIComponent(activeBinding.serverId)}${wantsImage ? '&buildImage=1' : ''}` as never);
@@ -1106,14 +1124,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             if (!allowed.pin) { setBusy(false); setCloudRunsFailure(allowed.failure); return; }
             cloudRunsPin = allowed.pin;
         }
-        // Editing this preset's choices keeps the private content this editor doesn't show (Project files, Credential broker):
-        // the update replaces the whole private body.
-        const kept = draft?.preset && preset?.id === draft.preset.id ? preset : null;
         // Preserve the saved launch name on a choices-only edit. The explicit Rename control still updates both names.
-        const existingLaunchName = props.presetOnly && kept?.name === saveLaunch.name ? kept.launch?.name : undefined;
+        const base = props.presetOnly ? presetDraftBase.current : null;
+        const existingLaunchName = base?.name === saveLaunch.name ? base.launch?.name : undefined;
         const saveDraft: MachinePresetEditDraft = { name: saveLaunch.name, setup: draft?.setup, preparation: draft?.preparation,
-            ...(kept?.projectFiles ? { projectFiles: kept.projectFiles } : {}),
-            ...(kept?.credentialBroker === true ? { credentialBroker: true } : {}),
             ...((props.presetOnly || cloudRunsAccount) && cloudRunsPin ? { hostedProviderSecretRef: cloudRunsPin } : {}),
             creation: { launch: existingLaunchName === undefined ? saveLaunch : { ...saveLaunch, name: existingLaunchName },
                 ...(draft?.controllerPoolId ? { controllerPoolId: draft.controllerPoolId }
@@ -1130,6 +1144,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         setBusy(true); setError(null);
         const abort = new AbortController(); mutationAbort.current = abort;
         const completed = (value: PresetMutationResultV1) => {
+            if (abort.signal.aborted) return;
             completedSave(value);
             if (value.kind === 'saved' && then && activeBinding.isCurrent()) then(value.preset);
         };
@@ -1138,10 +1153,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             onApprovalFailed: (code, failure) => failed(code, 'save', undefined, failure),
         };
         try {
-        const result = await presetClient.saveDraft({ draft: saveDraft, ...(props.presetOnly && preset ? {
-            preset: { ...preset, id: preset.id,
-                // A continued draft keeps the revision of the content it was composed from.
-                revision: continuation?.preset?.id === preset.id ? continuation.preset.revision : preset.revision },
+        const base = props.presetOnly ? presetDraftBase.current : null;
+        // The update replaces authored content. Both editors keep the hidden fields from the revision being saved.
+        const retained = base ?? (draft?.preset && preset?.id === draft.preset.id ? preset : null);
+        const result = await presetClient.saveDraft({ draft: {
+            projectFiles: retained?.projectFiles, credentialBroker: retained?.credentialBroker, funding: base?.funding,
+            ...saveDraft,
+        }, ...(base ? {
+            preset: { ...base, revision: continuation?.preset?.id === base.id ? continuation.preset.revision : base.revision },
         } : then && flowSavedPreset.current ? { preset: flowSavedPreset.current }
             : { id: randomUUID(), owner: teamId ? { kind: 'team' as const, teamId }
             : { kind: 'account' as const, accountId: activeBinding.accountId } }) }, callbacks);

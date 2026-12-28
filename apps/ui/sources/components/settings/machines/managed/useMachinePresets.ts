@@ -183,6 +183,11 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
     const callbacks = React.useRef(input);
     callbacks.current = input;
     const pendingRead = React.useRef<AbortController | null>(null);
+    const pendingRefreshResult = React.useRef<{ queryKey: string; binding: typeof binding; receive: (value: T) => void } | null>(null);
+    const refreshWithResult = (receive: (value: T) => void) => {
+        pendingRefreshResult.current = { queryKey, binding, receive };
+        refresh();
+    };
     const approvalRead = React.useRef<{ controller: AbortController; pending: number } | null>(null);
     const withdraw = React.useCallback((code: string) => {
         pendingRead.current?.abort();
@@ -198,6 +203,8 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
         setState({ queryKey, value: null, loading: !!presetId, error: null });
     }, [queryKey, state.queryKey, state.value, state.error, presetId, withdraw]);
     React.useEffect(() => {
+        const refreshResult = pendingRefreshResult.current;
+        pendingRefreshResult.current = null;
         if (!presented || !binding?.isCurrent() || !read || !presetId) return;
         const controller = new AbortController();
         pendingRead.current = controller;
@@ -217,6 +224,9 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
         } }).then(result => {
             if (controller.signal.aborted || !binding.isCurrent()) return;
             if (result.kind === 'failed' && isMachinePresetAccessLost(result.code)) { withdraw(result.code); return; }
+            if (result.kind === 'succeeded' && refreshResult?.queryKey === queryKey && refreshResult.binding === binding) {
+                refreshResult.receive(result.value);
+            }
             setState(current => retainQueryReceipt(current, { queryKey, loading: false, error: result.kind === 'failed' ? result.code : null,
                 value: result.kind === 'succeeded' ? result.value : current.queryKey === queryKey ? current.value : null }));
         }).catch(() => {
@@ -249,7 +259,7 @@ export function useMachinePresetQuery<T extends MachinePresetQueryValue>(input: 
         : sameScope
         ? binding?.isCurrent() ? state : { ...state, loading: !!presetId }
         : { queryKey, value: null, loading: !!presetId && (resolution.kind === 'bound' || resolution.kind === 'resolving'),
-            error: resolution.kind === 'bound' || resolution.kind === 'resolving' ? null : resolution.kind }, setState, queryKey, refresh, refreshRevision: revision, withdraw };
+            error: resolution.kind === 'bound' || resolution.kind === 'resolving' ? null : resolution.kind }, setState, queryKey, refresh, refreshWithResult, refreshRevision: revision, withdraw };
 }
 
 /** Current future-launch facts use the same native selection and policy model as its editor. */
