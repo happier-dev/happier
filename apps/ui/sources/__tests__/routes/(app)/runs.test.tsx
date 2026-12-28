@@ -513,6 +513,33 @@ describe('Runs screen', () => {
         expect(screen.findAllByType(Item).map(item => item.props.title)).not.toContain('runs.empty');
     });
 
+    it('reports the pending Stop result after refreshing a collection whose Run has left the list', async () => {
+        daemonListRpc.mockResolvedValue({ runs: [createExecutionRun({ runId: 'run-detached', happySessionId: null })] });
+        const stopReply = createDeferred<Awaited<ReturnType<typeof detachedStopRpc>>>();
+        detachedStopRpc.mockReturnValueOnce(stopReply.promise);
+        vi.mocked(Modal.alert).mockClear();
+        const screen = await renderRunsScreen();
+        const header = await renderHeaderRight();
+        const stopButton = screen.findByType(ExecutionRunRow)
+            .findAll(node => typeof node.type === 'string' && node.props.accessibilityLabel === 'runs.stop.stopRunA11y')[0];
+        await act(async () => { void stopButton!.props.onPress(); });
+        await vi.waitFor(() => expect(detachedStopRpc).toHaveBeenCalledOnce());
+
+        const refreshReply = createDeferred<{ runs: DaemonExecutionRunEntry[] }>();
+        daemonListRpc.mockReturnValueOnce(refreshReply.promise);
+        await pressTestInstanceAsync(header.findByProps({ accessibilityLabel: 'runs.a11y.refresh' }));
+        expect(screen.findByType(ExecutionRunRow).props.rightAccessory.props.busy).toBe(true);
+        await act(async () => { refreshReply.resolve({ runs: [] }); });
+        await vi.waitFor(() => expect(screen.findAllByType(ExecutionRunRow)).toHaveLength(0));
+        await act(async () => {
+            stopReply.reject(Object.assign(new Error('Detached Stop refused'), { rpcErrorCode: 'RPC_FORBIDDEN' }));
+            await flushHookEffects();
+        });
+
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledOnce());
+        expect(detachedStopRpc).toHaveBeenCalledOnce();
+    });
+
     it('never falls back to stopping a Session when detached Run Stop fails after issuance', async () => {
         daemonListRpc.mockResolvedValue({ runs: [createExecutionRun({ runId: 'run-detached', happySessionId: null })] });
         detachedStopRpc.mockRejectedValue(Object.assign(new Error('Detached Stop refused'), { rpcErrorCode: 'RPC_FORBIDDEN' }));

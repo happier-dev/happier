@@ -76,26 +76,6 @@ function unavailableMachineDetail(machine: RunListUnavailableMachine | undefined
   return machine?.reason === 'read_failed' ? machineRunReadFailureDetail(machine.errorCode) : undefined;
 }
 
-/** Each collection row retains its own exact Home through admission and approval. */
-function RunStopButton(props: Readonly<{
-  serverId: string;
-  stopping: boolean;
-  stopColor: string;
-  onStop: (execution: ReturnType<typeof useMountedActionExecution>) => Promise<void>;
-}>) {
-  const execution = useMountedActionExecution(props.serverId);
-  const router = useRouter();
-  return (<>
-    <IconButton icon={<Icon name="stop-circle" size={20} color={props.stopColor} />} variant="plain"
-      accessibilityLabel={t('runs.stop.stopRunA11y')} tooltip={t('runs.stop.stopRunA11y')}
-      onPress={() => props.onStop(execution)} disabled={props.stopping} busy={props.stopping} />
-    {execution.approval.approvalPending && execution.approval.approvalId ? (
-      <ActionApprovalPendingNotice message={t('approvals.status.open')}
-        onOpenApproval={() => router.push(buildApprovalHref(execution.approval.approvalId!, props.serverId))} />
-    ) : null}
-  </>);
-}
-
 export default function RunsScreen() {
   const routeParams = useLocalSearchParams<{
     serverId?: string | string[];
@@ -145,6 +125,8 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
   const recentMachinePaths = useAuthoringMemoryField('recentMachinePaths');
   const recentMachineIds = React.useMemo(() => new Set(recentMachinePaths.map(({ machineId }) => machineId)), [recentMachinePaths]);
   const shouldContinue = useMountedShouldContinue();
+  const stopExecution = useMountedActionExecution(null);
+  const { approvalId: pendingApprovalId, serverId: pendingApprovalServerId } = stopExecution.approval;
   const presentedSignal = useLayoutPresentationSignal();
   const inventory = useAllProfileMachineInventorySnapshots();
   const machineScopeBindings = useServerCredentialAccountScopeBindings(inventory.flatMap(snapshot =>
@@ -209,7 +191,7 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
     if (!controller || controller.signal.aborted) return;
     if (!changedMachine) {
       loadControllerRef.current = controller;
-      setState({ status: 'loading' });
+      setState(previous => intent === 'retry' && 'unavailableMachines' in previous ? previous : { status: 'loading' });
     }
     const addresses = changedMachine ? [changedMachine] : machineAddresses;
 
@@ -400,6 +382,10 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
               </View>
             )}
           />
+          {stopExecution.approval.approvalPending && pendingApprovalId && pendingApprovalServerId ? (
+            <ActionApprovalPendingNotice message={t('approvals.status.open')}
+              onOpenApproval={() => router.push(buildApprovalHref(pendingApprovalId, pendingApprovalServerId))} />
+          ) : null}
           {state.status === 'loading' ? (
             <ItemGroup>
               <Item
@@ -451,23 +437,25 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                         const sessionId = readExecutionRunSessionAssociation(run);
                         const canStop = run.status === 'running';
                         const runAddressKey = executionRunRowAddressKey(serverId, machineId, run.runId);
-                        const onStop = async (execution: ReturnType<typeof useMountedActionExecution>) => {
-                          if (!canStop) return;
+                        const onStop = async () => {
+                          const binding = machineScopeBindings.get(serverId);
+                          if (!canStop || !binding?.isCurrent()) return;
+                          const isCurrent = () => shouldContinue() && binding.isCurrent();
                           setStoppingRunAddressKey(runAddressKey);
                           let issued = false;
                           let refreshRuns = false;
                           const stopSessionProcess = async () => {
                             if (!sessionId) return;
-                            if (!execution.isCurrent()) return;
-                            const stopResult = await execution.execute('session.stop', { sessionId });
-                            if (!execution.isCurrent() || isExecutionRunMutationCancelled(stopResult)) return;
+                            if (!isCurrent()) return;
+                            const stopResult = await stopExecution.executeCaptured(binding, 'session.stop', { sessionId });
+                            if (!isCurrent() || isExecutionRunMutationCancelled(stopResult)) return;
                             const response = stopResult.ok ? readSessionStopActionResponse(stopResult.result) : null;
                             if (response && (response.success || isAcceptedPendingSessionStop(response))) return;
                             const error = stopResult.ok ? (response ? resolveSessionStopFailureMessage(response, t('runs.stop.failedToStopSession')) : undefined) : stopResult.error;
                             const retryPresentation = {
                               machine,
                               onRetry: () => { void stopSessionProcess(); },
-                              shouldContinue: () => shouldContinue() && execution.isCurrent(),
+                              shouldContinue: isCurrent,
                             };
                             const failure = stopResult.ok ? response : { ...stopResult, code: stopResult.errorCode };
                             if (failure && tryShowSessionStopDaemonUnavailable(failure, retryPresentation)) return;
@@ -484,7 +472,7 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                             }
                           };
                           const showStopFailure = async (error: string) => {
-                            if (!execution.isCurrent()) return;
+                            if (!isCurrent()) return;
                             if (!issued || sessionId === null) {
                               Modal.alert(t('common.error'), error);
                               return;
@@ -498,11 +486,11 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                                 { text: t('runs.stop.stopSession'), onPress: () => { stopSessionRequested = true; } },
                               ],
                             );
-                            if (!execution.isCurrent()) return;
+                            if (!isCurrent()) return;
                             if (stopSessionRequested) await stopSessionProcess();
                           };
                           try {
-                            const res = await execution.execute('execution.run.stop', executionRunStopInput(sessionId, run),
+                            const res = await stopExecution.executeCaptured(binding, 'execution.run.stop', executionRunStopInput(sessionId, run),
                               { ...(sessionId === null ? { executionRunTargetMachineId: machineId } : {}),
                                 onTransportIssued: () => { issued = true; } });
                             refreshRuns = res.ok || issued;
@@ -515,8 +503,8 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                                         await showStopFailure(resolveActionExecutionErrorMessage(error, t('runs.stop.failedToStopRun')));
                                     }
                           } finally {
-                            setStoppingRunAddressKey(null);
-                            if (refreshRuns && execution.isCurrent()) await load(undefined, { serverId, machineId });
+                            setStoppingRunAddressKey(current => current === runAddressKey ? null : current);
+                            if (refreshRuns && isCurrent()) await load(undefined, { serverId, machineId });
                           }
                         };
 
@@ -532,11 +520,14 @@ function RunsCollection({ requestedRunId }: Readonly<{ requestedRunId: string | 
                             subtitle={formatDaemonRunProcessFacts(run)}
                             onPress={() => openRunDetails({ sessionId, serverId, machineId, runId: run.runId })}
                             rightAccessory={canStop ? (
-                              <RunStopButton
-                                serverId={serverId}
-                                onStop={onStop}
-                                stopping={stoppingRunAddressKey === runAddressKey}
-                                stopColor={theme.colors.accent.orange}
+                              <IconButton
+                                icon={<Icon name="stop-circle" size={20} color={theme.colors.accent.orange} />}
+                                variant="plain"
+                                accessibilityLabel={t('runs.stop.stopRunA11y')}
+                                tooltip={t('runs.stop.stopRunA11y')}
+                                onPress={onStop}
+                                disabled={stoppingRunAddressKey === runAddressKey}
+                                busy={stoppingRunAddressKey === runAddressKey}
                               />
                             ) : null}
                           />
