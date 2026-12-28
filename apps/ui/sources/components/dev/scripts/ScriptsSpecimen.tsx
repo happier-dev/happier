@@ -217,7 +217,7 @@ function PhoneReviewFrame() {
     machine: { machineName: MACHINE, sharedRunAs: null, sharedTrustDetail: null },
     pending: false,
     reviewedEffect: undefined,
-    failureCode: null,
+    noticeCode: null,
     scope,
     setScope,
     run: () => {},
