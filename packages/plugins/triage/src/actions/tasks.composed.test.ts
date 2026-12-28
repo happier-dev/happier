@@ -482,6 +482,29 @@ describe('Tasks through a separately authored source and registered aggregate Ac
         }, { accountTasksAvailable: true });
     });
 
+    it('preserves refusals, provider failures, and lost replies from the Work Item transition', async () => {
+        await withExternalTaskSource(async ({ aggregate, writes, setWriteResult }) => {
+            const input = { serverId: 'home', itemId: buildTriageEntryRouteSegmentV1(entryRef), transitionId: 'finish' };
+            setWriteResult({ kind: 'refused', reason: 'nativeFieldUnavailable', requestId: 'refused-request' });
+            await expect(aggregate.invokeAction('work-items/transition-v1', input, { surface: 'ui' }))
+                .rejects.toMatchObject({ data: { code: 'nativeFieldUnavailable', effectAttempted: false,
+                    details: { requestId: 'refused-request' } } });
+            expect(writes.map(write => write.role)).toEqual(['transition']);
+
+            setWriteResult({ kind: 'uncertain', failure: { class: 'unknown', code: 'reply_lost', requestId: 'lost-request' } });
+            await expect(aggregate.invokeAction('work-items/transition-v1', input, { surface: 'ui' }))
+                .rejects.toMatchObject({ data: { code: 'plugin_action_outcome_unknown', effectAttempted: true,
+                    details: { code: 'reply_lost', requestId: 'lost-request' } } });
+            expect(writes.map(write => write.role)).toEqual(['transition', 'transition']);
+
+            setWriteResult({ kind: 'failed', failure: { class: 'transient', code: 'provider_unavailable', requestId: 'failed-request' } });
+            await expect(aggregate.invokeAction('work-items/transition-v1', input, { surface: 'ui' }))
+                .rejects.toMatchObject({ data: { code: 'provider_unavailable', effectAttempted: false,
+                    details: { requestId: 'failed-request' } } });
+            expect(writes.map(write => write.role)).toEqual(['transition', 'transition', 'transition']);
+        });
+    });
+
     it('retains proven linked Work Items while another source is unavailable and reports recovery', async () => {
         await withExternalTaskSource(async ({ aggregate, withContext, setAccountTasksUnavailable }) => {
             await aggregate.invokeAction(TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, {
@@ -524,8 +547,8 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                 const item = (await resolveTriageWorkItems({ serverId: 'home', itemIds: [itemId] }, context))[itemId];
                 expect(item?.title).toBe(initialTask.snapshot.title);
                 expect(item?.transitions).toBeUndefined();
-                expect(await transitionTriageWorkItem({ serverId: 'home', itemId, transitionId: 'finish' }, context))
-                    .toEqual({ kind: 'refused', reason: 'unsupportedOperation' });
+                await expect(transitionTriageWorkItem({ serverId: 'home', itemId, transitionId: 'finish' }, context))
+                    .rejects.toMatchObject({ data: { code: 'unsupportedOperation', effectAttempted: false } });
                 expect(writes).toEqual([]);
             });
         }, { readOnly: true });

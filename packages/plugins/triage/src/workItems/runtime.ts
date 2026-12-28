@@ -1,4 +1,7 @@
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
+import { PluginError } from '@happier-dev/plugin-sdk';
+import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import type { Disposable, PluginWorkItemV1, PluginWorkItemsFindLinkedRequestV1, PluginWorkItemsFindLinkedResultV1, PluginWorkItemTransitionInputV1, PluginWorkItemsWatchRequestV1, PluginWorkItemsResolveRequestV1, PluginWorkItemsResolveResultV1, PluginWorkItemsRuntime } from '@happier-dev/plugin-sdk';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
@@ -78,14 +81,33 @@ export async function observeTriageWorkItems(request: PluginWorkItemsWatchReques
 export async function transitionTriageWorkItem(request: PluginWorkItemTransitionInputV1, context: TriageDataActionContext): Promise<TriageTaskWriteResultV1> {
     const current = (await readWorkItems({ serverId: request.serverId, itemIds: [request.itemId] }, context, { includeLinkedSessions: false })).get(request.itemId);
     if (current === undefined || !current.transitionIds.includes(request.transitionId)) {
-        return { kind: 'refused', reason: 'unsupportedOperation' };
+        throw new PluginError({ code: 'unsupportedOperation', effectAttempted: false });
     }
-    return TriageTaskWriteResultV1Schema.parse(await context.services.actions.execute({
+    const result = TriageTaskWriteResultV1Schema.parse(await context.services.actions.execute({
         pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
     }, {
         v: 1, entryRef: current.entryRef, sourceInstanceId: current.sourceInstanceId,
         lastKnownLocator: current.locator, transitionId: request.transitionId,
     }, { signal: context.signal }));
+    switch (result.kind) {
+        case 'applied':
+            return result;
+        case 'refused': {
+            const { reason, message, retryable, details, requestId } = result;
+            throw new PluginError({ code: reason, message, retryable, effectAttempted: false,
+                details: requestId === undefined ? details : {
+                    ...(isJsonObject(details) ? details : details === undefined ? {} : { details }),
+                    requestId,
+                },
+            });
+        }
+        case 'failed':
+            throw new PluginError({ code: result.failure.code, message: result.failure.detail,
+                details: result.failure, effectAttempted: false });
+        case 'uncertain':
+            throw new PluginError({ code: PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE, message: result.failure?.detail,
+                details: result.failure, effectAttempted: true });
+    }
 }
 
 export async function resolveTriageWorkItems(

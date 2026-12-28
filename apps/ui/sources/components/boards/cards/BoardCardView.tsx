@@ -273,10 +273,10 @@ function BoardTaskCardActions(props: Readonly<{ card: BoardCard; onAction?: (car
             if (lifetime.signal.aborted) return;
             if (outcome.ok) {
                 presentActionExecutionResult(outcome);
-                refreshTaskItems?.();
             } else if (outcome.reason !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
                 alertPluginActionFailure(outcome, undefined, selected.action?.pluginId);
             }
+            if (outcome.ok || outcome.effectAttempted === true) refreshTaskItems?.();
         } catch {
             if (!lifetime.signal.aborted) Modal.alert(t('common.error'), t('pluginRuntime.actionFailed'));
         } finally {
