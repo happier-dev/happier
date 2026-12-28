@@ -2342,8 +2342,18 @@ describe('GitHub pull-request review publication', () => {
       entries: [publicationEntry, retryEntry],
       verdict: { kind: 'comment', body: 'Review these comments.' },
     });
+    const reviews = [reviewRecord('Review these comments.', 991)];
+    const comments: ReturnType<typeof commentRecord>[] = [];
     const stub = transportFor({
       reads: [pullRequestBody(), pullRequestBody()],
+      reviewPublicationReads: [reviews],
+      reviewCommentPublicationReads: [comments],
+      beforeResponse: async (request) => {
+        if (request.method !== 'POST' || new URL(request.url).pathname !== REVIEWS_PATH) return;
+        const body = readRecordedJsonBody(request) as { body: string; comments: { body: string }[] };
+        reviews.push(reviewRecord(body.body, 992));
+        comments.push(...body.comments.map((comment) => commentRecord(comment.body, 993)));
+      },
       claimInstructions: { entries: ['confirmed', 'dispatch'], verdict: 'confirmed' },
       priorPublicationResult: {
         publicationPlanId: 'C'.repeat(43),
@@ -2364,10 +2374,6 @@ describe('GitHub pull-request review publication', () => {
           outcome: { kind: 'published', externalRef: 'native-verdict' },
         },
       },
-      reviewCommentPublicationReads: [[commentRecord(
-        `Retry\n\n<!-- happier-review-comment:v1:${'C'.repeat(43)} -->`,
-        993,
-      )]],
     });
 
     const result = GithubPullRequestReviewPublicationResultV1Schema.parse(
@@ -2380,12 +2386,11 @@ describe('GitHub pull-request review publication', () => {
       { kind: 'published', externalRef: 'native-first' },
       { kind: 'published', externalRef: '993' },
     ]);
+    expect(writes(stub)).toHaveLength(1);
+    expect(result.publication.verdict).toMatchObject({ outcome: { kind: 'published', externalRef: 'native-verdict' } });
     expect(readRecordedJsonBody(writes(stub)[0] as RecordedGithubRequest)).toMatchObject({
       event: 'COMMENT',
-      // A suffix retry still creates a native review body. Its own dispatched
-      // entry marker suppresses loop intake without duplicating the already
-      // confirmed verdict marker (which would make response-loss matching ambiguous).
-      body: `Review these comments.\n\n<!-- happier-review-comment:v1:${'C'.repeat(43)} -->`,
+      body: `<!-- happier-review-verdict:v1:${'C'.repeat(43)} -->`,
       comments: [{
         path: 'src/index.ts',
         line: 14,

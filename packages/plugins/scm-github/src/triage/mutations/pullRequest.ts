@@ -669,6 +669,7 @@ export async function publishGithubPullRequestReview(
     return await reconcile();
   }
 
+  const firstInlineCorrelation = orderedCorrelations[projectedComments.findIndex((comment) => comment != null)];
   // Only answers are left to send: a second review around them would say nothing new.
   const written = claim.instructions.verdict !== 'dispatch' && comments.length === 0 && dispatchSummaryIndexes.length === 0
     ? null : await send(dependencies, {
@@ -680,22 +681,17 @@ export async function publishGithubPullRequestReview(
         ? GITHUB_REVIEW_EVENT_BY_VERDICT[input.publicationPlan.verdict?.kind ?? 'comment']
         : GITHUB_REVIEW_EVENT_BY_VERDICT.comment,
       body: [
-        input.publicationPlan.verdict.body,
+        ...(claim.instructions.verdict === 'dispatch' ? [input.publicationPlan.verdict.body] : []),
         ...dispatchSummaryIndexes.map((index) => {
           const entry = input.publicationPlan.entries[index]!;
           const correlation = correlationByCommentId.get(entry.happierCommentId)!;
           return `${summaryBodies.get(index) ?? entry.body}\n\n${formatReviewCommentPublicationMarkerV1('entry', correlation)}`;
         }),
         ...(claim.instructions.verdict === 'dispatch' && verdictMarker !== null ? [verdictMarker] : []),
-        // A partial retry can post new inline entries with an already settled
-        // verdict. Mark that new review body with its dispatched entries, never
-        // the settled verdict's marker, so both intake and reconciliation keep
-        // their existing canonical publication identities.
-        ...(claim.instructions.verdict === 'dispatch' ? [] : input.publicationPlan.entries.flatMap((entry, index) => (
-          claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index) && !threads.has(index)
-            ? [formatReviewCommentPublicationMarkerV1('entry', correlationByCommentId.get(entry.happierCommentId)!)]
-            : []
-        ))),
+        // An inline-only retry still needs an intake marker on its enclosing
+        // review. Give the review its own marker, distinct from both effects.
+        ...(claim.instructions.verdict !== 'dispatch' && dispatchSummaryIndexes.length === 0 && firstInlineCorrelation !== undefined
+          ? [formatReviewCommentPublicationMarkerV1('verdict', firstInlineCorrelation)] : []),
       ].join('\n\n'),
       comments,
     },
