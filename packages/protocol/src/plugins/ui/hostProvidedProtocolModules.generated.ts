@@ -1209,6 +1209,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/connectivity/nodeTlsCertificateErrorCode': () => import('../../connectivity/nodeTlsCertificateErrorCode.js'),
     '@happier-dev/protocol/crypto/accountContentKeyBindingFormatV1': () => import('../../crypto/accountContentKeyBindingFormatV1.js'),
     '@happier-dev/protocol/crypto/accountContentKeyBindingV1': () => import('../../crypto/accountContentKeyBindingV1.js'),
+    '@happier-dev/protocol/crypto/accountDataKeyReadV1': () => import('../../crypto/accountDataKeyReadV1.js'),
     '@happier-dev/protocol/crypto/accountKeyProofCreationV1': () => import('../../crypto/accountKeyProofCreationV1.js'),
     '@happier-dev/protocol/crypto/accountKeyProofV1': () => import('../../crypto/accountKeyProofV1.js'),
     '@happier-dev/protocol/crypto/accountKvCipher': () => import('../../crypto/accountKvCipher.js'),

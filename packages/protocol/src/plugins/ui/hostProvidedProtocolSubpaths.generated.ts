@@ -1207,6 +1207,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/connectivity/nodeTlsCertificateErrorCode',
     '@happier-dev/protocol/crypto/accountContentKeyBindingFormatV1',
     '@happier-dev/protocol/crypto/accountContentKeyBindingV1',
+    '@happier-dev/protocol/crypto/accountDataKeyReadV1',
     '@happier-dev/protocol/crypto/accountKeyProofCreationV1',
     '@happier-dev/protocol/crypto/accountKeyProofV1',
     '@happier-dev/protocol/crypto/accountKvCipher',
