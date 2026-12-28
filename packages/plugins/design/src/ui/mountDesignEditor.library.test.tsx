@@ -16,7 +16,7 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { decodeDesignPackageV1, encodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
 import { designBlockActions } from '../actions/designBlockActions.js';
 import { manifest } from '../manifest.js';
-import { placeDesignBlock, stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
+import { placeDesignBlock, readDesignBlockProvenance, stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { DesignLayerEditBatchV1Schema, editDesignWorkLayers, restoreDesignWork, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
@@ -644,6 +644,7 @@ describe('Studio component library', () => {
       async execute(id: string, value: unknown) {
         if (id === 'discussion.list') return emptyDiscussions;
         if (id === 'artifact.list') return { items: Object.keys(systems).map(artifactId => ({ artifactId, access: 'owner', header: header(artifactId) })), nextCursor: null };
+        if (id === DESIGN_ACTION_IDS.edit) return designActions[id].run(value as never, context);
         const action = designBlockActions[id as keyof typeof designBlockActions];
         if (!action) throw new Error(id);
         return action.run(value as never, context);
@@ -651,6 +652,195 @@ describe('Studio component library', () => {
       reopen: async () => ({ artifactId: 'work', revision: head('work'), title: 'Pricing', work: JSON.parse(bodies.get('work')!.at(-1)!) as DesignWorkV1 }),
     };
   }
+  it.each(['single placement', 'grouped placements', 'competing save'] as const)(
+    'preserves separate Hide and Library Update history for %s', async scenario => {
+      const library = 'acme';
+      const otherFrame = 'checkout';
+      const layerName = 'Library card';
+      const server = versionedHome(createPricingWork(), {
+        [library]: [{ title: 'Card', html: `<section data-name="${layerName}">Library one</section>`, revision: 1 }],
+      });
+      const frames = scenario === 'grouped placements' ? [frameId, otherFrame] : [frameId];
+      for (const target of frames) {
+        await server.execute(DESIGN_BLOCK_ACTION_IDS.insert, {
+          ref: home('work'), expectedRevision: server.head('work'), frameId: target, systemRef: home(library), blockId: 'cta',
+        });
+      }
+      const opened = await server.reopen();
+      const placedNode = layerIdByName(opened.work, frameId, layerName);
+      await server.execute(DESIGN_BLOCK_ACTION_IDS.put, {
+        ref: home(library), expectedRevision: server.head(library), blockId: 'cta', title: 'Card',
+        layerTree: importDesignHtml(`<section data-name="${layerName}">Library two</section>`),
+      });
+
+      const peerStylesheet = '.peer { color: red; }';
+      const { host } = await mount(opened.work, async (id, value) => {
+        const result = await server.execute(id, value);
+        if (id === DESIGN_BLOCK_ACTION_IDS.refresh && scenario === 'competing save') {
+          const saved = await server.reopen();
+          await server.execute(DESIGN_ACTION_IDS.edit, {
+            ref: home('work'), expectedRevision: saved.revision, mutationId: 'peer-change', frameId,
+            expectedFrameRevision: saved.work.frames[frameId]!.frameRevision,
+            operations: [{ op: 'set_stylesheet', stylesheet: peerStylesheet }],
+          });
+        }
+        return result;
+      }, { opened, reopen: server.reopen, editorOptions: { initialSelection: { frameId, layerId: placedNode } } });
+      const historyButton = (direction: 'Undo' | 'Redo') =>
+        host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${direction}"]`)!;
+      const press = async (direction: 'Undo' | 'Redo') => {
+        expect(historyButton(direction).disabled).toBe(false);
+        await act(async () => historyButton(direction).click());
+      };
+      const expectSaved = async (step: number, version: number, hidden: boolean) => {
+        const { work, revision } = await server.reopen();
+        expect(revision.bodyVersion).toBe(opened.revision.bodyVersion + step);
+        for (const target of frames) {
+          const node = work.frames[target]!.layerTree.nodes[layerIdByName(work, target, layerName)];
+          expect(readDesignBlockProvenance(node)?.revision).toBe(version);
+          expect(node?.kind === 'element' && node.styles.visibility === 'hidden').toBe(target === frameId && hidden);
+        }
+      };
+      await vi.waitFor(() => expect(host.querySelector('[aria-label="Library update available"]')).not.toBeNull());
+      const layerRow = host.querySelector(`button[aria-label="Actions for ${layerName}"]`)!.closest('[role=treeitem]')!;
+      await act(async () => layerRow.querySelector<HTMLButtonElement>('button[aria-label="Hide layer"]')!.click());
+      await expectSaved(1, 1, true);
+      expect(historyButton('Undo').disabled).toBe(false);
+
+      if (scenario === 'grouped placements') {
+        await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="2 updates from your libraries"]')!.click());
+        const popover = host.querySelector('[role="dialog"][aria-label="Library updates"]')!;
+        await act(async () => button(popover, 'Update all')!.click());
+      } else {
+        const update = button(host, 'Update')!;
+        expect(update.disabled).toBe(false);
+        await act(async () => update.click());
+      }
+      if (scenario === 'competing save') {
+        await expectSaved(3, 2, true);
+        expect((await server.reopen()).work.frames[frameId]!.stylesheet).toBe(peerStylesheet);
+        expect(historyButton('Undo').disabled).toBe(true);
+        expect(historyButton('Redo').disabled).toBe(true);
+        return;
+      }
+
+      await expectSaved(2, 2, true);
+      await press('Undo');
+      await expectSaved(3, 1, true);
+      await press('Undo');
+      await expectSaved(4, 1, false);
+      expect(historyButton('Undo').disabled).toBe(true);
+      await press('Redo');
+      await expectSaved(5, 1, true);
+      await press('Redo');
+      await expectSaved(6, 2, true);
+      expect(historyButton('Redo').disabled).toBe(true);
+    },
+  );
+
+  it.each(['Swap', 'Reset', 'Detach', 'Insert'] as const)(
+    'preserves the prior Hide step after Library %s', async operation => {
+      const library = 'acme';
+      const cardName = 'Library card';
+      const cardTitle = 'Original card';
+      const server = versionedHome(createPricingWork(), {
+        [library]: [{
+          title: cardTitle,
+          html: `<section data-name="${cardName}" style="color: blue">Original card</section>`,
+          revision: 1,
+        }],
+      });
+
+      let placedNode: string | undefined;
+      if (operation !== 'Insert') {
+        await server.execute(DESIGN_BLOCK_ACTION_IDS.insert, {
+          ref: home('work'), expectedRevision: server.head('work'), frameId, systemRef: home(library), blockId: 'cta',
+        });
+        const saved = await server.reopen();
+        placedNode = layerIdByName(saved.work, frameId, cardName);
+        if (operation === 'Reset') {
+          await server.execute(DESIGN_ACTION_IDS.edit, {
+            ref: home('work'), expectedRevision: saved.revision, mutationId: 'override-card', frameId,
+            expectedFrameRevision: saved.work.frames[frameId]!.frameRevision,
+            operations: [{ op: 'set_styles', nodeId: placedNode, styles: { color: 'red' } }],
+          });
+        }
+      }
+      if (operation === 'Swap') {
+        await server.execute(DESIGN_BLOCK_ACTION_IDS.put, {
+          ref: home(library), expectedRevision: server.head(library), blockId: 'alt', title: 'Alternate card',
+          layerTree: importDesignHtml(`<section data-name="${cardName}">Alternate card</section>`),
+        });
+      }
+
+      const opened = await server.reopen();
+      const hero = layerIdByName(opened.work, frameId, 'Hero');
+      const { host } = await mount(opened.work, server.execute, {
+        opened, reopen: server.reopen, readProjectLibrary: async () => library,
+        editorOptions: { initialSelection: { frameId, layerId: placedNode ?? layerIdByName(opened.work, frameId, 'Nav') } },
+      });
+      const readSaved = async (step: number) => {
+        const { work, revision } = await server.reopen();
+        expect(revision.bodyVersion).toBe(opened.revision.bodyVersion + step);
+        const nodes = work.frames[frameId]!.layerTree.nodes;
+        const heroNode = nodes[hero];
+        const card = Object.values(nodes).find(node => node.kind === 'element' && node.attributes['data-name'] === cardName);
+        return {
+          hidden: heroNode?.kind === 'element' && heroNode.styles.visibility === 'hidden',
+          hasCard: card !== undefined,
+          blockId: readDesignBlockProvenance(card)?.blockId,
+          color: card?.kind === 'element' ? card.styles.color : undefined,
+        };
+      };
+
+      const initial = await readSaved(0);
+      expect(initial).toMatchObject({ hidden: false, hasCard: operation !== 'Insert' });
+      const heroRow = host.querySelector('button[aria-label="Actions for Hero"]')!.closest('[role=treeitem]')!;
+      await act(async () => heroRow.querySelector<HTMLButtonElement>('button[aria-label="Hide layer"]')!.click());
+      const afterHide = await readSaved(1);
+      expect(afterHide).toEqual({ ...initial, hidden: true });
+
+      switch (operation) {
+        case 'Swap': {
+          const swap = host.querySelector<HTMLButtonElement>('button[aria-label="Swap block"]')!;
+          await act(async () => swap.click());
+          const options = host.querySelectorAll<HTMLButtonElement>('[role=menu][aria-label="Swap block"] [role=menuitem]');
+          const alternate = [...options].find(option => option.textContent?.includes('Alternate card'));
+          expect(alternate).toBeDefined();
+          await act(async () => alternate!.click());
+          expect(await readSaved(2)).toMatchObject({ hidden: true, hasCard: true, blockId: 'alt' });
+          break;
+        }
+        case 'Reset':
+          expect(initial.color).toBe('red');
+          await act(async () => button(host, 'Reset overrides')!.click());
+          expect(await readSaved(2)).toMatchObject({ hidden: true, blockId: 'cta', color: 'blue' });
+          break;
+        case 'Detach':
+          await act(async () => button(host, 'Detach')!.click());
+          expect(await readSaved(2)).toMatchObject({ hidden: true, hasCard: true, blockId: undefined });
+          break;
+        case 'Insert': {
+          const panel = await openInsertPanel(host, 'components');
+          await vi.waitFor(() => expect(insertChoice(panel, cardTitle)).toBeDefined());
+          await act(async () => insertChoice(panel, cardTitle).click());
+          expect(await readSaved(2)).toMatchObject({ hidden: true, hasCard: true, blockId: 'cta' });
+          break;
+        }
+      }
+
+      const undo = () => host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+      expect(undo().disabled).toBe(false);
+      await act(async () => undo().click());
+      expect(await readSaved(3)).toEqual(afterHide);
+
+      expect(undo().disabled, 'the earlier Hide can still be undone').toBe(false);
+      await act(async () => undo().click());
+      expect(await readSaved(4)).toEqual(initial);
+      expect(undo().disabled).toBe(true);
+    },
+  );
+
   async function openLibrarySheet(host: HTMLElement) {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
     await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());

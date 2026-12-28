@@ -1940,7 +1940,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       await adoptMutation(result);
       const inverse = DesignLayerEditV1Schema.array().safeParse(result.inverse);
-      await reopen();
+      await reopen(undefined, undefined, 'own-write');
       if (committed?.frames[placement.frameId]?.frameRevision !== result.frameRevision) return;
       const entry = inverse.success && inverse.data.length ? { frameId: placement.frameId, inverse: inverse.data } : undefined;
       if (entry) layerHistory.record(entry);
@@ -2094,7 +2094,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (awaitingApproval(result, 'library update', refuse)) return;
       const frames = readLayerHistorySteps(result);
       await adoptMutation(result);
-      await reopen();
+      await reopen(undefined, undefined, 'own-write');
       if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
       const first = frames[0];
       if (!first) return;
@@ -2256,7 +2256,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         if (!isRecord(result) || typeof result.frameRevision !== 'number') throw new Error(say('plugins.design.ui.theLibraryBlockCouldNotBe', 'The library block could not be inserted.'));
         await adoptMutation(result);
         const inverse = DesignLayerEditV1Schema.array().parse(result.inverse);
-        await reopen();
+        await reopen(undefined, undefined, 'own-write');
         if (committed?.frames[target.frameId]?.frameRevision === result.frameRevision) {
           placed = Array.isArray(result.insertedRootIds) ? result.insertedRootIds.filter(id => typeof id === 'string') : [];
           layerHistory.record({ frameId: target.frameId, inverse });
@@ -3956,7 +3956,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (awaitingApproval(result, 'edit', refuse)) return;
       const inverse = readLayerHistorySteps(result);
       await adoptMutation(result);
-      await reopen();
+      await reopen(undefined, undefined, 'own-write');
       if (!inverse.every(step => committed?.frames[step.frameId]?.frameRevision === step.frameRevision)) return;
       const first = inverse[0];
       if (first) layerHistory.record({ ...first, group: inverse }, { direction, entry });
