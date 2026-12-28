@@ -41,7 +41,7 @@ export function InboxRowSelectionScope({ item, store, children }: React.PropsWit
 /** Returning from an Inbox split detail brings focus back to its row in the same list. */
 export function InboxSplitDetailFocusReturn({ focus, items }: Readonly<{
     focus: InboxItemFocus | null;
-    items: readonly Pick<InboxItem, 'key' | 'focus'>[];
+    items: readonly Pick<InboxItem, 'key' | 'focus' | 'source'>[];
 }>) {
     const binding = React.useContext(CollectionRowSelectionContext);
     const previous = React.useRef<{ scopeKey: string; rowKey: string } | null>(null);

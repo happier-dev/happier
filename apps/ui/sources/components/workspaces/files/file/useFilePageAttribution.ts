@@ -30,7 +30,7 @@ export function useFilePageAttribution(input: Readonly<{
     const writing = React.useMemo(() => {
         if (!write || !path) return null;
         const agentName = agentId ? resolveAgentCatalogTitle(agentId) : t('newSession.wizardSection.agent');
-        const lines = resolveTrackPresenceLines({ path, ...write, agentId, agentName }, input.content);
+        const lines = resolveTrackPresenceLines(write, input.content);
         return { agentName, line: lines?.startLine ?? null };
     }, [agentId, input.content, path, write]);
     const turn = React.useMemo(() => selectLatestAttributedFileTurn(derived.sessionChangeSet, path), [derived.sessionChangeSet, path]);
