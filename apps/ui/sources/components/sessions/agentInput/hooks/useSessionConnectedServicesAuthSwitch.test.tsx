@@ -10,6 +10,9 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { CONNECTED_SERVICE_POOL_SELECTION_RPC_METHOD, ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
+import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { MultiProviderPoolPinV1Schema } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerScopedMachineRpcParams } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
@@ -21,7 +24,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import type { IModal } from '@/modal';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -605,9 +608,15 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 teamCredentialBindings: [{ v: 1, slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose } }, resourceId: null }],
             },
         } satisfies SessionConnectedServiceAuthSwitchOption));
-        const profile = AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a', connectedAccountsV4: scenario === 'ready' || scenario === 'retry' ? [{
+        const profile = AccountProfileSchema.parse({ ...profileDefaults, id: 'account-a', connectedAccountsV4: scenario === 'ready' || scenario === 'retry' || scenario === 'pinned legs' ? [{
             ...v4Account({ ...service, accountId: healthyBinding.profileId, displayName: 'Muse subscription', kind: 'oauth' }),
             configurationReady: false, accessMode: 'subscription',
+        }] : [], connectedAccountGroupsV4: scenario === 'pinned legs' ? [{
+            v: 1, ref: { service, groupId: 'backup' }, incarnation: 'backup:1', displayName: 'Backup Pool',
+            policy: {}, activeConnectedAccountId: healthyBinding.profileId,
+            generation: 1, runtimeStateRevision: 1, state: {},
+            createdAt: 0, updatedAt: 0,
+            members: [{ v: 1, connectedAccountId: healthyBinding.profileId, priority: 1, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }],
         }] : [] });
         const reply = createDeferred<unknown>();
         const nextReply = createDeferred<unknown>();
@@ -615,14 +624,20 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         if (scenario === 'pinned Session retarget') authOptionsRpc.mockReturnValueOnce(nextReply.promise);
         poolSelectionRpc.mockReset().mockResolvedValue({ status: 'unavailable' });
         const pin = MultiProviderPoolPinV1Schema.parse({ v: 1, activeLegIndex: 0, pool: {
-            id: 'muse-pool', label: 'Pinned plan', models: [], legs: ['current', 'shared', 'shared', 'unrelated'].map(groupId => ({ group: { service, groupId } })),
+            id: 'muse-pool', label: 'Pinned plan', models: [], legs: ['current', 'work', 'current', 'backup'].map(groupId => ({ group: { service, groupId } })),
         } });
-        const features = createRootLayoutFeaturesResponse();
+        const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, agentSwitching: { enabled: true } } } });
         const sessionId = 'muse-route-picker';
         const nextSessionId = 'muse-next-route-picker';
         const pinned = scenario === 'pinned legs' || scenario === 'pinned Session retarget';
-        const source = createSessionFixture({ id: sessionId, metadata: { machineId: 'machine-1', flavor: 'muse', host: 'test', path: '/test' } });
-        const connection = await restoreServerAccountForTest({ serverUrl: 'https://muse-route-picker.test', accountId: 'account-a',
+        const source = createSessionFixture({ id: sessionId, active: true, metadata: { machineId: 'machine-1', flavor: 'muse', host: 'test', path: '/test' } });
+        const transition = vi.fn((_input: unknown) => ({ type: 'accepted', localId: 'muse-pool-transition' }));
+        const host = { serverUrl: 'https://muse-route-picker.test', serverIdentityId: 'srv_muse_route_picker_home', accountId: 'account-a' };
+        const transitions = scenario === 'pinned legs' ? await createExternalActionAccountHttpBoundary({
+            ...host, sessionId, machineId: 'machine-1', actionId: SESSION_AGENT_TRANSITION_ACTION_ID_V1, tokenEpoch: 0, execute: transition,
+        }) : undefined;
+        const connection = await restoreServerAccountForTest({ ...host,
+            ...(transitions ? { credentials: { token: createServedHomeAccountToken(host.accountId, true) } } : {}),
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
@@ -630,11 +645,22 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === `/v2/sessions/${sessionId}`) return Response.json(createPlainSessionByIdResponseFixture(source));
                 if (path === `/v2/sessions/${nextSessionId}`) return Response.json(createPlainSessionByIdResponseFixture({ ...source, id: nextSessionId }));
+                if (transitions && path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) {
+                    return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: {
+                        v: 1, entries: [{ v: 1, subject: { kind: 'group', service, groupId: 'work' }, label: 'Work Pool' }],
+                    } } });
+                }
+                const transitioned = await transitions?.handle(new URL(String(url)), init);
+                if (transitioned) return transitioned;
                 const machine = createPlainMachineReadHttpResponseFixture(path, init, 'account-a');
                 if (machine) return machine;
                 return createEmptyAccountBootstrapHttpResponse(path, init);
             },
         });
+        if (transitions) {
+            const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+            primeServerFeaturesSnapshot({ serverId: connection.home.id, snapshot: { status: 'ready', features } });
+        }
         const transport = observePickerRpc();
         const restoreExecutor = await installRealActionExecutorModuleLoader();
         const account = await captureLazyActionAccountContext(connection.home.id);
@@ -700,7 +726,7 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                             reply.resolve(scenario === 'retry' ? { ok: false, errorCode: 'unavailable' }
                                 : { ok: true, options: scenario === 'empty' ? [] : scenario === 'removed account' ? options.slice(1) : options,
                                     ...(scenario === 'pinned legs' ? { manualPinnedLegs: {
-                                        label: pin.pool.label, agentId: 'muse', choices: [{ legIndex: 2, serviceId }],
+                                        label: pin.pool.label, agentId: 'muse', choices: [{ legIndex: 1, serviceId }, { legIndex: 3, serviceId }],
                                     } } : {}) });
                         }
                     });
@@ -708,9 +734,21 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
                         expect(authOptionsRpc).toHaveBeenCalledTimes(1);
                         expect(poolSelectionRpc).toHaveBeenCalledTimes(0);
                         await vi.waitFor(() => expect(picker.getTextContent()).toContain('Pinned plan'));
-                        expect(picker.findByTestId('provider-pool-leg-2')).toBeTruthy();
-                        expect(picker.findByTestId('provider-pool-leg-1')).toBeFalsy();
-                        expect(picker.findByTestId('provider-pool-leg-3')).toBeFalsy();
+                        expect(picker.findByTestId('provider-pool-leg-2')).toBeFalsy();
+                        const choices = [[1, 'Work Pool'], [3, 'Backup Pool']] as const;
+                        for (const [legIndex, name] of choices) {
+                            const testID = `provider-pool-leg-${legIndex}`;
+                            await vi.waitFor(() => {
+                                const row = picker.findByTestId(testID);
+                                expect(row).toBeTruthy();
+                                expect(picker.getTextContent(row ?? undefined)).toContain(name);
+                                expect(picker.getTextContent(row ?? undefined)).toContain('Muse');
+                            });
+                            await picker.pressByTestIdAsync(testID);
+                            await vi.waitFor(() => expect(transition, JSON.stringify(modalAlertMock.mock.calls)).toHaveBeenLastCalledWith(expect.objectContaining({
+                                sessionId, selection: expect.objectContaining({ multiProviderPoolLegIndex: legIndex }),
+                            }), expect.anything()));
+                        }
                     }
                     if (scenario === 'empty') {
                         await vi.waitFor(() => expect(picker.getTextContent()).toContain(empty));

@@ -78,6 +78,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import {
     presentConnectedAccountPurposeTeamResource,
     presentQualifiedConnectedAccountTarget,
+    resolveQualifiedConnectedAccountGroupLabel,
     presentQualifiedConnectedAccountTargets,
 } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import {
@@ -410,8 +411,11 @@ function usePinnedSessionAuthOptions(lifetime: ServerAccountScopeLifetime | unde
     return { published: current?.published ?? INPUT_OPTIONS_LOADING, legs: current?.legs, retry };
 }
 
-function PinnedPoolLegChoices({ legs, lifetime, onChoose, machineId, sessionId }: Readonly<{
+function PinnedPoolLegChoices({ legs, pin, labelsByKey, groupOptionsByServiceId, lifetime, onChoose, machineId, sessionId }: Readonly<{
     legs: ManualPinnedLegs;
+    pin: MultiProviderPoolPinV1;
+    labelsByKey: Readonly<Record<string, string>>;
+    groupOptionsByServiceId: React.ComponentProps<typeof NewSessionConnectedServicesSelectionContent>['groupOptionsByServiceId'];
     lifetime: ServerAccountScopeLifetime;
     onChoose: () => void;
     machineId: string;
@@ -419,30 +423,39 @@ function PinnedPoolLegChoices({ legs, lifetime, onChoose, machineId, sessionId }
 }>) {
     if (legs.choices.length === 0) return null;
     const { agentId } = legs;
-    return <ActionListSection title={legs.label} actions={legs.choices.map(({ legIndex, serviceId }) => ({
-        id: `provider-pool-leg-${legIndex}`,
-        testID: `provider-pool-leg-${legIndex}`,
-        label: connectedServicePoolServiceLabel(serviceId),
-        onPress: () => {
-            if (!lifetime.isCurrent()) return;
-            onChoose();
-            fireAndForget(runSessionAgentTransitionOnMachine({
-                machineId, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
-                request: { v: 1, sessionId, expectedCurrentAgentId: agentId,
-                    selection: { v: 1, agentId, multiProviderPoolLegIndex: legIndex } },
-            }).then(result => {
-                if (!lifetime.isCurrent() || !('ok' in result) && result.type === 'accepted') return;
-                const message = 'ok' in result ? resolveActionExecutionFailureMessage(result, result.error)
-                    : 'errorDetail' in result && result.errorDetail ? result.errorDetail.message
-                        : 'code' in result ? result.code : undefined;
-                Modal.alert(t('common.requestFailed'), message ?? t('common.requestFailed'));
-            }), { tag: 'session-provider-pool-switch' });
-        },
-    }))} />;
+    const actions = legs.choices.map(({ legIndex, serviceId }) => {
+        const group = pin.pool.legs[legIndex]?.group;
+        const serviceLabel = connectedServicePoolServiceLabel(serviceId);
+        const groupLabel = group && (resolveQualifiedConnectedAccountGroupLabel({ group, labelsByKey })
+            ?? groupOptionsByServiceId[serviceId]?.find(option => option.groupId === group.groupId)?.label
+            ?? group.groupId);
+        return {
+            id: `provider-pool-leg-${legIndex}`,
+            testID: `provider-pool-leg-${legIndex}`,
+            label: groupLabel ?? serviceLabel,
+            subtitle: group ? serviceLabel : undefined,
+            onPress: () => {
+                if (!lifetime.isCurrent()) return;
+                onChoose();
+                fireAndForget(runSessionAgentTransitionOnMachine({
+                    machineId, serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                    request: { v: 1, sessionId, expectedCurrentAgentId: agentId,
+                        selection: { v: 1, agentId, multiProviderPoolLegIndex: legIndex } },
+                }).then(result => {
+                    if (!lifetime.isCurrent() || !('ok' in result) && result.type === 'accepted') return;
+                    const message = 'ok' in result ? resolveActionExecutionFailureMessage(result, result.error)
+                        : 'errorDetail' in result && result.errorDetail ? result.errorDetail.message
+                            : 'code' in result ? result.code : undefined;
+                    Modal.alert(t('common.requestFailed'), message ?? t('common.requestFailed'));
+                }), { tag: 'session-provider-pool-switch' });
+            },
+        };
+    });
+    return <ActionListSection title={legs.label} actions={actions} />;
 }
 
 function SessionConnectedServicesSwitchSelection({
-    sessionId, machineId, serverId, applyRouting, presentIdentity, pinnedPool, ...props
+    sessionId, machineId, serverId, applyRouting, presentIdentity, pinnedPool, labelsByKey, ...props
 }: React.ComponentProps<typeof NewSessionConnectedServicesSelectionContent> & Readonly<{
     sessionId: string;
     machineId?: string | null;
@@ -450,6 +463,7 @@ function SessionConnectedServicesSwitchSelection({
     applyRouting: (serviceId: string, binding: ConnectedServicesServiceBinding, routing: SwitchRouting) => void;
     presentIdentity: ConnectedAccountIdentityPresenter;
     pinnedPool?: PinnedPoolOptions;
+    labelsByKey: Readonly<Record<string, string>>;
 }>) {
     const request = { actionId: SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, field: SWITCH_OPTIONS_FIELD };
     const ordinary = useInputFieldOptions({ requests: [request], enabled: Boolean(machineId) && !pinnedPool, machineId, sessionId, serverId });
@@ -496,7 +510,8 @@ function SessionConnectedServicesSwitchSelection({
             allowDefaultProfileFallback={false}
             accountOptionsNotice={accountOptionsNotice}
             accountOptionsHeader={pinnedPool && pinned.legs && machineId
-                ? <PinnedPoolLegChoices legs={pinned.legs} lifetime={pinnedPool.lifetime}
+                ? <PinnedPoolLegChoices legs={pinned.legs} pin={pinnedPool.pin} labelsByKey={labelsByKey}
+                    groupOptionsByServiceId={props.groupOptionsByServiceId} lifetime={pinnedPool.lifetime}
                     onChoose={pinnedPool.onChoose} machineId={machineId} sessionId={sessionId} /> : undefined}
             profileOptionsByServiceId={profileOptionsByServiceId}
             groupOptionsByServiceId={Object.fromEntries(Object.entries(props.groupOptionsByServiceId).map(([service, groups]) =>
@@ -1034,6 +1049,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             machineId={params.machineId}
             serverId={params.serverId}
             presentIdentity={present}
+            labelsByKey={labelsByKey}
             pinnedPool={params.pinnedPool && !params.switchingDisabledReason
                 ? { ...params.pinnedPool, onChoose: requestClose } : undefined}
             armedNote={armedNote}
@@ -1089,6 +1105,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         params.sessionId,
         params.routeSources,
         params.nativeAgentTargetKey,
+        labelsByKey,
         params.pinnedPool,
         params.switchingDisabledReason,
         params.agentId,
