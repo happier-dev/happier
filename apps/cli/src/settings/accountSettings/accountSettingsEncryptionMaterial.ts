@@ -11,6 +11,9 @@ export const ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE =
 
 export class AccountSettingsEncryptionMaterialUnavailableError extends Error {
   readonly code = ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE_ERROR_CODE;
+  readonly ok = false;
+  readonly errorCode = this.code;
+  get error(): string { return this.message; }
 
   constructor(
     message = 'Account settings are encrypted and require account encryption material on this device.',

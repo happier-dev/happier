@@ -1883,10 +1883,11 @@ describe('fetchAndApplySessionById', () => {
     ]);
   });
 
-  it('initializes session encryption when dataEncryptionKey is present', async () => {
+  it('opens an older session key by default when reading the Session by ID', async () => {
     onAgentRequest.mockClear();
     const applySessions = vi.fn();
-    const decryptEncryptionKey = vi.fn(async () => sessionDataKey());
+    const decryptEncryptionKey = vi.fn(async (_value: string, scope?: { currentDataKeyOnly?: boolean }) =>
+      scope?.currentDataKeyOnly ? null : sessionDataKey());
     const initializeSessions = vi.fn(async () => {});
     const externalSessionOperationPresentationV1 =
       ExternalSessionOperationSharedPresentationV1Schema.parse({
@@ -1949,7 +1950,7 @@ describe('fetchAndApplySessionById', () => {
     });
 
     expect(decryptEncryptionKey).toHaveBeenCalledWith('dek', {
-      dataKeyPurpose: 'session', workClass: 'interactive', currentDataKeyOnly: true,
+      dataKeyPurpose: 'session', workClass: 'interactive', currentDataKeyOnly: false,
     });
     expect(initializeSessions).toHaveBeenCalledWith(
       new Map([['s1', sessionDataKey()]]),

@@ -29,6 +29,9 @@ export type ResourceDataKey =
 
 export class ResourceDataKeyUnavailableError extends Error {
   readonly code = 'resource_encryption_material_unavailable';
+  readonly ok = false;
+  readonly errorCode = this.code;
+  get error(): string { return this.message; }
   constructor() {
     super('Resource encryption material is unavailable');
     this.name = 'ResourceDataKeyUnavailableError';

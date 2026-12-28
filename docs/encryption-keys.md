@@ -10,17 +10,15 @@ Device-local sealing is deliberately separate from account encryption:
   `~/.happier/device-local-secret-key.json`;
 - the file is created once with publish-if-absent semantics so concurrent daemon
   startup cannot replace another process's key;
-- protection is applied by one owner,
-  `apps/cli/src/utils/fs/protectedLocalState.ts`, for every private local file the
-  CLI/daemon writes — device-local key, bearer credentials, capability file,
-  machine-local records alike. POSIX installations enforce a private parent
-  (owner-owned, no `0077` bits) and a `0600` file mode; Windows cannot express a
-  POSIX mode, so each process applies and then verifies a protected DACL once per
-  private folder (inheritance disabled, owner plus `LOCAL SYSTEM`, full control, no
-  reparse point) through `packages/cli-common/src/fs/windowsProtectedAcl.ts`. A file
-  made in that folder inherits exactly those two entries, so writing it needs no DACL
-  of its own; every read checks the file's own DACL. A folder whose DACL cannot be
-  proven receives no file, and a file with any other entry is refused;
+- the device-local key, capability files, and protected machine-local records use
+  `apps/cli/src/utils/fs/protectedLocalState.ts`. On POSIX, the owner creates keys
+  in an owner-only directory with file mode `0600` and checks ownership and
+  permissions on read. On Windows, it applies and verifies a protected directory
+  DACL for the owner and `LOCAL SYSTEM` through
+  `packages/cli-common/src/fs/windowsProtectedAcl.ts` and checks file DACLs on read;
+- the Home-profile sign-in file (`access.key`) uses the credential store. It is
+  written atomically with file mode `0600` under a `0700` directory on POSIX. On
+  Windows it inherits the permissions of its profile folder;
 - the key is 32 random bytes and is never derived from a bearer token, account key,
   installation signing identity, Machine identity, or server response;
 - local secret payloads use AES-256-GCM with a random 12-byte nonce and
@@ -523,11 +521,10 @@ memory, detached Runs, external Sessions and sealed sends then return the same
 client port refuses such a call before it reaches the app
 (`requireAccountKeysForClientActions`); only command and file Actions
 (`isClientCommandOrFileActionId`), which act on a computer and answer without
-Account content, still go there. A plugin is code with readers of its own, so such a
-call never starts a plugin Action or a plugin's options
-(`refusePluginCallWithoutAccountKeys`), nor does a built-in Action that would start
-one itself, such as `wait` (`createCliActionExecutor`); finding the Action still
-works. On another person's Machine the daemon's packet handler refuses the call
+Account content, still go there. The executor checks requester key custody
+(`readRequesterActionCredentialRefusal`) before it invokes a plugin Action or
+resolves plugin options. The same refusal applies to a plugin Action called
+through a built-in Action such as `wait`. Finding the Action still works. On another person's Machine the daemon's packet handler refuses the call
 first with `target_not_local`, with or without the consent.
 
 **Encrypted-content consent.** The connection's grant records the person's choice
@@ -546,8 +543,10 @@ Account, token id and `'via_home'`, keyed from the Account content root under it
 label (`deriveRemoteAssistantConsentKeyV1`, `remoteAssistantConsentProof.ts`). Home stores
 and forwards it without being able to check it, and accepts the consent only with
 both the proof and the token id. The daemon recomputes it with its own copy of the
-root before it copies any key (`hasRemoteAssistantContentConsent`); a missing or
-wrong proof, including one written for another token, gets `e2ee_machine_required`.
+root before it projects any key (`hasProvenRemoteAssistantConnection`), using
+the saved connection proof or its held profile proof as appropriate. A missing
+or wrong proof, including one written for another token, refuses encrypted
+content access.
 Residuals: a content-root rotation retires every proof, so the person allows the
 connection again; and a dishonest Home can keep presenting an old proof after the
 person turns the consent off, until the token is revoked.
@@ -555,9 +554,9 @@ person turns the consent off, until the token is revoked.
 With the consent, on an encrypted Account, the same rule lifts the refusal only
 when all three hold: the signed grant carries the consent, the root's Account owns
 the Machine, and the call holds token content custody. A consented call gets that
-custody only after the daemon proves its own sign-in is that Account
-(`openOwnAccountEncryptionForConsentedMcp`): Home confirms the daemon's sign-in and
-the server identity matches. The daemon then uses a copy of its installed Account
+custody only when the daemon's installed Account matches the requester and
+`admitOwnAccountAction` can read that Account's active installed keys and verify
+the assistant connection proof. The daemon then uses a copy of its installed Account
 keys, wiped after the call; every HTTP effect still uses the connection's own
 signed authorization, never the daemon's bearer. Without that proof, content and
 plugin calls stay `e2ee_machine_required` and other calls still answer. A call
@@ -745,8 +744,8 @@ chooser completion does not establish that the recipient finished reading; iOS r
 it after the share sheet finishes. Failed, canceled, or unavailable handoffs attempt
 cleanup; sharing and cleanup failures remain visible in the app logs.
 
-An explicit recovery-key **Share** writes a plaintext backup. Clearing an in-memory
-recovery key does not erase a backup already handed to a recipient or retained in
-Android's private cache. Android recipient completion and subsequent cache reclamation
-remain unresolved; these sharing paths have no time-based expiry or automatic
-reclamation policy.
+Exporting a recovery key writes a plaintext backup. On Android the App uses the
+document picker to save it and removes its temporary cache copy when the save
+finishes. The saved backup stays where you put it. For other Android exports sent
+through the share chooser, the cache owner retains its copy because the chooser
+does not report when the recipient finishes reading.

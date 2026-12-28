@@ -752,7 +752,7 @@ async function fetchAndApplySessionByIdWithHistory(
   // role, and this block never re-infers ownership from `share`.
   const hasHistoricalSessionDemand = () => isCurrent()
     && (params.contentDemand === undefined || params.contentDemand === 'session' || listDisplay)
-    && params.isHistoricalSessionDemandCurrent?.() === true;
+    && params.isHistoricalSessionDemandCurrent?.() !== false;
   const viewerRole: SessionDataKeyViewerRole = params.sessionKey !== undefined
     ? 'recipient' : access?.role === 'owner' ? 'owner' : 'recipient';
   const hydrationPlan = createSessionDataKeyHydrationPlan({

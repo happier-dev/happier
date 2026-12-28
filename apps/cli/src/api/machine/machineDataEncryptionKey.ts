@@ -14,6 +14,9 @@ import {
 
 export class MachineContentKeyUnavailableError extends Error {
   readonly code = 'machine_content_key_unavailable' as const;
+  readonly ok = false;
+  readonly errorCode = this.code;
+  get error(): string { return this.message; }
 
   constructor(readonly machineId: string) {
     super(`Machine ${machineId} published a data encryption key this account cannot open`);

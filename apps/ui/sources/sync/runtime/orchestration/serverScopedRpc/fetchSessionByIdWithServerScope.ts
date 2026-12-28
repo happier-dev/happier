@@ -702,9 +702,6 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     // Ordinary reads collect the tuple for optional maintenance. Only a
     // requested writer capture or explicit recovery needs a new acquisition.
     const fresh = params.fresh ?? params.includeMetadataTupleMutationSnapshot === true;
-    // A person's write may open their own Session through recovery history; writing then refreshes their key copy.
-    const isHistoricalSessionDemandCurrent = params.isHistoricalSessionDemandCurrent
-        ?? (params.includeMetadataTupleMutationSnapshot === true ? () => true : undefined);
     const currentSettings = storage.getState().settings;
     // An unqualified request cannot establish a Home from mutable focus.
     // Keep unknown provenance conservative instead of inventing authority.
@@ -751,7 +748,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             sessionId: params.sessionId,
             prefetched: params.prefetched,
             contentDemand: params.contentDemand,
-            isHistoricalSessionDemandCurrent,
+            isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
             serverId: params.serverId ?? null,
             credentials: params.activeCredentials,
             accountCurrentness: accountCurrentnessSource.peek(),
@@ -839,7 +836,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         sessionId: params.sessionId,
         prefetched: params.prefetched,
         contentDemand: params.contentDemand,
-        isHistoricalSessionDemandCurrent,
+        isHistoricalSessionDemandCurrent: params.isHistoricalSessionDemandCurrent,
         serverId: context.targetServerId,
         credentials: context.credentials,
         accountCurrentness: accountCurrentnessSource.peek(),

@@ -78,6 +78,8 @@ details; this list is the overview.
   everybody the Home lists for it. A dishonest Home could name a Team at that moment, also for
   a personal Project, and list readers nobody chose. It can't change the Project or Team named
   in a Review later. See [Encryption for sharing](encryption-sharing.md).
+- **The Home decides when a saved Workflow starts.**
+- **Requests to an AI account through the sharer's computer go to the computer the Home names.**
 - **An older genuine record or request can be repeated.** The content is
   authentic, but encryption alone does not prove that it is the newest one.
 - **A Session key from an older version does not prove its origin.** Sessions

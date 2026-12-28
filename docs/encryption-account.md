@@ -1132,7 +1132,8 @@ Team names remain server-readable because the Home renders invitation email
 subjects/bodies and creates the named external WorkOS organization. Other Team
 name projections do not independently justify plaintext. Pairing's requested
 device label remains the owner-approved pre-key exception: its unpaired author
-has no Account key; the server stores and returns it for approval/status.
+has no Account key; the server stores and returns it for approval/status. The
+Home also stores device names shown in the Devices list for signed-in Apps.
 
 Machine Secret Grant environment-variable names are opened by the daemon that
 injects the variable. Home uses opaque grant references for admission and routing,
@@ -2261,7 +2262,9 @@ why, for example after a lost connection.
 
 Anchors, snapshots, bodies, edit history, evidence, reasons, sensitive finding fingerprints, links,
 fixes and metadata remain inside the sensitive envelope. New structural records
-retain the anchor kind, not raw path or message-hash indexes. Typed finding
+retain the anchor kind without the source-file path or message-hash indexes.
+The Review workspace scope retains the machine identifier and project folder
+path in server-readable form. Typed finding
 content also retains its category, explanation, evidence and patch
 there; its mutable comment reference is omitted. Body redaction removes that
 finding content together with the body. Host-signed current

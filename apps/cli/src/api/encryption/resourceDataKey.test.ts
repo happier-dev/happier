@@ -1,4 +1,9 @@
 import { randomBytes } from 'node:crypto';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+
+import { requireAccountEncryptionCredentials } from '@/api/client/encryptionKey';
+import { resolvePublishedMachineEncryptionContext } from '@/api/machine/machineDataEncryptionKey';
+import { requireAccountSettingsEncryptionCredentials } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 
 import { createResourceDataKey, openResourceDataKey, requireOwnAccountSealRecipient } from './resourceDataKey';
@@ -102,6 +107,26 @@ describe('resource data key envelopes', () => {
     await expect(openResourceDataKey({
       credentials: { encryption: null }, mode: 'e2ee', purpose: 'session', dataEncryptionKey: first.dataEncryptionKey,
     })).rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
+  });
+
+  it('preserves the key owners’ refusals when projecting a thrown Action failure', async () => {
+    const keyless = { token: 'plain', encryption: null };
+    const owners = [
+      ['resource_encryption_material_unavailable', () => openResourceDataKey({
+        credentials: keyless, mode: 'e2ee', purpose: 'session', dataEncryptionKey: null,
+      })],
+      ['encryption_material_unavailable', () => requireAccountEncryptionCredentials(keyless)],
+      ['machine_content_key_unavailable', () => resolvePublishedMachineEncryptionContext({
+        credentials: keyless, machineId: 'offline-machine', publishedDataEncryptionKey: null, expectedAccountMode: 'e2ee',
+      })],
+      ['ACCOUNT_SETTINGS_ENCRYPTION_MATERIAL_UNAVAILABLE', () => requireAccountSettingsEncryptionCredentials(keyless)],
+    ] as const;
+    const failures = await Promise.allSettled(owners.map(async ([, use]) => use()));
+    expect(failures.map(failure => {
+      if (failure.status !== 'rejected') throw new Error('Expected the key owner to refuse');
+      const projected = normalizeActionExecutorThrownError(failure.reason);
+      return { code: projected.errorCode, keepsMessage: projected.error === failure.reason.message };
+    })).toEqual(owners.map(([code]) => ({ code, keepsMessage: true })));
   });
 
   it('keeps explicit plain resources keyless and rejects mode/envelope disagreement', async () => {
