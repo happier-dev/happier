@@ -43,7 +43,11 @@ it('refuses a controller-only descriptor before contacting an SSH machine', asyn
   expect(installRemoteCli).not.toHaveBeenCalled();
 });
 
-it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliver Restricted registration before daemon readiness', async transport => {
+it.each([
+  { transport: 'native', serviceFallback: false },
+  { transport: 'native', serviceFallback: true },
+  { transport: 'ssh', serviceFallback: false },
+] as const)('uses the pinned $transport CLI for Restricted registration and daemon readiness (service fallback=$serviceFallback)', async ({ transport, serviceFallback }) => {
   const installation = {
     installationId: 'pinned-installation',
     installationEd25519Pk: '11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo',
@@ -53,7 +57,8 @@ it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliv
     expectedIntentRevision: 1, controller: { machineId: 'controller', installationId: 'installation' },
     resource: { contributionRef: { pluginId: 'test.provider', localId: 'sandbox' }, schemaVersion: 1, value: { id: 'guest' } } };
   const configuration = { relay: { relayUrl: HOME_TARGET.canonicalAuthUrl }, homeTarget: HOME_TARGET, managedEnrollment,
-    enrollmentIdentity: { kind: 'guestProcess' as const, role: 'sandbox' as const } };
+    enrollmentIdentity: serviceFallback ? { kind: 'existingUser' as const, role: 'adopted' as const }
+      : { kind: 'guestProcess' as const, role: 'sandbox' as const } };
 
   for (const mismatch of [false, true]) {
     const phases: string[] = [];
@@ -85,11 +90,19 @@ it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliv
           success: true, homeServerIdentityId: HOME_TARGET.homeServerIdentityId, machineId: 'joined', encryptionType: 'tokenOnly',
           pairingAuthentication: 'restrictedBootstrap', remoteProfileId: 'guest-home' }) + '\n' };
       }
+      if (args[0] === 'service' && args[1] === 'install') {
+        phases.push('service-install');
+        return { status: 1, stderr: 'Guest process diagnostic\n', stdout: JSON.stringify({
+          ok: false, error: 'service_manager_unavailable', serviceStep: 'preflight', serviceStepStatus: 'unavailable',
+          command: { program: 'systemctl', action: 'daemon-reload' }, platform: 'linux',
+          message: 'Background service command is not available: systemctl --user daemon-reload',
+        }) + '\n' };
+      }
       if (args[0] === 'daemon' && args[1] === 'start') phases.push('daemon');
       if (args[0] === 'daemon' && args[1] === 'status') phases.push('ready');
       const status = { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'joined',
         daemon: { running: true, healthy: true, machineControlReady: true }, auth: { needsAuth: false, machineId: 'joined' },
-        server: { activeServerId: 'guest-home' } };
+        services: [], server: { activeServerId: 'guest-home' } };
       return { status: 0, stderr: '', stdout: JSON.stringify({ v: 1, ok: true, kind: 'auth_status', data: status, ...status }) };
     });
     const installRemoteCli = async () => { phases.push('installed'); };
@@ -110,7 +123,8 @@ it.each(['native', 'ssh'] as const)('uses the pinned %s CLI to prepare and deliv
       expect(phases).toEqual(['installed', 'keys', 'prepared']);
     } else {
       await expect(result).resolves.toMatchObject({ machineId: 'joined' });
-      expect(phases).toEqual(['installed', 'keys', 'prepared', 'registered', 'daemon', 'ready']);
+      expect(phases).toEqual(['installed', 'keys', 'prepared', 'registered',
+        ...(serviceFallback ? ['service-install'] : []), 'daemon', 'ready']);
     }
   }
 });
@@ -126,10 +140,10 @@ describe('native transport through the remote bootstrap task', () => {
         commands.push([...args]);
         if (args[0] === 'service' && (args[1] === 'install' && scenario !== 'service' && scenario !== 'start-failed'
           || args[1] === 'start' && scenario === 'start-failed')) {
-          return { status: 1, stdout: '', stderr: JSON.stringify({ ok: false,
+          return { status: 1, stderr: 'Guest process diagnostic\n', stdout: JSON.stringify({ ok: false,
             error: preflightUnavailable || scenario === 'unavailable-after-write' ? 'service_manager_unavailable' : 'service_command_failed',
             serviceStep: preflightUnavailable ? 'preflight' : 'command',
-            serviceStepStatus: preflightUnavailable ? 'unavailable' : 'failed' }) };
+            serviceStepStatus: preflightUnavailable || scenario === 'unavailable-after-write' ? 'unavailable' : 'failed' }) };
         }
         if (scenario === 'process-start-failed' && args[0] === 'daemon' && args[1] === 'start') {
           return { status: 1, stderr: '', stdout: JSON.stringify({ ok: false, error: 'start_failed' }) };
@@ -157,7 +171,11 @@ describe('native transport through the remote bootstrap task', () => {
           details: { kind: 'managedNative', nativeCause: { exitCode: 1 } } });
         expect(phases.at(-1)).toBe('daemon.start');
       } else {
-        await expect(result).rejects.toMatchObject({ code: 'cli_command_failed' });
+        await expect(result).rejects.toMatchObject({ code: 'cli_command_failed', details: {
+          kind: 'managedNative', nativeCause: { failureCause: {
+            nativeErrorCode: scenario === 'unavailable-after-write' ? 'service_manager_unavailable' : 'service_command_failed',
+          } },
+        } });
         expect(phases.at(-1)).toBe(scenario === 'install-failed' || scenario === 'unavailable-after-write' ? 'daemon.service.install' : 'daemon.service.start');
         expect(commands.some(args => args[0] === 'daemon' && args[1] === 'start')).toBe(false);
       }

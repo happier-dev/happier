@@ -1,4 +1,4 @@
-import { readGuestCliFailureOutput } from '@happier-dev/protocol/ssh/commandFailure';
+import { GuestServiceFailureFactsV1Schema } from '@happier-dev/protocol/ssh/commandFailure';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 
 /** The service install owner already probes availability before writing its unit. */
@@ -13,7 +13,7 @@ export async function installRemoteDaemonLifecycle(input: Readonly<{
   } catch (error) {
     if (!(error instanceof SystemTaskExecutionError)) throw error;
     const cause = error.details?.kind === 'managedService' && 'cause' in error.details ? error.details.cause
-      : readGuestCliFailureOutput(error.message, '');
+      : GuestServiceFailureFactsV1Schema.safeParse(error.cause).data;
     // Only the existing preflight refusal proves that no service was installed.
     // Permission, startup and other command failures must retain their cause.
     if (cause?.guestCliCode !== 'service_manager_unavailable'
