@@ -228,6 +228,38 @@ describe('the selected security alert controller', () => {
     },
   );
 
+  it('selects separate locations for two refs with the same commit and source coordinates', async () => {
+    const input = detailInput();
+    const second = { ...location, ref: 'refs/heads/release' };
+    const requested: unknown[] = [];
+    let fixture!: PluginUiTestkit;
+    await act(async () => { fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'location-refs', mountNonce: 'location-refs' },
+      authorPlugin: { id: 'happier.scm.forge.github', version: '0.0.0' },
+      surface: renderSurface, launchInput: { ...input, panel: 'locations' },
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { executeAction: async ({ action, input: payload }) => {
+        const localId = (action as { localId: string }).localId;
+        if (localId === ids.read) return answer(input);
+        if (localId === ids.listLocations) return GithubCodeScanningLocationsResultV1Schema.parse({ kind: 'locations', rows: [location, second] });
+        if (localId !== ids.readLocation) throw new Error('Unexpected read');
+        requested.push(payload);
+        const row = (payload as { selectedInstance: typeof location }).selectedInstance;
+        return GithubCodeScanningLocationResultV1Schema.parse({
+          kind: 'location', location: row, code: null, projectionTruncated: false, firstLine: 2, lastLine: 3,
+          totalLines: 0, sourceUrl: `https://github.com/owner/repo/blob/${row.commitSha}/src/a.ts`,
+        });
+      } },
+    }); });
+    mounted.push(fixture);
+    const options = await fixture.getAllByRole('radio');
+    expect(options).toHaveLength(2);
+    expect(options.map(option => option.state?.checked)).toEqual([true, false]);
+    await act(async () => { await fixture.press(options[1]!); });
+    expect((await fixture.getAllByRole('radio')).map(option => option.state?.checked)).toEqual([false, true]);
+    expect(requested).toEqual([expect.objectContaining({ selectedInstance: location }), expect.objectContaining({ selectedInstance: second })]);
+  });
+
   it('cancels a hidden acquisition, rejects its late result and retries on the next visible interval', async () => {
     let active = true;
     let current!: GithubSecurityAlertControllerV1;

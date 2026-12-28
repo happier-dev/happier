@@ -247,6 +247,7 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
   /** Answers one Action before the defaults (a CI write, a changed-files page); `undefined` falls through. */
   onAction?: (localId: string, input: unknown) => JsonValue | undefined | Promise<JsonValue | undefined>;
   changedFilesReview?: boolean;
+  openedLinks?: string[];
 }> = {}): Promise<PluginUiTestkit> {
   let detail!: PluginUiTestkit;
   const offerPrimaryWrite = (write: TriageDetailPrimaryWriteV1 | null) => { options.primaryWrites?.push(write); };
@@ -291,6 +292,7 @@ async function mountPanel(panel: string | (() => string), options: Readonly<{
       adapter: createPluginUiRnwSemanticSurfaceAdapter(options.changedFilesReview === true ? { changedFilesReview: true } : {}),
       launchInput: { ...(launchInput(options.entryKind) as Record<string, JsonValue>), ...(options.direct ? {} : { panel: typeof panel === 'string' ? panel : panel() }) } as JsonValue,
       handlers: {
+        openExternalLink: async ({ url }) => { options.openedLinks?.push(url); },
         openResource: ({ resource }) => {
           if (options.rejectOpenResource) throw options.rejectOpenResource;
           options.openedResources?.push(resource);
@@ -1264,6 +1266,69 @@ describe('the GitHub detail as Triage panels', () => {
       input: { repository: run.repository, runId: '77', attempt: '1' } }]);
     // The accepted re-run is read back through the checks' own refresh.
     await vi.waitFor(() => expect(overviewReads.length).toBeGreaterThan(before));
+  });
+
+  const workflowCheck = (id: string, runId: string, pending = false) => ({
+    key: `github-check-run:${id}`, resourceKind: 'check-run', name: `check ${id}`,
+    status: pending ? 'in_progress' : 'completed', ...(pending ? {} : { conclusion: 'failure' }),
+    detailsUrl: `https://github.com/octo-org/example-app/actions/runs/${runId}/job/${id}`,
+    actions: { selection: { kind: 'attempt', attempt: {
+      run: { v: 1, repository: { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' }, runId },
+      attemptId: '1',
+    } }, checkRunId: id, headSha: HEAD_REVISION },
+  });
+
+  it('withholds a rerun while a known sibling in that attempt is pending', async () => {
+    const finishedSibling = { ...workflowCheck('9004', '77'), conclusion: 'success' };
+    const pendingSibling = workflowCheck('9004', '77', true);
+    const unrelated = workflowCheck('9005', '78');
+    const checks = { ...(failingChecksAnswer() as Record<string, JsonValue>), rows: [
+      workflowCheck('9003', '77'), pendingSibling, unrelated,
+    ], passingCount: 0, failingCount: 2, runningCount: 1 };
+    const writes: unknown[] = [];
+    const detail = await mountPanel('checks', { checks: checks as JsonValue, onAction: (id, input) => {
+      if (!id.startsWith('github/actions/run-rerun')) return undefined;
+      writes.push(input);
+      checks.rows[1] = finishedSibling;
+      checks.runningCount = 0;
+      checks.passingCount = 1;
+      const run = unrelated.actions.selection.attempt.run;
+      return { kind: 'accepted', affected: { repository: run.repository, run } };
+    } });
+    const buttons = await detail.getAllByRole('button', { name: 'Re-run failed jobs' });
+    expect(buttons).toHaveLength(1);
+    await act(async () => { await detail.press(buttons[0]!); });
+    expect(writes).toEqual([expect.objectContaining({ runId: '78' })]);
+    expect(await detail.getAllByRole('button', { name: 'Re-run failed jobs' })).toHaveLength(2);
+  });
+
+  it('keeps an unanswered rerun attached to the row that dispatched it', async () => {
+    const first = workflowCheck('9003', '77');
+    const second = workflowCheck('9004', '78');
+    const checks = { ...(failingChecksAnswer() as Record<string, JsonValue>), rows: [first, second], failingCount: 2 } as JsonValue;
+    const writes: unknown[] = [];
+    let finish!: (value: JsonValue) => void;
+    const pending = new Promise<JsonValue>(resolve => { finish = resolve; });
+    const openedLinks: string[] = [];
+    const detail = await mountPanel('checks', { checks, openedLinks, onAction: (id, input) => {
+      if (!id.startsWith('github/actions/run-rerun')) return undefined;
+      writes.push(input);
+      return pending;
+    } });
+    try {
+      const buttons = await detail.getAllByRole('button', { name: 'Re-run failed jobs' });
+      await act(async () => { await detail.press(buttons[0]!); });
+      await act(async () => { await detail.press(buttons[1]!); });
+      const current = await detail.getAllByRole('button', { name: 'Re-run failed jobs' });
+      expect.soft(current[0]?.state?.busy).toBe(true);
+      expect.soft(current[1]?.state?.busy).not.toBe(true);
+      expect(writes).toEqual([expect.objectContaining({ runId: '77' })]);
+    } finally {
+      await act(async () => { finish({ kind: 'outcome_unknown', affected: { repository: first.actions.selection.attempt.run.repository } }); });
+    }
+    await detail.getByText('Result unknown — check on GitHub');
+    await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Open on GitHub' })); });
+    expect(openedLinks).toEqual([first.detailsUrl]);
   });
 
   it('keeps the failing checks read when GitHub has more check pages than were read', async () => {

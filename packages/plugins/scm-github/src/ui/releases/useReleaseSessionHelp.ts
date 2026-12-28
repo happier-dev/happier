@@ -10,7 +10,7 @@ import { readTriageSessionHandoffChoicesV1 } from '@happier-dev/triage-sources/r
 import type { TriageSessionHandoffSelectionV1 } from '@happier-dev/triage-protocol/v1';
 import type { ForgeReleaseActionInputByOperationV1 } from '@happier-dev/triage-protocol/releases/v1';
 import { requestReleaseNotesAssistanceV1 } from './assistance.js';
-import { readReleaseSessionChoicesV1, type ReleaseSessionHelpV1 } from './ReleaseStory.js';
+import { isUsableReleaseSessionSelectorV1, readReleaseSessionChoicesV1, type ReleaseSessionHelpV1 } from './ReleaseStory.js';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -64,7 +64,7 @@ export function useReleaseSessionHelpV1(context: RenderContext): ReleaseSessionH
         const selector: ForgeReleaseActionInputByOperationV1['readNotesContext']['selector'] | undefined =
             intent.kind === 'notes' && intent.releaseId !== null
                 ? { kind: 'existingDraft', releaseId: intent.releaseId } : evidence?.selector;
-        if (!selector || (selector.kind === 'proposed' && (!selector.tagName.trim() || !selector.targetCommitish.trim())))
+        if (!isUsableReleaseSessionSelectorV1(selector))
             return { kind: 'unavailable', reason: 'evidenceInvalid' };
         let choice: TriageSessionHandoffSelectionV1 | undefined = explicitChoice === 'choose' ? undefined : explicitChoice;
         if (!choice) {

@@ -704,6 +704,8 @@
   "plugins.github.localRun.why.arch": "実行するアーキテクチャを選んでください。",
   "plugins.github.localRun.hint": "{machine} 上で、このプロジェクトのターミナルで act を実行します",
   "plugins.github.localRun.act.missing": "act が見つかりません",
+  "plugins.github.localRun.act.unsupported": "act を更新して再試行",
+  "plugins.github.localRun.act.probeFailed": "act を確認できませんでした",
   "plugins.github.localRun.act.missingBody": "act はワークフローのジョブをコンテナ内で実行します。公式の手順に従って {machine} にインストールしてから、再試行してください。Happier が代わりにインストールすることはありません。",
   "plugins.github.localRun.act.guide": "インストールガイド",
   "plugins.github.localRun.retry": "再試行",

@@ -705,6 +705,8 @@
   "plugins.github.localRun.why.arch": "Choose an architecture to run.",
   "plugins.github.localRun.hint": "Runs act in this project’s terminal on {machine}",
   "plugins.github.localRun.act.missing": "act wasn’t found",
+  "plugins.github.localRun.act.unsupported": "Update act and retry",
+  "plugins.github.localRun.act.probeFailed": "Couldn’t check act",
   "plugins.github.localRun.act.missingBody": "act runs workflow jobs in containers. Install it on {machine} by the official instructions, then retry. Happier doesn’t install it for you.",
   "plugins.github.localRun.act.guide": "Installation guide",
   "plugins.github.localRun.retry": "Retry",

@@ -14,13 +14,10 @@ export function githubActionsRunGroupKeyV1(
     return 'active';
   const at = run.createdAtMs ?? run.startedAtMs;
   if (at === undefined) return 'earlier';
-  const startOfToday = new Date(nowMs);
-  startOfToday.setHours(0, 0, 0, 0);
-  const today = startOfToday.getTime();
-  if (at >= today) return 'today';
-  if (at >= today - 86_400_000) return 'yesterday';
+  if (at >= localDayStart(nowMs)) return 'today';
+  if (at >= localDayStart(nowMs, -1)) return 'yesterday';
   // The week a reader means: the six days before yesterday.
-  if (at >= today - 7 * 86_400_000) return 'week';
+  if (at >= localDayStart(nowMs, -7)) return 'week';
   return 'earlier';
 }
 
@@ -108,14 +105,16 @@ export function latestGithubRunByWorkflowV1(
 export function useGithubLocalDayStartMsV1(): number {
   const [dayStartMs, setDayStartMs] = useState(() => localDayStart(Date.now()));
   useEffect(() => {
-    const timer = setTimeout(() => setDayStartMs(localDayStart(Date.now())), Math.max(1000, dayStartMs + 86_400_000 - Date.now()));
+    const timer = setTimeout(() => setDayStartMs(localDayStart(Date.now())), Math.max(1000, localDayStart(dayStartMs, 1) - Date.now()));
     return () => clearTimeout(timer);
   }, [dayStartMs]);
   return dayStartMs;
 }
 
-function localDayStart(nowMs: number): number {
-  const day = new Date(nowMs); day.setHours(0, 0, 0, 0);
+function localDayStart(nowMs: number, offset = 0): number {
+  const day = new Date(nowMs);
+  day.setDate(day.getDate() + offset);
+  day.setHours(0, 0, 0, 0);
   return day.getTime();
 }
 

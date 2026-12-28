@@ -4792,13 +4792,18 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(http.request).toHaveBeenCalledTimes(2);
   });
 
-  it('continues authorized provider work when observational catalog status is unavailable', async () => {
+  it('retries an unacknowledged current catalog on a same-revision wake without pausing provider work', async () => {
     const source = definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA });
     const checkpoints = createCheckpointCollection([]);
     const controller = new AbortController();
+    let invalidate = () => {};
+    const events = { host: { subscribe: (_target: unknown, listener: SourcesInvalidatedListener) => {
+      invalidate = () => listener(sourcesInvalidated()); return { dispose() {} };
+    } } };
     let now = 1_000;
     let sourceListCalls = 0;
     let catalogStatusCalls = 0;
+    const publishedCatalogStates: AutomationEventSourceStatusReport[] = [];
     const waits: number[] = [];
     const http = {
       request: vi.fn(async () => ({
@@ -4816,7 +4821,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
             expect(request).toEqual({ transport: { kind: 'checkpointedPull' }, catalogRefresh: { kind: 'refresh' } });
             return sourceListResult(input, '7', [source]);
           }
-          expect(request).toEqual({ transport: { kind: 'checkpointedPull' }, knownRevision: '7' });
+          expect(request).toEqual({ transport: { kind: 'checkpointedPull' }, knownRevision: '7', catalogRefresh: { kind: 'refresh' } });
           return { kind: 'unchanged', revision: '7' } satisfies PluginActionResultById['automation.event.sources.list'];
         }
         if (actionId === 'automation.event.source.status.report') {
@@ -4824,6 +4829,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
           if (status.kind === 'catalogReconciliation') {
             catalogStatusCalls += 1;
             if (catalogStatusCalls === 2) throw new Error('temporary Automation catalog-status failure');
+            publishedCatalogStates.push(status);
           }
           return {} satisfies PluginActionResultById['automation.event.source.status.report'];
         }
@@ -4837,7 +4843,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       materialization: watcherMaterializationRef,
       signal: controller.signal,
       services: {
-        actions,
+        actions, events,
         connectedAccounts: { materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer token' } })) },
         http: createPluginHttpFixture({ request: http.request }),
         storage: { account: { collection: vi.fn(() => checkpoints.collection) } },
@@ -4848,15 +4854,21 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       sleep: async (delayMs) => {
         waits.push(delayMs);
         now += delayMs;
-        if (waits.length === 1) controller.abort();
+        if (waits.length === 1) {
+          expect(http.request).toHaveBeenCalledOnce();
+          invalidate();
+        } else controller.abort();
       },
     });
 
     await observer.run(sourceAttemptContext(observer, context));
 
-    expect(waits).toEqual([60_000]);
-    expect(catalogStatusCalls).toBeGreaterThanOrEqual(2);
-    expect(http.request).toHaveBeenCalledOnce();
+    expect(sourceListCalls).toBe(2);
+    expect(http.request).toHaveBeenCalledTimes(2);
+    expect(publishedCatalogStates).toMatchObject([
+      { state: 'reconciling', observedRevision: '7' },
+      { state: 'current', observedRevision: '7', adoptedRevision: '7', scanStartedAt: null },
+    ]);
     expect(checkpoints.rowCount()).toBe(1);
   });
 

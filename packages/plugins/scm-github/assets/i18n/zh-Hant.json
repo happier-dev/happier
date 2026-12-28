@@ -704,6 +704,8 @@
   "plugins.github.localRun.why.arch": "請選擇要執行的架構。",
   "plugins.github.localRun.hint": "在 {machine} 上，於此專案的終端機中執行 act",
   "plugins.github.localRun.act.missing": "找不到 act",
+  "plugins.github.localRun.act.unsupported": "更新 act 後再試一次",
+  "plugins.github.localRun.act.probeFailed": "無法檢查 act",
   "plugins.github.localRun.act.missingBody": "act 在容器中執行工作流程作業。請依官方說明在 {machine} 上安裝，然後重試。Happier 不會替你安裝。",
   "plugins.github.localRun.act.guide": "安裝指南",
   "plugins.github.localRun.retry": "重試",

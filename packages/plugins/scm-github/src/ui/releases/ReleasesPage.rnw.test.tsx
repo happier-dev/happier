@@ -1168,6 +1168,21 @@ describe('the Releases Project page', () => {
     );
   });
 
+  it('offers first-release notes help only after the editor has a proposed tag', async () => {
+    const page = await mountReleases({ rows: [], calls: [], sessionHelp: async () => undefined });
+    await page.findByRole('button', { name: 'Draft first release' });
+    expect.soft(await page.queryByRole('button', { name: 'Notes help in a session' })).toBeUndefined();
+    await act(async () => { await page.updatePageLocation('compose'); });
+    await page.getByText('New release');
+    expect.soft(await page.queryByRole('button', { name: 'Notes help in a session' })).toBeUndefined();
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Tag"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'v1.0.0');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.getByRole('button', { name: 'Notes help in a session' });
+  });
+
   it('invites the first release, and the editor opens even when the repository has none', async () => {
     const calls: string[] = [];
     const page = await mountReleases({ rows: [], calls });

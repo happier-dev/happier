@@ -18,10 +18,7 @@ function harness(options: { redirect?: boolean; member?: boolean; size?: number;
     respond: request => {
       const url = new URL(request.url);
       if (url.pathname === '/repos/acme/widgets') return { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true } };
-      if (url.pathname === '/repos/acme/widgets/releases/7') return { status: 200, body: {
-        id: 7, tag_name: 'v7', target_commitish: 'main', name: 'Release', body: 'Notes', draft: true, prerelease: false,
-        created_at: '2026-10-24T10:00:00Z', published_at: null, html_url: 'https://github.com/acme/widgets/releases/7', assets: [],
-      } };
+      if (url.pathname === '/repos/acme/widgets/releases/7') return { status: 503, body: {} };
       if (url.pathname === '/repos/acme/widgets/releases/7/assets') return { status: 200, body: options.member === false ? [] : [{ ...asset, size: options.size ?? asset.size }] };
       if (url.pathname === '/repos/acme/widgets/releases/assets/9') return options.redirect
         ? { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/download/opaque?signature=fixture' } }
@@ -44,6 +41,8 @@ describe('release asset acquisition consumes canonical file custody', () => {
     const h = harness({ redirect });
     expect(await executeGithubReleaseOperationV1('downloadAsset', input, h.context)).toEqual(receipt);
     expect(FileDownloadResultV1ProtocolSchema.safeParse(receipt).success).toBe(true);
+    expect(h.requests.map(request => new URL(request.url).pathname)).toContain('/repos/acme/widgets/releases/7/assets');
+    expect(h.requests.map(request => new URL(request.url).pathname)).not.toContain('/repos/acme/widgets/releases/7');
     expect(h.published).toEqual([{ name: asset.name, bytes, destination: input.destination }]);
     expect(h.requests.filter(request => request.url.includes('/releases/assets/9'))).toHaveLength(1);
     expect(h.requests.find(request => request.url.includes('/releases/assets/9'))?.headers.Accept).toBe('application/octet-stream');

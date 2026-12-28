@@ -17,6 +17,14 @@ export const GithubCodeScanningInstanceV1Schema = defineProtocolObject({
   path: nonempty, startLine: count, endLine: count, startColumn: count.nullable(), endColumn: count.nullable(), message: text,
 }, { policy: 'closed' });
 export type GithubCodeScanningInstanceV1 = ReturnType<typeof GithubCodeScanningInstanceV1Schema.parse>;
+
+export function githubCodeScanningInstanceKeyV1(instance: GithubCodeScanningInstanceV1): string {
+  return JSON.stringify([
+    instance.ref, instance.analysisKey, instance.environment, instance.category, instance.commitSha,
+    instance.path, instance.startLine, instance.endLine, instance.startColumn, instance.endColumn,
+  ]);
+}
+
 const boolean = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
 const commonDetail = { nativeState: nonempty, severity: nonempty, url: nonempty, dismissedReason: text.nullable(), dismissedComment: text.nullable(), dismissedBy: text.nullable(), dismissedAt: text.nullable(), projectionTruncated: boolean };
 const dependabotDetail = defineProtocolObject({ ...commonDetail, summary: text, advisory: text, advisoryId: text.nullable(), packageName: text, ecosystem: text, manifestPath: text, dependencyScope: text.nullable(), relationship: text.nullable(), affectedRange: text.nullable(), patchedVersion: text.nullable() }, { policy: 'closed' });

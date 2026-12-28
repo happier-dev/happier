@@ -30,7 +30,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { TriageDetailPanel, useTriageDetailPanelOpener, useTriageDetailFixPullRequestsEmpty, useTriageEvidenceDisclosure, TriageSourcePartialReadBanner, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 
-import type { GithubSecurityAlertReadResultV1 } from '../../triage/securityAlerts/actionContracts.js';
+import { githubCodeScanningInstanceKeyV1, type GithubSecurityAlertReadResultV1 } from '../../triage/securityAlerts/actionContracts.js';
 import type { GithubMutationOutcomeV1 } from '../detail/mutations.js';
 import { GithubReadFailureDetails, incompleteDescription } from '../detail/readFailure.js';
 import type { GithubReadFailureV1 } from '../detail/readBoundary.js';
@@ -573,11 +573,6 @@ function AlertOverview({
   );
 }
 
-function locationKey(row: GithubSecurityAlertLocationRowV1): string {
-  const l = row.location;
-  return `${l.commitSha}:${l.path}:${l.startLine}:${l.endLine}:${l.startColumn ?? ''}:${l.analysisKey}`;
-}
-
 function AlertLocations({
   controller,
 }: Readonly<{
@@ -590,7 +585,7 @@ function AlertLocations({
   const rows = walk.rows;
   const selected = controller.selectedLocation ?? null;
   const keyed = React.useMemo(
-    () => new Map(rows.map((row) => [locationKey(row), row])),
+    () => new Map(rows.map((row) => [githubCodeScanningInstanceKeyV1(row.location), row])),
     [rows],
   );
   // The first location reads by itself once the list arrives; the reader moves the selection from there.
@@ -666,10 +661,10 @@ function AlertLocations({
             theme={theme}
             accessibilityLabel={text('plugins.github.ui.alert.locations', 'Locations')}
             options={rows.map((row) => ({
-              id: locationKey(row),
+              id: githubCodeScanningInstanceKeyV1(row.location),
               title: `${row.location.path}:${row.location.startLine}`,
             }))}
-            value={selected === null ? null : locationKey(selected)}
+            value={selected === null ? null : githubCodeScanningInstanceKeyV1(selected.location)}
             onChange={(id) => {
               const row = keyed.get(id);
               if (row !== undefined) select(row);

@@ -704,6 +704,8 @@
   "plugins.github.localRun.why.arch": "Escolha uma arquitetura para executar.",
   "plugins.github.localRun.hint": "Executa o act no terminal deste projeto em {machine}",
   "plugins.github.localRun.act.missing": "O act não foi encontrado",
+  "plugins.github.localRun.act.unsupported": "Atualize o act e tente novamente",
+  "plugins.github.localRun.act.probeFailed": "Não foi possível verificar o act",
   "plugins.github.localRun.act.missingBody": "O act executa trabalhos de fluxo de trabalho em contêineres. Instale-o em {machine} pelas instruções oficiais e tente de novo. O Happier não o instala para você.",
   "plugins.github.localRun.act.guide": "Guia de instalação",
   "plugins.github.localRun.retry": "Tentar novamente",

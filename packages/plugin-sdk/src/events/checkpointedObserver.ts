@@ -279,12 +279,17 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                         const webhookEndpointId = definition.observationTransport.webhookEndpointId;
                         scopes.set(webhookEndpointId, { kind: 'durablePush', webhookEndpointId });
                     }
-                    for (const scope of scopes.values()) await reportPluginEventSourceCatalogStatus(cycleContext, {
-                        kind: 'catalogReconciliation', scope, observedRevision, adoptedRevision: state.adoptedRevision,
-                        state: current ? 'current' : 'reconciling',
-                        scanStartedAt: current ? null : state.reconciliationStartedAt,
-                        nextRetryAt: current ? null : eligibility(source.retryAt({ error: new Error('Event source catalog is reconciling'), now: now() })),
-                    });
+                    let acknowledged = true;
+                    for (const scope of scopes.values()) {
+                        const published = await reportPluginEventSourceCatalogStatus(cycleContext, {
+                            kind: 'catalogReconciliation', scope, observedRevision, adoptedRevision: state.adoptedRevision,
+                            state: current ? 'current' : 'reconciling',
+                            scanStartedAt: current ? null : state.reconciliationStartedAt,
+                            nextRetryAt: current ? null : eligibility(source.retryAt({ error: new Error('Event source catalog is reconciling'), now: now() })),
+                        });
+                        if (!published) acknowledged = false;
+                    }
+                    return acknowledged;
                 };
                 try {
                     let readContext: BackgroundServiceContext | undefined;
@@ -352,8 +357,8 @@ export async function runCheckpointedPluginEventObserverV1<TSource, TCheckpoint>
                     else wakeAt = eligibility(source.retryAt({ error: new Error('Event checkpoint retirement is incomplete'), now: now() }));
                 }
                 if (source.retire === undefined || !canRetire) state.retiredRevision = currentRevision;
-                if (state.retiredRevision === currentRevision && state.reconciliationStartedAt !== null && await isCurrent()) {
-                    await reportCatalog(currentRevision, definitions, true);
+                if (state.retiredRevision === currentRevision && state.reconciliationStartedAt !== null && await isCurrent()
+                    && await reportCatalog(currentRevision, definitions, true)) {
                     state.reconciliationStartedAt = null;
                 }
                 if (groups.size > 0) state.owner = ownKey;

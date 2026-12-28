@@ -4,7 +4,7 @@ import {
   readForgeOperationStateV1,
   useForgeCiMutationV1,
 } from '@happier-dev/forge-ci/ui';
-import { readForgeCiSelectionRunV1 } from '@happier-dev/forge-ci/runtime';
+import { forgeCiSelectionKeyV1, readForgeCiSelectionRunV1 } from '@happier-dev/forge-ci/runtime';
 import { usePluginTranslation } from '@happier-dev/plugin-ui';
 
 import type { GithubProjectedCheckRowV1 } from '../../triage/detail/projection.js';
@@ -48,11 +48,20 @@ export function useGithubChecksRerunV1(
     if (result.kind === 'accepted' || result.kind === 'confirmed')
       accepted.current();
   });
-  const [rowKey, setRowKey] = React.useState<string | null>(null);
+  const [sourceRow, setSourceRow] = React.useState<Pick<GithubProjectedCheckRowV1, 'key' | 'detailsUrl'> | null>(null);
+  const pendingSelections = React.useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of rows) {
+      if (row.actions !== undefined && readGithubCheckOutcomeV1(row) === 'pending')
+        keys.add(forgeCiSelectionKeyV1(row.actions.selection));
+    }
+    return keys;
+  }, [rows]);
   const canWrite = ci.adapter !== null;
   const offer = React.useCallback(
     (row: GithubProjectedCheckRowV1): 'failed' | 'all' | null => {
-      if (!canWrite || row.actions === undefined) return null;
+      if (!canWrite || row.actions === undefined || pendingSelections.has(forgeCiSelectionKeyV1(row.actions.selection)))
+        return null;
       const outcome = readGithubCheckOutcomeV1(row);
       return outcome === 'pending'
         ? null
@@ -60,31 +69,33 @@ export function useGithubChecksRerunV1(
           ? 'failed'
           : 'all';
     },
-    [canWrite],
+    [canWrite, pendingSelections],
   );
-  const run = mutation.run;
+  const { run, dismiss } = mutation;
   const rerun = React.useCallback(
     (row: GithubProjectedCheckRowV1) => {
       const kind = offer(row);
       if (kind === null || row.actions === undefined) return;
       const { selection } = row.actions;
       const ref = readForgeCiSelectionRunV1(selection);
-      setRowKey(row.key);
       void run(kind === 'failed' ? 'rerunFailed' : 'rerunAll', {
         repository: ref.repository,
         runId: ref.runId,
         ...(selection.kind === 'attempt'
           ? { attempt: selection.attempt.attemptId }
           : {}),
+      }, () => {
+        setSourceRow(row);
+        dismiss();
       });
     },
-    [offer, run],
+    [dismiss, offer, run],
   );
   const last = mutation.state.last;
   return {
     offer,
     rerun,
-    pendingKey: mutation.state.pending === null ? null : rowKey,
+    pendingKey: mutation.state.pending === null ? null : sourceRow?.key ?? null,
     notice:
       last === null ||
       last.result.kind === 'accepted' ||
@@ -99,8 +110,7 @@ export function useGithubChecksRerunV1(
             mutation: last.result,
             account: ci.account,
             hasRetainedValue: true,
-            targetUrl:
-              rows.find((row) => row.key === rowKey)?.detailsUrl ?? null,
+            targetUrl: sourceRow?.detailsUrl ?? null,
           })}
         />
       ),

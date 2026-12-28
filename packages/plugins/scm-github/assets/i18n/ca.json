@@ -704,6 +704,8 @@
   "plugins.github.localRun.why.arch": "Tria una arquitectura per executar.",
   "plugins.github.localRun.hint": "Executa act al terminal d’aquest projecte a {machine}",
   "plugins.github.localRun.act.missing": "No s’ha trobat act",
+  "plugins.github.localRun.act.unsupported": "Actualitza act i torna-ho a provar",
+  "plugins.github.localRun.act.probeFailed": "No s’ha pogut comprovar act",
   "plugins.github.localRun.act.missingBody": "act executa les tasques d’un workflow en contenidors. Instal·la’l a {machine} seguint les instruccions oficials i torna-ho a provar. Happier no te l’instal·la.",
   "plugins.github.localRun.act.guide": "Guia d’instal·lació",
   "plugins.github.localRun.retry": "Torna-ho a provar",

@@ -263,8 +263,8 @@ export async function reportPluginEventSourceStatus(
 export async function reportPluginEventSourceCatalogStatus(
     context: PluginInvocationContext,
     input: Extract<PluginActionInputById['automation.event.source.status.report'], { kind: 'catalogReconciliation' }>,
-): Promise<void> {
-    await reportPluginEventSourceStatus(context, input);
+): Promise<boolean> {
+    return reportPluginEventSourceStatus(context, input);
 }
 
 async function reportCurrentSourceCatalog(

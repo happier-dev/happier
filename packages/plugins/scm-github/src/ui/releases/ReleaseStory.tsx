@@ -63,6 +63,13 @@ export type ReleaseSessionHelpV1 = (intent: ReleaseSessionHelpIntentV1, evidence
   selector: ForgeReleaseActionInputByOperationV1['readNotesContext']['selector'];
   proposedNotes?: string;
 }>, choice?: TriageSessionHandoffSelectionV1 | 'choose') => Promise<unknown>;
+export function isUsableReleaseSessionSelectorV1(
+  selector: ForgeReleaseActionInputByOperationV1['readNotesContext']['selector'] | undefined,
+): selector is NonNullable<typeof selector> {
+  return selector !== undefined
+    && (selector.kind === 'existingDraft' || (selector.tagName.trim() !== '' && selector.targetCommitish.trim() !== ''));
+}
+
 export type ReleaseSessionChoiceV1 = Readonly<{ label: string; selection: TriageSessionHandoffSelectionV1 }>;
 
 /** The offered configured actions when the person has to pick one, else null. */

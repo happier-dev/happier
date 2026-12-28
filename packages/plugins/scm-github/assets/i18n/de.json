@@ -704,6 +704,8 @@
   "plugins.github.localRun.why.arch": "Wähle eine Architektur zum Ausführen.",
   "plugins.github.localRun.hint": "Führt act im Terminal dieses Projekts auf {machine} aus",
   "plugins.github.localRun.act.missing": "act wurde nicht gefunden",
+  "plugins.github.localRun.act.unsupported": "act aktualisieren und erneut versuchen",
+  "plugins.github.localRun.act.probeFailed": "act konnte nicht überprüft werden",
   "plugins.github.localRun.act.missingBody": "act führt Workflow-Jobs in Containern aus. Installiere es auf {machine} nach der offiziellen Anleitung und versuche es dann erneut. Happier installiert es nicht für dich.",
   "plugins.github.localRun.act.guide": "Installationsanleitung",
   "plugins.github.localRun.retry": "Erneut versuchen",

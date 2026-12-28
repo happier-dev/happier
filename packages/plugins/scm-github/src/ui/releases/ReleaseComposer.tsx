@@ -36,7 +36,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { GITHUB_RELEASE_ACTION_REFS_V1 } from './model.js';
 import type { ReleaseAssetDownloadsV1 } from './downloads.js';
 import type { useReleaseDetailV1 } from './detail.js';
-import { formatGithubPermissionsV1, formatReleaseDayV1, ReleaseAssets, ReleaseEdgeAligned, ReleaseSessionHelpButton, type ReleaseSessionHelpV1 } from './ReleaseStory.js';
+import { formatGithubPermissionsV1, formatReleaseDayV1, isUsableReleaseSessionSelectorV1, ReleaseAssets, ReleaseEdgeAligned, ReleaseSessionHelpButton, type ReleaseSessionHelpV1 } from './ReleaseStory.js';
 
 /**
  * The release editor (lab b2). Draft release grows the Next release card into this sheet in place.
@@ -673,7 +673,10 @@ function ComposerSheet(
                 onPress={() => props.onCommand('generate')}
               />
               <ReleaseSessionHelpButton
-                help={props.sessionHelp}
+                help={isUsableReleaseSessionSelectorV1(saved
+                  ? { kind: 'existingDraft', releaseId: saved.releaseId }
+                  : { kind: 'proposed', tagName: fields.tagName, targetCommitish: fields.targetCommitish })
+                  ? props.sessionHelp : undefined}
                 intent={{ kind: 'notes', releaseId: saved?.releaseId ?? null }}
               />
               <Button

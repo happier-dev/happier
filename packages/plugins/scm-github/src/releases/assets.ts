@@ -12,8 +12,6 @@ export async function downloadReleaseAssetV1(admitted: AdmittedReleaseInvocation
     input: ForgeReleaseActionInputByOperationV1['downloadAsset'], context: PluginInvocationContext): Promise<FileDownloadResultV1> {
     let acquired: Parameters<PluginInvocationContext['services']['fs']['prepareDownload']>[0];
     try {
-        const release = await readReleaseResource(admitted, 'readRelease', { ...admitted.target, releaseId: input.releaseId });
-        if (release.kind !== 'value') return failed(release.kind === 'unavailable' ? release.failure.code : 'github_release_fresh_read_required');
         // The asset endpoint has no parent-release operand. Prove membership in the selected exact release first.
         let asset: ForgeReleaseAssetV1 | undefined;
         let cursor: string | undefined;
