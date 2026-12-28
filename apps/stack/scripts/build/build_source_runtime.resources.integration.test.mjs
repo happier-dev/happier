@@ -59,6 +59,7 @@ test('source daemon serves every bundled packaged Resource through admitted acti
     export { createDaemonPluginDevelopmentRootsOwner } from './plugins/daemon/developmentRoots';
     export { createStableRetainedPluginResourcesOwner } from './plugins/runtime/invocation/services/resources';
     export { readCanonicalPluginManifest } from './plugins/manifest/normalize';
+    export { readBundledPluginManifestInput } from './plugins/projection/registry/builtIn/manifestFile';
     export { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
       BUNDLED_FIRST_PARTY_PLUGIN_PACKAGE_NAMES } from './plugins/projection/registry/sources/generatedBundledPluginManifests';
   `);
@@ -91,9 +92,8 @@ test('source daemon serves every bundled packaged Resource through admitted acti
     try {
       for (const locator of host.BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS) {
         const metadata = host.BUNDLED_FIRST_PARTY_PLUGIN_METADATA.find(item => item.pluginId === locator.pluginId);
-        const raw = JSON.parse(await readFile(join(cliDir, locator.manifestRelativePath), 'utf8'));
-        const manifest = host.readCanonicalPluginManifest(raw);
-        assert.ok(manifest, 'The emitted producer manifest must pass its exact strict consumer');
+        const manifest = host.readCanonicalPluginManifest(host.readBundledPluginManifestInput(locator, cliDir));
+        assert.equal(manifest?.id, locator.pluginId, 'The emitted bundled declaration must pass its strict consumer');
         const declarations = manifest.contributes.resources.filter(resource => resource.path !== undefined);
         const rootPath = join(runtimeRoot, 'packages/plugins', metadata.pluginPackageId);
         // Executable plugins use the real activation resolver. Declaration-only
