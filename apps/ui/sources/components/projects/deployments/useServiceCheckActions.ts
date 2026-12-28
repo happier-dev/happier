@@ -68,13 +68,12 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
     try {
       const { automationId, triggerId } = row;
       const trigger = row.native.triggers.find(candidate => candidate.id === triggerId);
-      let revision = row.native.templateVersion;
-      if (!paused && !row.native.enabled) {
-        // Its Automation was turned off as a whole, and no check runs inside one that is off.
-        revision = (await writeAccountTriggerEnabled({ automationId, revision }, null, true, lifetime)).set.revision;
-        if (trigger?.enabled) return;
-      }
+      const revision = row.native.templateVersion;
       if (isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger)) {
+        if (!paused && !row.native.enabled) {
+          await writeAccountTriggerEnabled({ automationId, revision }, null, true, lifetime);
+          if (!lifetime.isCurrent() || trigger.enabled) return;
+        }
         const target = { automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id), expectedRevision: trigger.revision };
         const home = homeCheckOf(row);
         const seed = !paused && !home ? (await sync.getHealthCheckEditAndPlacementSeed(automationId, triggerId, undefined, { accountLifetime: lifetime }))?.placementSeed : null;

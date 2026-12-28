@@ -588,6 +588,26 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
   const inSavedWorkflow = (row: ManagedConfiguredCheckRow): ManagedConfiguredCheckRow =>
     ({ ...row, native: { ...row.native, observationOnly: undefined, workflowDefinitionId: 'workflow-investigate' } as never });
 
+  it('resumes the selected computer source when the Automation is off and leaves other triggers paused', async () => {
+    const view = await mount('pro', { ...oneCheck, enabled: false });
+    const siblingId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333343');
+    const saved = view.automations.rows.get(id)!;
+    const sibling = createWorkflowAutomationTriggerDetailFixture(id, {
+      triggerId: siblingId, trigger: { ...MACHINE_TRIGGER, sourceInstanceId: 'staging-source',
+        sourceConfig: { v: 1, subject: staging, checks: [otherCheck] }, enabled: true },
+    }, 1);
+    view.automations.rows.set(id, AutomationDefinitionDetailSchema.parse({ ...saved, triggers: [...saved.triggers, sibling] }));
+    try {
+      await view.screen.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(view.screen.findByTestId('services.check.menu.pause')).not.toBeNull());
+      await view.screen.pressByTestIdAsync('services.check.menu.pause');
+      await vi.waitFor(() => expect(view.automations.rows.get(id)?.enabled).toBe(true));
+      expect(view.automations.rows.get(id)?.triggers.map(trigger => [trigger.id, trigger.enabled])).toEqual([
+        [triggerId, true], [siblingId, false],
+      ]);
+    } finally { await view.screen.unmount(); }
+  });
+
   it('pauses and resumes only the selected Home check and confirms that deleting it keeps the Workflow', async () => {
     const view = await mount('pro', { source: { subject: staging, checks: [otherCheck] }, home: HOME_DEFINITION });
     const confirm = vi.mocked(Modal.confirm).mockResolvedValue(false);
