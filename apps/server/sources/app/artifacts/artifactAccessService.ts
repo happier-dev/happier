@@ -1573,8 +1573,8 @@ function projectArtifactBatchAccounts(captured: ArtifactBatchCapture): Map<strin
 function projectArtifactBatchCensus(captured: ArtifactBatchCapture, row: ArtifactBatchCapture['rows'][number],
     accounts: ReadonlyMap<string, OrderedArtifactCensusAccount>, access: ArtifactAccess, input: ArtifactBatchSelection): AccessResult<ArtifactAccessRecipientCensusResponseV1> | null {
     const callerEnvelopes = access.level !== 'owner'
-        ? projectArtifactCensusCallerEnvelopes(access.owner, accounts.get(input.actorAccountId), row.keyEnvelopes) : null;
-    // An admitted historical copy opens the Artifact without making its reader a current key preparer.
+        ? projectArtifactCensusCallerEnvelopes(access, accounts.get(input.actorAccountId), row.keyEnvelopes) : null;
+    // Readers can open from history even if their census has no preparation key.
     if (input.allowHistoricalContentWithoutCensus && access.level !== 'owner' && (!callerEnvelopes?.content
         || (access.owner.kind === 'team' && row.provenanceDataEncryptionKey && !callerEnvelopes.provenance))) return null;
     const recipients = (captured.audienceByArtifact.get(row.id) ?? [])
@@ -1692,7 +1692,7 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
             || (access.owner.kind === 'team' ? !access.canManageGrants : access.level !== 'owner' && access.level !== 'admin')) continue;
         const recipients = [...new Set(audiences.get(row.id))].sort().flatMap(accountId => accounts.get(accountId) ?? []);
         const actorEnvelopes = access.level !== 'owner'
-            ? projectArtifactCensusCallerEnvelopes(access.owner, accounts.get(actorAccountId), row.keyEnvelopes) : null;
+            ? projectArtifactCensusCallerEnvelopes(access, accounts.get(actorAccountId), row.keyEnvelopes) : null;
         const census = projectArtifactRecipientCensus(row.id, access, row, recipients, row.keyEnvelopes, actorEnvelopes,
             access.owner.kind === 'team' ? resolveArtifactProvenanceRecipientAccountIdsFromFacts(row) : undefined);
         if (!census.ok) continue;
@@ -2180,7 +2180,7 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
     const envelopes = audienceFacts?.keyEnvelopes ?? await tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId,
         recipientAccountId: input.actorAccountId } });
     const callerEnvelopes = access.encryptionMode === 'e2ee' && access.level !== 'owner'
-        ? projectArtifactCensusCallerEnvelopes(access.owner, accounts.find(row => row.account.id === input.actorAccountId), envelopes)
+        ? projectArtifactCensusCallerEnvelopes(access, accounts.find(row => row.account.id === input.actorAccountId), envelopes)
         : null;
     return projectArtifactRecipientCensus(input.artifactId, access, row,
         accounts, envelopes, callerEnvelopes, provenanceRecipients);
@@ -2190,17 +2190,22 @@ type ArtifactCensusEnvelope = StoredRecipientEnvelope & Readonly<{ recipientAcco
 
 type ArtifactCensusCallerEnvelopes = Readonly<{ content: Uint8Array | null; provenance: Uint8Array | null }>;
 
-function projectArtifactCensusCallerEnvelopes(owner: ArtifactAccess['owner'],
+function artifactRecipientPreparationUse(access: Pick<ArtifactAccess, 'owner' | 'canManageGrants'>): ResourceRecipientEnvelopeUse {
+    return access.owner.kind === 'team' && access.canManageGrants ? 'ordinary_read' : 'current_only';
+}
+
+function projectArtifactCensusCallerEnvelopes(access: Pick<ArtifactAccess, 'owner' | 'canManageGrants'>,
     actor: ArtifactCensusAccount | undefined, envelopes: readonly ArtifactCensusEnvelope[]): ArtifactCensusCallerEnvelopes | null {
     if (!actor) return null;
     const envelope = envelopes.find(row => row.recipientAccountId === actor.account.id);
     if (!envelope) return null;
     const { account, readiness, currentRecipient } = actor;
-    const projectEnvelope = owner.kind === 'team' ? projectCurrentResourceRecipientEnvelope : projectRecipientEnvelope;
+    const use = artifactRecipientPreparationUse(access);
+    const suite = access.owner.kind === 'team' ? 'other' : undefined;
     return {
-        content: projectEnvelope(account, envelope, readiness, currentRecipient),
-        provenance: envelope.encryptedProvenanceDataKey ? projectEnvelope(account,
-            { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey }, readiness, currentRecipient) : null,
+        content: projectRecipientEnvelope(account, envelope, readiness, currentRecipient, use, suite),
+        provenance: envelope.encryptedProvenanceDataKey ? projectRecipientEnvelope(account,
+            { ...envelope, encryptedDataKey: envelope.encryptedProvenanceDataKey }, readiness, currentRecipient, use, suite) : null,
     };
 }
 
@@ -2287,7 +2292,8 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
     function readAdmittedHeader() {
         const currentAccess = candidateReaders.length === 0 ? access : resolveArtifactAccessFromFacts(currentFacts, input.actorAccountId);
         if (!currentAccess) return { ok: false, error: 'artifact_not_found' } as const;
-        const header = projectArtifactHeaderForRecipient(row!, input.actorAccountId, currentAccess, 'current_only', undefined, currentFacts.currentRecipient);
+        const header = projectArtifactHeaderForRecipient(row!, input.actorAccountId, currentAccess,
+            artifactRecipientPreparationUse(currentAccess), undefined, currentFacts.currentRecipient);
         return header.ok ? projectArtifactRevisionMetadata(header.artifact, row!) : header;
     }
     const teamOwned = access.owner.kind === 'team';

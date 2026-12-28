@@ -401,13 +401,15 @@ Until a key arrives, Home lists the item for that reader with `availability`
 content. Opening it answers 409 `artifact_content_unavailable`. Someone without
 access gets 404 and no list row. When a reader replaces their recovery key, Home
 keeps their existing copy for ordinary reads so the client can open it with
-verified recovery history. The recipient census still owes that reader a copy
-sealed to their current key.
+verified recovery history. A manager can also use their retained copy to hand
+over an item. The recipient census still owes each reader a copy sealed to
+their current key.
 
 **Last managing keyholder.** `readTeamArtifactCustodyLossInTx` decides whether a
 change would leave an encrypted item with no active Team manager who holds a
-usable key. Leaving, removal, suspension within the Team, demotion, Account
-erasure, and an Account key or mode change are refused with
+usable key. Replacing a recovery key preserves the manager's copy, even when
+they are the only holder. Leaving, removal, suspension within the Team,
+demotion, Account erasure, and a mode change are refused with
 `artifact_key_handoff_required` in that case. The person first opens the item
 while another manager is in the Team, so that manager receives a key, or deletes
 the item, and then tries again. The refusal names the affected items.

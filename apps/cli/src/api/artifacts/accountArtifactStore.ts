@@ -259,7 +259,7 @@ type Codec = Readonly<{ mode: 'plain'; dataKey: null } | { mode: 'e2ee'; dataKey
   recipientFingerprint?: string;
   /** What the Account's own copy of the key was sealed for. `readAuthoredBy` compares it with the opened header. */
   ownCopyPurpose?: ArtifactDataKeyPurposeV1 | 'artifact-provenance';
-  /** Opened with replaced custody. An admitted editor can seal a revision with the existing data key, without distributing key copies. */
+  /** Opened through verified recovery history. */
   historical?: true;
   encode(value: unknown): string; decode(value: string): unknown | null;
 }>;
@@ -1000,14 +1000,21 @@ export function createAccountArtifactStore(params: Readonly<{
       ? readItemShareAdmissionsIfReadable({ credentials, serverBaseUrl, signal }, 'artifact').then(admissions => admissions && (item => admissions(item.artifactId)))
       : Promise.resolve(() => () => false);
   };
-  const prepare = async (stored: Pick<StoredArtifactHeader, 'id' | 'header' | 'encryptionMode' | 'dataEncryptionKey' | 'provenance' | 'provenanceDataEncryptionKey'>, codec: Codec, signal?: AbortSignal,
-    authorizationHeaders?: ArtifactRequestAuthorizationHeaders, publication?: ProjectSourceArtifactReadOptionsV1,
+  const canPrepareTeamRecipients = (stored: Pick<StoredArtifactHeader, 'owner' | 'canManageGrants'>) =>
+    stored.owner?.kind === 'team' && stored.canManageGrants;
+
+  const prepare = async (stored: Pick<StoredArtifactHeader, 'id' | 'header' | 'encryptionMode' | 'dataEncryptionKey' |
+    'provenance' | 'provenanceDataEncryptionKey' | 'owner' | 'canManageGrants'>, codec: Codec, signal?: AbortSignal,
+    authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
+    publication?: ProjectSourceArtifactReadOptionsV1 & Readonly<{ history?: ResourceDataKeyHistory }>,
     readRecorded: ReadShareAdmissions = publication?.shares ? namedBy(publication.shares) : readRecordedShares(signal),
     receiptOwner?: DeploymentReceiptCustody) => {
     // The Environment owner can open a member's new receipt even though the writer has no member share record.
-    if (codec.mode === 'plain' || codec.historical || cannotOpenAuthorNote && !receiptOwner) return;
-    const provenanceCodec = stored.provenanceDataEncryptionKey
-      ? await openCodec(contentCredentials, stored.provenanceDataEncryptionKey, stored.encryptionMode, ['artifact-provenance']) : null;
+    const teamManager = canPrepareTeamRecipients(stored);
+    if (codec.mode === 'plain' || (codec.historical && !teamManager) || cannotOpenAuthorNote && !receiptOwner) return;
+    const provenanceCodec = teamManager && !publication?.history
+      ? await withPredecessorHistory({ signal, authorizationHeaders }, history => openProvenanceCodec(stored, history))
+      : await openProvenanceCodec(stored, teamManager ? publication?.history : undefined);
     const sourceQuery = new URLSearchParams();
     if (publication?.projectSourceId) {
       sourceQuery.set('projectSourceId', publication.projectSourceId);
@@ -1300,14 +1307,18 @@ export function createAccountArtifactStore(params: Readonly<{
   /** An owner's own save says whose item it is; a header made before that field gets it with the next save. */
   const keepSealedFor = (stored: Pick<StoredArtifactHeader, 'access'>, sealedFor: ArtifactSealedForV1 | null) =>
     stored.access === 'owner' && contentAccountId && !sealedFor?.teamId ? { ownerAccountId: contentAccountId, ...sealedFor } : sealedFor;
-  const openCurrent = async (artifactId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders) => {
+  const openCurrent = async (artifactId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
+    history?: ResourceDataKeyHistory) => {
     const stored = await fetchStored(artifactId, signal, authorizationHeaders);
     if (!stored) throw Object.assign(new Error('artifact_not_found'), { code: 'artifact_not_found' });
-    return await openStoredForWrite(stored, { signal, authorizationHeaders });
+    const options = { signal, authorizationHeaders };
+    return history && canPrepareTeamRecipients(stored)
+      ? { stored, codec: await openStored(stored, undefined, options, undefined, history) }
+      : await openStoredForWrite(stored, options);
   };
   /** A header made before items named themselves gets its name through an ordinary save, with the version it then has where its kind states one, before the item's key goes to anybody. */
-  const openNamed: typeof openCurrent = async (artifactId, signal, authorizationHeaders) => {
-    const current = await openCurrent(artifactId, signal, authorizationHeaders);
+  const openNamed: typeof openCurrent = async (artifactId, signal, authorizationHeaders, history) => {
+    const current = await openCurrent(artifactId, signal, authorizationHeaders, history);
     const { stored, codec } = current;
     if (codec.mode === 'plain') return current;
     const { header, sealedFor } = openHeader(codec, stored.header, stored.id);
@@ -1316,14 +1327,16 @@ export function createAccountArtifactStore(params: Readonly<{
     const nextHeader = prepareArtifactHeaderForRevisionV1({ artifactId, header, body: decodeBody(codec, stored.body), expectedRevision,
       nextRevision: { ...expectedRevision, headerVersion: expectedRevision.headerVersion + 1 } });
     await update({ artifactId, header: nextHeader, expectedRevision, signal, authorizationHeaders }, stored, codec, true);
-    const named = await openCurrent(artifactId, signal, authorizationHeaders);
+    const named = await openCurrent(artifactId, signal, authorizationHeaders, history);
     if (named.codec.mode === 'e2ee' && !openHeader(named.codec, named.stored.header, artifactId).sealedFor) throw new ArtifactEncryptionMaterialUnavailableError();
     return named;
   };
   const prepareCurrent = async (artifactId: string, signal?: AbortSignal, authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
     readRecorded?: ReadShareAdmissions, open = openCurrent) => {
-    const current = await open(artifactId, signal, authorizationHeaders);
-    await prepare(current.stored, current.codec, signal, authorizationHeaders, undefined, readRecorded);
+    await withPredecessorHistory({ signal, authorizationHeaders }, async history => {
+      const current = await open(artifactId, signal, authorizationHeaders, history);
+      await prepare(current.stored, current.codec, signal, authorizationHeaders, { history }, readRecorded);
+    });
   };
   const setAccessGrant = async (input: ArtifactAccessGrantSetInputV1, onKeyRefusal: 'fail' | 'keep_receipt', signal?: AbortSignal,
     options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; shares?: ItemSharesV1; followsProject?: true }>) => {
@@ -1383,7 +1396,7 @@ export function createAccountArtifactStore(params: Readonly<{
     requireOwnWorkflowQuestion(codec, stored.id, header as Readonly<Record<string, unknown>>, body);
     const [, sharing] = await Promise.all([
       options?.prepareRecipients === false ? undefined : timeWebLatencyPhase('artifact.read.recipients', () =>
-        prepare(stored, codec, options?.signal, options?.authorizationHeaders, options)),
+        prepare(stored, codec, options?.signal, options?.authorizationHeaders, { ...options, history })),
       options?.includeSharedAudience === false ? undefined
         : sharedWriteContext(stored, header as Readonly<Record<string, unknown>>, header as Readonly<Record<string, unknown>>, options?.signal,
           undefined, options?.authorizationHeaders),
@@ -1663,7 +1676,7 @@ export function createAccountArtifactStore(params: Readonly<{
           throw new ArtifactEncryptionMaterialUnavailableError();
         }
         if (options?.prepareRecipients !== false && codec.mode === 'e2ee') {
-          await prepare(stored, codec, options?.signal, options?.authorizationHeaders, undefined, readRecorded);
+          await prepare(stored, codec, options?.signal, options?.authorizationHeaders, { history }, readRecorded);
           options?.signal?.throwIfAborted();
           // Recipient repair crosses a write boundary during which the Account can convert.
           await assertOwnerAccountMode(stored, undefined, options);

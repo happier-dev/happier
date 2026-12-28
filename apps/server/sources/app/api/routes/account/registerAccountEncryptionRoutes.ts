@@ -6,7 +6,6 @@ import {
     AccountScopedResealCompletionResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
 import { completeAccountScopedResealInTx } from '@/app/encryption/completeAccountScopedReseal';
-import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
     ACCOUNT_RECOVERY_ROTATION_PATH_V1,
@@ -224,8 +223,6 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 case 'stale_binding':
                 case 'credential_revision_conflict':
                     return reply.code(409).send({ error: result.status });
-                case ARTIFACT_KEY_HANDOFF_REQUIRED_V1:
-                    return reply.code(409).send({ error: result.status, items: result.items });
                 case 'challenge_unavailable':
                     return reply.code(503).send({ error: result.status });
                 case 'rotated':

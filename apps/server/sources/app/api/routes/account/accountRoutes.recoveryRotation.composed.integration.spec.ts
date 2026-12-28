@@ -27,7 +27,6 @@ import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import {
     ACCOUNT_RECOVERY_HISTORY_PATH_V1,
     AccountRecoveryHistoryReadResponseV1Schema,
-    AccountRecoveryRotationErrorResponseV1Schema,
     AccountRecoveryRotationResponseV1Schema,
     computeAccountRecoveryHistoryDigestV1,
     computeAccountRecoveryPasswordEnvelopeDigestV1,
@@ -72,6 +71,7 @@ import { registerAccountDirectoryRoutes } from '@/app/accountDirectory/accountDi
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { taskRoutes } from '@/app/api/routes/todos/taskRoutes';
 import { auth } from '@/app/auth/auth';
+import { readTeamArtifactCustodyLossInTx } from '@/app/artifacts/artifactTeamCustody';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
@@ -729,7 +729,7 @@ describe('Account recovery key rotation', () => {
                 signature: toWire(await signAccountMlDsa65(signingInput, deriveAccountSigningSeedV2(recoverySecret), randomBytes)),
                 possessionSignature: toWire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(facts), seed, randomBytes)),
             };
-            if (address) {
+            const custody = address ? await (async () => {
                 const team = await db.team.create({ data: { name: 'Rotation custody' } });
                 await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'owner' } });
                 const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]));
@@ -748,16 +748,14 @@ describe('Account recovery key rotation', () => {
                     expectedOwnerContentPublicKeyFingerprint: content.recipientContentPublicKeyFingerprint,
                     recipientKeyEnvelopes: [], authentication: createPresentUserSessionAccessAuthentication(),
                 })).toMatchObject({ ok: true });
-                const refused = await postRotation(commit);
-                expect(refused.statusCode, refused.body).toBe(409);
-                expect(AccountRecoveryRotationErrorResponseV1Schema.parse(refused.json())).toEqual({
-                    error: 'artifact_key_handoff_required', items: [{ artifactId, teamId: team.id, kind: null }],
-                });
-                await db.artifact.delete({ where: { id: artifactId } });
-            }
+                return { artifactId, teamId: team.id, kind: null };
+            })() : null;
             const committed = await postRotation(commit);
             expect(committed.statusCode, committed.body).toBe(200);
             expect(committed.json()).toEqual({ status: 'rotated' });
+            if (custody) {
+                expect(await inTx(tx => readTeamArtifactCustodyLossInTx(tx, { accountId, fence: 'read' }))).toEqual([custody]);
+            }
 
             const issuedSignIn = await app.inject({ method: 'POST', url: '/v1/auth/challenge', payload: { expectedAccountId: accountId } });
             expect(issuedSignIn.statusCode).toBe(200);

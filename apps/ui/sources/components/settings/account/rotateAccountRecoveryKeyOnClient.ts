@@ -21,8 +21,8 @@ const cancelled = { ok: true, result: { status: 'cancelled' } } as const;
 const rotated = { ok: true, result: { status: 'rotated' } } as const;
 let rotationPending = false;
 
-function refuse(code: string, details?: AccountRecoveryRotationError['details']): ActionExecuteResult {
-    return { ok: false, errorCode: code, error: code, ...(details ? { details } : {}) };
+function refuse(code: string): ActionExecuteResult {
+    return { ok: false, errorCode: code, error: code };
 }
 
 /** Completes an admitted rotation entirely on the client holding the person's recovery proof. */
@@ -45,7 +45,7 @@ export async function rotateAccountRecoveryKeyOnClient(
     const isCurrent = () => !operation.signal.aborted && account.accountLifetime.isCurrent();
     const request: ServerFetch = (path, init, options) => account.request(path, { ...init, signal: operation.signal }, options);
     const rotationFailure = (error: unknown) => error instanceof AccountRecoveryRotationError
-        ? refuse(error.code, error.details)
+        ? refuse(error.code)
         : refuse('account_recovery_rotation_failed');
     try {
         if (!isCurrent()) return cancelled;

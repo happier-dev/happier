@@ -172,7 +172,7 @@ describe('last managing keyholder of encrypted Team items', () => {
 
     it('still refuses a step that takes the keys from a person who stays, also when they are alone', async () => {
         const team = await keyholderAloneInTeam();
-        // Changing the recovery key and turning encryption off withdraw the person's own keys.
+        // Turning encryption off withdraws the person's own keys.
         await expect(inTx(tx => withdrawAccountTeamArtifactRecipientsInTx(tx, team.admin.id))).rejects.toMatchObject({
             code: 'artifact_key_handoff_required', items: [{ artifactId: team.artifactId, teamId: team.teamId }] });
         // A sign-in reset goes on under a new Account that has no key.

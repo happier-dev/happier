@@ -5,7 +5,7 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
 import { resolveTeamMembershipCapabilities } from '@/app/teams/memberships/capabilities';
-import { projectCurrentResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
+import { projectResourceRecipientEnvelope } from '@/app/teams/resourceGrantAccess';
 import type { TeamRole } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -108,11 +108,11 @@ export async function readTeamArtifactCustodyLossInTx(tx: Tx, input: CustodyTran
             const recipient = current.get(wrap.recipientAccountId);
             if (!account || !recipient) continue;
             const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-            if (!projectCurrentResourceRecipientEnvelope(account, wrap, readiness, recipient)) continue;
+            if (!projectResourceRecipientEnvelope(account, wrap, readiness, recipient, 'ordinary_read', 'other')) continue;
             if (artifact.provenanceDataEncryptionKey !== null && (!wrap.encryptedProvenanceDataKey
-                || !projectCurrentResourceRecipientEnvelope(account, {
+                || !projectResourceRecipientEnvelope(account, {
                     ...wrap, encryptedDataKey: wrap.encryptedProvenanceDataKey,
-                }, readiness, recipient))) continue;
+                }, readiness, recipient, 'ordinary_read', 'other'))) continue;
             if (departingAccounts?.has(wrap.recipientAccountId)) departingWrap = true;
             else survivingWrap = true;
             if (survivingWrap) break;
@@ -138,13 +138,9 @@ export class TeamArtifactKeyHandoffRequiredError extends Error {
     }
 }
 
-export async function requireTeamArtifactCustodyHandoffInTx(tx: Tx, accountId: string): Promise<void> {
-    const refusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence: 'account-mutation' });
-    if (refusal) throw new TeamArtifactKeyHandoffRequiredError(refusal.items);
-}
-
 /** Withdraw only the transitioning Account's wraps in the admitted Account mutation. */
 export async function withdrawAccountTeamArtifactRecipientsInTx(tx: Tx, accountId: string): Promise<void> {
-    await requireTeamArtifactCustodyHandoffInTx(tx, accountId);
+    const refusal = await readTeamArtifactCustodyRefusalInTx(tx, { accountId, fence: 'account-mutation' });
+    if (refusal) throw new TeamArtifactKeyHandoffRequiredError(refusal.items);
     await tx.artifactKeyEnvelope.deleteMany({ where: { recipientAccountId: accountId, artifact: { ownerTeamId: { not: null } } } });
 }

@@ -1,6 +1,5 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 
-import { ArtifactKeyHandoffRequiredResponseV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, verifyAccountMlDsa65 } from '../crypto/accountMlDsa65.js';
@@ -105,10 +104,9 @@ export const accountRecoveryRotationErrorResponsesV1 = {
         error: z.enum(['present_user_required', 'invalid_proof', 'rotation_password_required']),
     })),
     404: lazyZodSchema(() => z.strictObject({ error: z.literal('not_found') })),
-    409: lazyZodSchema(() => z.union([
-        z.strictObject({ error: z.enum(['stale_binding', 'credential_revision_conflict']) }),
-        ArtifactKeyHandoffRequiredResponseV1Schema,
-    ])),
+    409: lazyZodSchema(() => z.strictObject({
+        error: z.enum(['stale_binding', 'credential_revision_conflict']),
+    })),
     503: lazyZodSchema(() => z.strictObject({ error: z.literal('challenge_unavailable') })),
 };
 export const AccountRecoveryRotationErrorResponseV1Schema = lazyZodSchema(() =>
