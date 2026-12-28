@@ -84,6 +84,7 @@ export async function tryAnswerLocalSessionSecretRequest(input: Readonly<{
     : option === 't' ? { kind: 'once' as const, value: await promptSecretInput('Secret value: ', { signal: input.signal }) } : null;
   if (!choice || choice.kind === 'once' && choice.value.length === 0) return null;
   try {
+    const daemon = await readDaemonState(); if (!daemon?.httpPort || !daemon.controlToken) return null;
     return await continueDaemonPrivateActionInputs({ v: 1, kind: 'action_inputs', actionId: SECRET_REQUEST_ACTION_ID_V1,
       artifactId: input.artifactId, requestId: origin.requestId, request: reviewed.data,
       serverId: origin.serverId, machineId, accountEncryptionMode: mode.mode, choices: [{ path: 'value', choice }] },
