@@ -984,6 +984,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           # Compare predecessor setup files against characterized immutable desktop tags.
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Setup Node

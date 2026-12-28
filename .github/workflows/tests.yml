@@ -267,6 +267,7 @@ jobs:
         with:
           ref: ${{ github.event_name == 'schedule' && 'v0.3' || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Setup Node
         if: ${{ !inputs.select_jobs_explicitly }}
@@ -343,6 +344,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -1092,6 +1094,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -4830,6 +4833,7 @@ jobs:
         with:
           ref: ${{ inputs.checkout_sha || github.sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:

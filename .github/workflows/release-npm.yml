@@ -291,6 +291,7 @@ jobs:
         with:
           ref: ${{ steps.release_inputs.outputs.authorized_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Record launcher source
         if: inputs.publish_cli || inputs.publish_stack
@@ -394,6 +395,7 @@ jobs:
         with:
           ref: ${{ steps.release_inputs.outputs.authorized_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
       - name: Verify launcher source matches npm source
         if: (inputs.publish_cli || inputs.publish_stack) && inputs.launcher_run_id == ''
