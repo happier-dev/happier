@@ -100,6 +100,10 @@ export function pileFactsExpect(facts: PileExpectFacts, completedChildren: Reado
     const payload = `[${JSON.stringify(identity(facts.ref))},${JSON.stringify(facts.ownFingerprint ?? null)},${JSON.stringify(verdict(facts.ownVerdict, facts.ownClassification, ownVerdict))},[${childKeys.join(',')}]]`;
     return createHash('sha256').update(payload).digest('hex');
 }
+/** Only checkouts require a comparison. Their owner names its own limitation; otherwise Git could not account for the content. */
+const missingComparison = ({ reason }: StorageCleanupItem) => new PileFactError('facts_unavailable',
+    reason.code === 'unsupported' || reason.code === 'facts_unavailable' ? reason
+        : { code: 'facts_unavailable', detail: { cause: 'worktree_git_unavailable' } });
 /** Shared review/apply fact boundary; callers never supply catalog or protection authority. */
 export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
     try {
@@ -114,8 +118,7 @@ export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
         if (!resolved) throw new PileFactError('facts_unavailable');
         const ownerFingerprint = resolved.ownFingerprint ?? resolved.fingerprint;
         if ((resolved.fingerprintRequired || resolved.item.fingerprintRequired) && !ownerFingerprint)
-            throw new PileFactError('facts_unavailable', resolved.item.reason.code === 'unsupported'
-                || resolved.item.reason.code === 'facts_unavailable' ? resolved.item.reason : undefined);
+            throw missingComparison(resolved.item);
         const canonicalPath = await physicalPathWithoutFollowingLeaf(resolve(resolved.item.path));
         if (!canonicalAbsolutePathsEqual(path, canonicalPath) || resolved.item.itemId !== ref.itemId) throw new PileFactError('changed_since_review');
         const ownVerdict = intrinsicStorageItem(resolved.item);
@@ -132,7 +135,7 @@ export async function readPileFacts(ref: PileItemRefV1, deps: PileReviewDeps) {
             if (canonicalAbsolutePathsEqual(path, childPath) || !pilePathContains(path, childPath)) throw new PileFactError('facts_unavailable');
             const childIdentity = await readStoragePathIdentity(childPath);
             const childFingerprint = item.ownFingerprint ?? item.fingerprint ?? await contentFingerprint(childPath, item);
-            if (item.fingerprintRequired && !childFingerprint) throw new PileFactError('facts_unavailable');
+            if (item.fingerprintRequired && !childFingerprint) throw missingComparison(item);
             const ownItem = intrinsicStorageItem(item);
             const classification = await current.classify(childPath, ownItem);
             children.push({ item: { ...item, ...classification,
