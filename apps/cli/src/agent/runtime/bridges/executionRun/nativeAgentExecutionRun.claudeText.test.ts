@@ -466,11 +466,12 @@ it.each([
             } });
             await execution;
             expect(runs.get(runId)).toMatchObject({
-                status: 'failed', error: { code: 'claude.usage_limit', runtimeIssueV1: {
-                    source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit', quotaScope: 'unknown' },
+                status: 'failed', error: { code: 'claude_long_context_credits_required', runtimeIssueV1: {
+                    source: 'agent_session_error',
                 } },
                 inputTurns: { last: { inputIds: ['terminal-input'], state: 'failed' } },
             });
+            expect(runs.get(runId)?.error?.runtimeIssueV1?.usageLimit).toBeUndefined();
             expect(messages.filter(message => message.type === 'model-output')).toEqual([
                 expect.objectContaining({ fullText: 'Usage credits are required for long context.' }),
             ]);

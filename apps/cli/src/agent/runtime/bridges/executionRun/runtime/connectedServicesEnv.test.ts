@@ -25,7 +25,7 @@ import { ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServi
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
-import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
+import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { runCompiledActionCliCommand } from '@/cli/actions/executeCommand';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { dispatchBuiltInHappierTool } from '@/agent/tools/happierTools/dispatchBuiltInHappierTool';
@@ -172,7 +172,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         } else {
             await seedTestServerProfile({ id: 'cloud', homeId: 'srv_run_account_fixture', serverUrl: 'https://requester.example.test' });
             const path = ['session', 'run', 'start'];
-            const command = findCompiledActionCliCommand(path, listCompiledActionCliCommands());
+            const command = await resolveAdmittedActionCliCommand(path);
             if (!command) throw new Error('Missing Run start command');
             const output = captureConsoleJsonOutput();
             try {

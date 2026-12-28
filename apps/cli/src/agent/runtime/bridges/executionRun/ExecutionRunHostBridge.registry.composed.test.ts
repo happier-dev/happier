@@ -243,8 +243,10 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
           else if (args[0] === 'init') {
             fs.mkdirSync(state, { recursive: true });
             fs.writeFileSync(path.join(state, 'project.json'), '{}');
-          } else if (args[0] === 'map') fs.mkdirSync(path.join(state, 'features'), { recursive: true });
-          else process.exitCode = 1;`);
+          } else if (args[0] === 'map') {
+            fs.mkdirSync(path.join(state, 'features'), { recursive: true });
+            process.stdout.write(JSON.stringify({ features: 0 }));
+          } else process.exitCode = 1;`);
         const bridge = fixture.bridge!;
         const deps = createExecutionRunRpcActionDeps({ manager: bridge,
           context: {
