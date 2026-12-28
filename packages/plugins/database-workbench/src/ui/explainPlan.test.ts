@@ -40,6 +40,22 @@ describe('parsePostgresqlTextPlan', () => {
     ]);
   });
 
+  it('keeps fractional actual rows per loop and the time of each step', () => {
+    const plan = parsePostgresqlTextPlan([
+      'Nested Loop Left Join  (cost=0.29..16.34 rows=4 width=8) (actual time=0.020..4.000 rows=4.00 loops=1)',
+      '  ->  Seq Scan on invoices  (cost=0.00..8.30 rows=4 width=8) (actual time=0.010..0.500 rows=4.00 loops=1)',
+      '  ->  Append  (cost=0.29..8.04 rows=1 width=8) (actual time=0.002..0.250 rows=0.25 loops=4)',
+      '        ->  Index Scan on lines  (cost=0.29..8.04 rows=1 width=8) (actual time=0.002..0.250 rows=0.25 loops=4)',
+      '        ->  Seq Scan on archived_lines  (cost=0.00..3.00 rows=1 width=8) (never executed)',
+      'Planning Time: 0.300 ms',
+      'Execution Time: 4.100 ms',
+    ].join('\n'));
+    expect(plan).toMatchObject({ measured: true, planningMs: 0.3, executionMs: 4.1 });
+    expect(plan?.steps.map(step => [step.actual?.rows, step.actual?.loops, step.own])).toEqual([
+      [4, 1, 2.5], [4, 1, 0.5], [0.25, 4, 0], [0.25, 4, 1], [0, 0, 0],
+    ]);
+  });
+
   it('leaves a plan it does not recognise as text', () => {
     expect(parsePostgresqlTextPlan('SCAN invoices\nUSE TEMP B-TREE FOR ORDER BY')).toBeNull();
   });
