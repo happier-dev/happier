@@ -151,9 +151,15 @@ describe('Continue as side chat', () => {
     expect(canContinueSideQuestionAsSideChat('stopped', { v: 1, state: 'recoverable' })).toBe(true);
   });
 
-  it('is not offered while working, after a failure, or for a stopped Run with no continuation', () => {
+  it('waits for the host to settle the continuation of an answered question', () => {
+    expect(canContinueSideQuestionAsSideChat('answered', { v: 1, state: 'recovering' })).toBe(false);
+    expect(canContinueSideQuestionAsSideChat('answered', { v: 1, state: 'recoverable_with_input' })).toBe(true);
+  });
+
+  it('is not offered while working, after a failure, or when the host cannot continue the Run', () => {
     expect(canContinueSideQuestionAsSideChat('running', { v: 1, state: 'current' })).toBe(false);
     expect(canContinueSideQuestionAsSideChat('failed', { v: 1, state: 'recoverable' })).toBe(false);
+    expect(canContinueSideQuestionAsSideChat('answered', { v: 1, state: 'unavailable' })).toBe(false);
     expect(canContinueSideQuestionAsSideChat('stopped', { v: 1, state: 'unavailable' })).toBe(false);
     expect(canContinueSideQuestionAsSideChat('stopped', undefined)).toBe(false);
   });

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, onTestFinished, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isDeepStrictEqual } from 'node:util';
 import { mkdir, readFile } from 'node:fs/promises';
@@ -400,7 +401,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   // retaining its real PID and process generation for authority and markers.
   const actualIdentity = await processIdentity.readProcessIdentityByPid(process.pid);
   if (actualIdentity?.processStartTimeMs === undefined) throw new Error('Missing actual fixture process generation');
-  const command = 'node /runtime/.runner-snapshots/requester-attribution/dist/index.mjs';
+  const cliRoot = fileURLToPath(new URL('../../../../../..', import.meta.url)).replace(/[\\/]$/u, '');
+  const command = `"${process.execPath}" "${join(cliRoot, 'src/index.ts')}"`;
   vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockResolvedValue({ ...actualIdentity, command });
   const runDirectory = skillsScenario ? join(directory, 'child-workspace') : directory;
   if (skillsScenario) await mkdir(runDirectory);
@@ -1062,7 +1064,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const binding = descriptor && admittedFixture.registry.agentRuntimesByAgentId.get(descriptor.agentId)?.sessionRunnerFactoryBinding;
   if (!binding) throw new Error('Missing admitted Session runner factory');
   const runner = { pid: process.pid, processStartTimeMs: actualIdentity.processStartTimeMs,
-    processCommandHash: hashProcessCommand(command), snapshotIdentity: 'snapshot:requester-attribution' };
+    processCommandHash: hashProcessCommand(command), snapshotIdentity: `path:${cliRoot}` };
   const path = await createAgentRuntimeDaemonServiceAuthorityPath(configuration);
   const published = await publishAgentRuntimeDaemonServiceAuthority({ ...configuration, path,
     sessionId: 'admitted-session', runner, retainedAgent: binding, httpPort: daemonPort });

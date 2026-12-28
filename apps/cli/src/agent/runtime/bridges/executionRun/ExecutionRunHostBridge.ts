@@ -65,7 +65,7 @@ import { readActionCompletionRunObservationV1, isActionCompletionRunObservationP
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { describeWorkflowStepProviderRefusalV1, selectRunStartEnvironmentV1, selectWorkflowStepProviderV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
 import { VoiceAgentError, VoiceAgentManager } from '../../../voice/agent/VoiceAgentManager';
@@ -5563,6 +5563,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private async promoteRun(runId: string): Promise<ExecutionRunActionResult> {
+    const run = this.runs.get(runId);
+    if (run && !run.promoted && resolveExecutionRunLifecycle(run, this.controllers.get(runId) ?? null).projection.state === 'unavailable') {
+      return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Run is unavailable for new input' };
+    }
     await this.enqueueMarkerWrite(runId, async () => {
       const run = this.runs.get(runId);
       if (!run || run.promoted) return;
@@ -5635,7 +5639,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       || params.actionId === 'review.explain_findings' || params.actionId === 'review.follow_up')) {
       await this.recoverRetainedRuns();
     }
-    let resolution = await this.resolveExecutionRunProfileCatalog(run?.backendTarget, runId);
+    // The built-in Side Question promotes retained transcript metadata. Its next prompt owns executable acquisition.
+    let resolution: Awaited<ReturnType<ExecutionRunHostBridge['resolveExecutionRunProfileCatalog']>> =
+      run?.intent === 'side_question' && !run.profileId && params.actionId === SIDE_QUESTION_PROMOTE_ACTION_ID
+        ? { profileCatalog: this.readRunProfileCatalog(runId) }
+        : await this.resolveExecutionRunProfileCatalog(run?.backendTarget, runId);
     // A recovered occurrence has no retained native catalog. Reacquire through
     // the same snapshot owner for this action, then release it with the action.
     if (params.actionId === 'review.walkthrough' && this.resolveExecutionRunProfileCatalogOption

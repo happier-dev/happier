@@ -8,6 +8,7 @@ vi.mock('node:fs', async importOriginal => {
 });
 
 import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
+import { SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -42,6 +43,101 @@ function admittedRunActions(fixture: AdmittedSessionRunFixture) {
     return { actions, bridge, context };
 }
 
+
+
+it.each([true, false])('continues a settled side question on the same Custom ACP conversation (loadSession %s)', { timeout: 75_000 }, async loadSession => {
+    await withAdmittedSessionRun({
+        directOwner: true, resume: true,
+        runtimePluginIds: ['happier.agent.custom-acp'],
+        acpCatalog(directory) {
+            const script = writeAcpTestAgentScript({ dir: directory, fileName: 'side-question.mjs', source: `
+                import { appendFileSync } from 'node:fs';
+                import { createInterface } from 'node:readline';
+                const audit = ${JSON.stringify(join(directory, 'side-question-events.jsonl'))};
+                const resumable = ${JSON.stringify(loadSession)};
+                let sessionId;
+                const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const { id, method, params } = JSON.parse(line);
+                    if (method === 'initialize') send({ id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: resumable } } });
+                    else if (method === 'session/new') {
+                        sessionId = 'side-question-' + process.pid;
+                        send({ id, result: { sessionId } });
+                    } else if (method === 'session/load' && resumable) {
+                        sessionId = params.sessionId;
+                        send({ id, result: {} });
+                    } else if (method === 'session/prompt' && sessionId === params.sessionId) {
+                        const text = params.prompt.filter(block => block.type === 'text').map(block => block.text).join(' ');
+                        appendFileSync(audit, JSON.stringify({ sessionId, text }) + '\\n');
+                        send({ method: 'session/update', params: { sessionId, update: {
+                            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Here is why.' },
+                        } } });
+                        send({ id, result: { stopReason: 'end_turn' } });
+                    } else if (id != null) send({ id, error: { code: -32601, message: 'Unexpected method' } });
+                }
+            ` });
+            return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'side-question', name: 'side-question',
+                title: 'Side question', launch: { kind: 'command', command: process.execPath, args: [script] }, env: {},
+                capabilities: { supportsLoadSession: loadSession, supportsModes: 'no', supportsModels: 'unknown',
+                    supportsConfigOptions: 'unknown', promptImageSupport: 'no' }, createdAt: 1, updatedAt: 2,
+            }] });
+        },
+        run: async fixture => {
+            const sessionId = fixture.session.sessionId;
+            const { actions, bridge } = admittedRunActions(fixture);
+            const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                requesterWorkAttributionV1: fixture.requesterWorkAttributionV1, defaultSessionId: sessionId } as const;
+            const { runId } = await fixture.start({
+                intent: 'side_question', backendTarget: { kind: 'configuredAcpBackend', backendId: 'side-question' },
+                instructions: 'Why?', permissionMode: 'read_only', retentionPolicy: 'resumable',
+                runClass: 'bounded', ioMode: 'streaming',
+                launchOrigin: { kind: 'session', sessionId },
+                requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+            });
+            try {
+                await bridge.waitForTerminal(runId);
+                const answered = bridge.get(runId);
+                expect(answered, JSON.stringify(answered?.error)).toMatchObject({ status: 'succeeded', summary: 'Here is why.' });
+                await vi.waitFor(() => expect(bridge.getPublic(runId)?.lifecycle?.state)
+                    .toBe(loadSession ? 'recoverable_with_input' : 'unavailable'));
+                const trackedSession = fixture.trackedSessions.find(tracked => tracked.happySessionId === sessionId)!;
+                const capabilityHash = trackedSession.agentRuntimeDaemonServiceCapabilityHash;
+                const promote = () => actions.execute('execution.run.action', {
+                    sessionId, runId, actionId: SIDE_QUESTION_PROMOTE_ACTION_ID,
+                }, person);
+                if (!loadSession) {
+                    const refused = await promote();
+                    expect(refused, JSON.stringify(refused)).toMatchObject({
+                        ok: false, errorCode: 'execution_run_not_allowed', error: 'Run is unavailable for new input',
+                    });
+                    expect(bridge.getPublic(runId)?.promoted).not.toBe(true);
+                    return;
+                }
+                // The Session still serves its Run while the daemon cannot admit an executable snapshot.
+                delete trackedSession.agentRuntimeDaemonServiceCapabilityHash;
+                try {
+                    const promoted = await promote();
+                    expect(promoted, JSON.stringify(promoted)).toMatchObject({ ok: true, result: { ok: true, result: { runId, promoted: true } } });
+                } finally {
+                    trackedSession.agentRuntimeDaemonServiceCapabilityHash = capabilityHash;
+                }
+                const sent = await actions.execute('execution.run.send', {
+                    sessionId, runId, message: 'Elaborate', localInputId: 'side-question-follow-up', resume: true,
+                }, person);
+                expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+                await bridge.waitForTerminal(runId);
+                const events = (await readFile(join(fixture.directory, 'side-question-events.jsonl'), 'utf8'))
+                    .trim().split('\n').map(line => JSON.parse(line));
+                expect(events).toEqual([
+                    { sessionId: expect.any(String), text: expect.stringContaining('Why?') },
+                    { sessionId: events[0]?.sessionId, text: expect.stringContaining('Elaborate') },
+                ]);
+            } finally {
+                await bridge.stop(runId);
+            }
+        },
+    });
+});
 
 it.each([false, true])('enforces the narrowed Session ceiling before a person’s attached Custom ACP prompt (mapped %s)', { timeout: 75_000 }, async mapped => {
     await withAdmittedSessionRun({

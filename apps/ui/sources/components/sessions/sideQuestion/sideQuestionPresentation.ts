@@ -78,16 +78,12 @@ export function resolveSideQuestionFix(
   return 'try_again';
 }
 
-/**
- * Whether "Continue as side chat" is offered: an answered question, or a stopped one whose Run host still holds a
- * continuation (`lifecycle` recoverable, the Run owner's own resumable reading). The promote Action decides the rest
- * and its typed refusal is shown as is.
- */
+/** Use the Run host's lifecycle to decide whether there is a continuation to offer. */
 export function canContinueSideQuestionAsSideChat(
   phase: SideQuestionPhase,
   lifecycle: ExecutionRunLifecycleV1 | null | undefined,
 ): boolean {
-  if (phase === 'answered') return true;
+  if (phase === 'answered') return lifecycle?.state !== 'unavailable' && lifecycle?.state !== 'recovering';
   return phase === 'stopped'
     && (lifecycle?.state === 'recoverable' || lifecycle?.state === 'recoverable_with_input');
 }
