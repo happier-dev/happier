@@ -232,7 +232,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   // answered after the press (the deploy before it) is not it, so the hand-off holds its queued card instead of flashing
   // that deploy's receipt. The host keeps that first answer, so a remounted card never takes the new deploy for it.
   const first = history.result.items[0] ?? null;
-  const historyRead = history.result.status !== 'loading';
+  const historyRead = history.result.status === 'ready' || history.result.status === 'empty';
   const { earlier, deploymentId } = props;
   const earlierId = earlier ? earlier.id : null;
   const firstSettledId = first && !isDeploymentAttemptGoing(first.state) ? first.id : null;

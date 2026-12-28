@@ -587,7 +587,7 @@ export async function findVercelPreviewDeployment(input: VercelFindPreviewInput,
   }
 
   const distinctShas = [...new Set(eligible.map(target => target.expectedSha!))];
-  const shaFilter = !isBatch && distinctShas.length === 1 ? input.headSha : undefined;
+  const shaFilter = distinctShas.length === 1 ? distinctShas[0] : undefined;
   const pageLimit = isBatch ? '100' : '10';
   const seenCursors = new Set<number>();
   let until: number | undefined;
@@ -763,11 +763,9 @@ export async function cancelVercelDeployment(input: ObservationInput, context: V
     response = await send(context, endpoint(`/v12/deployments/${encodeURIComponent(input.providerDeploymentId)}/cancel`,
       input.providerIdentity.providerAccountId), ['write', 'PATCH'], undefined, 'cancel');
   } catch (error) {
-    if (isPluginError(error)) {
-      // Vercel's documented terminal-400 is reconciled by the existing exact read.
-      if (error.data.failureCause?.httpStatus === 400) return observeVercelDeployment(input, context);
-      throw error;
-    }
+    // A terminal 400 or uncertain write can be reconciled by the same exact read while the operation is live.
+    if (isPluginError(error) && (context.signal.aborted
+      || (error.code !== 'outcome_unknown' && error.data.failureCause?.httpStatus !== 400))) throw error;
     if (context.signal.aborted) return failure('outcome_unknown', 'cancel');
     return observeVercelDeployment(input, context);
   }

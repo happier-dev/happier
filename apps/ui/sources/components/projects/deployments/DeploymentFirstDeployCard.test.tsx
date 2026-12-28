@@ -106,9 +106,10 @@ type DomainListItem = NonNullable<
 
 function mount(
   input: Readonly<{
-    history: () => readonly ReturnType<
+    history?: () => readonly ReturnType<
       typeof createDeploymentReceiptHeaderV1
     >[];
+    listHistory?: DeploymentReadTransportV1['listHistory'];
     receipt: ReturnType<typeof createDeploymentReceiptDetailV1>
       | ((deploymentId: string) => ReturnType<typeof createDeploymentReceiptDetailV1>);
     phases: Phase[];
@@ -135,10 +136,10 @@ function mount(
         value: { items: [], nextCursor: null },
       }),
       readEnvironment: async () => ({ ok: true, value: detail }),
-      listHistory: async () => ({
+      listHistory: input.listHistory ?? (async () => ({
         ok: true,
-        value: { ok: true, items: [...input.history()], nextCursor: null },
-      }),
+        value: { ok: true, items: [...(input.history?.() ?? [])], nextCursor: null },
+      })),
       readReceipt: async (_scope, _environmentId, deploymentId) => ({ ok: true,
         value: typeof input.receipt === 'function' ? input.receipt(deploymentId) : input.receipt }),
       listDomains: async () => ({
@@ -298,6 +299,40 @@ describe('Deploy an app hand-off card (R10)', () => {
       await act(async () => {
         await vi.waitFor(() => expect(phases).toEqual(['deploying']), { timeout: 10_000 });
       });
+    } finally {
+      await screen.unmount();
+      controller.retire();
+    }
+  });
+
+  it('waits for a distinct successful redeploy when History recovers with only the old success', async () => {
+    const previous = createDeploymentReceiptHeaderV1({ id: 'previous', state: 'succeeded' });
+    const next = createDeploymentReceiptHeaderV1({ id: 'redeploy', state: 'succeeded' });
+    let items: readonly typeof previous[] | null = null;
+    let earlierId: string | null | undefined;
+    const phases: Phase[] = [];
+    const heads: (Head | null)[] = [];
+    const { controller, element } = mount({
+      listHistory: async () => items === null
+        ? { ok: false, failure: { code: 'deployment_read_failed', retryable: true } }
+        : { ok: true, value: { ok: true, items, nextCursor: null } },
+      receipt: createDeploymentReceiptDetailV1(),
+      phases,
+      builder: { name: 'Vercel', machine: false },
+      earlier: { get id() { return earlierId; }, onRead: id => { earlierId = id; } },
+      sheet: { answering: true, heads, cancel: null },
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => { await controller.refreshDemanded(); });
+      items = [previous];
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(phases).toEqual([]);
+      expect(heads.at(-1)?.cancel).toMatchObject({ disabled: true });
+
+      items = [next, previous];
+      await act(async () => { await controller.refreshDemanded(); });
+      expect(phases).toEqual(['live']);
     } finally {
       await screen.unmount();
       controller.retire();

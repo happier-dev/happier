@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
-import { DeploymentTargetRoleResultV1ProtocolSchema as DeploymentTargetRoleResultV1Schema } from '@happier-dev/plugin-sdk';
+import { DeploymentTargetRoleResultV1ProtocolSchema as DeploymentTargetRoleResultV1Schema, PluginError } from '@happier-dev/plugin-sdk';
 import * as entry from '../index.js';
 import { vercelHostedDeploymentSupportsRole } from './hostedDeployment.js';
 import * as provider from './operations.js';
@@ -22,13 +22,15 @@ const preparation = { providerIdentity: identity, providerEnvironment: environme
 const source = { kind: 'repository' as const, sha: 'a'.repeat(40), projectSourceId: 'source', sourceRevision: 1,
   compose: { path: 'compose.yaml', profiles: [], services: [] } };
 
-function boundary(responses: readonly { status?: number; body?: unknown; failure?: boolean }[]) {
+function boundary(responses: readonly { status?: number; body?: unknown; failure?: boolean | PluginError; abort?: boolean }[]) {
   const requests: HttpRequest[] = [];
   const signals: (AbortSignal | undefined)[] = [];
   const controller = new AbortController();
   const http = createPluginHttpFixture({ async request(request, options) {
     requests.push(request); signals.push(options?.signal);
     const response = responses[requests.length - 1];
+    if (response?.abort) controller.abort();
+    if (response?.failure instanceof PluginError) throw response.failure;
     if (!response || response.failure) throw new Error('vendor transport secret must not escape');
     return { status: response.status ?? 200, finalUrl: request.url, headers: {},
       body: new TextEncoder().encode(JSON.stringify(response.body)) };
@@ -248,6 +250,28 @@ describe('Vercel internal platform producer', () => {
     expect(await provider.cancelVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, lost.context))
       .toMatchObject({ state: 'running', providerDeploymentId: 'dpl_exact' });
     expect(lost.requests.map(r => r.method)).toEqual(['PATCH', 'GET']);
+  });
+
+  it.each([
+    { failure: new PluginError({ code: 'plugin_fetch_response_too_large' }) },
+    { status: 503, body: { error: { code: 'service_unavailable' } } },
+  ])('settles an uncertain cancel with one exact read (%j)', async response => {
+    const h = boundary([response, { body: { id: 'dpl_exact', readyState: 'CANCELED' } }]);
+    await expect(provider.cancelVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context))
+      .resolves.toMatchObject({ state: 'cancelled', providerDeploymentId: 'dpl_exact' });
+    expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
+      ['PATCH', '/v12/deployments/dpl_exact/cancel'], ['GET', '/v13/deployments/dpl_exact'],
+    ]);
+  });
+
+  it.each([
+    { response: { status: 403, body: { error: { code: 'forbidden' } } }, code: 'deployment_access_denied' },
+    { response: { abort: true, failure: new PluginError({ code: 'plugin_fetch_response_too_large' }) }, code: 'outcome_unknown' },
+  ])('preserves $code and stops after PATCH when cancel cannot be observed', async ({ response, code }) => {
+    const h = boundary([response]);
+    await expect(provider.cancelVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context))
+      .rejects.toMatchObject({ code });
+    expect(h.requests.map(r => r.method)).toEqual(['PATCH']);
   });
 
   it('stops a cancelled local operation before HTTP and forwards cancellation to body completion', async () => {
@@ -789,6 +813,46 @@ describe('Vercel findPreview role (PF-02)', () => {
         { key: 'pr:44', result: { v: 1, kind: 'unmatched' } },
       ],
     });
+  });
+
+  it.each([false, true])('filters a keyed lookup past unrelated history and preserves ambiguity (duplicate: %s)', async duplicate => {
+    const match = {
+      uid: 'dpl_exact',
+      url: 'exact.vercel.app',
+      state: 'READY',
+      meta: { githubPrId: '42', githubCommitSha: headSha },
+    };
+    const history = [
+      ...Array.from({ length: 2_000 }, (_, i) => ({
+        ...match, uid: `dpl_unrelated_${i}`, meta: { ...match.meta, githubCommitSha: 'b'.repeat(40) },
+      })),
+      match,
+      ...(duplicate ? [{ ...match, uid: 'dpl_duplicate' }] : []),
+    ];
+    const queriedShas: (string | null)[] = [];
+    const http = createPluginHttpFixture({ async request(request) {
+      const query = new URL(request.url).searchParams;
+      const sha = query.get('sha');
+      queriedShas.push(sha);
+      const rows = sha ? history.filter(row => row.meta.githubCommitSha === sha) : history;
+      const start = Number(query.get('until'));
+      const deployments = rows.slice(start, start + Number(query.get('limit')));
+      const end = start + deployments.length;
+      return { status: 200, finalUrl: request.url, headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ deployments, pagination: { next: end < rows.length ? end : null } })),
+      };
+    } });
+    const result = await provider.findVercelPreviewDeployment({
+      providerIdentity: findPreviewInput.providerIdentity,
+      repository,
+      pullRequests: [{ key: 'pr:42', pullRequestNumber: 42, headBranch: findPreviewInput.headBranch, headSha }],
+    }, { http, signal: new AbortController().signal, now: () => 1000 });
+    expect(result).toEqual({ v: 1, kind: 'batch', results: [{
+      key: 'pr:42',
+      result: duplicate ? { v: 1, kind: 'unmatched' }
+        : { v: 1, kind: 'matched', providerDeploymentId: 'dpl_exact', url: 'https://exact.vercel.app', state: 'succeeded' },
+    }] });
+    expect(queriedShas).toEqual([headSha]);
   });
 
   it('exposes findPreview on the Vercel manifest, action handler, and hosted deployment roles', async () => {
