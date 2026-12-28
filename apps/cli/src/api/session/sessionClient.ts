@@ -2010,7 +2010,12 @@ export class ApiSessionClient extends EventEmitter {
                     }
                 };
                 const startsRunInSession = startsExecutionRun === true && recipient?.kind === 'execution_run';
-                const credentials = startsRunInSession
+                const protectedAdmission = inputAdmission ?? buildTrustedHostSessionInputAdmissionV1('ui');
+                const hostSessionAction = !recipient && protectedAdmission.request.v === 1
+                    && protectedAdmission.request.producer === 'sessionAction'
+                    && protectedAdmission.request.caller?.kind === 'host';
+                const scopedHostWake = hostSessionAction && this.runtimePrincipalCredentials !== undefined;
+                const credentials = startsRunInSession || hostSessionAction
                     ? await this.readSessionPersonCredentials()
                     : await this.readCurrentOwnerCredentials();
                 if (!credentials) {
@@ -2042,7 +2047,6 @@ export class ApiSessionClient extends EventEmitter {
                             ...request,
                         })
                     : undefined;
-                const protectedAdmission = inputAdmission ?? buildTrustedHostSessionInputAdmissionV1('ui');
                 const protectedHostRun = recipient?.kind === 'execution_run'
                     && (protectedLaunch?.sessionId === this.sessionId || startsRunInSession && this.runtimePrincipalCredentials);
                 const sourceEvidence = this.captureSessionFollowRuleEvidence({ kind: 'person_wrote' });
@@ -2059,10 +2063,6 @@ export class ApiSessionClient extends EventEmitter {
                     notify: async (original) => { await this.notifySessionFollowRuleMessageCommitted(original); },
                     onError: (error) => logger.debug('[session-input] Original human Follow evidence unavailable', { localId, error }),
                 });
-                // A host-authored wake already belongs to this running Session's Machine.
-                const hostSessionAction = !recipient && protectedAdmission.request.v === 1
-                    && protectedAdmission.request.producer === 'sessionAction'
-                    && protectedAdmission.request.caller?.kind === 'host';
                 const supervisor = this.sessionConnectionSupervisor;
                 const homeProbeScope = hostSessionAction ? supervisor?.captureProbeReportScope?.() : undefined;
                 const result = await this.runSessionRequest(async () => sendSessionMessage({
@@ -2070,9 +2070,11 @@ export class ApiSessionClient extends EventEmitter {
                     ...(resolveAuthorizationHeaders ? { resolveAuthorizationHeaders } : {}),
                     credentials,
                     idOrPrefix: this.sessionId,
-                    ...(protectedHostRun ? this.readHeldSessionSendTarget()
-                        : hostSessionAction && this.storedContentCrypto.mode === 'e2ee' && this.localMachineId
-                            ? { targetMachineId: this.localMachineId } : {}),
+                    // The guest lends the current Session key and admits the wake through their Home sign-in.
+                    ...(scopedHostWake ? { ...this.readHeldSessionSendTarget(), waitsAtHome: true }
+                        : protectedHostRun ? this.readHeldSessionSendTarget()
+                            : hostSessionAction && this.storedContentCrypto.mode === 'e2ee' && this.localMachineId
+                                ? { targetMachineId: this.localMachineId } : {}),
                     serverId: this.serverBinding.serverId,
                     serverIdentityId: this.getServerIdentityId(),
                     message: text,
