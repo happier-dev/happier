@@ -441,12 +441,18 @@ describe('local voice engine stop', () => {
       stopped.status = 'cancelled';
       const admissions = localVoiceAgentRpc.requests.filter(request => request.method.includes('ensure')).length;
       const { sendLocalVoiceAgentTextTurn } = await import('./localVoiceEngine');
+      const { INPUT_STOPPED_BEFORE_READ } = await import('@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason');
+      const { t } = await import('@/text');
       const ordinary = { localId: 'ordinary-terminal-input', deliveryCommand: 'interrupt_and_send' as const };
       await expect(sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'Ordinary input', ordinary))
-        .rejects.toMatchObject({ rpcErrorCode: 'execution_run_not_allowed' });
+        .rejects.toMatchObject({ rpcErrorCode: INPUT_STOPPED_BEFORE_READ });
       expect(localVoiceAgentRpc.requests.filter(request => request.method.includes('ensure'))).toHaveLength(admissions);
       expect(stopped.status).toBe('cancelled');
-      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', errorMessage: 'execution_run_not_allowed' });
+      await expect(executeVoiceConversationAction('ui.voice_global.get', {}, { navigate() {} }))
+        .resolves.toMatchObject({
+          status: 'completed',
+          voice: { status: 'disconnected', presentation: { failureMessage: t('session.runtimeFailure.inputStopped') } },
+        });
       const expectedAttempt = getVoiceSessionPresentedAttemptId();
       expect(expectedAttempt).toEqual(expect.any(String));
       await expect(executeVoiceConversationAction('ui.voice_global.end', { expectedAttempt: 'stale-attempt' }, { navigate() {} }))
