@@ -180,10 +180,10 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         machineId,
         enabled: active && accountAddressAvailable && teamCredentialResourcesEnabled,
     });
-    const { data, error, machineError, loading, refresh, declarationContext } = useProviderConnections({
+    const { data, catalog, error, machineError, loading, refresh, declarationContext } = useProviderConnections({
         enabled: enabled && accountAddressAvailable, active, machineId, serverId,
     });
-    const catalogCounts = useProviderCatalogCounts(serverId, declarationContext, { enabled: enabled && active });
+    const catalogCounts = useProviderCatalogCounts(catalog, declarationContext);
     const captureNavigationFocusReturn = useNavigationFocusReturn({
         ready: active && pathname === PROVIDERS_COLLECTION_ROUTE
             && (!enabled || (!loading && (data !== null || error !== null || machineId === null))),

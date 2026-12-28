@@ -977,7 +977,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(run).not.toHaveBeenCalled();
     });
 
-    it('shows Account shown and total catalog counts in the rail without a machine', async () => {
+    it.each(['active', 'peer'] as const)('shows saved %s Home counts in the rail without a machine', async (home) => {
         const connection = ProviderConnectionV1Schema.parse({
             v: 1,
             id: 'pc_a',
@@ -1037,14 +1037,28 @@ describe('ProviderConnectionsSettingsScreen', () => {
                 {},
             ),
         ).toMatchObject({ ok: true });
-        // A new Account admits its revision-1 catalog instead of replaying the prior Account's cursor.
+        // The same connection id can have different inventory on the focused Home.
+        const focusedCatalog = home === 'active' ? catalog : ProviderConnectionsCatalogV1Schema.parse({
+            ...catalog,
+            manualModelsByConnectionId: { [connection.id]: [{ id: 'focused-model', addedAt: 1 }] },
+            modelVisibilityByRef: {},
+        });
         await account.restore({
             accountId: 'account-rail-counts',
             machines: [],
-            catalog,
+            catalog: focusedCatalog,
         });
-        await account.home.selectHomes([account.serverId]);
-        await account.selectMachine(account.serverId, null);
+        if (home === 'peer') {
+            const peerServerId = await account.addHome({ name: 'Provider Home', serverUrl: 'https://provider-counts-peer.test',
+                serverIdentityId: 'srv_provider_counts_peer', accountId: 'peer-account', active: false });
+            account.home.answer(peerServerId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+                body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } },
+            });
+            await account.selectMachine(peerServerId, 'missing-counts-machine');
+        } else {
+            await account.home.selectHomes([account.serverId]);
+            await account.selectMachine(account.serverId, null);
+        }
         providerHarness.state.requests = [];
         const { ProviderConnectionsSettingsScreen } =
             await import('./ProviderConnectionsSettingsScreen');

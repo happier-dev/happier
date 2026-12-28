@@ -150,17 +150,20 @@ describe('Provider Detail addressed Account custody', () => {
     it('opens the selected Home’s custom editor from Detail and saves that Home’s revision', async () => {
         const row = (displayName: string, baseUrl: string, revision: number): ProviderConnectionV1 => ProviderConnectionV1Schema.parse({
             v: 1, id: 'pc_colliding', source: { kind: 'custom', template: buildCustomProviderTemplate({
-                ...createCustomProviderDraft('openai-responses'), name: displayName, baseUrl, requiresApiKey: false,
+                ...createCustomProviderDraft('openai-responses'), name: displayName, baseUrl, requiresApiKey: false, catalog: 'manual',
             }) }, role: 'named', displayName, displayNameMode: 'custom', revision, createdAt: 1, updatedAt: 1,
         });
         const active = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-            connections: [row('Active provider', 'https://active-provider.test/v1', 1)] });
+            connections: [row('Active provider', 'https://active-provider.test/v1', 1)],
+            manualModelsByConnectionId: { pc_colliding: [{ id: 'active-only', addedAt: 1 }] },
+        });
         await account.restore({ catalog: active, serverIdentityId: 'srv_edit_active', machines: [] });
         const peerServerId = await account.addHome({ name: 'Editor Home', serverUrl: 'https://custom-editor-peer.test',
             serverIdentityId: 'srv_edit_peer', accountId: 'peer-account', active: false });
         const peerRow = row('Peer provider', 'https://peer-provider.test/v1', 3);
         let peer = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [peerRow],
+            manualModelsByConnectionId: { [peerRow.id]: [{ id: 'peer-one', addedAt: 1 }, { id: 'peer-two', addedAt: 1 }] },
             accountGrants: [{ v: 1, connectionId: peerRow.id, connectionSecurityFingerprint: 'peer-security', confirmedAt: 1 }],
         });
         let revision = 7;
@@ -204,6 +207,11 @@ describe('Provider Detail addressed Account custody', () => {
         expect(account.catalogMutations).toEqual([]);
         expect(account.readCatalogRow()).toMatchObject({ revision: 1, content: { t: 'plain', v: active } });
         expect(rpc.state.requests).toEqual([]);
+
+        const { t } = await import('@/text');
+        const count = t('settingsProvidersCollection.modelsShown', { shown: 2, total: 2 });
+        expect(detail.findAllByTestId('provider-connection-header').flatMap(node => node.props.meta ?? []))
+            .toContainEqual({ key: 'models', text: count });
     });
 
     it('edits the addressed Home’s picker visibility and retires the captured control with that Home', async () => {

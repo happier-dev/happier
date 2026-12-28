@@ -311,7 +311,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         serverId,
     });
     const catalogCount = useProviderConnectionCatalogCount({
-        serverId, declarationContext: query.declarationContext, connectionId: props.connectionId,
+        scope: addressedScope, declarationContext: query.declarationContext, connectionId: props.connectionId,
         enabled: enabled && accountAddressAvailable && focused && connection !== null,
         models: models.models, retainedModelCount: connection?.runtime?.modelCount,
     });

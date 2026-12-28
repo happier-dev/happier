@@ -148,7 +148,7 @@ describe('useProviderConnections', () => {
         const hook = await renderHook(() => {
             const query = useProviderConnections({ enabled: true, machineId: 'machine-a', serverId, connectionId: 'pc_a' });
             const kind = readProviderConnectionPickerKind(query.catalog?.connections[0]?.source, query.declarationContext);
-            return { query, counts: useProviderCatalogCounts(serverId, query.declarationContext),
+            return { query, counts: useProviderCatalogCounts(query.catalog, query.declarationContext),
                 visibility: useProviderModelPickerVisibility('pc_a', kind ? { kind, serverId } : undefined) };
         });
         try {
@@ -436,15 +436,15 @@ describe('useProviderConnections', () => {
         });
         const declarationContext = { kind: 'account' } as const;
         const models = [] as const;
+        const scope = captureActiveServerAccountScopeLifetime()!.scope;
         const publications = vi.fn();
         const hook = await renderHook(() => {
-            const count = useProviderConnectionCatalogCount({ serverId, declarationContext, connectionId: 'pc_0', enabled: true, models });
+            const count = useProviderConnectionCatalogCount({ scope, declarationContext, connectionId: 'pc_0', enabled: true, models });
             React.useEffect(() => { publications(count); }, [count]);
             return count;
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ shown: 1, total: 1 }));
         publications.mockClear();
-        const scope = captureActiveServerAccountScopeLifetime()!.scope;
         const changedUnrelated = ProviderConnectionsCatalogV1Schema.parse({ ...catalog,
             manualModelsByConnectionId: { ...catalog.manualModelsByConnectionId, pc_63: [{ id: 'unrelated-model', addedAt: 2 }] },
         });

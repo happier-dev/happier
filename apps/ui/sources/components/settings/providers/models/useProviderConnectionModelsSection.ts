@@ -103,7 +103,7 @@ export function useProviderConnectionModelsSection(input: Readonly<{
         }) : catalog.models;
     }, [catalog.models, declaredManualModels, input.declarationContext, savedConnection, savedVisibility]);
     const catalogCount = useProviderConnectionCatalogCount({
-        serverId, declarationContext: input.declarationContext, connectionId, enabled: enabled && input.active !== false,
+        scope: addressedScope, declarationContext: input.declarationContext, connectionId, enabled: enabled && input.active !== false,
         models, retainedModelCount: connection?.runtime?.modelCount,
     });
     // The Account's declaration and saved revision remain available when a vendor catalog cannot be read.
