@@ -112,12 +112,19 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowMuta
     type ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { ANTHROPIC_API_KEY_INPUT_SCHEMA } from '../../../../../../../packages/plugins/claude/src/connectedAccounts/anthropicRuntime';
 import { BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import * as bundledPluginEntries from '@/agents/registry/generatedBundledPluginEntries';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { ConnectedServiceSetupPanel, type ConnectedServiceSetupCatalogEntry, type ConnectedServiceSetupTarget } from '../setup/ConnectedServiceSetupPanel';
 import { ConnectedServicesConnectMore } from '../setup/ConnectedServicesConnectMore';
 import { ConnectSheetContent } from '../setup/ConnectSheetContent';
 import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
 import { ConnectedServicesSettingsView } from '../ConnectedServicesSettingsView';
+import { SessionConnectionAccounts } from '@/components/sessions/panes/SessionConnectionAccounts';
+import { TranscriptEventRow } from '@/components/sessions/transcript/events/TranscriptEventRow';
+import { SidebarUsagePopoverContent } from '@/components/navigation/shell/sidebarFooter/SidebarUsagePopoverContent';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { AppShellPluginUiProjectionProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { buildConnectedServicesIndexModel } from '../model/buildConnectedServicesIndexModel';
@@ -3596,6 +3603,94 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(screen.getTextContent()).toContain(`connectedServicesSettings.methodBrowserDescription(service=${expectedName})`);
         expect(authenticationCommands).toEqual([]);
         await screen.unmount();
+    });
+
+    it.each([
+        { entry: 'Session accounts', catalog: 'one service' },
+        { entry: 'Session accounts', catalog: 'several services' },
+        { entry: 'transcript repair', catalog: 'one service' },
+        { entry: 'transcript repair', catalog: 'several services' },
+        { entry: 'sidebar sign-in', catalog: 'several services' },
+        { entry: 'explicit add', catalog: 'several services' },
+    ] as const)('submits the intended account from $entry with $catalog', async ({ entry, catalog }) => {
+        if (catalog === 'one service') {
+            // Use an external-only plugin inventory. The real registry and sheet still build the catalog.
+            vi.spyOn(bundledPluginEntries, 'BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS', 'get').mockReturnValue({});
+        }
+        await seedConnectedServicesPage();
+        const native = await import('react-native');
+        vi.spyOn(native, 'useWindowDimensions').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+
+        const serviceKey = buildQualifiedPluginContributionKey(service);
+        const ref = { service, accountId: 'work-account' };
+        const accounts = ['other-account', ref.accountId].map(accountId => QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId }, status: 'needs_reauth', authenticationModeId: 'manual',
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null,
+        }));
+        installDescription({ ...described, accounts });
+        const profile = { ...storage.getState().profile, connectedAccountsV4: accounts };
+        storage.getState().applyProfile(profile);
+        const previousHttp = handleHttp;
+        handleHttp = async (url, init) => new URL(String(url)).pathname === '/v1/account/profile'
+            ? Response.json(profile) : previousHttp(url, init);
+
+        const serverId = account.home.id;
+        const session = createSessionFixture({ id: 'reconnect-session', serverId });
+        const sessions = storage.getState().sessions;
+        storage.setState({ sessions: { ...sessions, [session.id]: { ...session, metadata: {
+            ...session.metadata!,
+            connectedServices: { v: 2, bindingsByServiceId: {
+                [serviceKey]: { source: 'connected', selection: 'profile', profileId: ref.accountId },
+            } },
+        } } } });
+        onTestFinished(() => { storage.setState({ sessions }); });
+
+        handleAuthentication = () => ({ status: 'unavailable', code: 'plugin_setup_unavailable' });
+        const add = entry === 'explicit add';
+        const source = entry === 'Session accounts' ? {
+            element: <SessionConnectionAccounts address={{ sessionId: session.id, serverId }} active />,
+            action: `session-connections.sign-in:${serviceKey}`,
+        } : entry === 'transcript repair' ? {
+            element: <TranscriptEventRow sessionId={session.id} serverId={serverId} event={{
+                type: 'connected-service-runtime-auth-recovery', status: 'cancelled', terminal: true,
+                serviceId: serviceKey, profileId: ref.accountId, groupId: 'pool-routing-id',
+                diagnostic: {
+                    code: 'connected_service_credential_reconnect_required', failurePhase: 'runtime_auth_recovery',
+                    source: 'runtime_auth_recovery', serviceId: serviceKey, retryable: false, suggestedActions: ['reconnect_profile'],
+                },
+            }} />,
+            action: 'transcript-event-reconnect-account',
+        } : {
+            element: <SidebarUsagePopoverContent close={() => {}} maxHeight={520} />,
+            action: `sidebar-usage-sign-in-again-${connectedServiceProfileKey({
+                serviceId: serviceKey, profileId: ref.accountId,
+            })}`,
+        };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+            <ModalProvider>{!add ? source.element : null}</ModalProvider>
+        </InjectedAuthProvider>);
+        try {
+            if (add) {
+                await act(async () => { void presentConnectSheet({ intent: 'add', service, account: ref }); });
+            } else {
+                await vi.waitFor(() => expect(screen.findHostByTestId(source.action)).not.toBeNull());
+                await screen.pressByTestIdAsync(source.action);
+            }
+            const tokenInput = 'connected-account-manual:token';
+            const catalogContinue = 'connected-service-setup:catalog-continue';
+            await vi.waitFor(() => expect(Boolean(screen.findHostByTestId(tokenInput) ?? screen.findHostByTestId(catalogContinue))
+                || authenticationCommands.length > 0).toBe(true));
+            expect(Boolean(screen.findHostByTestId(catalogContinue)), 'opens the selected account directly').toBe(false);
+            if (screen.findHostByTestId(tokenInput)) {
+                await act(async () => screen.changeTextByTestId(tokenInput, 'fixture-token'));
+                await screen.pressByTestIdAsync('connected-account-manual:submit');
+            }
+            await vi.waitFor(() => expect(authenticationCommands).toEqual([
+                add ? { operation: 'beginConnect', service, modeId: 'manual' } : { operation: 'beginReconnect', account: ref },
+            ]));
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('reconnects and continues only the requested qualified account after its configuration commit', async () => {

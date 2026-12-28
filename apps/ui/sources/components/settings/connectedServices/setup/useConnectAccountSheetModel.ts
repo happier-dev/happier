@@ -27,13 +27,19 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
         selectedTarget, onClose: close,
         ...(request.purposeSettlement === 'resourceDefault' ? { onSettled: settle } : { onSelected: settle }) });
     const [chosenTarget, setTarget] = React.useState<ConnectedServiceSetupTarget>(() => {
-        if (!request.service) return { kind: 'catalog' };
-        const serviceKey = buildQualifiedPluginContributionKey(request.service);
-        return request.intent === 'reconnect' && request.account
-            ? { kind: 'reconnect', serviceKey, accountId: request.account.accountId,
+        const resume = request.resumeAttemptId ? { resumeAttemptId: request.resumeAttemptId } : {};
+        if (request.intent === 'reconnect' && request.account) {
+            return {
+                kind: 'reconnect',
+                serviceKey: buildQualifiedPluginContributionKey(request.account.service),
+                accountId: request.account.accountId,
                 repair: resolveConnectedAccountRepair(request.failureCode),
-                ...(request.resumeAttemptId ? { resumeAttemptId: request.resumeAttemptId } : {}) } : { kind: 'service', serviceKey,
-                ...(request.resumeAttemptId ? { resumeAttemptId: request.resumeAttemptId } : {}) };
+                ...resume,
+            };
+        }
+        return request.service
+            ? { kind: 'service', serviceKey: buildQualifiedPluginContributionKey(request.service), ...resume }
+            : { kind: 'catalog' };
     });
     const [machineDemand, setMachineDemand] = React.useState<Readonly<{ key: string; required: boolean;
         availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability'] }> | null>(null);
