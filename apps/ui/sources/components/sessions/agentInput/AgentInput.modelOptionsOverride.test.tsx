@@ -1234,12 +1234,13 @@ describe('AgentInput (modelOptionsOverride)', () => {
             .toEqual(expect.objectContaining({ selected: false }));
     });
 
-    it('offers the Roles rail as a controlled value ahead of the Agent rows', async () => {
+    it('changes the live Role independently of its unavailable default Agent', async () => {
         const { buildRolesRailPickerOption } = await import('@/components/roles/rail/buildRolesRailPickerOption');
         const onChange = vi.fn();
+        const onAgentChange = vi.fn();
         const roles = [
             { roleId: 'orchestrator', name: 'Orchestrator', purpose: 'Lead one piece of work.' },
-            { roleId: 'builder', name: 'Builder', purpose: 'Implement the brief.', engineLabel: 'Codex' },
+            { roleId: 'builder', name: 'Builder', purpose: 'Implement the brief.', engineLabel: 'Codex', unavailable: 'engine' as const },
         ];
         const renderWithRole = (value: string | null) => renderScreen(React.createElement(AgentInput, {
             value: 'hello',
@@ -1254,11 +1255,13 @@ describe('AgentInput (modelOptionsOverride)', () => {
             modelMode: 'default',
             onModelModeChange: () => {},
             agentPickerTitle: 'Select engine',
+            onAgentPickerSelect: onAgentChange,
             composeAgentPickerOptions: (currentAgentOptions: ReadonlyArray<{ id: string }>) => [
                 buildRolesRailPickerOption({
                     value,
                     onChange,
                     roles,
+                    sessionId: 'active-session',
                     // The session caller's consequence: a role on another Agent starts a new session.
                     describeConsequence: (item) => (item.roleId === 'builder' ? 'roles.rail.startsNewSession' : null),
                 }),
@@ -1283,6 +1286,7 @@ describe('AgentInput (modelOptionsOverride)', () => {
 
         await screen.pressByTestIdAsync('roles-rail-option:builder');
         expect(onChange).toHaveBeenCalledWith('builder');
+        expect(onAgentChange).not.toHaveBeenCalled();
 
         // Controlled: only the caller's next value moves the check.
         const next = await renderWithRole('builder');

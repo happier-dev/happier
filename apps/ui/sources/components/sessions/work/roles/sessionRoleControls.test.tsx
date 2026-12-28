@@ -6,6 +6,7 @@ import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/m
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { isRoleActionIdV1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions';
 import type { Metadata } from '@happier-dev/session-core/state';
 
@@ -80,7 +81,8 @@ const { SessionApprovalReviewerRow } = await import('./SessionApprovalReviewerRo
 const { roleActions } = await import('@/sync/ops/roles/roleActions');
 const { SessionNotesSection } = await import('./SessionNotesSection');
 const { useSessionWorkMenuActions } = await import('../sessionWorkMenuActions');
-const { SessionHandsOffRow } = await import('@/components/roles/session/sessionRole');
+const { SessionHandsOffRow, SessionRoleValueRow } = await import('@/components/roles/session/sessionRole');
+const { RolesRailDetailView } = await import('@/components/roles/rail/RolesRailDetail');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -127,6 +129,9 @@ async function prepareRolesHome() {
     const sessionReads = createSessionReadBatchHttpBoundary(async request => {
         const path = request.path;
         if (path === '/v1/artifacts') return createArtifactListHttpResponse(request.url, []);
+        if (path === ACP_CATALOG_ROWS_ROUTE_V1) {
+            return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
+        }
         // List and exact reads must describe the same Home. An empty list
         // authoritatively withdraws these seeded Sessions during Action catch-up.
         if (path === '/v2/sessions' || path === '/v2/sessions/active') {
@@ -195,6 +200,31 @@ describe('Session Role and notes controls', () => {
         setMetadata({ work: { sessionRolesV1: { roleId: 'orchestrator', overrides: {}, sessionRoles: {}, notes: '' } } });
         const hook = await renderHook(() => useSessionWorkMenuActions({ sessionId: 'lead', hasReports: false }));
         expect(hook.getCurrent()).toEqual([]);
+    });
+
+    it('sets only the live Role from Work when its default Agent is unavailable', async () => {
+        await act(async () => {
+            setMetadata({ work: { sessionRolesV1: {
+                roleId: 'orchestrator',
+                overrides: { builder: { roleId: 'builder', engine: {
+                    agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: 'retired-agent' }),
+                } } },
+                sessionRoles: {},
+                notes: '',
+            } } });
+        });
+        const screen = await renderScreen(<SessionRoleValueRow sessionId="lead" serverId={connection!.serverId} />);
+        await screen.pressByTestIdAsync('session-role.value');
+        await vi.waitFor(() => {
+            const builder = screen.findByType(RolesRailDetailView).props.roles.find(role => role.roleId === 'builder');
+            expect(builder?.unavailable).toBe('engine');
+            expect(screen.findByTestId('roles-rail-option:builder')).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync('roles-rail-option:builder');
+        await vi.waitFor(() => expect(writes()).toEqual([{
+            actionId: 'session.role.set',
+            input: { sessionId: 'lead', roleId: 'builder' },
+        }]));
     });
 
     it('lets the user relax hands-off from the Role popover through the override Action', async () => {

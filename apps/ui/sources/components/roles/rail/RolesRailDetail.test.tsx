@@ -17,19 +17,44 @@ vi.mock('react-native', async () => {
 const { RolesRailDetailView } = await import('./RolesRailDetail');
 
 describe('RolesRailDetailView', () => {
-  it('can select a Role before choosing an Agent that replaces its unavailable default', async () => {
+  it('selects a live Role with an unavailable default Agent and keeps a missing Role disabled', async () => {
     const onChoose = vi.fn();
+    const onManageRoles = vi.fn();
     const screen = await renderScreen(
       <RolesRailDetailView
         value={null}
-        allowEngineOverride
+        sessionId="active-session"
         onChange={onChoose}
-        roles={[{ roleId: 'reviewer', name: 'Reviewer', purpose: '', unavailable: 'engine' }]}
+        onManageRoles={onManageRoles}
+        roles={[
+          { roleId: 'reviewer', name: 'Reviewer', purpose: '', unavailable: 'engine' },
+          { roleId: 'missing', name: 'Missing Role', purpose: '', unavailable: 'role' },
+        ]}
       />,
     );
 
     await screen.pressByTestIdAsync('roles-rail-option:reviewer');
     expect(onChoose).toHaveBeenCalledWith('reviewer');
+    expect(onManageRoles).not.toHaveBeenCalled();
+    expect(screen.findByTestId('roles-rail-option:missing')?.props.accessibilityState).toMatchObject({ disabled: true });
+    await screen.unmount();
+  });
+
+  it('opens Manage roles for an unavailable Agent when choosing a Role for launch', async () => {
+    const onChoose = vi.fn();
+    const onManageRoles = vi.fn();
+    const screen = await renderScreen(
+      <RolesRailDetailView
+        value={null}
+        onChange={onChoose}
+        onManageRoles={onManageRoles}
+        roles={[{ roleId: 'reviewer', name: 'Reviewer', purpose: '', unavailable: 'engine' }]}
+      />,
+    );
+
+    await screen.pressByTestIdAsync('roles-rail-option:reviewer');
+    expect(onManageRoles).toHaveBeenCalledOnce();
+    expect(onChoose).not.toHaveBeenCalled();
     await screen.unmount();
   });
 
