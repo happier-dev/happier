@@ -21,6 +21,55 @@ function history(): UserMessageHistoryEntriesSnapshot {
 }
 
 describe('prompt picker web keyboard', () => {
+    it('links search to the highlighted option as arrows and filtering change it', async () => {
+        const container = document.createElement('div');
+        document.body.appendChild(container);
+        const root = createRoot(container);
+        try {
+            await act(async () => root.render(<KeyboardShortcutProvider handlers={{}}><PromptPickerView
+                anchor={{ kind: 'view', ref: { current: null } }} sessionId={null} serverId="home" canSend
+                onRequestClose={() => {}}
+                onApply={async () => true}
+                library={{
+                    documents: ['Review alpha', 'Review beta'].map((title) => ({
+                        artifactId: title, title, folderId: null, tags: [], favorite: false, updatedAtMs: 0,
+                    })),
+                    invocations: [], coverage: 'complete', isLoading: false, error: false,
+                    read: async () => '', setFavorite: async () => {}, adopt: () => {}, retry: () => {},
+                }}
+                history={history()} folderNames={new Map()} sessionNames={new Map()}
+                hardwareKeyboard initialQuery="Review"
+            /></KeyboardShortcutProvider>));
+            const input = container.querySelector<HTMLInputElement>('[data-testid="prompt-picker-search"]')!;
+            const activeOption = () => document.getElementById(input.getAttribute('aria-activedescendant') ?? '');
+            const listbox = () => document.getElementById(input.getAttribute('aria-controls') ?? '');
+            expect(listbox()?.getAttribute('role')).toBe('listbox');
+            expect(listbox()?.contains(activeOption())).toBe(true);
+            expect(activeOption()?.textContent).toContain('Review alpha');
+            await act(async () => {
+                input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+            });
+            expect(document.activeElement).toBe(input);
+            expect(activeOption()?.textContent).toContain('Review beta');
+
+            async function search(value: string) {
+                await act(async () => {
+                    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+            }
+            await search('alpha');
+            expect(activeOption()?.textContent).toContain('Review alpha');
+            await search('no matching prompt');
+            expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+            expect(input.hasAttribute('aria-controls')).toBe(false);
+            expect(container.querySelector('[data-testid="prompt-picker-empty:action"]')).not.toBeNull();
+        } finally {
+            await act(async () => root.unmount());
+            container.remove();
+        }
+    });
+
     it.each(['Review', 'no matching prompt'])('lets Tab and Shift+Tab traverse without inserting (query=%s)', async (initialQuery) => {
         const container = document.createElement('div');
         document.body.appendChild(container);
