@@ -198,7 +198,7 @@ export function browserAutomationInteractionPayloadSchema(actionKind: BrowserAut
 export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     automationRequestId: IdSchema.check(z.describe(
-      'Make up a new ID for every new step, also when it repeats an earlier one. The same ID with the same input returns the earlier result.')),
+      'Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.')),
     browserSessionId: IdSchema,
     viewId: IdSchema,
     navigationGeneration: NonNegativeIntSchema,
