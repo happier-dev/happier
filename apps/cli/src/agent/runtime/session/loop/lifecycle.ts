@@ -859,7 +859,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       if (release) signal.addEventListener('abort', clear, { once: true });
       const reportFailure = async (issue: SessionRuntimeIssueV1) => {
         const runtimeIssueFingerprint = buildUsageLimitIssueFingerprint(issue);
-        const usageLimitContinuation = isContinuationLocalId(runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId));
+        const inputLocalId = runtimeForPromptLoop.readTurnStartingInputId?.(event.turnId);
+        const usageLimitContinuation = isContinuationLocalId(inputLocalId);
         // Request-auth evidence can identify an otherwise unclassified terminal failure.
         const requestAuthFailure = isRequestAuthFailure(issue);
         if (connectedModel && !requestAuthFailure) return;
@@ -867,6 +868,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           try {
             await notifyDaemonConnectedServiceRuntimeAuthFailure({
               reportId: runtimeIssueFingerprint, sessionId: params.session.sessionId, modelSourceFailure: { runtimeIssueFingerprint },
+              ...(inputLocalId && issue.source === 'usage_limit' ? { inputLocalId } : {}),
               ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
             }, { timeoutMs: null });
           } catch {
@@ -880,6 +882,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           const report = await reportConnectedServiceRuntimeAuthFailureToDaemon({
             sessionId: params.session.sessionId,
             classification,
+            ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
             ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
           });
           if (shouldExit) return;

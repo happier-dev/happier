@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { buildUsageLimitIssueFingerprint, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { createDaemonControlApp } from './controlServer';
 import { RuntimeAuthRecoveryScheduler } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { handleConnectedServiceRuntimeAuthFailure } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
@@ -19,6 +19,49 @@ import { resolveConnectedServiceContinuationOriginId } from './connectedServices
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe('registered runtime-auth failure recovery', () => {
+  it('settles the question when a model-source report has no connected-service binding', async () => {
+    const source = {};
+    const recover = async () => ({ status: 'noop' as const });
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => 1_000,
+      recover,
+      readInputReportSource: () => source,
+    });
+    const app = createDaemonControlApp({
+      getChildren: () => [], machineId: 'machine', controlToken: 'token',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      handleConnectedServiceRuntimeAuthFailure: recover,
+      runtimeAuthRecoveryScheduler: scheduler,
+      completeModelSourceRuntimeAuthFailure: () => null,
+    });
+    const sessionId = 'model-refusal';
+    const inputLocalId = 'original';
+    const read = new AbortController();
+    try {
+      const result = scheduler.readInputContinuation({
+        sessionId, inputLocalId, failureOccurredAt: 100, signal: read.signal,
+      }).catch(() => 'aborted');
+      const response = await app.inject({
+        method: 'POST',
+        url: '/connected-service-runtime-auth/failure',
+        headers: { 'x-happier-daemon-token': 'token' },
+        payload: { sessionId, inputLocalId, reportId: 'model-source-failure',
+          modelSourceFailure: { runtimeIssueFingerprint: buildUsageLimitIssueFingerprint({
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', agentId: 'codex', occurredAt: 100, source: 'usage_limit',
+          }) } },
+      });
+      expect(response.json()).toMatchObject({ ok: true, result: { status: 'not_applicable' } });
+      await expect(Promise.race([result, new Promise(resolve => setImmediate(() => resolve('pending')))]))
+        .resolves.toEqual({ kind: 'none' });
+    } finally {
+      read.abort();
+      scheduler.dispose();
+      await app.close();
+    }
+  });
+
   it.each(['plan', 'usage_limit', 'rate_limit'] as const)('does not admit model-scoped %s to account recovery', async kind => {
     const recover = (input: Readonly<{ sessionId: string; classification: ConnectedServiceRuntimeFailureClassification }>) =>
       handleConnectedServiceRuntimeAuthFailure({ ...input, switchesThisTurn: 0, switchCoordinator: null,

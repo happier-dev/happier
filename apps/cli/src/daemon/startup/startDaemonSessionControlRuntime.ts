@@ -914,6 +914,7 @@ import { dispatchPluginHookEvent } from '@/plugins/runtime/hooks/execution/dispa
 import { disposeTerminalAttachmentInfoForSession } from '@/terminal/attachment/terminalAttachmentInfo';
 import {
   createConnectedServiceContinuationMessageDispatcher,
+  recordContinuationBestEffort,
 } from '../connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
 import {
   createConnectedServiceProviderActivityProofRecorder,
@@ -1708,6 +1709,7 @@ export async function startDaemonSessionControlRuntime(
         attemptId: string;
       }>,
     ) => Promise<unknown>;
+    readInputContinuation: RuntimeAuthRecoveryScheduler['readInputContinuation'];
     checkRuntimeAuthUsageLimitRecovery: (
       input: Readonly<{ sessionId: string; attemptId: string; resumePromptMode?: SessionContinuationResumePromptModeV1 }>,
     ) => Promise<unknown>;
@@ -9040,7 +9042,7 @@ export async function startDaemonSessionControlRuntime(
             params.cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?.({
               sessionId,
             }) ?? Promise.resolve(null),
-            runtimeAuthRecoveryScheduler.cancel({ sessionId }),
+            runtimeAuthRecoveryScheduler.cancel({ sessionId, reason: 'session_stopped' }),
             temporaryThrottleScheduler.cancel({ sessionId }),
           ].map((cancellation, index) => cancellation.finally(() => {
             logger.infoFile('[DAEMON STOP] Automatic recovery owner cancellation completed', {
@@ -9615,13 +9617,21 @@ export async function startDaemonSessionControlRuntime(
           resolveFirstPartyLegacyConnectedServiceIdForQualifiedServiceKey(
             input.classification.serviceId,
           );
+        let releasedInputLocalId: string | undefined;
         const releaseRefusedInput = async (target: Readonly<{ activeProfileId?: string | null }>, signal?: AbortSignal): Promise<boolean> => {
           if (!rejectedInput || !target.activeProfileId || target.activeProfileId === input.classification.profileId) return false;
           await assertSessionAccountCurrent(input.sessionId, accountContext);
           const isCurrent = () => mayReleaseRefusedInput() && !signal?.aborted && !input.signal?.aborted;
           if (!isCurrent()) return false;
+          const reservation = interruptedOriginId
+            ? { sessionId: input.sessionId, attemptId: interruptedOriginId, localId: rejectedInput.localId } : null;
+          if (reservation) await recordContinuationBestEffort(
+            () => runtimeAuthRecoveryScheduler.recordInputContinuation(reservation), input.sessionId,
+          );
+          if (!isCurrent()) return false;
+          let refusalReason = 'provider_rejected_before_acceptance';
           try {
-            await withSessionAccountHome(accountContext, async () => await updatePendingQueueV2RequestedAction({
+            const release = await withSessionAccountHome(accountContext, async () => await updatePendingQueueV2RequestedAction({
               token: sessionCredentials.token,
               sessionId: input.sessionId,
               localId: rejectedInput.localId,
@@ -9630,10 +9640,19 @@ export async function startDaemonSessionControlRuntime(
               signal: signal ?? input.signal ?? shutdownCancellationDomains.daemonWorkSignal,
               resolveAuthorizationHeaders: () => ({ authorization: `Bearer ${sessionCredentials.token}` }),
             }));
+            if (release.didUpdate && release.requestedAction.kind === 'enqueue') {
+              releasedInputLocalId = rejectedInput.localId;
+              return isCurrent();
+            }
           } catch (error) {
+            const response = axios.isAxiosError<{ error?: unknown }>(error) ? error.response?.data : undefined;
+            if (typeof response?.error === 'string') refusalReason = response.error;
             logger.debug('[connected-services] Could not release the refused Pending input',
               serializeAxiosErrorForLog(error));
           }
+          if (reservation) await recordContinuationBestEffort(
+            () => runtimeAuthRecoveryScheduler.recordInputContinuation({ ...reservation, endedReason: refusalReason }), input.sessionId,
+          );
           return isCurrent();
         };
         let replacementContinuationAttemptId: string | undefined;
@@ -9828,6 +9847,11 @@ export async function startDaemonSessionControlRuntime(
                 (intent.attemptId ?? buildRuntimeAuthRecoveryKey(intent)) === interruptedOriginId
                 && (intent.status === 'waiting' || intent.status === 'checking' || intent.status === 'resumed_awaiting_proof')),
               readActiveTurnId: () => findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId)?.activeTurnId ?? null,
+              ...(continuationRecovery?.inputContinuations && interruptedOriginId ? { recordLocalId: (localId: string, endedReason?: string) =>
+                runtimeAuthRecoveryScheduler.recordInputContinuation({
+                  sessionId: input.sessionId, attemptId: interruptedOriginId, localId, endedReason,
+                }),
+              } : {}),
             } } : {}),
             resolveInterruption: ({ sessionId, action, switchReason }) =>
               resolveConnectedServiceContinuationInterruptionForSwitch({
@@ -9878,7 +9902,7 @@ export async function startDaemonSessionControlRuntime(
               continuation: interruptedContinuation,
             }),
         };
-        const result = await handleConnectedServiceRuntimeAuthFailureForSession({
+        const outcome = await handleConnectedServiceRuntimeAuthFailureForSession({
           getChildren: () => Array.from(params.trackedSessionsByKey.values()),
           resolveInactiveSession: async ({ sessionId }) => {
             if (sessionId === input.sessionId && inactiveRecoverySession) {
@@ -9997,10 +10021,11 @@ export async function startDaemonSessionControlRuntime(
               },
             });
             if (result?.status === 'multi_provider_pool_switched' && !signal.aborted) {
-              await continueAfterRuntimeAuthSwitch({
+              const continuation = await continueAfterRuntimeAuthSwitch({
                 sessionId: input.sessionId, attemptId: interruptedOriginId,
                 action: 'restart_requested', switchReason: 'automatic_runtime_failure',
-              }).catch(() => logger.debug('[DAEMON RUN] Multi-provider transition continuation could not be queued'));
+              }).catch(() => { logger.debug('[DAEMON RUN] Multi-provider transition continuation could not be queued'); });
+              if (continuation?.status === 'enqueued') return { ...result, continuationLocalId: continuation.localId };
             }
             return result;
           },
@@ -10067,6 +10092,7 @@ export async function startDaemonSessionControlRuntime(
             return adopted;
           },
         });
+        const result = releasedInputLocalId ? { ...outcome, continuationLocalId: releasedInputLocalId } : outcome;
         if (
           isSupersededRuntimeAuthFailure({
             result,
@@ -10185,6 +10211,28 @@ export async function startDaemonSessionControlRuntime(
       jitterMs: () =>
         Math.floor(Math.random() * runtimeAuthRecoveryJitterMaxMs),
       recover: runConnectedServiceRuntimeAuthFailureRecovery,
+      readInputReportSource: sessionId => {
+        const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
+        if (!tracked || tracked.reattachedFromDiskMarker || tracked.reportMarkerCustody?.retiring) return null;
+        const registry = tracked.requesterSessionRuntimeContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry;
+        const hasPool = registry.getBySessionId(sessionId)?.connectedServiceSelections.some(selection => selection.kind === 'group')
+          || Boolean(modelSourceRefusals.get(tracked)?.classification.groupId);
+        return hasPool ? tracked : null;
+      },
+      subscribeInputReportSource: (sessionId, listener) => sessionLiveWorkProducer.subscribe(listener, sessionId),
+      subscribeInputSessionEnd: (sessionId, listener) => {
+        const machine = params.getApiMachineForSessions();
+        const unsubscribeArchive = machine?.onSessionArchivedStateChange(change => {
+          if (change.sessionId === sessionId && change.archived) listener('session_archived');
+        });
+        const unsubscribeDelete = machine?.onSessionDeletedChange(change => {
+          if (change.sessionId === sessionId) listener('session_deleted');
+        });
+        return () => {
+          unsubscribeArchive?.();
+          unsubscribeDelete?.();
+        };
+      },
       continueAfterUsageLimitReset: async (intent, { probeRequired, requestedResumePromptMode }) => {
         return await withSessionAccountContext(intent.sessionId, async (accountContext) =>
           await withSessionAccountHome(accountContext, async () => {
@@ -18899,6 +18947,7 @@ export async function startDaemonSessionControlRuntime(
       attemptId,
     }) =>
       await runtimeAuthRecoveryScheduler.cancelExact({ sessionId, attemptId }),
+    readInputContinuation: input => runtimeAuthRecoveryScheduler.readInputContinuation(input),
     checkRuntimeAuthUsageLimitRecovery: async (input) => {
       runtimeAuthRecoveryScheduler.wakePendingVisibleEventDrain(input.sessionId);
       return await checkRuntimeAuthUsageLimitRecovery({ scheduler: runtimeAuthRecoveryScheduler, ...input });

@@ -40,9 +40,9 @@ import {
 import { db, getActivePrismaRuntime } from "@/storage/db";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { reserveNextPendingQueuePosition } from "./reserveNextPendingQueuePosition";
-import { createSessionInputReplyProgressInTx } from "@/app/session/messages/sessionMessageReply";
+import { createSessionInputReplyProgressInTx, mutateSessionMessageReplyInTx } from "@/app/session/messages/sessionMessageReply";
 import { changeDeliveryMute } from '@/app/session/follow/sessionDeliveryMuteService';
-import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { deriveSessionMessageReplyAnswerLocalIdV1, deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { auth } from "@/app/auth/auth";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
@@ -5807,6 +5807,78 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId } })).toBe(1);
     });
 
+    it("keeps the original reply waiting when automatic quota recovery releases its refused input", async () => {
+        const owner = await createAccount("pending-quota-release-reply");
+        const session = await createSession(owner.id);
+        const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
+        const actor = { actorUserId: owner.id, sessionId: session.id, authentication };
+        const localId = randomUUID();
+        const input = { ...actor, localId, publisherAuthority };
+        const requestedAction = { v: 1, kind: "enqueue" } as const;
+        const reply = { mode: "wait" } as const;
+        const content = { t: "encrypted", c: "original-question" } as const;
+        const actorWithPublisher = { ...actor, publisherAuthority };
+        const claim = () => materializeNextPendingMessage(actorWithPublisher);
+
+        expect(await enqueuePendingMessage({ ...actor, localId, content, requestedAction, reply })).toMatchObject({ ok: true });
+        await withAuthenticatedTestApp(app => {
+            registerSessionMessageRoutes(app);
+            sessionPendingRoutes(app);
+        }, async app => {
+            const headers = { 'x-test-user-id': owner.id };
+            const readReply = async () => {
+                const response = await app.inject({
+                    method: "GET", headers, url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply`,
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const occurredAt = Date.now();
+            const release = (expectedQuotaRefusalAtMs: number) => app.inject({
+                method: "PATCH", headers, url: `/v2/sessions/${session.id}/pending/${localId}/action`,
+                payload: { requestedAction, expectedQuotaRefusalAtMs },
+            });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            await expect(blockPendingDelivery({ ...input, reason: "provider_rejected_before_acceptance", runtimeIssueV1: {
+                v: 1, scope: "primary_session", status: "failed", source: "usage_limit", code: "insufficient_quota", occurredAt,
+            } })).resolves.toMatchObject({ ok: true, didUpdate: true });
+            const refused = { kind: "failed", runtimeIssueV1: { code: "insufficient_quota", occurredAt } };
+            expect(await readReply()).toMatchObject({ status: "available", progress: { mode: "wait", outcome: refused } });
+            expect((await release(occurredAt + 1)).statusCode).toBe(409);
+            expect(await readReply()).toMatchObject({ status: "available", progress: { outcome: refused } });
+
+            const released = await release(occurredAt);
+            expect(released.statusCode, released.body).toBe(200);
+            expect(released.json()).toMatchObject({ ok: true, didUpdate: true, pendingBlockedCount: 0 });
+            const waiting = await readReply();
+            expect(waiting).toMatchObject({ status: "available", progress: { mode: "wait" } });
+            expect.soft(waiting.progress).not.toHaveProperty("outcome");
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            expect(await settlePendingInputAdmission({ ...input, decision: { kind: "admit", finalContent: content, validation: { reply } } }))
+                .toMatchObject({ ok: true, result: { status: "accepted" } });
+
+            const turnId = randomUUID();
+            const turn = { v: 1, sessionId: session.id, turnId } as const;
+            expect(await applySessionTurnMutation({ ...actor, mutation: {
+                ...turn, action: "begin", mutationId: randomUUID(), observedAt: Date.now(), startingInputId: localId,
+            } })).toMatchObject({ ok: true, didApply: true });
+            const accepted = await resolveAcceptedPendingDelivery({ ...input, acceptedTurn: { kind: "newTurn", turnId } });
+            expect(accepted).toMatchObject({ ok: true, didResolve: true, message: { localId } });
+            const answer = await createSessionMessage({ ...actorWithPublisher, inputAdmission: "authenticatedAccount",
+                localId: deriveSessionMessageReplyAnswerLocalIdV1({ sessionId: session.id, localId, acceptedTurnId: turnId }),
+                messageRole: "agent", ciphertext: "the answer" });
+            expect(answer).toMatchObject({ ok: true, didWrite: true });
+            if (!answer.ok) throw new Error("Expected a committed answer");
+            const outcome = { kind: "answer", result: { sessionId: session.id, messageId: answer.message.id } } as const;
+            expect.soft(await inTx(tx => mutateSessionMessageReplyInTx(tx, {
+                accountId: owner.id, publisherAuthority, authentication,
+                mutation: { v: 1, sessionId: session.id, requestSessionId: session.id, requestLocalId: localId,
+                    operation: { kind: "fulfill", turnId, outcome } },
+            }))).toMatchObject({ ok: true, progress: { outcome } });
+            expect(await readReply()).toMatchObject({ status: "available", progress: { acceptedTurnId: turnId, outcome } });
+        });
+    });
+
     it("keeps a person's verified resend when automatic quota recovery releases it", async () => {
         const owner = await createAccount("pending-quota-release-resend");
         const session = await createSession(owner.id);
@@ -5824,17 +5896,25 @@ describe("pendingMessageService (shared sessions)", () => {
                 v: 1, scope: "primary_session", status: "failed", source: "usage_limit", code: "insufficient_quota", occurredAt,
             },
         });
-        await enqueuePendingMessage({ ...input, ciphertext: "unchanged", requestedAction });
+        expect(await enqueuePendingMessage({ ...input, ciphertext: "unchanged", requestedAction, reply: { mode: "wait" } }))
+            .toMatchObject({ ok: true });
+        const readRetainedOutcome = async () => (await db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId: session.id, localId: input.localId } },
+            select: { replyProgress: true },
+        })).replyProgress;
+        const initialRefusal = { outcome: { kind: "failed", runtimeIssueV1: { code: "insufficient_quota", occurredAt: 100 } } };
         expect((await claim()).sentAgainAfterRefusal).toBeUndefined();
         await expect(refuse(100)).resolves.toMatchObject({ ok: true, didUpdate: true });
         await expect(updatePendingRequestedActionWithAuthentication({ ...input, requestedAction,
             authentication: { ...authentication, verifiedPresentAccountCredential: true },
         })).resolves.toMatchObject({ ok: true, didUpdate: true });
+        expect(await readRetainedOutcome()).toMatchObject(initialRefusal);
         expect((await claim()).sentAgainAfterRefusal).toBe(true);
         await expect(refuse(200)).resolves.toMatchObject({ ok: true, didUpdate: true });
         await expect(updatePendingRequestedActionWithAuthentication({ ...input, requestedAction, authentication,
             expectedQuotaRefusalAtMs: 200,
         })).resolves.toMatchObject({ ok: true, didUpdate: true });
+        expect(await readRetainedOutcome()).toMatchObject(initialRefusal);
         expect(await claim()).toMatchObject({ localId: input.localId, sentAgainAfterRefusal: true });
     });
 

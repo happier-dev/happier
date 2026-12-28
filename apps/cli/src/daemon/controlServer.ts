@@ -275,6 +275,7 @@ type AgentRuntimeDaemonServiceAdmission = Readonly<{
   userMessageSeqs: readonly number[];
 }>;
 import type {
+  RuntimeAuthInputContinuation,
   RuntimeAuthRecoveryIntent,
   RuntimeAuthRecoveryScheduleResult,
   RuntimeAuthRecoverySchedulerLike,
@@ -646,6 +647,7 @@ async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
   resumePromptMode: SessionUsageLimitRecoveryResumePromptModeV1;
   deferToScheduler?: boolean;
   usageLimitContinuation?: true;
+  inputLocalId?: string;
 }>): Promise<Readonly<{
   ok: true;
   created: boolean;
@@ -661,6 +663,7 @@ async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
       resumePromptMode: input.resumePromptMode,
       ...(input.deferToScheduler ? { deferToScheduler: true } : {}),
       ...(input.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
+      ...(input.inputLocalId ? { inputLocalId: input.inputLocalId } : {}),
     });
     return { ok: true, created: true, recovery };
   } catch (error) {
@@ -736,6 +739,7 @@ type RuntimeAuthFailureReportIntake = (body: Readonly<{
   classification?: ConnectedServiceRuntimeFailureClassification;
   requestedSwitch?: true;
   usageLimitContinuation?: true;
+  inputLocalId?: string;
   /** A failed turn whose model a pool pays for. The runner can't name the refused account; the daemon can. */
   modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
 }>) => Promise<
@@ -2498,6 +2502,7 @@ export function createDaemonControlApp({
   });
 
   const intakeRuntimeAuthFailureReport: RuntimeAuthFailureReportIntake = async (body) => {
+    let finish: ((result: RuntimeAuthInputContinuation) => void) | undefined;
     let recoveryAttemptId: string | null = null;
     const execute: () => ReturnType<RuntimeAuthFailureReportIntake> = async () => {
     if (!handleConnectedServiceRuntimeAuthFailure) {
@@ -2512,10 +2517,18 @@ export function createDaemonControlApp({
     const switchesThisTurn = body.switchesThisTurn ?? 0;
     const reported = body.modelSourceFailure
       ? completeModelSourceRuntimeAuthFailure?.({ sessionId, ...body.modelSourceFailure }) ?? null : body.classification;
+    let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
+    const rejectedInput = classification?.rejectedInput;
+    const inputLocalId = rejectedInput?.localId ?? body.inputLocalId;
+    if (inputLocalId && !body.requestedSwitch) {
+      finish = runtimeAuthRecoveryScheduler?.trackInputFailureReport?.({
+        sessionId, inputLocalId,
+        failureOccurredAt: rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(body.modelSourceFailure?.runtimeIssueFingerprint ?? classification?.runtimeIssueFingerprint),
+      });
+    }
     if (reported === null) {
       return { ok: true as const, result: { status: 'not_applicable' as const, reason: 'no_connected_service_binding' as const } };
     }
-    let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
     if (!classification) {
 
       return {
@@ -2617,6 +2630,7 @@ export function createDaemonControlApp({
       resumePromptMode,
       ...(deferToScheduler ? { deferToScheduler: true } : {}),
       ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
+      ...(body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
     });
     if (!intake.ok) {
       const diagnostic = readSafeDaemonControlErrorDiagnostic(intake.error);
@@ -2787,6 +2801,7 @@ export function createDaemonControlApp({
       reportId: body.reportId,
       retainSettled: result => result.ok === true,
       execute: async () => {
+        try {
           let outcome = await execute();
           if (outcome.ok && recoveryAttemptId && commitRuntimeAuthUsageLimitWait) {
             const waiting = runtimeAuthRecoveryScheduler?.readForSession(body.sessionId).find(intent =>
@@ -2804,7 +2819,19 @@ export function createDaemonControlApp({
               }
             }
           }
+          if (finish) {
+            const result = outcome.ok && outcome.result && typeof outcome.result === 'object'
+              ? outcome.result as { reason?: unknown; errorCode?: unknown; status?: unknown } : null;
+            const reason = result?.reason ?? result?.errorCode;
+            finish(!outcome.ok ? { kind: 'ended', reason: outcome.errorCode }
+              : typeof reason === 'string' && result?.status !== 'not_applicable' ? { kind: 'ended', reason }
+              : { kind: 'none' });
+          }
           return outcome;
+        } catch (error) {
+          finish?.({ kind: 'ended', reason: 'connected_service_runtime_auth_recovery_intake_failed' });
+          throw error;
+        }
       },
     });
   };
@@ -2819,6 +2846,7 @@ export function createDaemonControlApp({
         resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
         requestedSwitch: z.optional(z.literal(true)),
         usageLimitContinuation: z.optional(z.literal(true)),
+        inputLocalId: z.optional(z.string().check(z.minLength(1))),
         modelSourceFailure: z.optional(z.object({ runtimeIssueFingerprint: z.string().check(z.minLength(1)) })),
         classification: z.optional(z.looseObject({
           kind: ConnectedServiceRuntimeAuthFailureKindSchema,

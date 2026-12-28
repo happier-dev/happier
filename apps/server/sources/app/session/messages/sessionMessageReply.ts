@@ -1414,3 +1414,17 @@ export async function settleUnacceptedSessionInputReplyInTx(tx: Tx, sessionId: s
     await writeOriginal(tx, original, settleDiscussionWatchProgress({ ...original.progress, outcome: kind === 'failed' && runtimeIssueV1
         ? { kind, runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : sessionMessageReplyEnd(kind) }));
 }
+
+/** Only the refusal that closed this original reply may be reopened with its Pending release. */
+export async function reopenUnacceptedSessionInputReplyAfterRefusalInTx(
+    tx: Tx, sessionId: string, localId: string, refusal: SessionRuntimeIssueV1,
+): Promise<void> {
+    const original = await readOriginal(tx, sessionId, localId);
+    if (!original?.progress) return;
+    const { progress } = original;
+    if (progress.acceptedTurnId || progress.outcome?.kind !== 'failed'
+        || progress.disposition === 'inline' || progress.disposition === 'returned'
+        || !isDeepStrictEqual(progress.outcome.runtimeIssueV1, refusal)) return;
+    const { outcome: _refusal, ...reopened } = progress;
+    await writeOriginal(tx, original, reopened);
+}

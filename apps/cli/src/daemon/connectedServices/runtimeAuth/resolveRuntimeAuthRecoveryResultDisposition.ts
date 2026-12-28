@@ -34,6 +34,13 @@ const WAITABLE_FAILURE_REASONS: ReadonlySet<string> = new Set([
     'temporary_throttle',
 ]);
 
+const resetWaitReasons = ['no_eligible_member', 'awaiting_limit_reset', 'pool_used_up'] as const;
+type ResetWaitReason = (typeof resetWaitReasons)[number];
+
+export function isRuntimeAuthRecoveryResetWaitReason(reason: string | null): boolean {
+    return resetWaitReasons.some(value => value === reason);
+}
+
 export type RuntimeAuthRecoveryResultDisposition =
     | Readonly<{ kind: 'provider_outcome_proven' }>
     | Readonly<{ kind: 'local_completion'; targetChanged: boolean }>
@@ -42,7 +49,7 @@ export type RuntimeAuthRecoveryResultDisposition =
     | Readonly<{
         kind: 'durable_wait';
         nextRetryAtMs: number | null;
-        reason: 'no_eligible_member' | 'quota_proof_unavailable' | 'awaiting_limit_reset' | 'pool_used_up';
+        reason: ResetWaitReason | 'quota_proof_unavailable' | 'credential_unavailable';
     }>
     | Readonly<{ kind: 'terminal'; reason: string; nextRetryAtMs?: number; multiProviderPoolRecoveryV1?: MultiProviderPoolRecoveryV1 }>;
 
@@ -168,7 +175,7 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         ], input.nowMs);
         return {
             kind: 'durable_wait',
-            reason: 'no_eligible_member',
+            reason: transientAlternative ? 'credential_unavailable' : 'no_eligible_member',
             nextRetryAtMs: switchEvidenceCandidate ?? fallbackCandidate
                 ?? (input.classificationFailureKind === 'usage_limit' ? null : unknownQuotaRetryAtMs),
         };

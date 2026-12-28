@@ -219,9 +219,13 @@ async function queuedInputWaitsForHelpers(params: SendParams, timing: SessionPen
  * the owner's message; another person's names them, so what was refused to their message stays refused.
  * It runs in no higher permission mode than the stopped input did for its sender.
  */
-export async function sendSessionContinuationMessage({ pendingQueueDeliveryTiming, ...params }: SendParams & Readonly<{
+export async function sendSessionContinuationMessage({
+  pendingQueueDeliveryTiming, beforeContinuationAdmission, onContinuationSuppressed, ...params
+}: SendParams & Readonly<{
   localId: string;
   pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
+  beforeContinuationAdmission?: () => Promise<boolean>;
+  onContinuationSuppressed?: () => Promise<void>;
 }>): ReturnType<typeof sendSessionMessage> {
   const { idOrPrefix: sessionId, localId, credentials } = params;
   if (params.pendingAdmissionMode === 'queued_user_input_only') return await startQueuedInput(params);
@@ -232,7 +236,14 @@ export async function sendSessionContinuationMessage({ pendingQueueDeliveryTimin
   }
   const { pendingAdmissionMode: requestedMode, canAdmitPendingInput, ...message } = params;
   const pendingAdmissionMode = await queuedInputWaitsForHelpers(params, pendingQueueDeliveryTiming) ? undefined : requestedMode;
-  if (requester.kind === 'owner' && !requester.limit) return await sendSessionMessage({ ...params, pendingAdmissionMode });
+  const admitContinuation: SendParams['canAdmitPendingInput'] = beforeContinuationAdmission
+    ? async context => (!canAdmitPendingInput || await canAdmitPendingInput(context)) && await beforeContinuationAdmission()
+    : canAdmitPendingInput;
+  if (requester.kind === 'owner' && !requester.limit) {
+    const sent = await sendSessionMessage({ ...params, pendingAdmissionMode, canAdmitPendingInput: admitContinuation });
+    if (sent.ok && sent.suppressed) await onContinuationSuppressed?.();
+    return sent;
+  }
   const machineAdmissionTransport = params.machineAdmissionTransport ?? getDaemonMachineAdmissionTransport(configuration.activeServerId);
   const sent = await sendSessionMessage({
     ...message,
@@ -242,7 +253,10 @@ export async function sendSessionContinuationMessage({ pendingQueueDeliveryTimin
     // Machine admission has no "only when nothing is queued" mode, so the queue is read just before it.
     canAdmitPendingInput: async context => (!canAdmitPendingInput || await canAdmitPendingInput(context))
       && (!pendingAdmissionMode || !(await listPendingQueueV2DeliveryStatusesFromServer({ token: credentials.token, sessionId }))
-        .some(entry => entry.status === 'queued' && entry.localId !== localId)),
+        .some(entry => entry.status === 'queued' && entry.localId !== localId))
+      && (!beforeContinuationAdmission || await beforeContinuationAdmission()),
   });
-  return sent.ok && sent.suppressed ? await startQueuedInput(params) : sent;
+  if (!sent.ok || !sent.suppressed) return sent;
+  await onContinuationSuppressed?.();
+  return await startQueuedInput(params);
 }

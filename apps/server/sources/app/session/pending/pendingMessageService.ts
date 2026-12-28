@@ -165,7 +165,8 @@ import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import type { PendingActivationAuthorizationV1, PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { SessionMessageReplyAdmissionV1Schema, SessionMessageReplyProgressV1Schema,
     deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyAdmissionV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { createSessionInputReplyProgressInTx, bindSessionInputReplyAcceptedTurnInTx, projectSessionInputRepliesFromTurnInTx, settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
+import { createSessionInputReplyProgressInTx, bindSessionInputReplyAcceptedTurnInTx, projectSessionInputRepliesFromTurnInTx,
+    reopenUnacceptedSessionInputReplyAfterRefusalInTx, settleUnacceptedSessionInputReplyInTx } from '@/app/session/messages/sessionMessageReply';
 import { admitDiscussionFollowAddressingInTx, acknowledgeDiscussionFollowInputInTx, admitSessionFollowRelationsForInputInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { SessionPendingEnqueueByMachineRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
@@ -3785,6 +3786,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
         if (!canReplaceQueued && !canReplaceBlocked) {
             return { ok: false, error: "action-conflict" } as const;
         }
+        let matchedQuotaRefusal: SessionRuntimeIssueV1 | undefined;
         if (params.expectedQuotaRefusalAtMs !== undefined) {
             const issue = SessionRuntimeIssueV1Schema.safeParse(existing.deliveryFailure).data;
             if (existing.authorAccountId !== actorUserId
@@ -3796,6 +3798,7 @@ export async function updatePendingRequestedAction(params: Readonly<{
                 || issue?.source !== "usage_limit" || issue.occurredAt !== params.expectedQuotaRefusalAtMs) {
                 return { ok: false, error: "action-conflict" } as const;
             }
+            matchedQuotaRefusal = issue;
         }
         const frozenWhere = {
             sessionId,
@@ -3911,15 +3914,16 @@ export async function updatePendingRequestedAction(params: Readonly<{
                         requestedActionResult.data,
                         nextUpdatedAt,
                         preserveRequestEqualityEvidence,
-                        params.expectedQuotaRefusalAtMs === undefined
-                            ? isRefusedInputSentAgainByPerson(existing, params.authentication)
-                            : wasRefusedInputSentAgain(existing.requestedAction),
+                        matchedQuotaRefusal
+                            ? wasRefusedInputSentAgain(existing.requestedAction)
+                            : isRefusedInputSentAgainByPerson(existing, params.authentication),
                     ),
                 },
             })).count;
             if (updatedCount !== 1) {
                 return { ok: false, error: "action-conflict" } as const;
             }
+            if (matchedQuotaRefusal) await reopenUnacceptedSessionInputReplyAfterRefusalInTx(tx, sessionId, localId, matchedQuotaRefusal);
             const activationTarget = shouldArmActivation && activationAccess
                 ? await armPendingActivationAuthorizationInTx({
                     tx,

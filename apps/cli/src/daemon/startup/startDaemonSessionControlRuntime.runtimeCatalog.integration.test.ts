@@ -15595,7 +15595,7 @@ describe('startDaemonSessionControlRuntime', () => {
         try {
             await runtime.stopSession(stoppedSessionId);
             expect(cancelInactiveUsageLimitRecovery).toHaveBeenCalledWith({ sessionId: stoppedSessionId });
-            expect(cancelRuntimeAuthRecovery).toHaveBeenCalledWith({ sessionId: stoppedSessionId });
+            expect(cancelRuntimeAuthRecovery).toHaveBeenCalledWith({ sessionId: stoppedSessionId, reason: 'session_stopped' });
             expect(cancelTemporaryThrottleRecovery).toHaveBeenCalledWith({ sessionId: stoppedSessionId });
             expect(stageUsageLimitRecoveryMutation).toHaveBeenCalledWith(expect.objectContaining({
                 mutation: expect.objectContaining({
