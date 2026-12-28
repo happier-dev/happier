@@ -45,6 +45,7 @@ import {
   checkExtensionBridgeCustodyAccess,
   ExtensionBridgeTransportError,
   type ExtensionBridgeCapturePayload,
+  type ExtensionBridgePageHandle,
   type ExtensionBridgeTabLifecycleEvent,
   type ExtensionCdpControlTransport,
 } from './extensionCdpControlTransport';
@@ -54,7 +55,7 @@ type BoundExtensionView = {
   viewId: string;
   target: BrowserViewTargetV1;
   platform: BrowserPlatformV1;
-  handle: BrowserSidecarCdpPageHandle;
+  handle: ExtensionBridgePageHandle;
   navigationGeneration: number;
   /** Chrome's main frame, so an embedded frame never names the page. */
   frameId?: string;
@@ -75,6 +76,7 @@ export type ExtensionBridgeControlAdapter = BrowserDaemonControlAdapter & Readon
     browserSessionId: string;
     viewId?: string;
     targetId: string;
+    attachmentId?: string;
     sessionId?: string;
     url?: string;
     platform?: BrowserPlatformV1;
@@ -259,6 +261,10 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       browserSessionId: view.browserSessionId, viewId: view.viewId };
   }
 
+  function extensionAttachmentViewId(handle: ExtensionBridgePageHandle): string {
+    return `ext-view-${handle.attachmentId ?? handle.targetId}`;
+  }
+
   function bindAttachedTab(tabInput: Readonly<{
     browserSessionId: string;
     viewId?: string;
@@ -271,12 +277,16 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     const browserSessionId = tabInput.browserSessionId;
     for (const bound of viewsByKey.values()) {
       if (bound.handle.targetId !== tabInput.targetId || bound.browserSessionId !== browserSessionId) continue;
+      bound.handle = {
+        ...bound.handle,
+        ...(tabInput.attachmentId ? { attachmentId: tabInput.attachmentId } : {}),
+      };
       if (tabInput.sessionId && bound.handle.sessionId !== tabInput.sessionId) {
-        bindView({ ...bound, handle: { targetId: tabInput.targetId, sessionId: tabInput.sessionId } });
+        bindView({ ...bound, handle: { ...bound.handle, sessionId: tabInput.sessionId } });
       }
       return { browserSessionId, viewId: bound.viewId };
     }
-    const fallback = { browserSessionId, viewId: `ext-view-${tabInput.attachmentId ?? tabInput.targetId}` };
+    const fallback = { browserSessionId, viewId: extensionAttachmentViewId(tabInput) };
     const named = { browserSessionId, viewId: tabInput.viewId?.trim() || fallback.viewId };
     // A replay keeps the allocated alias even if the original name has since become free.
     const identity = viewsByKey.has(browserViewKey(named)) || input.ownsView?.(named) || endedViews.has(browserViewKey(fallback))
@@ -293,6 +303,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       platform: tabInput.platform ?? 'desktop',
       handle: {
         targetId: tabInput.targetId,
+        ...(tabInput.attachmentId ? { attachmentId: tabInput.attachmentId } : {}),
         ...(tabInput.sessionId ? { sessionId: tabInput.sessionId } : {}),
       },
       navigationGeneration: 0,
@@ -484,12 +495,11 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     endedViews.delete(key);
     const bound = viewsByKey.get(key);
     if (!bound) return;
-    if (bound.viewId === `ext-view-${bound.handle.targetId}`) {
-      unbindView(bound, true);
-      return;
-    }
+    const targetViewId = `ext-view-${bound.handle.targetId}`;
     unbindView(bound, true);
-    bindView({ ...bound, viewId: `ext-view-${bound.handle.targetId}` });
+    if (bound.viewId === targetViewId) return;
+    const attachmentViewId = extensionAttachmentViewId(bound.handle);
+    bindView({ ...bound, viewId: bound.viewId === attachmentViewId ? targetViewId : attachmentViewId });
   }
 
   function subscribeViewLifecycle(listener: (event: BrowserDaemonViewLifecycleEvent) => void): () => void {

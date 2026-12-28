@@ -14039,6 +14039,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         'Utilise vos onglets connectés dans un groupe d’onglets happier coloré.',
       managedTitle: 'Navigateur géré',
       captureOnly: "La capture fonctionne ici, mais les agents ont besoin d’un navigateur Chromium pour utiliser les onglets.",
+      captureOnlyUnavailable: "Vous pouvez effectuer des captures ici. Les agents ne peuvent pas contrôler les onglets.",
+      tabClosed: "Cet onglet n’est plus ouvert.",
       zeroHostPermissionsFooter:
         'Happier ne voit que les onglets de son groupe ou ceux que vous envoyez explicitement.',
       extensionDisconnected: 'Extension déconnectée',

@@ -65,6 +65,12 @@ export function presentBrowserBridgeStatus(
     }
 }
 
+export function presentBrowserBridgeCaptureOnly(browserName: string | undefined): string {
+    return t(browserName === 'Firefox'
+        ? 'browserSurface.targetSwitcher.captureOnly'
+        : 'browserSurface.targetSwitcher.captureOnlyUnavailable');
+}
+
 type LastConnectedGroups = Readonly<{
     groups: NonNullable<BrowserBridgeStatus['groups']>;
     atMs: number;

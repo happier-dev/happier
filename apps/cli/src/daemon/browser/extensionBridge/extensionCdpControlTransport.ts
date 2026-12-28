@@ -28,6 +28,7 @@ export type ExtensionBridgeErrorCode =
   | 'adapter_unavailable'
   | 'user_revoked'
   | 'debugger_detached'
+  | 'tab_not_found'
   | 'cdp_method_blocked'
   | 'url_scheme_blocked'
   | 'permission_denied'
@@ -136,7 +137,11 @@ export type ExtensionBridgeCapturePayload = Readonly<{
   payload: unknown;
 }>;
 
-export type ExtensionBridgeAttachedTabHandle = BrowserSidecarCdpPageHandle & Readonly<{
+export type ExtensionBridgePageHandle = BrowserSidecarCdpPageHandle & Readonly<{
+  attachmentId?: string;
+}>;
+
+export type ExtensionBridgeAttachedTabHandle = ExtensionBridgePageHandle & Readonly<{
   mine: false;
 }>;
 
@@ -157,7 +162,6 @@ type BridgeConnection = {
 export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage'> & Readonly<{
   isConnected(): boolean;
   supportsCdpAutomation(): boolean;
-  readMachineLabel(): string | undefined;
   readBrowserName(): BridgeConnection['browserName'];
   readAttachedTabCount(): number;
   readTabGroups(): readonly BrowserBridgeTabGroupSummaryV1[];
@@ -165,7 +169,7 @@ export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTra
     browserSessionId?: string;
     viewId?: string;
     sessionLabel?: string;
-  }>): Promise<BrowserSidecarCdpPageHandle>;
+  }>): Promise<ExtensionBridgePageHandle>;
   attachTab(input: BrowserSidecarCdpCommandScope & Readonly<{
     tabId: number;
     connectionId?: string;
@@ -373,14 +377,25 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
   }
 
+  const readMachineLabel = () => options?.readMachineLabel?.()?.trim() || undefined;
+
   function handleIncomingBridgeMessage(message: unknown, connectionId?: string): void {
     if (disposed || !isRecord(message)) return;
     const kind = message.kind;
 
     if (kind === 'hello') {
       const beside = connectionId === undefined ? undefined : besideConnections.get(connectionId);
+      const connection = beside ?? activeConnection;
+      if (!connection) return;
+      connection.browserName = message.browser === 'chromium' ? 'Chromium'
+        : message.browser === 'firefox' ? 'Firefox' : undefined;
+      connection.supportsCdpAutomation = isRecord(message.capabilities) && message.capabilities.cdpAutomation === true;
+      connection.tabGroups = connection.supportsCdpAutomation ? parseTabGroups(message.tabGroups) : [];
+      if (beside && !connection.supportsCdpAutomation) {
+        connection.write({ kind: 'bridge_ready', machineLabel: readMachineLabel() });
+        return;
+      }
       if (beside) {
-        if (!(isRecord(message.capabilities) && message.capabilities.cdpAutomation === true)) return;
         besideConnections.delete(connectionId!);
         if (activeConnection?.supportsCdpAutomation) {
           activeConnection.write({ kind: 'bridge_error', code: 'browser_replaced' });
@@ -390,13 +405,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         }
         activeConnection = beside;
       }
-      if (activeConnection) {
-        activeConnection.browserName = message.browser === 'chromium' ? 'Chromium'
-          : message.browser === 'firefox' ? 'Firefox' : undefined;
-        activeConnection.supportsCdpAutomation = isRecord(message.capabilities) && message.capabilities.cdpAutomation === true;
-        activeConnection.tabGroups = activeConnection.supportsCdpAutomation ? parseTabGroups(message.tabGroups) : [];
-      }
-      const rawTabs = activeConnection?.supportsCdpAutomation === true
+      const rawTabs = connection.supportsCdpAutomation
         ? (Array.isArray(message.attachedTabs) ? message.attachedTabs : undefined)
         : [];
       let attachedTabs: ExtensionBridgeAttachedTabInventoryItem[] | undefined;
@@ -419,6 +428,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
           });
         }
       }
+      if (connection.stream) connection.write({ kind: 'bridge_ready', machineLabel: readMachineLabel() });
       emitConnection({ connected: true, ...(attachedTabs ? { attachedTabs } : {}) });
       return;
     }
@@ -451,6 +461,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         const code: ExtensionBridgeErrorCode =
           rawCode === 'user_revoked' ||
           rawCode === 'debugger_detached' ||
+          rawCode === 'tab_not_found' ||
           rawCode === 'cdp_method_blocked' ||
           rawCode === 'url_scheme_blocked' ||
           rawCode === 'permission_denied' ||
@@ -561,9 +572,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
 
   return {
     closed,
-    isConnected: () => !disposed && activeConnection !== null,
+    isConnected: () => !disposed && activeConnection !== null
+      && (!activeConnection.stream || activeConnection.supportsCdpAutomation !== undefined),
     supportsCdpAutomation: () => !disposed && activeConnection?.supportsCdpAutomation === true,
-    readMachineLabel: () => options?.readMachineLabel?.()?.trim() || undefined,
     readBrowserName: () => activeConnection?.browserName,
     readAttachedTabCount: () => activeConnection?.attachedTabs.size ?? 0,
     readTabGroups: () => activeConnection?.tabGroups ?? [],
@@ -590,6 +601,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       return {
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
+        ...(typeof result.attachmentId === 'string' ? { attachmentId: result.attachmentId } : {}),
       };
     },
     async attachTab(input) {
@@ -613,6 +625,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       return {
         targetId,
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
+        ...(typeof result.attachmentId === 'string' ? { attachmentId: result.attachmentId } : {}),
         mine: false,
       };
     },
@@ -704,10 +717,22 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
       return () => {
         if (stream) besideConnections.delete(stream.id);
         retireConnection(connection);
+        if (disposed || activeConnection) return;
+        for (const [id, remaining] of besideConnections) {
+          if (remaining.supportsCdpAutomation !== false) continue;
+          besideConnections.delete(id);
+          activeConnection = remaining;
+          emitConnection({ connected: true, attachedTabs: [] });
+          break;
+        }
       };
     },
-    admitsBridgeMessage: (id, kind) => !disposed && typeof id === 'string'
-      && (activeConnection?.stream?.id === id || (besideConnections.has(id) && (kind === 'hello' || kind === 'capture_submit'))),
+    admitsBridgeMessage(id, kind) {
+      if (disposed || typeof id !== 'string') return false;
+      const active = activeConnection?.stream?.id === id;
+      if (active && (kind === 'bridge_reply' || activeConnection?.supportsCdpAutomation === true)) return true;
+      return (active || besideConnections.has(id)) && (kind === 'hello' || kind === 'capture_submit');
+    },
     handleIncomingBridgeMessage,
     handleCaptureSubmit,
     setDragInAuthorizer(authorizer) {
@@ -790,7 +815,7 @@ export function registerExtensionBridgeControlRoutes(
       };
       request.raw.once('close', onClose);
       reply.raw.once('close', onClose);
-      reply.raw.write(`${JSON.stringify({ kind: 'bridge_ready', machineLabel: options.bridge.readMachineLabel() })}\n`);
+      reply.raw.flushHeaders();
     },
   );
 

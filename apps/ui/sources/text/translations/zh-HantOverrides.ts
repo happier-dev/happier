@@ -11860,6 +11860,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 '在彩色的 happier 分頁群組中使用你已登入的分頁。',
             managedTitle: '受管瀏覽器',
             captureOnly: "這裡可以正常擷取，但代理程式需要使用 Chromium 瀏覽器來操作分頁。",
+            captureOnlyUnavailable: "這裡可以擷取內容。代理程式無法控制分頁。",
+            tabClosed: "該分頁已關閉。",
             zeroHostPermissionsFooter:
                 'Happier 僅能看到其群組內的分頁或你明確傳送的分頁。',
             extensionDisconnected: '擴充功能已中斷連線',

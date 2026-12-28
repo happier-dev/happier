@@ -14,24 +14,28 @@ const openCommand = {
 };
 
 /** The real bridge, adapter and broker; only the extension's side of the port is played here. */
-async function openTab() {
+async function openTab(openView = true) {
   const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
   let tabs = 0;
   const closed: unknown[] = [];
+  let streams = 0;
   const connect = () => bridge.attachBridgeWriter((frame) => {
     if (frame.kind === 'open_tab') bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true,
-      result: { targetId: `tab-${++tabs}`, sessionId: `ext-tab-${tabs}`, mine: true } });
+      result: { targetId: `tab-${++tabs}`, sessionId: `ext-tab-${tabs}`, attachmentId: `attachment-${tabs}`, mine: true } });
     if (frame.kind === 'close_tab') {
       closed.push(frame.targetId);
       bridge.handleIncomingBridgeMessage({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: { closed: true } });
     }
-  });
+    if (frame.kind === 'cdp_command') bridge.handleIncomingBridgeMessage({
+      kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: {},
+    });
+  }, { id: `stream-${++streams}`, close: () => {} });
   let disconnect = connect();
   bridge.handleIncomingBridgeMessage({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] });
   const broker = createBrowserDaemonControlBroker();
   const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'acct-alice', ownsView: broker.ownsView });
   broker.registerAdapter(adapter);
-  await broker.dispatchCommand(openCommand, alice);
+  if (openView) await broker.dispatchCommand(openCommand, alice);
   return {
     bridge, broker, adapter, closed,
     views: (scope: typeof alice | typeof bob = alice) => broker.listViews('sess-1', scope),
@@ -116,9 +120,9 @@ describe('a Chrome tab that ended', () => {
       await tab.broker.dispatchCommand({ ...openCommand, commandId: 'fallback', engineOverride: 'managed' }, alice);
       expect(tab.views().map(listed => [listed.viewId, listed.adapterKind])).toEqual([['view-1', 'chromiumSidecar']]);
 
-      tab.reconnect([{ targetId: 'tab-1', sessionId: 'ext-tab-1', ...view, url: 'https://example.test/login' }]);
+      tab.reconnect([{ targetId: 'tab-1', sessionId: 'ext-tab-1', attachmentId: 'attachment-1', ...view, url: 'https://example.test/login' }]);
       expect(tab.views().map(listed => [listed.viewId, listed.adapterKind])).toEqual([
-        ['ext-view-tab-1', 'userBrowserExtension'], ['view-1', 'chromiumSidecar'],
+        ['ext-view-attachment-1', 'userBrowserExtension'], ['view-1', 'chromiumSidecar'],
       ]);
     } finally { tab.dispose(); }
   });
@@ -127,8 +131,37 @@ describe('a Chrome tab that ended', () => {
     const tab = await openTab();
     try {
       tab.adapter.releaseView?.(view);
+      const alias = { ...view, viewId: 'ext-view-attachment-1' };
+      const replay = [{ targetId: 'tab-1', sessionId: 'ext-tab-1', attachmentId: 'attachment-1', ...view, url: 'https://example.test/login' }];
       expect(tab.broker.ownsView(view)).toBe(false);
-      expect(tab.views().map(listed => listed.viewId)).toEqual(['ext-view-tab-1']);
+      for (let reconnects = 0; reconnects < 2; reconnects++) {
+        tab.disconnect();
+        tab.reconnect(replay);
+        expect(tab.views()).toMatchObject([{ ...alias, events: [{ kind: 'viewOpened' }, { kind: 'navigationStateChanged' }] }]);
+      }
+      await expect(tab.broker.dispatchCommand({ kind: 'closeView', commandId: 'close-live', ...alias }, alice))
+        .resolves.toMatchObject({ status: 'dispatched' });
+      expect(tab.closed).toEqual(['tab-1']);
+      expect(tab.views()).toEqual([]);
+    } finally { tab.dispose(); }
+  });
+
+  it('keeps a dragged-in Chrome tab listed and closable when its view is released', async () => {
+    const tab = await openTab(false);
+    const dragged = { ...view, viewId: 'ext-view-attachment-1' };
+    const alias = { ...view, viewId: 'ext-view-stream-1:tab-1' };
+    try {
+      tab.bridge.handleIncomingBridgeMessage({
+        kind: 'tab_lifecycle', event: 'attached', targetId: 'tab-1', sessionId: 'ext-tab-1',
+        attachmentId: 'attachment-1', browserSessionId: view.browserSessionId, url: 'https://example.test/dragged',
+      });
+      expect(tab.views()).toMatchObject([dragged]);
+      tab.adapter.releaseView?.(dragged);
+      expect(tab.views()).toMatchObject([alias]);
+      await expect(tab.broker.dispatchCommand({ kind: 'closeView', commandId: 'close-dragged', ...alias }, alice))
+        .resolves.toMatchObject({ status: 'dispatched' });
+      expect(tab.closed).toEqual(['tab-1']);
+      expect(tab.views()).toEqual([]);
     } finally { tab.dispose(); }
   });
 

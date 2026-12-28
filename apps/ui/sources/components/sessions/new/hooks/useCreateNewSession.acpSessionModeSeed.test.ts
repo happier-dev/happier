@@ -1272,7 +1272,9 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }
   });
 
-  it.each(['current', 'reconnected', 'popup selection'] as const)('completes a popup tab handoff with %s', async scenario => {
+  it.each([
+    'current', 'reconnected', 'popup selection', 'closed in draft', 'closed after popup selection',
+  ] as const)('reports the popup tab handoff outcome with %s', async scenario => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy, seedOwnedSession } = await setupHarness({ browserAutomation: true });
     const scope = { serverId: 'server-a', accountId: 'account-a' };
     const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -1319,7 +1321,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       try {
         const attached = await bridge.attachTab({ ...tab, browserSessionId,
           requester: { actorAccountId: scope.accountId, custodianAccountId: scope.accountId } });
-        return { ok: true, result: { status: 'attached', ...attached } };
+        const { targetId, sessionId } = attached;
+        return { ok: true, result: { status: 'attached', targetId, ...(sessionId ? { sessionId } : {}), mine: false } };
       } catch (error) {
         if (!(error instanceof ExtensionBridgeTransportError)) throw error;
         return { ok: true, result: { status: 'failed', errorCode: error.code, message: error.message } };
@@ -1333,16 +1336,25 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       await browser.sendPopupMessage({ kind: 'popup_connect' });
       await extension.handleNativeMessage({ kind: 'bridge_ready' });
       const tab = await browser.chrome.tabs.create({ url: 'https://example.test/first-message' });
-      const selectedSession = scenario === 'popup selection' ? 'popup-selected' : undefined;
+      const selectedSession = scenario === 'popup selection' || scenario === 'closed after popup selection'
+        ? 'popup-selected' : undefined;
       if (selectedSession) seedOwnedSession(selectedSession);
       const receipt = await browser.sendPopupMessage({ kind: 'popup_new_group', ...(selectedSession ? { sessionId: selectedSession } : {}) });
       expect(receipt, JSON.stringify(receipt)).toMatchObject({ ok: true });
       expect(accepted.effect).toBeTypeOf('function');
+      if (scenario === 'closed after popup selection') browser.emitTabRemoved(tab.id);
       await act(async () => { await accepted.effect?.(); });
       if (selectedSession) {
         expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
         expect(newSessionPush).not.toHaveBeenCalled();
-        expect(browser.groups.has(browser.tabs.get(tab.id)?.groupId ?? -1), JSON.stringify(modalAlertSpy.mock.calls)).toBe(true);
+        if (scenario === 'closed after popup selection') {
+          const message = modalAlertSpy.mock.calls.map(([, message]) => message).join('\n');
+          expect(message).toContain('tab_not_found');
+          expect(message).toContain('browserSurface.targetSwitcher.tabClosed');
+          expect(browser.groups.size).toBe(0);
+        } else {
+          expect(browser.groups.has(browser.tabs.get(tab.id)?.groupId ?? -1), JSON.stringify(modalAlertSpy.mock.calls)).toBe(true);
+        }
         expect(machine).toHaveBeenCalledWith(expect.objectContaining({ actionId: BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID,
           machineId: 'm1', input: expect.objectContaining({ browserSessionId: selectedSession }) }));
         return;
@@ -1355,6 +1367,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       expect(draft?.postCreateAction).toMatchObject({ browserTab: { machineId: 'm1', connectionId: 'original-profile', tabId: tab.id } });
       expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
       expect(browser.groups.size).toBe(0);
+      if (scenario === 'closed in draft') browser.emitTabRemoved(tab.id);
       if (scenario === 'reconnected') {
         disconnectOriginal();
         bridge.attachBridgeWriter(browser.emitNativeMessage, { id: 'replacement-profile', close: () => {} });
@@ -1373,7 +1386,13 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(browser.groups.has(browser.tabs.get(tab.id)?.groupId ?? -1)).toBe(true);
         } else {
           expect(browser.groups.size).toBe(0);
-          expect(modalAlertSpy.mock.calls.map(([, message]) => message).join('\n')).toContain('adapter_unavailable');
+          const message = modalAlertSpy.mock.calls.map(([, message]) => message).join('\n');
+          if (scenario === 'closed in draft') {
+            expect(message).toContain('tab_not_found');
+            expect(message).toContain('browserSurface.targetSwitcher.tabClosed');
+          } else {
+            expect(message).toContain('adapter_unavailable');
+          }
         }
       } finally {
         await hook.unmount();

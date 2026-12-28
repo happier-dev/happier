@@ -24,7 +24,7 @@ import {
     readBrowserTabGroupStatus,
     type BrowserTabGroupStatus,
 } from './tabGroupPresentation';
-import type { BrowserBridgePresentation, BrowserBridgeStatus } from './useBrowserBridgeStatus';
+import { presentBrowserBridgeCaptureOnly, type BrowserBridgePresentation, type BrowserBridgeStatus } from './useBrowserBridgeStatus';
 
 /** The page's one column (lab 1208): which Chrome this is, what needs the person, then a card for each tab group. */
 export function BrowserTabGroupsView(props: Readonly<{
@@ -95,7 +95,7 @@ export function BrowserTabGroupsView(props: Readonly<{
                 {source.mark}<Text style={styles.noteText} testID={source.testID}>{source.text}</Text>
             </View> : null}
             {!offline && !props.automationAvailable
-                ? <Text style={styles.noteText} testID="browser-tab-groups-capture-only">{t('browserSurface.targetSwitcher.captureOnly')}</Text>
+                ? <Text style={styles.noteText} testID="browser-tab-groups-capture-only">{presentBrowserBridgeCaptureOnly(bridge?.browserName)}</Text>
                 : null}
             {body}
         </View></ItemGroup>

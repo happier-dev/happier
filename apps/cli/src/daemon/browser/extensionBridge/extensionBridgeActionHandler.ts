@@ -305,6 +305,7 @@ export function createExtensionBridgeActionHandler(
             ...(input.viewId ? { viewId: input.viewId } : {}),
             targetId: handle.targetId,
             ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
+            ...(handle.attachmentId ? { attachmentId: handle.attachmentId } : {}),
           });
           return {
             status: 'attached',
@@ -317,10 +318,9 @@ export function createExtensionBridgeActionHandler(
             const errorCode =
               error.code === 'permission_denied' || error.code === 'user_revoked'
                 || error.code === 'debugger_detached' || error.code === 'url_scheme_blocked'
+                || error.code === 'tab_not_found'
                 ? error.code
-                : error.message.toLowerCase().includes('tab not found')
-                  ? 'tab_not_found'
-                  : 'adapter_unavailable';
+                : 'adapter_unavailable';
             return {
               status: 'failed',
               errorCode,

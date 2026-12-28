@@ -13424,6 +13424,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                 'Fa servir les teves pestanyes amb sessió iniciada dins d’un grup de pestanyes de color de happier.',
             managedTitle: 'Navegador gestionat',
             captureOnly: "La captura funciona aquí, però els agents necessiten un navegador Chromium per utilitzar les pestanyes.",
+            captureOnlyUnavailable: "Pots capturar contingut aquí. Els agents no poden controlar les pestanyes.",
+            tabClosed: "Aquesta pestanya ja no està oberta.",
             zeroHostPermissionsFooter:
                 'Happier només veu les pestanyes del seu grup o les que enviïs explícitament.',
             extensionDisconnected: 'Extensió desconnectada',

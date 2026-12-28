@@ -14202,6 +14202,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         'Usa tus pestañas con sesión iniciada dentro de un grupo de pestañas de color de happier.',
       managedTitle: 'Navegador gestionado',
       captureOnly: "La captura funciona aquí, pero los agentes necesitan un navegador Chromium para usar las pestañas.",
+      captureOnlyUnavailable: "Puedes capturar contenido aquí. Los agentes no pueden controlar las pestañas.",
+      tabClosed: "Esa pestaña ya no está abierta.",
       zeroHostPermissionsFooter:
         'Happier solo ve las pestañas dentro de su grupo o las que envías explícitamente.',
       extensionDisconnected: 'Extensión desconectada',

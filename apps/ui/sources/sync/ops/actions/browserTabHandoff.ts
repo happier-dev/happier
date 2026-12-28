@@ -42,9 +42,13 @@ export async function executeBrowserTabAttach(input: Readonly<{
     }
     const parsed = BrowserBridgeAttachTabResultV1Schema.safeParse(result.result);
     if (!parsed.success) return { errorCode: 'invalid_action_output', requestId: actionRequestId };
-    return parsed.data.status === 'failed'
-        ? { errorCode: parsed.data.errorCode, message: parsed.data.message, requestId: actionRequestId }
-        : null;
+    if (parsed.data.status !== 'failed') return null;
+    const { errorCode, message } = parsed.data;
+    return {
+        errorCode,
+        message: errorCode === 'tab_not_found' ? t('browserSurface.targetSwitcher.tabClosed') : message,
+        requestId: actionRequestId,
+    };
 }
 
 export async function presentBrowserTabHandoff(

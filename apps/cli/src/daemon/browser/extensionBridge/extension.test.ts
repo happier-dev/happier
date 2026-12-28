@@ -1101,6 +1101,40 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     }).not.toThrow();
   });
 
+  it.each([49, 50])('keeps the latest attached console error beside %i HTTP failures in one capture', async (failures) => {
+    const vm = await import('node:vm');
+    const mock = createMockChrome();
+    const tab = { id: 30, url: 'https://example.com/broken', title: 'Broken page', groupId: -1, windowId: 1 };
+    mock.tabs.set(tab.id, tab);
+    mock.chrome.scripting.executeScript.mockImplementation(async (...call: unknown[]) => {
+      const { func, args } = call[0] as { func: (...args: unknown[]) => unknown; args: unknown[] };
+      const result = vm.runInNewContext(`(${func.toString()})(...${JSON.stringify(args)})`, {
+        window: {}, document: { title: tab.title, body: {}, querySelectorAll: () => [] },
+        location: { href: tab.url },
+        performance: { getEntriesByType: () => Array.from({ length: failures }, (_, i) => ({
+          name: `https://example.com/failure-${i}`, initiatorType: 'fetch', responseStatus: 500,
+        })) },
+      });
+      return [{ result }];
+    });
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    try {
+      await controller.handleNativeMessage({ kind: 'attach_tab', requestId: 'attach-console', tabId: tab.id });
+      mock.emitDebuggerEvent(tab.id, 'Runtime.consoleAPICalled', {
+        type: 'error', args: [{ type: 'string', value: 'Latest failure' }],
+      });
+      await expect(controller.triggerActiveTabCapture({ mode: 'console_errors', destination: 'active_session' }))
+        .resolves.toEqual({ ok: true });
+      const submitted = mock.postedNativeMessages.find((message): message is { kind: string; payload: { errors: { text: string; source: string }[] } } =>
+        !!message && typeof message === 'object' && 'kind' in message && message.kind === 'capture_submit');
+      expect(submitted?.payload.errors).toHaveLength(50);
+      expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'console', text: 'Latest failure' }));
+      expect(submitted?.payload.errors).toContainEqual(expect.objectContaining({ source: 'resource', text: expect.stringContaining(`failure-${failures - 1}`) }));
+    } finally { controller.disconnect(); }
+  });
+
   it('capture.js collects recent performance resource failures (HTTP >= 400) for console_errors when unattached', async () => {
     const vm = await import('node:vm');
     const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');

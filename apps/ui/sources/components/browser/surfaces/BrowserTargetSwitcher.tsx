@@ -16,7 +16,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { browserProfileName } from '../profile/BrowserProfileStatus';
 import { TabGroupSwatch } from '../tabGroups/TabGroupSwatch';
-import type { BrowserBridgePresentation } from '../tabGroups/useBrowserBridgeStatus';
+import { presentBrowserBridgeCaptureOnly, type BrowserBridgePresentation } from '../tabGroups/useBrowserBridgeStatus';
 
 export type BrowserTargetChoice = 'userBrowser' | 'managed';
 
@@ -196,7 +196,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                             </View>
                                             {detail ? <Text style={styles.optionConsequence}>{detail}</Text> : null}
                                             {choice === 'userBrowser' && props.extensionConnected && !props.extensionAutomationAvailable
-                                                ? <Text style={styles.optionConsequence} testID="browser-target-capture-only">{t('browserSurface.targetSwitcher.captureOnly')}</Text>
+                                                ? <Text style={styles.optionConsequence} testID="browser-target-capture-only">{presentBrowserBridgeCaptureOnly(props.browserName)}</Text>
                                                 : null}
                                         </View>
                                         {isSelected ? (

@@ -14108,6 +14108,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                 'Nutzt deine angemeldeten Tabs in einer farbigen happier-Tabgruppe.',
             managedTitle: 'Verwalteter Browser',
             captureOnly: "Die Erfassung funktioniert hier, aber Agenten benötigen einen Chromium-Browser, um Tabs zu verwenden.",
+            captureOnlyUnavailable: "Hier kannst du Inhalte erfassen. Agenten können keine Tabs steuern.",
+            tabClosed: "Dieser Tab ist nicht mehr geöffnet.",
             zeroHostPermissionsFooter:
                 'Happier sieht nur Tabs in seiner Gruppe oder Tabs, die du explizit sendest.',
             extensionDisconnected: 'Erweiterung getrennt',

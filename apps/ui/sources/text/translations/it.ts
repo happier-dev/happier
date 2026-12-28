@@ -14432,6 +14432,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         'Usa le tue schede con accesso effettuato in un gruppo di schede happier colorato.',
       managedTitle: 'Browser gestito',
       captureOnly: "La cattura funziona qui, ma gli agenti hanno bisogno di un browser Chromium per usare le schede.",
+      captureOnlyUnavailable: "Puoi acquisire contenuti qui. Gli agenti non possono controllare le schede.",
+      tabClosed: "Quella scheda non è più aperta.",
       zeroHostPermissionsFooter:
         'Happier vede solo le schede nel suo gruppo o quelle che invii esplicitamente.',
       extensionDisconnected: 'Estensione disconnessa',

@@ -126,10 +126,12 @@ export function createExtensionController(chromeApi) {
   // The persisted ownerSessionId is a Browser group key. sessionId belongs to CDP.
   /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, attachmentId?: string, viewId: string, captureSessionId?: string, groupId: number, mine: boolean }>} */
   const attachedTabs = new Map();
+  /** @type {Set<number>} */
+  const tabsBeingAttached = new Set();
   const pausedTabs = new Map();
   /**
    * Everything the popup and the app show about a group is decided here, next to Chrome's own events.
-   * @type {Map<string, { groupId: number, sessionLabel: string, captureSessionId?: string, color?: string,
+   * @type {Map<string, { groupId?: number, sessionLabel: string, captureSessionId?: string, color?: string,
    *   skippedTabs: Map<number, { tabId: number, title: string, reason: 'browser_page' | 'policy' }>,
    *   lastStepTabId?: number,
    *   lastStep?: { kind: 'click' | 'type' | 'scroll' | 'open', target?: string, at: number } }>}
@@ -141,7 +143,7 @@ export function createExtensionController(chromeApi) {
   const tabConsoleErrors = new Map();
   /** @type {Map<string, (ack: Record<string, unknown>) => void>} */
   const pendingPopupAcks = new Map();
-  /** @type {Map<string, (ack: { allowed: boolean, policy?: string } | null) => void>} */
+  /** @type {Map<string, (ack: { allowed: boolean } | null) => void>} */
   const pendingDragInAcks = new Map();
   let unscopedSessionSeq = 0;
   let popupRequestSeq = 0;
@@ -199,7 +201,12 @@ export function createExtensionController(chromeApi) {
       .map(({ sessionId, targetId, ...groupMember }) => groupMember);
     // The group's name and Session, not the ones a single tab was opened with: a tab opened without them must not
     // take them away after a restart.
-    const entries = [...attachedTabs.values(), ...paused].map((entry) => {
+    const skipped = [...sessionGroups].flatMap(([ownerSessionId, group]) =>
+      [...group.skippedTabs.values()]
+        .filter(({ tabId }) => !attachedTabs.has(tabId))
+        .map(({ tabId, reason }) => ({ tabId, ownerSessionId, groupId: group.groupId, skipReason: reason })),
+    );
+    const entries = [...attachedTabs.values(), ...paused, ...skipped].map((entry) => {
       const group = sessionGroups.get(entry.ownerSessionId);
       return { ...entry, sessionLabel: group?.sessionLabel, captureSessionId: group?.captureSessionId };
     });
@@ -218,11 +225,16 @@ export function createExtensionController(chromeApi) {
     if (!chromeApi.storage?.session) return;
     const data = await chromeApi.storage.session.get(STORAGE_SESSION_KEY);
     const entries = Array.isArray(data?.[STORAGE_SESSION_KEY]) ? data[STORAGE_SESSION_KEY] : [];
+    const skipped = new Map();
     for (const entry of entries) {
       if (entry && typeof entry.tabId === 'number') {
-        // A paused member has its group and view, but no live debugger session.
-        const inventory = entry.sessionId ? attachedTabs : pausedTabs;
-        inventory.set(entry.tabId, entry);
+        if (entry.skipReason) {
+          skipped.set(entry.tabId, entry);
+        } else {
+          // A paused member has its group and view, but no live debugger session.
+          const inventory = entry.sessionId ? attachedTabs : pausedTabs;
+          inventory.set(entry.tabId, entry);
+        }
         const ownerKey =
           (typeof entry.ownerSessionId === 'string' && entry.ownerSessionId.trim()) ||
           (typeof entry.sessionId === 'string' && entry.sessionId.trim());
@@ -243,7 +255,7 @@ export function createExtensionController(chromeApi) {
     }
     const pausedCount = pausedTabs.size;
     await readGroupColors();
-    await Promise.all([...sessionGroups.values()].map(async (group) => {
+    await Promise.all([...sessionGroups].map(async ([ownerSessionId, group]) => {
       const members = await chromeApi.tabs.query({ groupId: group.groupId }).catch(() => null);
       if (!members) return;
       const groupedTabIds = new Set(members.filter((tab) => tab.groupId === group.groupId).map((tab) => tab.id));
@@ -251,12 +263,17 @@ export function createExtensionController(chromeApi) {
         if (paused.groupId === group.groupId && !groupedTabIds.has(tabId)) pausedTabs.delete(tabId);
       }
       for (const tab of members) {
-        if (tab.groupId === group.groupId && !attachedTabs.has(tab.id) && !pausedTabs.has(tab.id) && !isAllowedNavigationUrl(tab.url)) {
+        if (tab.groupId !== group.groupId || attachedTabs.has(tab.id) || pausedTabs.has(tab.id)) continue;
+        const entry = skipped.get(tab.id);
+        if (entry?.ownerSessionId === ownerSessionId && entry.groupId === tab.groupId) {
+          skipTab(group, tab, entry.skipReason);
+          skipped.delete(tab.id);
+        } else if (!isAllowedNavigationUrl(tab.url)) {
           skipTab(group, tab, 'browser_page');
         }
       }
     }));
-    if (pausedTabs.size !== pausedCount) await persistDetachedTabs();
+    if (pausedTabs.size !== pausedCount || skipped.size > 0) await persistDetachedTabs();
     syncKeepaliveAlarm();
   }
 
@@ -421,7 +438,7 @@ export function createExtensionController(chromeApi) {
 
   function recordStep(record, kind, target) {
     const group = sessionGroups.get(record.ownerSessionId);
-    if (!group) return;
+    if (!group || group.groupId !== record.groupId) return;
     // Typing in another tab starts a new step even when this group was already typing.
     if (kind === 'type' && group.lastStepTabId === record.tabId
       && group.lastStep?.kind === kind && group.lastStep.target === target
@@ -585,6 +602,7 @@ export function createExtensionController(chromeApi) {
       }
     }
     const current = sessionGroups.get(ownerSessionId);
+    if (groupId === existingGroupId && current?.groupId !== existingGroupId) throw new EndedTabAttachment('user_revoked');
     const group = {
       skippedTabs: new Map(), lastStepTabId: undefined, ...current, groupId, sessionLabel: label,
       captureSessionId: captureSessionId || current?.captureSessionId,
@@ -808,10 +826,7 @@ export function createExtensionController(chromeApi) {
       const resolveAck = pendingDragInAcks.get(message.requestId);
       if (resolveAck) {
         pendingDragInAcks.delete(message.requestId);
-        resolveAck({
-          allowed: message.allowed === true,
-          ...(typeof message.policy === 'string' ? { policy: message.policy } : {}),
-        });
+        resolveAck(typeof message.allowed === 'boolean' ? { allowed: message.allowed } : null);
       }
       return;
     }
@@ -864,6 +879,7 @@ export function createExtensionController(chromeApi) {
         const ownerSessionId = resolveOwnerSessionId(message.browserSessionId ?? message.sessionId);
         const captureSessionId = typeof message.captureSessionId === 'string' ? message.captureSessionId.trim() : undefined;
         const hadExistingGroup = sessionGroups.has(ownerSessionId);
+        tabsBeingAttached.add(tab.id);
         try {
           const groupId = await ensureSessionTabGroup(tab.id, ownerSessionId, message.sessionLabel, captureSessionId);
           const record = await attachDebuggerToTab({
@@ -884,6 +900,8 @@ export function createExtensionController(chromeApi) {
               // Cleanup never replaces the original attach/open failure.
             });
           throw error;
+        } finally {
+          tabsBeingAttached.delete(tab.id);
         }
         return;
       }
@@ -898,8 +916,12 @@ export function createExtensionController(chromeApi) {
           replyError('bridge_command_failed', 'attach_tab requires an integer tabId.');
           return;
         }
-        const existingTab = await chromeApi.tabs.get(tabId);
-        if (!isAllowedNavigationUrl(existingTab?.url)) {
+        const existingTab = await chromeApi.tabs.get(tabId).catch(() => null);
+        if (!existingTab) {
+          replyError('tab_not_found', 'That tab is no longer open.');
+          return;
+        }
+        if (!isAllowedNavigationUrl(existingTab.url)) {
           replyError('url_scheme_blocked', BLOCKED_NAVIGATION_URL_MESSAGE);
           return;
         }
@@ -908,6 +930,7 @@ export function createExtensionController(chromeApi) {
         const captureSessionId = typeof message.captureSessionId === 'string' ? message.captureSessionId.trim() : undefined;
         const hadExistingGroup = sessionGroups.has(ownerSessionId);
         let assignedGroupId = null;
+        tabsBeingAttached.add(tabId);
         try {
           const groupId = await ensureSessionTabGroup(tabId, ownerSessionId, message.sessionLabel, captureSessionId);
           assignedGroupId = groupId;
@@ -920,7 +943,7 @@ export function createExtensionController(chromeApi) {
             mine: false,
           });
           publishAttachedTab(record);
-          replyOk({ targetId: record.targetId, sessionId: record.sessionId, mine: false });
+          replyOk(describeAttachedTab(record));
         } catch (error) {
           pruneEmptySessionGroup(ownerSessionId, hadExistingGroup);
           if (!(error instanceof EndedTabAttachment) && typeof assignedGroupId === 'number' && assignedGroupId !== previousGroupId) {
@@ -935,6 +958,8 @@ export function createExtensionController(chromeApi) {
               });
           }
           throw error;
+        } finally {
+          tabsBeingAttached.delete(tabId);
         }
         return;
       }
@@ -957,9 +982,15 @@ export function createExtensionController(chromeApi) {
       }
 
       if (kind === 'detach_all') {
+        settleAllPendingDragInAcks();
         let groupsChanged = attachedTabs.size > 0 || pausedTabs.size > 0;
         pausedTabs.clear();
         for (const group of sessionGroups.values()) {
+          // Keep the Session's name and capture destination. Its former tabs stay in their native group.
+          group.groupId = undefined;
+          group.color = undefined;
+          group.lastStepTabId = undefined;
+          group.lastStep = undefined;
           if (group.skippedTabs.size > 0) {
             group.skippedTabs.clear();
             groupsChanged = true;
@@ -1077,14 +1108,14 @@ export function createExtensionController(chromeApi) {
       const isConsoleCapture = mode === 'console' || mode === 'console_errors';
       if (isConsoleCapture) {
         const cdpErrors = tabConsoleErrors.get(activeTab.id) ?? [];
-        const pageErrors =
-          payload && typeof payload === 'object' && Array.isArray(payload.errors) ? payload.errors : [];
-        const combinedErrors = [...cdpErrors, ...pageErrors].slice(-MAX_CONSOLE_ERRORS_PER_TAB);
+        const pageErrors = Array.isArray(payload.errors) ? payload.errors : [];
+        // Leave room for both sources when present, within the existing attachment budget.
+        const httpBudget = MAX_CONSOLE_ERRORS_PER_TAB - (cdpErrors.length > 0 ? 1 : 0);
+        const recentHttpErrors = pageErrors.slice(-httpBudget);
+        const combinedErrors = [...cdpErrors, ...recentHttpErrors].slice(-MAX_CONSOLE_ERRORS_PER_TAB);
         payload = {
-          ...(payload && typeof payload === 'object' ? payload : {}),
+          ...payload,
           kind: 'console',
-          url: activeTab.url,
-          title: activeTab.title,
           errors: combinedErrors,
           capturedAt: Date.now(),
         };
@@ -1098,8 +1129,8 @@ export function createExtensionController(chromeApi) {
         destination: resolvedDestination,
         ...(resolvedDestination === 'side_chat' && newSideChat === true ? { newSideChat: true } : {}),
         ...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
-        url: activeTab.url,
-        title: activeTab.title,
+        url: payload.url ?? activeTab.url,
+        title: payload.title ?? activeTab.title,
         payload,
       }, requestId);
     }
@@ -1214,6 +1245,7 @@ export function createExtensionController(chromeApi) {
     if (!isAllowedNavigationUrl(tab?.url)) {
       skipTab(groupInfo, tab, 'browser_page');
       publishTabGroups();
+      void persistDetachedTabs();
       return;
     }
     void (async () => {
@@ -1223,18 +1255,17 @@ export function createExtensionController(chromeApi) {
         ownerSessionId,
         url: tab?.url,
       });
-      if (attachedTabs.has(tabId)) return;
-      if (!admission?.allowed) {
-        // Without a daemon answer nothing was decided, so nothing is said.
-        if (admission && tab?.groupId === newGroupId) {
-          skipTab(groupInfo, tab, 'policy');
-          publishTabGroups();
-        }
-        return;
-      }
+      // Without a daemon answer nothing was decided, so nothing is said.
+      if (!admission || attachedTabs.has(tabId)) return;
       const currentTab = await chromeApi.tabs.get(tabId);
       const activeGroup = sessionGroups.get(ownerSessionId);
       if (!currentTab || currentTab.groupId !== newGroupId || activeGroup?.groupId !== newGroupId) {
+        return;
+      }
+      if (!admission.allowed) {
+        skipTab(activeGroup, currentTab, 'policy');
+        publishTabGroups();
+        await persistDetachedTabs();
         return;
       }
       const record = await attachDebuggerToTab({
@@ -1249,9 +1280,11 @@ export function createExtensionController(chromeApi) {
       if (error instanceof EndedTabAttachment) return;
       // Chrome refuses some ordinary-looking pages too (its Web Store), or the tab closed meanwhile.
       const current = await chromeApi.tabs.get(tabId).catch(() => null);
-      if (current?.groupId !== groupInfo.groupId) return;
-      skipTab(groupInfo, current, 'browser_page');
+      const activeGroup = sessionGroups.get(ownerSessionId);
+      if (current?.groupId !== newGroupId || activeGroup?.groupId !== newGroupId) return;
+      skipTab(activeGroup, current, 'browser_page');
       publishTabGroups();
+      await persistDetachedTabs();
     });
   }
 
@@ -1343,10 +1376,15 @@ export function createExtensionController(chromeApi) {
         }
         if (!('url' in changeInfo) && !('groupId' in changeInfo)) return;
         const newGroupId = 'groupId' in changeInfo ? changeInfo.groupId : tab?.groupId;
-        // Read before a skipped tab is taken off its list: it may be the only one its group holds.
-        const target = newGroupId >= 0 ? listOpenGroups().find(({ group }) => group.groupId === newGroupId) : undefined;
+        // Programmatic moves arrive here before tabs.group resolves. A skipped tab may be its group's only member.
+        const target = newGroupId >= 0 && !tabsBeingAttached.has(tabId)
+          ? listOpenGroups().find(({ group }) => group.groupId === newGroupId)
+          : undefined;
         const wasSkipped = unskipTab(tabId);
-        if (wasSkipped) publishTabGroups();
+        if (wasSkipped) {
+          publishTabGroups();
+          void persistDetachedTabs();
+        }
         // A skipped tab that now shows an ordinary page joins its group like one dragged in.
         if (!('groupId' in changeInfo) && !wasSkipped) return;
         const existing = attachedTabs.get(tabId);
@@ -1376,7 +1414,10 @@ export function createExtensionController(chromeApi) {
     if (chromeApi.tabs?.onRemoved) {
       chromeApi.tabs.onRemoved.addListener(onceRestored((tabId) => {
         tabConsoleErrors.delete(tabId);
-        if (unskipTab(tabId)) publishTabGroups();
+        if (unskipTab(tabId)) {
+          publishTabGroups();
+          void persistDetachedTabs();
+        }
         if (pausedTabs.delete(tabId)) {
           void persistDetachedTabs();
           publishTabGroups();

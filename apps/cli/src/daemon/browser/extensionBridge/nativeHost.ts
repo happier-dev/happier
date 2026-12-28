@@ -379,7 +379,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
             writeToExtension({
               kind: 'drag_in_ack',
               requestId: dragInRequestId,
-              allowed: responseBody?.allowed === true,
+              ...(typeof responseBody?.allowed === 'boolean' ? { allowed: responseBody.allowed } : {}),
               ...(typeof responseBody?.policy === 'string' ? { policy: responseBody.policy } : {}),
             });
             return;
@@ -409,7 +409,6 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
             writeToExtension({
               kind: 'drag_in_ack',
               requestId: dragInRequestId,
-              allowed: false,
             });
             return;
           }

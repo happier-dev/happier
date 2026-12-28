@@ -308,11 +308,11 @@ describe('daemon live extension bridge wiring (composed)', () => {
         }
       });
 
-      await bridgeReady;
       expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
         method: 'POST', headers: authHeaders,
         body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
       })).status).toBe(200);
+      await bridgeReady;
       expect(extensionBridge.isConnected()).toBe(true);
 
       // 3. Connected state: engineOverride: 'userBrowser' routes to userBrowserExtension.
@@ -612,11 +612,11 @@ describe('daemon live extension bridge wiring (composed)', () => {
           });
         }
       });
-      await bridgeReady;
       expect((await fetch(`${baseUrl}${EXTENSION_BRIDGE_REPLY_PATH}`, {
         method: 'POST', headers: authHeaders,
         body: JSON.stringify({ kind: 'hello', browser: 'chromium', capabilities: { cdpAutomation: true }, attachedTabs: [] }),
       })).status).toBe(200);
+      await bridgeReady;
 
       const custodianScope = {
         authorization: {

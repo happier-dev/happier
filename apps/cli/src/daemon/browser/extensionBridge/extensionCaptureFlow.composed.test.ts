@@ -109,11 +109,12 @@ it('keeps a named capture destination until the person chooses a different Sessi
 
 describe('toolbar element capture handoff', () => {
   it.each([
-    { injection: 'normal', ack: { ok: true } },
+    { injection: 'normal', browser: 'chromium', ack: { ok: true } },
+    { injection: 'normal', browser: 'firefox', ack: { ok: true } },
     { injection: 'normal', ack: { ok: false, errorCode: 'capture_target_unavailable', error: 'Choose a running Session.' } },
     { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
     { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
-  ])('closes before picking and presents the actual outcome: $injection / $ack.ok', async ({ ack, injection }) => {
+  ])('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok', async ({ ack, injection, browser }) => {
     const mock = createMockChrome();
     const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
     mock.tabs.set(tab.id, tab);
@@ -121,7 +122,8 @@ describe('toolbar element capture handoff', () => {
     // The native host is the process boundary. Withhold its acknowledgement until after the popup closes.
     mock.nativePort.postMessage.mockImplementation(message => { mock.postedNativeMessages.push(message); });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
-    const controller = createExtensionController(mock.chrome);
+    const { debugger: _debugger, tabGroups: _tabGroups, ...firefox } = mock.chrome;
+    const controller = createExtensionController(browser === 'firefox' ? firefox : mock.chrome);
     await controller.init();
     await mock.sendPopupMessage({ kind: 'popup_connect' });
     mock.emitNativeMessage({ kind: 'bridge_ready', machineLabel: 'Browser test' });
@@ -149,8 +151,9 @@ describe('toolbar element capture handoff', () => {
       },
     } };
     // Chrome owns serialization, DOM and extension messaging. The real injected capture runs beneath that boundary.
+    const location = { href: tab.url };
     const page = vm.createContext({ document: pageDocument, window: pageWindow,
-      location: { href: tab.url }, Element: pageWindow.Element,
+      location, Element: pageWindow.Element,
       CSSStyleSheet: pageWindow.CSSStyleSheet, chrome: contentChrome });
     const injectionErrors: unknown[] = [];
     mock.chrome.scripting.executeScript.mockImplementation(async (...call: unknown[]) => {
@@ -182,19 +185,24 @@ describe('toolbar element capture handoff', () => {
     await import('../../../../../browser-extension/popup.js');
     document.dispatchEvent(new Event('DOMContentLoaded'));
     try {
-      await vi.waitFor(() => expect(document.getElementById('statusText')?.textContent).toContain('Connected'));
+      await vi.waitFor(() => expect(document.getElementById('statusText')?.textContent).toContain(browser === 'firefox' ? 'Capture only' : 'Connected'));
       await vi.waitFor(() => expect(document.getElementById('pickElementBtn')?.hasAttribute('disabled')).toBe(false));
       document.getElementById('pickElementBtn')!.click();
       await vi.waitFor(() => expect(close, `Injection errors: ${injectionErrors.map(String).join('; ')}; executions: ${mock.chrome.scripting.executeScript.mock.calls.length}; feedback: ${document.getElementById('feedbackText')?.textContent}`).toHaveBeenCalledOnce());
       expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+      location.href = 'https://example.test/after-route-change';
+      pageDocument.title = 'Changed page';
       pageDocument.querySelector('button')!.click();
       if (injection === 'normal') {
         await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
-          kind: 'capture_submit', payload: expect.objectContaining({ kind: 'element', text: 'Save changes' }),
+          kind: 'capture_submit', destination: 'active_session', url: location.href, title: 'Changed page',
+          payload: expect.objectContaining({ kind: 'element', text: 'Save changes' }),
         })));
-        const submitted = mock.postedNativeMessages.find(message => (message as { kind?: string }).kind === 'capture_submit') as { requestId: string };
+        const submissions = mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'capture_submit') as { requestId: string }[];
+        expect(submissions).toHaveLength(1);
+        const [submitted] = submissions;
         expect(shadows.some(shadow => shadow.textContent?.includes('Sent to Happier.'))).toBe(false);
-        mock.emitNativeMessage({ kind: 'capture_ack', requestId: submitted.requestId, ...ack });
+        mock.emitNativeMessage({ kind: 'capture_ack', requestId: submitted!.requestId, ...ack });
       }
       await vi.waitFor(() => expect(shadows.some(shadow => shadow.textContent?.includes(
         ack.ok ? 'Sent to Happier.' : ack.error!,

@@ -155,6 +155,9 @@ describe('BrowserTabGroupsPage', () => {
         try {
             expect(screen.getTextContent()).toContain(browserName);
             expect(screen.findByTestId('browser-tab-groups-capture-only') !== null).toBe(!supportsCdpAutomation);
+            if (browserName === 'Chromium' && !supportsCdpAutomation) {
+                expect(screen.findByTestId('browser-tab-groups-capture-only')?.props.children).not.toContain('Chromium');
+            }
             expect(screen.findByTestId('browser-tab-groups-empty') !== null).toBe(supportsCdpAutomation);
             expect(stream.byGroup.size).toBe(0);
             expect(machineRequest).toHaveBeenCalledTimes(1);

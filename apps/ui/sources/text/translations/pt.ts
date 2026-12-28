@@ -14312,6 +14312,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         'Usa os seus separadores com sessão iniciada dentro de um grupo de separadores colorido do happier.',
       managedTitle: 'Navegador gerido',
       captureOnly: "A captura funciona aqui, mas os agentes precisam de um navegador Chromium para usar os separadores.",
+      captureOnlyUnavailable: "Pode capturar conteúdo aqui. Os agentes não podem controlar os separadores.",
+      tabClosed: "Esse separador já não está aberto.",
       zeroHostPermissionsFooter:
         'O Happier apenas vê separadores dentro do seu grupo ou os que enviar explicitamente.',
       extensionDisconnected: 'Extensão desligada',

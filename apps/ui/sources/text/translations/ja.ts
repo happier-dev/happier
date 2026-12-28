@@ -14506,6 +14506,8 @@ localTailscale: {
         '色付きの happier タブグループ内でログイン済みのタブを使用します。',
       managedTitle: 'マネージドブラウザー',
       captureOnly: "ここではキャプチャできますが、エージェントがタブを操作するには Chromium ブラウザが必要です。",
+      captureOnlyUnavailable: "ここではキャプチャできます。エージェントはタブを操作できません。",
+      tabClosed: "そのタブはすでに閉じられています。",
       zeroHostPermissionsFooter:
         'Happier はグループ内のタブまたは明示的に送信したタブのみを参照します。',
       extensionDisconnected: '拡張機能が未接続',

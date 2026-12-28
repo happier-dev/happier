@@ -68,6 +68,16 @@ describe('BrowserTargetSwitcher', () => {
     expect(onInstallHost).toHaveBeenCalledOnce();
   });
 
+  it('keeps the connected capture-only target unavailable and suggests Chromium only on Firefox', async () => {
+    const chromium = await open({ browserName: 'Chromium', extensionAutomationAvailable: false });
+    expect(chromium.screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.captureOnlyUnavailable'));
+    expect(chromium.screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
+
+    const firefox = await open({ browserName: 'Firefox', extensionAutomationAvailable: false });
+    expect(firefox.screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.captureOnly'));
+    expect(firefox.screen.findByTestId('browser-target-option-userBrowser')!.props.disabled).toBe(true);
+  });
+
   it('leads a phone to every tab group of the Machine, since it has no extension popup', async () => {
     device.type = 'phone';
     const { screen } = await open({ group, session: { id: 'session_1', serverId: 'home_1' } });

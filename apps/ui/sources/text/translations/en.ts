@@ -15208,6 +15208,8 @@ const enBrowserSurface = {
       'Uses your signed-in tabs inside a coloured happier tab group.',
     managedTitle: 'Managed browser',
     captureOnly: "Capture works here, but agents need a Chromium browser to use tabs.",
+    captureOnlyUnavailable: "You can capture here. Agents can’t control tabs.",
+    tabClosed: "That tab is no longer open.",
     zeroHostPermissionsFooter:
       'Happier only sees tabs inside its group or tabs you explicitly send.',
     extensionDisconnected: 'Extension disconnected',

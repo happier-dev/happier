@@ -14032,6 +14032,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         'Korzysta z Twoich zalogowanych kart w kolorowej grupie kart happier.',
       managedTitle: 'Zarządzana przeglądarka',
       captureOnly: "Przechwytywanie działa tutaj, ale agenci potrzebują przeglądarki Chromium, aby korzystać z kart.",
+      captureOnlyUnavailable: "Możesz tu przechwytywać treści. Agenci nie mogą sterować kartami.",
+      tabClosed: "Ta karta jest już zamknięta.",
       zeroHostPermissionsFooter:
         'Happier widzi tylko karty w swojej grupie lub karty, które wyraźnie wyślesz.',
       extensionDisconnected: 'Rozszerzenie rozłączone',

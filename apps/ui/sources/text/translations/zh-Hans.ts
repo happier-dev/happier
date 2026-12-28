@@ -13845,6 +13845,8 @@ export const zhHans: TranslationStructure = {
         '在彩色的 happier 标签页组中使用你已登录的标签页。',
       managedTitle: '托管浏览器',
       captureOnly: "这里可以正常捕获，但代理需要使用 Chromium 浏览器来操作标签页。",
+      captureOnlyUnavailable: "这里可以捕获内容。代理无法控制标签页。",
+      tabClosed: "该标签页已关闭。",
       zeroHostPermissionsFooter:
         'Happier 只能看到其分组内的标签页或你明确发送的标签页。',
       extensionDisconnected: '扩展程序未连接',
