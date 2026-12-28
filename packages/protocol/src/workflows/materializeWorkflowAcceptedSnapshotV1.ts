@@ -134,6 +134,8 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   roleSelection?: Omit<WorkflowRoleSelectionContextV1, 'workflowRoles' | 'runOverrides'>;
   /** Host fact: this executor lacks access to Session content on its Machine. */
   sessionContentPlacement?: WorkflowSessionContentPlacementV1;
+  /** Custody on a shared computer includes the Run key only. */
+  holdsOnlyRunKey?: boolean;
   /** Trigger writes preview the same target decision as a scheduled claim. */
   useScheduledRoleAgentDefaults?: boolean;
   admission: WorkflowMaterializationAdmissionV1; effects: WorkflowMaterializationEffectsV1;
@@ -773,8 +775,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   });
   if (!forest.ok) return forest;
   const { definitions } = forest;
-  if (!replay && input.sessionContentPlacement) {
-    const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions.values(), input.sessionContentPlacement);
+  if (!replay && (input.sessionContentPlacement || input.holdsOnlyRunKey)) {
+    const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions.values(), input.sessionContentPlacement, input.holdsOnlyRunKey);
     if (refusal) return { ok: false, error: refusal };
   }
 

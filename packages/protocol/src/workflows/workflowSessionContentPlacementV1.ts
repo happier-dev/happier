@@ -5,6 +5,7 @@ import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
 import { readNamedSessionIdsV1 } from './workflowRunSourcesV1.js';
 import { workflowStepPromptLabel } from './workflowStepLabel.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { isMachineSetupRecipeItemV1, type MachineSetupV1 } from '../machines/managed/machineSetupV1.js';
 import type { WorkflowSessionContentPlacementRefusalV1 } from './workflowProgressV1.js';
 import { collectWorkflowConditionValueReferences, type WorkflowResolvedInputsV1, type WorkflowValueReference } from './workflowReferenceV1.js';
@@ -43,17 +44,28 @@ export function readWorkflowContextConsumerV1(definition: WorkflowPlacementDefin
 /** The first step that can't run on this placement. A Restricted start and the choice of its Machine ask the same question. */
 export function readWorkflowSessionContentPlacementRefusalV1(
   definitions: Iterable<WorkflowPlacementDefinition>,
-  placement: WorkflowSessionContentPlacementV1,
+  placement: WorkflowSessionContentPlacementV1 | undefined,
+  holdsOnlyRunKey = false,
 ): WorkflowSessionContentPlacementRefusalV1 | undefined {
   for (const definition of definitions) {
-    const blockId = readWorkflowContextConsumerV1(definition, 'session_content');
-    if (blockId !== undefined) return { code: 'placement_requires_session_machine', blockId };
-    if (placement !== 'restricted') continue;
-    // Restricted first runs have no Session Preset catalog reader.
+    if (placement) {
+      const blockId = readWorkflowContextConsumerV1(definition, 'session_content');
+      if (blockId !== undefined) return { code: 'placement_requires_session_machine', blockId };
+    }
+    if (placement !== 'restricted' && !holdsOnlyRunKey) continue;
     for (const leaf of collectWorkflowLeavesV1(definition)) {
-      if (leaf.kind !== 'step') continue;
-      const { selection } = resolveWorkflowStepSelectionV1({ defaults: definition.defaults, step: leaf.execution, purpose: 'authoring' });
-      if (selection.profileId) return { code: 'placement_cannot_read_private_session_preset', blockId: leaf.id };
+      if (holdsOnlyRunKey && leaf.kind === 'action' && leaf.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1) {
+        // Explicit Home placement authors a repository Environment without a computer.
+        const controller = leaf.input.controllerMachineId;
+        if (controller?.kind !== 'literal' || controller.value !== null) {
+          return { code: 'placement_cannot_create_deployment_environment', blockId: leaf.id };
+        }
+      }
+      // Restricted first runs have no Session Preset catalog reader.
+      if (placement === 'restricted' && leaf.kind === 'step') {
+        const { selection } = resolveWorkflowStepSelectionV1({ defaults: definition.defaults, step: leaf.execution, purpose: 'authoring' });
+        if (selection.profileId) return { code: 'placement_cannot_read_private_session_preset', blockId: leaf.id };
+      }
     }
   }
 }

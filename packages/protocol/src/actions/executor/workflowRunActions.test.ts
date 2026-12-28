@@ -7,6 +7,7 @@ import { invokeHostAdmittedSignedReviewedChildV1 } from './deploymentRoleChild.j
 import { deriveBackupReceiverSetupRunIdV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
 import { projectDeploymentNativeAdmissionV1 } from '../../deployments/deploymentCandidatePublicationV1.js';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { normalizeWorkflowActionTextBindingV1 } from '../../workflows/workflowActionTextV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
@@ -512,6 +513,46 @@ function storedRootInvocation(snapshot: ReturnType<typeof runSnapshot>, workspac
 }
 
 describe('shared Account workflow run owner', () => {
+  it('refuses creating an Environment before an encrypted guest approves Start on a shared computer', async () => {
+    const { encryption, census } = await currentE2eeRunAccountFixture();
+    const retained = retainedRunKeyFixture(encryption);
+    const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, {
+      runId, birth: { runDataKey: base64.encodeBase64(retained.runCrypto.runDataKey), dataEncryptionKey: retained.encryptedDataKey,
+        launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
+          allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
+    });
+    if (held.kind !== 'available') throw new Error('shared_run_fixture_key_unavailable');
+    const start = (runEncryption: WorkflowRunAccountEncryptionV1, actionId: string, values: Record<string, unknown>) => {
+      const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get' && operation.prepareAdmission) return { run: null, keyCensus: census };
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      } }), resolveEncryption: async () => runEncryption, randomBytes,
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'steering-machine', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async (id) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      } }) });
+      const context: ActionExecutorContext = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'default',
+        externalActionTarget: { kind: 'machine', machineId: 'steering-machine', project: { machineId: 'steering-machine', directory: '/repo' } } };
+      const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1,
+        blocks: [{ kind: 'action', id: 'release', actionId, input: Object.fromEntries(Object.entries(values)
+          .map(([key, value]) => [key, { kind: 'literal', value }])) }],
+      } } });
+      return owner.prepareStartApproval({ actionId: 'workflow.run.start', input, context }, {});
+    };
+    const newEnvironment = { serverId: 'home', requestKey: 'new-app', name: 'Test app', controllerMachineId: 'step-machine',
+      protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+      definition: { from: 'image', image: 'docker.io/library/nginx:alpine', port: 80 }, buildMachineId: 'steering-machine',
+      newProject: { name: 'Test app', requestKey: 'new-project', owner: { kind: 'account', accountId: census.ownerAccountId } } };
+    await expect(start(encryption, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, { ...newEnvironment, mode: 'preview' })).resolves.toBeDefined();
+    await expect(start(held, DEPLOYMENT_DEPLOY_ACTION_ID_V1,
+      { serverId: 'home', environmentId: 'existing', targetLinkId: 'runtime' })).resolves.toBeDefined();
+    for (const mode of ['preview', 'apply']) {
+      await expect(start(held, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, { ...newEnvironment, mode })).rejects.toMatchObject({
+        code: 'placement_cannot_create_deployment_environment', details: { blockId: 'release' },
+      });
+    }
+  });
+
   it.each([
     { mode: 'plain', computer: 'own' },
     { mode: 'e2ee', computer: 'own' },

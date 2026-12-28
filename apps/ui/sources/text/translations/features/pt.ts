@@ -26266,6 +26266,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         sourceUnavailable: 'Este fluxo de trabalho está indisponível, pelo que os seus acionadores não podem ser executados.',
         projectFilesCloneSourceUnavailable: 'Esta pasta não tem nenhum repositório que o Happier possa clonar. Escolha outra pasta ou outra forma de trazer os arquivos do projeto.',
         placementCannotReadPrivateSessionPreset: 'Escolhe uma máquina que possa abrir a predefinição privada de sessão usada neste fluxo de trabalho.',
+        placementCannotCreateDeploymentEnvironment: 'Só podes configurar uma aplicação nova no teu próprio computador. Aqui podes implementar uma aplicação existente.',
         placementCannotUseProvider: "Este passo usa um modelo de um provedor que não pode ser usado neste computador. Nas definições do provedor, ativa-o para este computador ou para todos, ou escolhe outro modelo para o passo. Um gateway não pode ser usado num computador criado só para o fluxo de trabalho, porque as contas dele não são transferidas.",
         placementCannotOpenSetupSecrets: "A configuração desta predefinição usa segredos guardados. Uma máquina que inicia sem as chaves da tua conta não os consegue abrir. Remove-os da configuração ou escolhe outra máquina.",
         placementCannotInstallSetupApps: "A configuração desta predefinição instala um app. Uma máquina que inicia sem as chaves da tua conta ainda não consegue fazê-lo. Remove o app da configuração ou escolhe outra máquina.",

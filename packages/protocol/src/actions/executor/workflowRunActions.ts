@@ -2321,6 +2321,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const materialized = await measureActionStartPhaseV1(args.context, 'workflow_materialization',
         () => materializeWorkflowAcceptedSnapshotV1({
         definition, definitionValidation, ...materialization,
+        holdsOnlyRunKey: 'heldRun' in enc && enc.heldRun !== undefined,
         ...(ingressContext ? { ingressContext } : {}),
         roleOverrides,
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,

@@ -26217,6 +26217,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         sourceUnavailable: 'このワークフローは利用できないため、トリガーを実行できません。',
         projectFilesCloneSourceUnavailable: 'このフォルダには Happier がクローンできるリポジトリがありません。別のフォルダを選ぶか、別の方法でプロジェクトファイルを取り込んでください。',
         placementCannotReadPrivateSessionPreset: 'このワークフローで使う非公開のセッションプリセットを開けるマシンを選んでください。',
+        placementCannotCreateDeploymentEnvironment: '新しいアプリをセットアップできるのは自分のコンピューターだけです。既存のアプリはここでもデプロイできます。',
         placementCannotUseProvider: "このステップは、このコンピューターでは使えないプロバイダーのモデルを使います。プロバイダーの設定でこのコンピューターまたはすべてのコンピューターで有効にするか、ステップに別のモデルを選んでください。ワークフロー専用に作られるコンピューターでは、ゲートウェイのアカウントが引き継がれないため、ゲートウェイは使えません。",
         placementCannotOpenSetupSecrets: "このプリセットのセットアップは保存済みのシークレットを使います。アカウントのキーなしで起動するマシンでは開けません。セットアップから外すか、別のマシンを選んでください。",
         placementCannotInstallSetupApps: "このプリセットのセットアップはアプリをインストールします。アカウントのキーなしで起動するマシンでは、まだできません。セットアップからアプリを外すか、別のマシンを選んでください。",

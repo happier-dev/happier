@@ -1224,6 +1224,8 @@ const workflowProblemCopy = {
     text: 'This event has no recorded pull request head commit. Trigger the workflow again from a pull request lifecycle event.' },
   placementCannotReadPrivateSessionPreset: { key: 'workflows.problem.placementCannotReadPrivateSessionPreset',
     text: 'Choose a Machine that can open the private Session preset used in this Workflow.' },
+  placementCannotCreateDeploymentEnvironment: { key: 'workflows.problem.placementCannotCreateDeploymentEnvironment',
+    text: 'A new app can only be set up on your own computer. Deploying an existing one works here.' },
   placementCannotUseProvider: { key: 'workflows.problem.placementCannotUseProvider',
     text: "This step uses a model from a provider that can't be used on this computer. In the provider's settings, turn it on for this computer or for all computers, or choose another model for the step. A gateway can't be used on a computer that is made only for the workflow, because its accounts don't go along." },
   placementCannotOpenSetupSecrets: { key: 'workflows.problem.placementCannotOpenSetupSecrets',
@@ -1326,6 +1328,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   [PROJECT_FILES_CLONE_SOURCE_UNAVAILABLE]: workflowProblemCopy.projectFilesCloneSourceUnavailable,
   placement_requires_session_machine: workflowProblemCopy.placementRequiresSessionMachine,
   placement_cannot_read_private_session_preset: workflowProblemCopy.placementCannotReadPrivateSessionPreset,
+  placement_cannot_create_deployment_environment: workflowProblemCopy.placementCannotCreateDeploymentEnvironment,
   placement_cannot_use_provider: workflowProblemCopy.placementCannotUseProvider,
   placement_cannot_open_setup_secrets: workflowProblemCopy.placementCannotOpenSetupSecrets,
   placement_cannot_install_setup_apps: workflowProblemCopy.placementCannotInstallSetupApps,
@@ -1431,11 +1434,15 @@ const WorkflowContentNeedsSessionMachineV1Schema = lazyZodSchema(() => z.strictO
 const WorkflowPrivatePresetUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_cannot_read_private_session_preset'), blockId: WorkflowBlockIdSchema,
 }));
+const WorkflowDeploymentEnvironmentCreateUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
+  code: z.literal('placement_cannot_create_deployment_environment'), blockId: WorkflowBlockIdSchema,
+}));
 const WorkflowProviderUnavailableV1Schema = lazyZodSchema(() => z.strictObject({
   code: z.literal('placement_cannot_use_provider'), blockId: WorkflowBlockIdSchema,
 }));
 export type WorkflowSessionContentPlacementRefusalV1 = z.infer<typeof WorkflowContentNeedsSessionMachineV1Schema>
-  | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema>;
+  | z.infer<typeof WorkflowPrivatePresetUnavailableV1Schema>
+  | z.infer<typeof WorkflowDeploymentEnvironmentCreateUnavailableV1Schema>;
 
 /** Why an Account can't receive a Workflow result. */
 export const WorkflowRecipientKeyUnavailableDetailsV1Schema = lazyZodSchema(() => z.strictObject({
@@ -1515,6 +1522,10 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   z.extend(envelope, {
     errorCode: WorkflowPrivatePresetUnavailableV1Schema.shape.code,
     details: z.optional(WorkflowPrivatePresetUnavailableV1Schema),
+  }),
+  z.extend(envelope, {
+    errorCode: WorkflowDeploymentEnvironmentCreateUnavailableV1Schema.shape.code,
+    details: z.optional(WorkflowDeploymentEnvironmentCreateUnavailableV1Schema),
   }),
   z.extend(envelope, {
     errorCode: WorkflowProviderUnavailableV1Schema.shape.code,

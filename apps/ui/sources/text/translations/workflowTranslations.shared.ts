@@ -1329,6 +1329,7 @@ export const en = {
         sourceUnavailable: 'This workflow is unavailable, so its triggers cannot run.',
         projectFilesCloneSourceUnavailable,
         placementCannotReadPrivateSessionPreset: 'Choose a Machine that can open the private Session preset used in this Workflow.',
+        placementCannotCreateDeploymentEnvironment: 'A new app can only be set up on your own computer. Deploying an existing one works here.',
         placementCannotUseProvider: "This step uses a model from a provider that can't be used on this computer. In the provider's settings, turn it on for this computer or for all computers, or choose another model for the step. A gateway can't be used on a computer that is made only for the workflow, because its accounts don't go along.",
         placementCannotOpenSetupSecrets: "This preset's setup uses saved secrets. A Machine that starts without your Account's keys can't open them. Remove them from the setup, or choose another Machine.",
         placementCannotInstallSetupApps: "This preset's setup installs an app. A Machine that starts without your Account's keys can't do that yet. Remove the app from the setup, or choose another Machine.",
