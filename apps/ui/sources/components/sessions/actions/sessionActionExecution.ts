@@ -195,6 +195,7 @@ function publishSessionBotChangeNotice(params: Readonly<{
     address: SessionAddress;
     accepted: SessionBotV1 | null;
     previous: SessionBotV1 | null;
+    previousPausedAt: number | null;
 }>) {
     const name = getSessionName(params.target.session, params.target.serverId);
     const key = `session-bot:${params.address.serverId}:${params.address.sessionId}`;
@@ -214,7 +215,12 @@ function publishSessionBotChangeNotice(params: Readonly<{
             run: () => {
                 retirePresentationNotice(key);
                 fireAndForget((async () => {
-                    const undone = await undoSessionBotChange({ address: params.address, accepted: params.accepted, previous: params.previous });
+                    const undone = await undoSessionBotChange({
+                        address: params.address,
+                        accepted: params.accepted,
+                        previous: params.previous,
+                        previousPausedAt: params.previousPausedAt,
+                    });
                     if (!undone.ok) publishPresentationNotice({ key, severity: 'error', message: t('bots.refused') });
                 })(), { tag: 'sessionActionExecution.undoSessionBotChange' });
             },
@@ -448,11 +454,12 @@ export async function executeSessionAction(params: Readonly<{
         case SESSION_ACTION_MAKE_REGULAR_ID: {
             const accepted = params.actionId === SESSION_ACTION_MAKE_BOT_ID ? { kind: 'bot' as const } : null;
             const previous = readSessionBotV1(params.target.session.metadata?.bot);
+            const previousPausedAt = previous ? params.target.session.botPausedAt ?? null : null;
             const result = await sessionDisplayActions.setBot(params.target.sessionId, accepted,
                 { serverId: params.target.serverId });
             if (!result.ok) throw new HappyError(result.error, false);
             if (targetAddress) {
-                publishSessionBotChangeNotice({ target: params.target, address: targetAddress, accepted, previous });
+                publishSessionBotChangeNotice({ target: params.target, address: targetAddress, accepted, previous, previousPausedAt });
                 // Accepted only: the header mark acknowledges it and the rail's Bots entry nudges (lab `b-promote`).
                 announceBotMarkerAccepted({ serverId: targetAddress.serverId, sessionId: targetAddress.sessionId, bot: accepted !== null });
             }

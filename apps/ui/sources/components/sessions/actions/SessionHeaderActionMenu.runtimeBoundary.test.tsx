@@ -37,7 +37,7 @@ import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/loadD
 import { DropdownMenu, type DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { buildSessionOrganizationLabelKey, buildSessionOrganizationSessionKey, buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
 import { selectEffectiveSessionAppearanceColor } from '@/sync/store/selectors/sessionAppearance';
-import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
+import { SESSION_ACTION_DELETE_ID, SESSION_ACTION_MAKE_REGULAR_ID, SESSION_ACTION_MARK_READ_ID, SESSION_ACTION_MARK_UNREAD_ID, SESSION_ACTION_MOVE_TO_FOLDER_ID, SESSION_ACTION_RENAME_ID, SESSION_ACTION_SET_APPEARANCE_COLOR_ID, SESSION_ACTION_STOP_ID, SESSION_ACTION_TOOL_CALLS_MENU_ID } from './sessionActionIds';
 import { SESSION_HEADER_DISPLAY_CATEGORY } from './sessionHeaderMenuGroups';
 import { TRANSCRIPT_DENSITY_MENU_ID } from '@/components/sessions/transcript/density/transcriptDensityChoice';
 import { SessionHeaderActionMenu } from './SessionHeaderActionMenu';
@@ -54,7 +54,7 @@ import { WorkspaceNavigationProvider, type WorkspaceNavigationContextValue } fro
 import { createWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { UNSUPPORTED_AGENT_SESSION_CAPABILITIES } from '@happier-dev/agents';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionMetadataOwnerPatchV1Schema, SessionMetadataVersionConflictV1Schema, StoredSessionSharedMetadataV1Schema, createSessionOwnerMetadataV1, projectAdmittedSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
@@ -69,6 +69,10 @@ import { CurrentUiContextActionHost } from '@/components/appShell/currentUiConte
 import { CommandPaletteProvider } from '@/components/appShell/commandPalette/CommandPaletteProvider';
 import { useUniversalSearchRuntime, type UniversalSearchRuntime } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { executeSessionTriage, requestSessionSnooze } from './sessionTriage';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
+import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 
 vi.hoisted(async () => {
     const { mkdirSync, realpathSync } = await import('node:fs');
@@ -163,6 +167,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
     let readStateReply: (() => Response) | null;
     let deleteReply: (() => Response) | null;
     let setAppearanceReply: ((body: unknown) => Response) | null;
+    let sessionMetadataReply: ((method: string, body: unknown) => Response | undefined) | null;
     let externalAction: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null;
 
     let restorePopoverGlobals: () => void = () => {};
@@ -181,6 +186,7 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         readStateReply = null;
         deleteReply = null;
         setAppearanceReply = null;
+        sessionMetadataReply = null;
         externalAction = null;
         voiceSessionBindingStore.setState({
             bindingsByConversationSessionId: {}, runtimeBindingsByConversationSessionId: {}, persistedBindingsByConversationSessionId: {},
@@ -199,14 +205,16 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
                 const actionResponse = await externalAction?.handle(url, { method, headers,
                     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
                 if (actionResponse) return actionResponse;
-                if (path === '/v1/features') {
+                if (path === '/v1/features' || path === '/v1/features/authenticated') {
                     const features = createRootLayoutFeaturesResponse({
+                        features: { bots: { enabled: true } },
                         capabilities: { serverIdentity: { serverIdentityId: url.hostname === 'projection.home.test' ? SERVER_IDENTITY_ID : null } },
                     });
                     tryWriteServerEnabledBitInPlace(features, 'sharing.session', sessionSharingEnabled);
                     tryWriteServerEnabledBitInPlace(features, 'sessions.folders', organizationEditorsEnabled);
                     return Response.json(features);
                 }
+                if (path === '/v2/sessions/sess_1' && sessionMetadataReply) return sessionMetadataReply(method, body);
                 if (path === '/v2/sessions/sess_1/read-state' && readStateReply) return readStateReply();
                 if (path === '/v1/sessions/sess_1' && method === 'DELETE' && deleteReply) return deleteReply();
                 if (path === '/v2/sessions/sess_1' && method === 'GET' && deleteReply) return Response.json({
@@ -737,6 +745,81 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         await act(async () => { menu.props.onSelect('header.share', { anchor }); });
         expect(selectedByHost).toEqual([{ actionId: 'header.share', anchor }]);
         expect(vi.mocked(router.push)).not.toHaveBeenCalled();
+    });
+
+    it('restores the original pause through the Bot demotion menu and its Undo notice', async () => {
+        const serverId = homes.homes.projection!.id;
+        const original = storage.getState().sessions.sess_1!;
+        const metadata = { ...original.metadata!, bot: { kind: 'bot' as const } };
+        const session = createSessionFixture({ ...original, metadata, metadataVersion: 4 });
+        let row: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture> = {
+            ...createPlainSessionCurrentProjectionRecordFixture({ id: session.id, metadata, metadataVersion: 4 }),
+            botPausedAt: null,
+        };
+        sessionMetadataReply = (method, body) => {
+            if (method === 'GET') return Response.json({ session: row });
+            if (method !== 'PATCH') return undefined;
+            const patch = SessionMetadataOwnerPatchV1Schema.parse(body);
+            if (patch.sharedMetadata.expectedVersion !== row.metadataVersion
+                || patch.agentState.expectedVersion !== row.agentStateVersion) {
+                return Response.json(SessionMetadataVersionConflictV1Schema.parse({
+                    code: 'session_metadata_version_conflict', metadataLayoutVersion: 1,
+                    sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion },
+                }), { status: 409 });
+            }
+            row = {
+                ...row,
+                metadata: patch.sharedMetadata.ciphertext,
+                metadataVersion: row.metadataVersion + 1,
+                ownerMetadata: patch.ownerMetadata,
+                agentState: patch.agentState.ciphertext,
+                agentStateVersion: row.agentStateVersion + Number(row.agentState !== patch.agentState.ciphertext),
+                botPausedAt: patch.botPausedAt === undefined ? row.botPausedAt : patch.botPausedAt,
+            };
+            return Response.json({ success: true, metadataLayoutVersion: 1,
+                sharedMetadata: { version: row.metadataVersion }, agentState: { version: row.agentStateVersion } });
+        };
+        storage.getState().applySessions([session]);
+        const pausedAt = 1234;
+        expect(await sessionDisplayActions.setBotPausedAt(session.id, pausedAt, { serverId: session.serverId })).toMatchObject({ ok: true });
+        expect(row.botPausedAt).toBe(pausedAt);
+        const readSession = async () => {
+            const account = await captureLazyActionAccountContext(serverId);
+            try {
+                return await runWithServerRequestAuthorityForServerAccountScope({
+                    scope: account.accountLifetime.scope, activeRequest: account.request,
+                    prepareRequest: account.prepareRequest,
+                }, async authority => (await readSessionSnapshotForAuthority({
+                    authority, sessionId: session.id, includeTurns: false,
+                })).session);
+            } finally { account.dispose(); }
+        };
+        storage.getState().applySessions([await readSession()]);
+        const pausedSession = storage.getState().sessions[session.id]!;
+        expect(pausedSession.botPausedAt).toBe(pausedAt);
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={pausedSession} />);
+        const menu = screen.findByType(DropdownMenu);
+        const noticeKey = `session-bot:${session.serverId}:${session.id}`;
+        try {
+            expect(menu.props.items).toContainEqual(expect.objectContaining({ id: SESSION_ACTION_MAKE_REGULAR_ID }));
+            await act(async () => { menu.props.onSelect(SESSION_ACTION_MAKE_REGULAR_ID); });
+            await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ key: noticeKey, undo: { run: expect.any(Function) } }));
+            expect(row.botPausedAt).toBeNull();
+            const demoted = await readSession();
+            expect(demoted.metadata?.bot ?? null).toBeNull();
+
+            const requestOffset = homes.requests.length;
+            await act(async () => { readPresentationNotice()!.undo!.run(); });
+            await vi.waitFor(() => {
+                const recentRequests = homes.requests.slice(requestOffset).map(request => `${request.home} ${request.method} ${request.path}`).join(', ');
+                const restoredMetadata = StoredSessionSharedMetadataV1Schema.parse(JSON.parse(row.metadata));
+                expect(restoredMetadata.bot, `Undo notice: ${readPresentationNotice()?.message ?? 'none'}; Home requests: ${recentRequests}`).toEqual(metadata.bot);
+            });
+            expect(row.botPausedAt).toBe(pausedAt);
+        } finally {
+            retirePresentationNotice(noticeKey);
+            await screen.unmount();
+        }
     });
 
     it('opens the export sheet on this Session and its own Home from the Session menu', async () => {
