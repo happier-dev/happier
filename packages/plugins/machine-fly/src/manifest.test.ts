@@ -21,8 +21,9 @@ import { deliverManagedNativeFile } from '../../../../apps/cli/src/machines/mana
 import { MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1, MachineProvisionerPowerResultV1Schema, MachineProvisionerPutFileResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { FlyExecRequestSchema, FLY_DEFAULT_IMAGE } from './machine/schemas.js';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
-import { executeManagedMachineAcquire } from '@happier-dev/cli-common/machines/managed';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { executeManagedMachineAcquire, settleManagedMachineDeleteIntent } from '@happier-dev/cli-common/machines/managed';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { ManagedMachineFullV1Schema, ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachineProvisionerContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { connectedAccountRuntime } from './account.js';
 
@@ -278,6 +279,98 @@ describe('public fly machine provisioner', () => {
     expect(MachineProvisionerDestroyResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource }, runtime.context)))
       .toMatchObject({ kind: 'accepted', nativeOperationRef: { value: resource } });
     expect(runtime.requests.map(request => request.method)).toEqual(['DELETE', 'GET']);
+  });
+  it.each([
+    { deleteStatus: 200, confirmation: 503 },
+    { deleteStatus: 200, confirmation: 429 },
+    { deleteStatus: 200, confirmation: 'transport' },
+    { deleteStatus: 404, confirmation: 503 },
+  ])('settles managed Delete after HTTP $deleteStatus and a $confirmation confirmation failure', async ({ deleteStatus, confirmation }) => {
+    const owned = { ...resource, app: { ...resource.app, id: 'app-1', ownership: 'created' },
+      volume: { ...resource.volume, ownership: 'created' } };
+    const provider = { pluginId: exports.PLUGIN_MANIFEST.id, localId: 'fly' };
+    const machine = ManagedMachineFullV1Schema.parse({
+      id: 'managed-fly', homeId: 'home', custodianAccountId: 'owner',
+      launch: { provider, schemaVersion: 1, name: 'Fly', choices: launch },
+      resource: { contributionRef: provider, schemaVersion: 1, value: owned },
+      allocation: 'bound', creationState: 'active', desired: 'delete', desiredWhen: 'now', intentRevision: 1,
+      retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+    });
+    const appPath = '/v1/apps/managed';
+    const machinePath = `${appPath}/machines/machine-1`;
+    const volumePath = `${appPath}/volumes/vol-1`;
+    const reports: string[] = [];
+    let sawAbsence = false;
+    let volumePresent = true;
+    let appPresent = true;
+    const runtime = await activated(request => {
+      const { pathname, search } = new URL(request.url);
+      if (pathname === machinePath) {
+        if (request.method === 'DELETE') {
+          expect(search).toBe('?force=true');
+          return {};
+        }
+        if (reports.length === 0 && confirmation === 'transport') throw new TypeError('HTTP double disconnected');
+        if (reports.length >= 2) sawAbsence = true;
+        return { id: resource.machineId, state: 'started', region: 'ams', config: {
+          mounts: [{ volume: resource.volume.id, path: '/home/happier' }], services: [],
+        } };
+      }
+      if (request.method !== 'GET') expect(sawAbsence).toBe(true);
+      if (pathname === volumePath) {
+        if (request.method === 'DELETE') volumePresent = false;
+        return { id: 'vol-1', state: 'created', attached_machine_id: sawAbsence ? null : 'machine-1' };
+      }
+      if (pathname === appPath) {
+        if (request.method === 'DELETE') appPresent = false;
+        return { id: 'app-1', name: 'managed' };
+      }
+      if (pathname === `${appPath}/machines` || pathname === `${appPath}/volumes`) return [];
+      if (pathname === '/graphql') return { data: { app: { name: 'managed', certificates: { totalCount: 0 },
+        ipAddresses: { totalCount: 0 }, egressIpAddresses: { totalCount: 0 }, addOns: { totalCount: 0 }, secrets: [],
+        services: [], allocations: [], hasDeploymentSource: false } } };
+      throw new Error(`Unexpected Fly request ${request.method} ${pathname}`);
+    }, request => {
+      const { pathname } = new URL(request.url);
+      if (pathname === machinePath) {
+        if (request.method === 'DELETE') return deleteStatus;
+        return reports.length === 0 && typeof confirmation === 'number' ? confirmation : reports.length >= 2 ? 404 : 200;
+      }
+      if (request.method === 'DELETE') return 200;
+      if (pathname === volumePath) return volumePresent ? 200 : 404;
+      if (pathname === appPath) return appPresent ? 200 : 404;
+      return 200;
+    });
+    const mutations = () => runtime.requests.filter(request => request.method !== 'GET')
+      .map(request => `${request.method} ${new URL(request.url).pathname}`);
+    const final = await settleManagedMachineDeleteIntent({
+      machine,
+      invoke: async (role, body) => StrictJsonValueSchema.parse(await runtime.handlers.get(role)!(body, runtime.context)),
+      report: async ({ result, observation }) => {
+        if (reports.length < 2) expect(mutations()).toEqual([`DELETE ${machinePath}`]);
+        if (reports.length === 1) expect(observation).toMatchObject({ availability: 'present', power: 'running' });
+        if (reports.length === 2) expect(observation).toMatchObject({ availability: 'absent' });
+        reports.push(result.kind);
+        return ManagedMachineFullV1Schema.parse({
+          ...machine,
+          ...(result.kind === 'confirmed' ? { allocation: 'confirmed-absent', resource: undefined } : {}),
+          nativeOperationRef: result.kind === 'accepted' ? result.nativeOperationRef : undefined,
+        });
+      },
+      onNativeFailureReportError(error) { throw error; },
+    });
+    expect(reports).toEqual(['accepted', 'accepted', 'confirmed']);
+    expect(final).toMatchObject({ allocation: 'confirmed-absent' });
+    expect(mutations()).toEqual([`DELETE ${machinePath}`, `DELETE ${volumePath}`, 'POST /graphql', `DELETE ${appPath}`]);
+  });
+  it.each([
+    { status: 503, kind: 'unknown', httpStatusClass: '5xx' },
+    { status: 429, kind: 'refused', httpStatusClass: '4xx' },
+  ])('keeps an unaccepted Fly DELETE HTTP $status distinct from a confirmation failure', async ({ status, kind, httpStatusClass }) => {
+    const runtime = await activated({}, status);
+    const result = MachineProvisionerDestroyResultV1Schema.parse(await runtime.handlers.get('destroy')!({ resource }, runtime.context));
+    expect(result).toMatchObject({ kind, nativeCause: { httpStatusClass } });
+    expect(runtime.requests.map(request => request.method)).toEqual(['DELETE']);
   });
   it.each(['created', 'starting'])('defers bootstrap while the exact Fly Machine is %s', async state => {
     const runtime = await activated({ id: resource.machineId, state, region: 'ams', config: {

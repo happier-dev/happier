@@ -14,8 +14,9 @@ const input = { operationId, input: {
 } };
 type Request = { url: string; method: string; body?: Uint8Array };
 const response = (status: number, value: unknown) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)) });
-function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: boolean; foreign?: boolean; refused?: boolean; failed?: boolean; setupExitCode?: number; deletePending?: boolean; deleteBlocked?: boolean } = {}) {
+function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: boolean; foreign?: boolean; refused?: boolean; failed?: boolean; setupExitCode?: number; deletePending?: boolean; deleteBlocked?: boolean; firstDeleteReadUnavailable?: boolean } = {}) {
   let guest = false, saved = false, status = 'saving', waits = 0, deletionAccepted = false;
+  let firstDeleteReadUnavailable = options.firstDeleteReadUnavailable;
   const calls: Request[] = [];
   const snapshot = () => ({ name, sourceSandboxId: options.foreign ? 'bx_abcdefgh' : 'bx_23456789', snapshotId: 'snap-one', createdAt: '2026-11-15T00:00:00Z', status });
   const request = async (request: Request) => {
@@ -31,6 +32,10 @@ function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: bo
     if (path.endsWith('/sandboxes')) return response(200, { ok: true, type: 'sandbox.list', sandboxes: guest ? [{ id: 'bx_23456789' }] : [] });
     if (path.endsWith('/sandboxes/bx_23456789')) {
       if (method === 'DELETE') { deletionAccepted = true; if (!options.deletePending && !options.deleteBlocked) guest = false; return response(202, { ok: true, type: 'sandbox.deleting', operation: { id: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'sandbox', targetId: 'bx_23456789', status: 'pending' } }); }
+      if (deletionAccepted && firstDeleteReadUnavailable) {
+        firstDeleteReadUnavailable = false;
+        return response(503, { ok: false, code: 'service_unavailable' });
+      }
       return guest ? response(200, { ok: true, type: 'sandbox.info', sandbox: { id: 'bx_23456789', state: options.failed ? 'cancelled' : 'ready' } }) : response(404, { ok: false, code: 'not_found' });
     }
     if (path.includes('/deletion-operations/')) return response(200, { ok: true, type: 'deletion.operation', operation: { id: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'sandbox', targetId: 'bx_23456789', status: options.deleteBlocked ? 'blocked' : 'pending' } });
@@ -141,8 +146,12 @@ describe('Boat native preparation through public Actions', () => {
     } finally { upload.mockRestore(); await kit.dispose(); }
   });
 
-  it('continues an accepted builder deletion after reactivation without another DELETE', async () => {
-    const native = fixture({ lost: 'create', deletePending: true });
+  it.each([
+    { firstDeleteReadUnavailable: false, firstKind: 'pending', operationReads: 2 },
+    { firstDeleteReadUnavailable: true, firstKind: 'unknown', operationReads: 1 },
+  ])('continues an accepted builder deletion after reactivation from $firstKind without another DELETE',
+    async ({ firstDeleteReadUnavailable, firstKind, operationReads }) => {
+    const native = fixture({ lost: 'create', deletePending: true, firstDeleteReadUnavailable });
     const activate = () => createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: native.services });
     const firstKit = await activate();
     const deletes = () => native.calls.filter(call => call.method === 'DELETE');
@@ -151,7 +160,9 @@ describe('Boat native preparation through public Actions', () => {
       const build = await firstKit.invokeAction('prepare-build', input, { surface: 'plugin' });
       if (build.kind !== 'unknown') throw new Error('Expected the lost create to retain its operation');
       const first = await firstKit.invokeAction('prepare-destroy', { nativeOperation: build.nativeOperationRef }, { surface: 'plugin' });
-      if (first.kind !== 'pending') throw new Error('Expected pending cleanup while the builder is visible');
+      expect(first).toMatchObject({ kind: firstKind, ...(firstDeleteReadUnavailable ? { code: 'native_service_unavailable' } : {}),
+        nativeOperationRef: { value: { deletion: { sandboxId: 'bx_23456789', operationId: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } } } });
+      if (first.kind !== 'pending' && first.kind !== 'unknown') throw new Error('Expected retained builder cleanup');
       expect(deletes()).toHaveLength(1);
       retained = JSON.parse(JSON.stringify(first.nativeOperationRef));
     } finally { await firstKit.dispose(); }
@@ -161,7 +172,7 @@ describe('Boat native preparation through public Actions', () => {
       const second = await restarted.invokeAction('prepare-destroy', { nativeOperation: retained }, { surface: 'plugin' });
       expect(deletes()).toHaveLength(1);
       if (second.kind !== 'pending') throw new Error('Expected the visible builder to remain pending');
-      expect(native.calls.filter(call => new URL(call.url).pathname.endsWith('/deletion-operations/bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'))).toHaveLength(2);
+      expect(native.calls.filter(call => new URL(call.url).pathname.endsWith('/deletion-operations/bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'))).toHaveLength(operationReads);
       native.finishDeletion();
       expect(await restarted.invokeAction('prepare-destroy', { nativeOperation: second.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(deletes()).toHaveLength(1);

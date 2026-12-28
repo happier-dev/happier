@@ -493,6 +493,11 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
       if (deletion.kind !== 'ok' && deletion.kind !== 'absent') return cleanupFailure(unknown, deletion, deletion.reason, true);
     }
     const machine = await http(machinePath(resource));
+    // Keep the accepted delete handle through transient confirmation failures.
+    if (machine.kind === 'unavailable'
+      && (machine.reason === 'native-error' || machine.reason === 'transport' || machine.status === 429)) {
+      return { ...unknown, kind: 'pending' };
+    }
     const observed = machine.kind === 'ok' ? FlyMachineSchema.safeParse(machine.value) : undefined;
     if (machine.kind !== 'absent' && !(observed?.success && observed.data.id === resource.machineId && observed.data.state === 'destroyed')) {
       if (observed?.success && observed.data.id === resource.machineId) return { ...unknown, kind: 'pending' };
