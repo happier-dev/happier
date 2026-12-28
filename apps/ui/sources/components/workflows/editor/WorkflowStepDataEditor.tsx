@@ -6,7 +6,7 @@ import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMe
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_TYPE_SCALE, HappierPageRowFieldLayoutContext, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
 import { useLocalSetting } from '@/sync/store/hooks';
 
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowAuthoredResultReference, WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowActionFieldBindingV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@happier-dev/protocol/workflows/workflowActionTextV1';
@@ -514,17 +514,30 @@ function WorkflowLiteralInput(props: Readonly<{
     onChange: (value: JsonValue) => void;
 }>) {
     const [focused, setFocused] = React.useState(false);
+    const [text, setText] = React.useState(() => literalText(props.value));
+    const lastEdit = React.useRef<JsonValue | undefined>(undefined);
+    React.useEffect(() => {
+        if (lastEdit.current !== undefined && sameStrictJsonValue(lastEdit.current, props.value)) return;
+        lastEdit.current = undefined;
+        setText(literalText(props.value));
+    }, [props.value]);
+
     return (
         <TextInput
             testID={`${props.rowId}-literal`}
             style={workflowEditorStyles.inlineValue}
-            value={(!focused ? props.displayLabel : null) ?? literalText(props.value)}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
+            value={focused ? text : props.displayLabel ?? literalText(props.value)}
+            onFocus={() => { setText(literalText(props.value)); setFocused(true); }}
+            onBlur={() => { lastEdit.current = undefined; setFocused(false); }}
             // An empty value well says what goes in it (DESIGN-7 N5), never a blank grey box.
             placeholder={t('workflows.condition.literalPlaceholder')}
             accessibilityLabel={t('workflows.condition.valuePlaceholder')}
-            onChangeText={(text) => props.onChange(parseLiteral(text))}
+            onChangeText={(text) => {
+                const value = parseLiteral(text);
+                lastEdit.current = value;
+                setText(text);
+                props.onChange(value);
+            }}
         />
     );
 }

@@ -92,6 +92,37 @@ function selectTrigger(root: ReactTestInstance, testID: string): ReactTestInstan
 }
 
 describe('WorkflowStepDataEditor field selects', () => {
+    it('preserves fractional literal text between keystrokes and restores the authored value on reopen', async () => {
+        const draft = createWorkflowEditorDraft({ draftId: 'fraction' });
+        let value: Extract<WorkflowValueReference, { kind: 'literal' }>['value'] = '';
+        const renderField = (key: string) => <WorkflowValueReferenceEditor
+            key={key} reference={{ kind: 'literal', value }} index={0} draft={draft} stepId={draft.blocks[0]!.id}
+            onChange={next => { if (next.kind === 'literal') value = next.value; }}
+            literalOnly testIDPrefix="fraction" />;
+        const screen = await renderScreen(renderField('first'));
+        const id = 'fraction-input-0-literal';
+        const field = () => screen.findByTestId(id)!;
+        await act(async () => field().props.onFocus());
+        for (const char of '0.05') {
+            await act(async () => screen.changeTextByTestId(id, field().props.value + char));
+            await screen.update(renderField('first'));
+        }
+        expect(value).toBe(0.05);
+        await act(async () => field().props.onBlur());
+        await screen.update(renderField('reopened'));
+        expect(field().props.value).toBe('0.05');
+        await act(async () => field().props.onFocus());
+        await act(async () => screen.changeTextByTestId(id, '0.05'));
+        await screen.update(renderField('reopened'));
+        expect(value).toBe(0.05);
+        await act(async () => screen.changeTextByTestId(id, 'ready'));
+        await screen.update(renderField('reopened'));
+        expect(value).toBe('ready');
+        value = 2;
+        await screen.update(renderField('reopened'));
+        expect(field().props.value).toBe('2');
+    });
+
     it('names the originating Session in Action value references', () => {
         expect(formatWorkflowValueReference(createWorkflowEditorDraft({ draftId: 'origin-reference' }), { kind: 'origin_session_id' }))
             .toBe('workflows.page.inspector.originSession');
