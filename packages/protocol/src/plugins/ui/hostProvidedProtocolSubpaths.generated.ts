@@ -3562,6 +3562,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/usage/coach/coachDigestSuggestion',
     '@happier-dev/protocol/usage/coach/coachFinding',
     '@happier-dev/protocol/usage/coach/coachRemedy',
+    '@happier-dev/protocol/usage/coach/coachSuppressionsKey',
     '@happier-dev/protocol/usage/coach/coachVendorFacts',
     '@happier-dev/protocol/usage/coach/evaluateUsageCoach',
     '@happier-dev/protocol/usage/coach/usageCoachUnusedAllowance',
