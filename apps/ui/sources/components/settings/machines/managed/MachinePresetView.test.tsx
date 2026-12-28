@@ -3417,6 +3417,109 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each(['existing', 'first', 'reconnect'] as const)('uses the addressed Home for the %s Git account', async (kind) => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    const { getActiveServerSnapshot, setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { Modal } = await import('@/modal');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { applyManagedMachinePresetUpdateFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+    const otherId = harness.findByServerUrl('https://other.example')!.serverId;
+    const { GITHUB_CONNECTED_ACCOUNT_SERVICE: service } = await import('@happier-dev/plugin-sdk/connected-accounts');
+    const otherService = { pluginId: 'fixture.forge', localId: 'forge-account' };
+    const account = (accountId: string, displayName: string) => ({
+      ref: { service, accountId }, displayName, status: 'connected', kind: 'token', authenticationModeId: 'fine-grained-pat',
+      revisionSemantics: 'revisioned', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+      configurationReady: true, configurationRevision: null, scopes: [],
+    });
+    const mine = account('addressed-git', 'Addressed Git account');
+    const focusedAccount = account('focused-git', 'Focused Git account');
+    const unrelated = kind === 'first' ? focusedAccount : { ...focusedAccount, ref: { ...focusedAccount.ref, service: otherService } };
+    const otherKey = buildQualifiedPluginContributionKey(otherService);
+    const key = buildQualifiedPluginContributionKey(service);
+    const originalRpc = boundary.rpc.getMockImplementation()!;
+    const projection = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+      protocolVersion: 1, projection: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE, familiesById: {
+        ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.familiesById,
+        scmBackends: { family: 'scmBackends', entriesById: {} },
+        scmHostingProviders: { family: 'scmHostingProviders', entriesById: {
+          [otherKey]: { id: otherKey, pluginId: otherService.pluginId, localId: otherService.localId, kind: 'custom', displayName: 'Other Git host',
+            description: 'Git hosting', baseUrl: 'https://git.other.example', urlSafety: {}, capabilities: {}, operations: {}, authService: otherService },
+          [key]: { id: key, pluginId: service.pluginId, localId: service.localId, kind: 'github', displayName: 'GitHub',
+            description: 'Git hosting', baseUrl: 'https://github.com', urlSafety: {}, capabilities: {}, operations: {}, authService: service },
+        } },
+      } },
+    });
+    boundary.rpc.mockImplementation(request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+      ? projection : originalRpc(request));
+    for (const [id, serverIdentityId] of [[scopeId, 'srv_history'], [otherId, 'srv_other']] as const) {
+      const features = createRootLayoutFeaturesResponse({ features: { connectedServices: { enabled: true } },
+        capabilities: { serverIdentity: { serverIdentityId }, connectedServices: {
+          credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 },
+        } },
+      });
+      primeServerFeaturesSnapshot({ serverId: id, snapshot: { status: 'ready', features } });
+      harness.answer(id, '/v1/features', { body: features });
+      harness.answer(id, '/v1/features/authenticated', { body: features });
+    }
+    const focused = AccountProfileSchema.parse({ id: 'other', connectedAccountsV4: [unrelated] });
+    let addressed = AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: kind === 'first' ? [] : [{ ...mine, status: kind === 'reconnect' ? 'needs_reauth' : mine.status }] });
+    harness.answer(otherId, '/v1/account/profile', { body: focused });
+    harness.answer(serverId, '/v1/account/profile', { select: () => ({ body: addressed }) });
+    await setActiveServer({ serverId: otherId });
+    const focusedId = getActiveServerSnapshot().serverId;
+    storage.setState({ profile: focused, profileScope: { serverId: focusedId, accountId: 'other' } });
+    expect(storage.getState().profile.connectedAccountsV4).toEqual([expect.objectContaining({ ref: unrelated.ref })]);
+    let stored = createPlainManagedMachinePresetFixture({ ...preset, projectFiles: { kind: 'git_clone', ...(kind === 'reconnect' ? { gitAccount: mine.ref } : {}) } });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: input => {
+      stored = applyManagedMachinePresetUpdateFixture(stored, ManagedMachinePresetUpdateInputV1Schema.parse(input));
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const show = vi.spyOn(Modal, 'show');
+    const scope = { serverId: scopeId, accountId: 'owner' };
+    const testID = 'machine-preset.project-files.git-account';
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    const menu = (mounted: typeof screen) => mounted.findAllByType(DropdownMenu)
+      .find(node => node.props.testID === `${testID}:menu`);
+    try {
+      if (kind === 'first') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${testID}.connect`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${testID}.connect`);
+        await waitForHomeGovernance(() => expect(show.mock.lastCall?.[0]).toMatchObject({
+          props: { request: { intent: 'add', scope, service } },
+        }));
+      } else {
+        await waitForHomeGovernance(() => expect(menu(screen)).toBeDefined());
+        await act(async () => menu(screen)!.props.onOpenChange!(true));
+        const choices = () => menu(screen)?.props.items.filter(item => item.category === 'targets') ?? [];
+        await waitForHomeGovernance(() => expect(choices()).toEqual([expect.objectContaining({ title: mine.displayName, disabled: false })]));
+        await act(async () => menu(screen)!.props.onSelect(choices()[0]!.id));
+        if (kind === 'reconnect') await waitForHomeGovernance(() => expect(show.mock.lastCall?.[0]).toMatchObject({
+          props: { request: { intent: 'reconnect', scope, account: mine.ref } },
+        }));
+      }
+      if (kind !== 'existing') {
+        addressed = AccountProfileSchema.parse({ id: 'owner', connectedAccountsV4: [mine] });
+        const modal = show.mock.lastCall?.[0].props as { onResult: (result: { kind: 'connected'; account: typeof mine.ref }) => void };
+        await act(async () => modal.onResult({ kind: 'connected', account: mine.ref }));
+      }
+      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/update'))
+        .toEqual([expect.objectContaining({ serverId })]));
+      await waitForHomeGovernance(() => expect(stored.content).toMatchObject({
+        t: 'plain', v: { projectFiles: { kind: 'git_clone', gitAccount: mine.ref } },
+      }));
+      const reopened = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+      try {
+        await waitForHomeGovernance(() => expect(reopened.getTextContent()).toContain(mine.displayName));
+        expect(reopened.getTextContent()).not.toContain(unrelated.displayName);
+        expect(getActiveServerSnapshot().serverId).toBe(focusedId);
+      } finally { await reopened.unmount(); }
+    } finally { show.mockRestore(); await screen.unmount(); }
+  });
+
   it('Project files: a preset that stored no files shows Copy once, and choosing its content stores that choice', async () => {
     const serverId = await seed();
     await seedConfiguration(serverId);
