@@ -2142,6 +2142,12 @@ async function preparePlannedProtocolExports(plan, packageJsonByDir, { env, publ
   if (!protocol) return;
   const generator = join(protocol.dir, 'scripts/generate-exports.mjs');
   if (!existsSync(generator)) return;
+  // The exports are read from the sources, and Git ignores this one: a fresh checkout has to make it first.
+  const policies = join(protocol.dir, 'scripts/generate-embedded-feature-policies.mjs');
+  if (existsSync(policies) && !existsSync(join(protocol.dir, 'src/features/embeddedFeaturePolicies.generated.ts'))) {
+    const { writeEmbeddedFeaturePolicies } = await import(pathToFileURL(policies).href);
+    await writeEmbeddedFeaturePolicies({ repoRoot: join(protocol.dir, '../..'), env });
+  }
   const { prepareProtocolExports } = await import(pathToFileURL(generator).href);
   try {
     const manifest = await prepareProtocolExports({ packageRoot: protocol.dir, env, publicationMode, signal });

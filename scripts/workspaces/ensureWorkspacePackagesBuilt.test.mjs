@@ -3034,7 +3034,11 @@ test('Protocol development preparation publishes a new explicit leaf alias befor
   const generator = new URL('../../packages/protocol/scripts/generate-exports.mjs', import.meta.url).href;
   writeFileSync(join(dir, 'scripts/generate-exports.mjs'), `export * from ${JSON.stringify(generator)};`);
   await (await import(generator)).generateProtocolExports({ packageRoot: dir });
-  writeFileSync(join(dir, 'src/systemSessionMarker.ts'), 'export const value = 43;');
+  // Git ignores the policy module, so a fresh checkout starts without it.
+  writeFileSync(join(dir, 'src/systemSessionMarker.ts'),
+    "import './features/embeddedFeaturePolicies.generated.js'; export const value = 43;");
+  const policies = new URL('../../packages/protocol/scripts/generate-embedded-feature-policies.mjs', import.meta.url).href;
+  writeFileSync(join(dir, 'scripts/generate-embedded-feature-policies.mjs'), `export * from ${JSON.stringify(policies)};`);
   // Public leaves use the wildcard. A new explicit alias changes the projection
   // and must be rejected by CI/artifact consumers until authoring publishes it.
   writeFileSync(join(dir, 'export-aliases.json'), JSON.stringify({
@@ -3050,7 +3054,8 @@ test('Protocol development preparation publishes a new explicit leaf alias befor
         const packages = await readWorkspacePackages(join(buildDir, '../..'));
         assert.equal(resolveWorkspaceSource(packages, '@happier-dev/protocol/systemSessionMarker'),
           join(buildDir, 'src/systemSessionMarker.ts'));
-        for (const name of ['index', 'systemSessionMarker']) {
+        mkdirSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'features'));
+        for (const name of ['index', 'systemSessionMarker', 'features/embeddedFeaturePolicies.generated']) {
           await writeFile(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, `${name}.js`), await readFile(join(buildDir, `src/${name}.ts`), 'utf8'));
           await writeFile(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, `${name}.d.ts`), 'export declare const value: number;');
         }
