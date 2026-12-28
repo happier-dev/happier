@@ -41,7 +41,7 @@ import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { buildNewConnectedAccountPoolRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { areSnapshotProjectionsEquivalent, retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
@@ -271,11 +271,22 @@ function LivePoolEditor({ sheets, ...props }: Omit<PoolEditorProps, 'legUsageByG
 
 function usePoolEditorDraft(selected?: MultiProviderPoolV1) {
     const [blank] = React.useState((): MultiProviderPoolV1 => ({ id: randomUUID(), label: '', legs: [], models: [] }));
-    const [edited, setEdited] = React.useState<MultiProviderPoolV1 | null>(null);
-    return { draft: edited ?? selected ?? blank, dirty: edited !== null, setEdited };
+    const [edited, setDraft] = React.useState<{
+        value: MultiProviderPoolV1;
+        base?: { pool: MultiProviderPoolV1; settingsVersion: number | null };
+    } | null>(null);
+    const setEdited = (value: MultiProviderPoolV1 | null) => {
+        if (value === null) {
+            setDraft(null);
+            return;
+        }
+        const base = selected ? { pool: selected, settingsVersion: getStorage().getState().settingsVersion } : undefined;
+        setDraft(current => ({ value, base: current ? current.base : base }));
+    };
+    return { draft: edited?.value ?? selected ?? blank, dirty: edited !== null, base: edited?.base, setEdited };
 }
 
-function PoolEditorBody({ draft, dirty, setEdited, ...props }: PoolEditorProps & ReturnType<typeof usePoolEditorDraft>) {
+function PoolEditorBody({ draft, dirty, base, setEdited, ...props }: PoolEditorProps & ReturnType<typeof usePoolEditorDraft>) {
     const { selected } = props;
     const { theme } = useUnistyles();
     const addGlyph = <Icon name="plus" size={14} color={theme.colors.text.primary} />;
@@ -310,13 +321,18 @@ function PoolEditorBody({ draft, dirty, setEdited, ...props }: PoolEditorProps &
         try {
             const { settings, settingsVersion } = getStorage().getState();
             const previous = settings.multiProviderPoolsV1;
+            const currentPool = base && previous.find(pool => pool.id === base.pool.id);
+            // Keep the draft's write precondition when this pool changed or disappeared.
+            const expectedSettingsVersion = value !== null && base && !areSnapshotProjectionsEquivalent(base.pool, currentPool)
+                ? base.settingsVersion
+                : settingsVersion;
             const next = value === null
                 ? previous.filter(pool => pool.id !== draft.id)
                 : previous.some(pool => pool.id === value.id)
                     ? previous.map(pool => pool.id === value.id ? value : pool)
                     : [...previous, value];
             if (await props.setSetting(MULTI_PROVIDER_POOL_SETTINGS.settings.multiProviderPools, next, {
-                confirmed: true, expectedSettingsVersion: settingsVersion ?? undefined,
+                confirmed: true, expectedSettingsVersion: expectedSettingsVersion ?? undefined,
             })) {
                 setEdited(null);
                 if (selected?.id !== value?.id) props.openPool(value?.id ?? null);
@@ -392,10 +408,10 @@ function PoolEditorBody({ draft, dirty, setEdited, ...props }: PoolEditorProps &
             // A saved pool is quiet until it is changed; a new one always offers its way out.
             cancelAction={dirty || !selected ? {
                 testID: 'multi-provider-pool:cancel', title: t('common.cancel'),
-                onPress: () => { setEdited(null); if (!selected) props.openPool(null); },
+                onPress: () => { setEdited(null); if (!selected && !props.missing) props.openPool(null); },
             } : undefined}
             primaryAction={dirty || !selected ? {
-                testID: 'multi-provider-pool:save', title: selected ? t('common.save') : t('connectedServicesPool.create'), loading: busy,
+                testID: 'multi-provider-pool:save', title: selected || props.missing ? t('common.save') : t('connectedServicesPool.create'), loading: busy,
                 disabled: !props.ready || busy || !draft.label.trim() || draft.legs.length === 0,
                 onPress: () => fireAndForget(persist({ ...draft, label: draft.label.trim() }), { tag: 'multiProviderPool.save' }),
             } : undefined}
