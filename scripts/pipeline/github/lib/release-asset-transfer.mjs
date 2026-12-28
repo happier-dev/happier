@@ -1,8 +1,10 @@
 // @ts-check
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, createReadStream, openSync } from 'node:fs';
+import { once } from 'node:events';
+import { text } from 'node:stream/consumers';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -28,15 +30,15 @@ export async function runReleaseAssetUpload(args, { env, timeoutMs }) {
 }
 
 /**
- * Drain all started uploads before failing the batch, leaving a resumable draft.
+ * Drain all started transfers before failing the batch. An interrupted upload leaves a resumable draft.
  * @template T
- * @param {T[]} assets
- * @param {(asset: T) => Promise<void>} upload
+ * @param {readonly T[]} assets
+ * @param {(asset: T) => Promise<void>} transfer
  */
-export async function uploadReleaseAssets(assets, upload) {
+export async function transferReleaseAssets(assets, transfer) {
   const concurrency = 4;
   for (let offset = 0; offset < assets.length; offset += concurrency) {
-    const results = await Promise.allSettled(assets.slice(offset, offset + concurrency).map(upload));
+    const results = await Promise.allSettled(assets.slice(offset, offset + concurrency).map((asset) => transfer(asset)));
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason;
     }
@@ -131,7 +133,7 @@ export function isAlreadyUploadedReleaseAssetError(error) {
   return /already exists/i.test(formatExecError(error));
 }
 
-/** @param {{ repo: string; asset: { id: string; name: string }; destination: string; env: Record<string, string>; dryRun?: boolean; policy?: ReturnType<typeof resolveReleaseAssetTransferPolicy> }} input */
+/** @param {{ repo: string; asset: { id: string | number; name: string }; destination: string; env?: Record<string, string>; dryRun?: boolean; policy?: ReturnType<typeof resolveReleaseAssetTransferPolicy> }} input */
 export async function downloadReleaseAssetById({ repo, asset, destination, env, dryRun, policy }) {
   const args = ['api', `repos/${repo}/releases/assets/${asset.id}`, '-H', 'Accept: application/octet-stream'];
   if (dryRun) {
@@ -141,10 +143,16 @@ export async function downloadReleaseAssetById({ repo, asset, destination, env, 
   await downloadReleaseAssetWithRetry({
     name: `${asset.name} (asset ${asset.id})`,
     policy,
-    download: (timeoutMs) => {
+    download: async (timeoutMs) => {
       const output = openSync(destination, 'w');
       try {
-        execFileSync('gh', args, { env: { ...process.env, ...env }, stdio: ['ignore', output, 'pipe'], timeout: timeoutMs });
+        const child = spawn('gh', args, { env: { ...process.env, ...env }, stdio: ['ignore', output, 'pipe'], timeout: timeoutMs });
+        const [stderr, [code, signal]] = await Promise.all([text(child.stderr), once(child, 'close')]);
+        if (code !== 0) {
+          throw Object.assign(new Error(`Command failed: gh ${args.join(' ')}\n${stderr}`), {
+            stderr, ...(signal === 'SIGTERM' ? { code: 'ETIMEDOUT' } : {}),
+          });
+        }
       } finally {
         closeSync(output);
       }
