@@ -191,6 +191,8 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       defaultScope: 'turn_delta',
       allowUnknownMeasurements: nativeUsage !== null,
     });
+    // A stored context gauge names no scope and measures no usage, so it says nothing about this turn's sum.
+    if (!nativeUsage && data.scope === undefined && observation && !observation.tokens && !observation.cost) return;
     if (observation) exactTurnUsage.observe(observation, nativeUsage ? observation.key ?? undefined : undefined);
   };
 

@@ -162,3 +162,23 @@ it('settles the exact withdrawn original while its sibling and discussion reply 
         reply: { v: 1, status: 'unavailable' },
     });
 });
+
+it('sums measured Workflow usage beside a context gauge, and withholds it beside an unmeasured reply', async () => {
+    const row = (seq: number, data: Record<string, unknown>, meta?: Record<string, unknown>) => ({
+        seq, id: `row-${seq}`,
+        content: { t: 'plain' as const, v: { role: 'agent', content: { type: 'acp', agentId: 'opencode', data }, ...(meta ? { meta } : {}) } },
+    });
+    const measured = row(2, { type: 'token_count', input_tokens: 10, output_tokens: 5 });
+    const gauge = row(3, { type: 'token_count', context_used_tokens: 900, context_window_tokens: 1000 });
+    const unmeasured = row(3, { type: 'token_count', scope: 'turn_delta', context_used_tokens: 900 });
+    const text = row(4, { type: 'text', text: 'Answer' });
+    const done = { seq: 5, id: 'row-5', content: { t: 'plain' as const, v: { role: 'agent', content: { type: 'event', data: { type: 'task_complete' } } } } };
+    const observe = async (rows: Awaited<ReturnType<AssistantTurnTranscriptReader['readPage']>>) =>
+        await readAssistantTurnOutcomeAfterCurrentUserTurn({ materializedSeq: 1, localId: 'input', transcript: {
+            openContent: content => content.t === 'plain' ? content.v : null,
+            readPage: async ({ afterSeq }) => rows.filter(entry => entry.seq > afterSeq),
+        } });
+
+    expect(await observe([measured, gauge, text, done])).toMatchObject({ kind: 'completed', usage: { inputTokens: 10, outputTokens: 5 } });
+    expect(await observe([measured, unmeasured, text, done])).not.toHaveProperty('usage');
+});
