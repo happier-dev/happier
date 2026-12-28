@@ -406,6 +406,13 @@ export const SessionDraftRecordV2Schema: z.ZodMiniObject<{
 });
 export type SessionDraftRecordV2 = z.infer<typeof SessionDraftRecordV2Schema>;
 
+const draftUpdatedAt = SessionDraftRecordV2Schema.shape.updatedAt;
+export const SessionDraftOwnerPresenceResponseSchema = z.discriminatedUnion('present', [
+  z.strictObject({ present: z.literal(true), updatedAt: draftUpdatedAt }),
+  z.strictObject({ present: z.literal(false), updatedAt: z.nullable(draftUpdatedAt) }),
+]);
+export type SessionDraftOwnerPresenceResponse = z.infer<typeof SessionDraftOwnerPresenceResponseSchema>;
+
 export const SessionDraftReadRequestV2Schema = z.strictObject({
   address: SessionDraftAddressV2Schema,
 });

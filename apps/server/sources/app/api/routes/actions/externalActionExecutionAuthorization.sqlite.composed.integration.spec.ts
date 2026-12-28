@@ -27463,7 +27463,7 @@ describe("external Action execution authorization", () => {
                 await saveDraft(sessionId);
                 expect((await presence(sessionId)).json()).toEqual({ present: true });
                 const plainOwner = { authorization: `Bearer ${guestBearer}`, ...currentAccountStoredContentCompatibilityHeaders };
-                expect((await presence(sessionId, plainOwner)).json()).toEqual({ present: true });
+                expect((await presence(sessionId, plainOwner)).json()).toEqual({ present: true, updatedAt: expect.any(Number) });
                 expect((await presence(ownersSession.id, plainOwner)).statusCode).toBe(403);
                 expect((await presence(otherSession.id, plainOwner)).statusCode).toBe(403);
                 for (const id of [sibling.id, ownersSession.id, otherSession.id]) {

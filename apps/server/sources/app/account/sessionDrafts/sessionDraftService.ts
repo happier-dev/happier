@@ -1,7 +1,7 @@
 import type { ReadyAccountEncryptionTransitionFence } from '@/app/encryption/accountEncryptionTransition';
 import { readAccountScopedTargetWritesRejectionInTx, readAccountScopedWritesRejectionInTx, type AccountScopedWritePolicyChanged } from '@/app/encryption/accountScopedWritePolicy';
 import { SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1, SESSION_DRAFT_SOCKET_EVENT, canonicalSessionDraftAddressV1, type SessionDraftExpectedRevisionV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
-import { SESSION_DRAFT_V2_SOCKET_EVENT, SessionDraftStoredContentEnvelopeV2StoredSchema, buildSessionDraftAccountChangeEntityIdV2, canonicalSessionDraftAddressV2, isSessionDraftAddressV1, isSessionDraftContentV1, isAccountOwnedDraftAddressV2, type SessionDraftAddressKindV2, type SessionDraftAddressV2, type SessionDraftListResponseV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2, type AccountOwnedDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { SESSION_DRAFT_V2_SOCKET_EVENT, SessionDraftStoredContentEnvelopeV2StoredSchema, buildSessionDraftAccountChangeEntityIdV2, canonicalSessionDraftAddressV2, isSessionDraftAddressV1, isSessionDraftContentV1, isAccountOwnedDraftAddressV2, type SessionDraftAddressKindV2, type SessionDraftAddressV2, type SessionDraftListResponseV2, type SessionDraftMutateResponseV2, type SessionDraftOwnerPresenceResponse, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2, type AccountOwnedDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { type AccountEncryptionMigrateSessionDraftsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
 import * as privacyKit from "privacy-kit";
@@ -294,24 +294,35 @@ function sessionBoundDraftKeys(sessionId: string) {
     ];
 }
 
-export async function hasSessionBoundDraft(input: Readonly<{
+export async function readSessionBoundDraftPresence(input: Readonly<{
     accountId: string;
     sessionId: string;
     access: { kind: "admitted-runtime" } | { kind: "owner"; authentication: SessionAccessAuthentication };
-}>): Promise<boolean | null> {
+}>): Promise<SessionDraftOwnerPresenceResponse | { present: boolean } | null> {
+    const where = { accountId: input.accountId, OR: sessionBoundDraftKeys(input.sessionId) };
     return await inReadSnapshot(async tx => {
-        if (input.access.kind === "owner") {
-            const readable = await buildSessionDraftReadAccessWhere(tx, input.accountId, input.access.authentication);
-            const session = await tx.session.findFirst({
-                where: { id: input.sessionId, accountId: input.accountId, encryptionMode: "plain", AND: [readable] },
-                select: { id: true },
+        if (input.access.kind === "admitted-runtime") {
+            const live = await tx.userKVStore.findFirst({
+                where: { ...where, value: { not: null } },
+                select: { key: true },
             });
-            if (!session) return null;
+            return { present: live !== null };
         }
-        return (await tx.userKVStore.findFirst({
-            where: { accountId: input.accountId, value: { not: null }, OR: sessionBoundDraftKeys(input.sessionId) },
-            select: { key: true },
-        })) !== null;
+
+        const readable = await buildSessionDraftReadAccessWhere(tx, input.accountId, input.access.authentication);
+        const session = await tx.session.findFirst({
+            where: { id: input.sessionId, AND: [readable] },
+            select: { id: true },
+        });
+        if (!session) return null;
+
+        const { _count, _max } = await tx.userKVStore.aggregate({
+            where,
+            _count: { value: true },
+            _max: { updatedAt: true },
+        });
+        const updatedAt = _max.updatedAt?.getTime() ?? null;
+        return { present: _count.value > 0, updatedAt };
     });
 }
 

@@ -1,6 +1,6 @@
 import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { z } from 'zod/mini';
-import { ACCOUNT_OWNED_DRAFT_ADDRESS_KINDS_V2, SESSION_DRAFT_PRESENCE_ROUTE, SessionDraftPresenceResponseSchema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { ACCOUNT_OWNED_DRAFT_ADDRESS_KINDS_V2, SESSION_DRAFT_PRESENCE_ROUTE, SessionDraftOwnerPresenceResponseSchema, SessionDraftPresenceResponseSchema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { SESSION_DRAFT_ROUTE_LIST, SESSION_DRAFT_ROUTE_MUTATE, SESSION_DRAFT_ROUTE_READ, SessionDraftListRequestV1Schema, SessionDraftListResponseV1Schema, SessionDraftMutateRequestV1Schema, SessionDraftMutateResponseV1Schema, SessionDraftReadRequestV1Schema, SessionDraftReadResponseV1Schema, SessionDraftRouteErrorResponseV1Schema } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { SESSION_DRAFT_V2_ROUTE_LIST, SESSION_DRAFT_V2_ROUTE_MUTATE, SESSION_DRAFT_V2_ROUTE_READ, SessionDraftListRequestV2Schema, SessionDraftListResponseV2Schema, SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, SessionDraftReadRequestV2Schema, SessionDraftReadResponseV2Schema, SessionDraftEpochUnavailableResponseV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 
@@ -9,7 +9,7 @@ import { PresentUserRequiredResponseSchema, requireNonMachinePresentUserSignIn }
 import { createServerFeatureGatedRouteApp, createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import { type Fastify } from "@/app/api/types";
 
-import { hasSessionBoundDraft, listSessionDrafts, mutateSessionDraft, readSessionDraft } from "./sessionDraftService";
+import { listSessionDrafts, mutateSessionDraft, readSessionBoundDraftPresence, readSessionDraft } from "./sessionDraftService";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
 type MutationResult = Awaited<ReturnType<typeof mutateSessionDraft>>;
@@ -54,16 +54,19 @@ export function registerSessionDraftRoutes(app: Fastify): void {
         preHandler: app.authenticate,
         schema: {
             params: z.object({ sessionId: z.string() }),
-            response: { 200: SessionDraftPresenceResponseSchema, 403: z.strictObject({ error: z.literal("credential_scope_denied") }) },
+            response: {
+                200: z.union([SessionDraftPresenceResponseSchema, SessionDraftOwnerPresenceResponseSchema]),
+                403: z.strictObject({ error: z.literal("credential_scope_denied") }),
+            },
         },
     }, async (request, reply) => {
-        const present = await hasSessionBoundDraft({
+        const presence = await readSessionBoundDraftPresence({
             accountId: request.userId, sessionId: request.params.sessionId,
             access: request.restrictedMachineSessionAdmission?.kind === "runtime-call" ? { kind: "admitted-runtime" }
                 : { kind: "owner", authentication: readSessionAccessAuthenticationFromRequest(request) },
         });
-        if (present === null) return reply.code(403).send({ error: "credential_scope_denied" });
-        return reply.send({ present });
+        if (presence === null) return reply.code(403).send({ error: "credential_scope_denied" });
+        return reply.send(presence);
     });
 
     drafts.post(SESSION_DRAFT_ROUTE_READ, {

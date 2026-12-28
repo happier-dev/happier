@@ -2758,6 +2758,13 @@ rearms pending messages by their durable Session addresses and retries locally r
 writes independently. An exact editor prepares its own draft without waiting for the collection.
 Unavailable context fails closed without publishing a locked Session shell.
 
+The daemon's Guard and Worktree checks use `GET /v2/sessions/:sessionId/draft-presence`.
+A signed-in Account with Session read access receives `{ present, updatedAt }` for its
+private Session and Run drafts in either encryption mode. The timestamp includes clears
+and is null when no draft row is retained. A restricted runtime receives only
+`{ present }` for its admitted Session. A daemon that cannot get a timestamp-aware
+answer treats draft state as unknown.
+
 Session recipient-envelope preparation uses that same context-only exact reader
 and its admitted opened Session key; it does not fetch unused turns or open the
 same transferable envelope a second time. The singular reader retains its
