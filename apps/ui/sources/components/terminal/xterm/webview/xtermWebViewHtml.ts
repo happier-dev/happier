@@ -1,8 +1,7 @@
 import { XTERM_WEBVIEW_BUNDLE_JS, XTERM_WEBVIEW_CSS } from './xtermWebViewAssets.generated';
 import { XTERM_READABILITY_OPTIONS } from '../readability';
-import { registerXtermReadOnlyCursorPolicy, resolveXtermCursorAppearance } from '../cursorAppearance';
-import { createXtermFindEngine, type XtermFindColors } from '../findEngine';
-import { reconcileTerminalFindSnapshot } from '../../embedded/terminalFindSnapshot';
+import { XTERM_WEBVIEW_HELPERS_JS } from './xtermWebViewHelpers.generated';
+import type { XtermFindColors } from '../findEngine';
 import {
     buildTerminalRendererInteractionContract,
     type TerminalRendererInteractionContract,
@@ -88,10 +87,8 @@ export function buildXtermWebViewHtml(params: Readonly<{
         readOnly: ${params.readOnly === true},
       };
       const INTERACTION_POLICY = ${interactionContractJson};
-      const createXtermFindEngine = ${createXtermFindEngine.toString()};
-      const reconcileTerminalFindSnapshot = ${reconcileTerminalFindSnapshot.toString()};
-      const resolveXtermCursorAppearance = ${resolveXtermCursorAppearance.toString()};
-      const registerXtermReadOnlyCursorPolicy = ${registerXtermReadOnlyCursorPolicy.toString()};
+      ${XTERM_WEBVIEW_HELPERS_JS}
+      const { createXtermFindEngine, resolveXtermCursorAppearance, registerXtermReadOnlyCursorPolicy } = globalThis.HAPPIER_XTERM_WEBVIEW_HELPERS;
       let readOnly = DEFAULT_CONFIG.readOnly;
       let currentTheme = DEFAULT_CONFIG.theme;
       const INITIAL_READY_FIT_DELAY_MS = 20;
@@ -656,7 +653,7 @@ export function buildXtermWebViewHtml(params: Readonly<{
         if (mod.SearchAddon && DEFAULT_CONFIG.theme.findColors) {
           const search = new mod.SearchAddon();
           term.loadAddon(search);
-          find = createXtermFindEngine(term, search, DEFAULT_CONFIG.theme.findColors, reconcileTerminalFindSnapshot);
+          find = createXtermFindEngine(term, search, DEFAULT_CONFIG.theme.findColors);
           find.subscribe(() => {
             const snapshot = find.getSnapshot();
             sendEnvelope({ v: 1, type: 'find.results', payload: { revision: findRevision, status: snapshot.status, retainedLines: snapshot.retainedLines } });

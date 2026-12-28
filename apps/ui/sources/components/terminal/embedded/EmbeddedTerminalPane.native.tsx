@@ -120,6 +120,7 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
     );
     const [nativeRendererFailed, setNativeRendererFailed] = React.useState(false);
     const [webViewRecoveryNonce, requestWebViewRecovery] = React.useReducer((value: number) => value + 1, 0);
+    const [webViewFailureCode, setWebViewFailureCode] = React.useState<string | null>(null);
     const quarantineActive = nativeRendererQuarantine?.renderer === selectedRenderer
         && nativeRendererQuarantine.expiresAtMs > Date.now();
     React.useEffect(() => {
@@ -142,10 +143,14 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
             expiresAtMs: Date.now() + 24 * 60 * 60 * 1000,
         });
     }, [selectedRenderer]);
-    const onWebViewRendererFailure = React.useCallback((_failure: XtermWebViewRendererFailure) => {
-        props.controller.retryConnect();
+    const onWebViewRendererFailure = React.useCallback((failure: XtermWebViewRendererFailure) => {
+        setWebViewFailureCode(failure.code);
+    }, []);
+    const retryWebView = React.useCallback(() => {
+        setWebViewFailureCode(null);
         requestWebViewRecovery();
-    }, [props.controller]);
+        props.controller.retryConnect();
+    }, [props.controller.retryConnect]);
     const nativeAccessibilityAccepted = nativeAccessibilityAcceptedByPolicy
         || hasAcceptedNativeAccessibility(resolvedNativeRendererOptions);
     const nativeSurfaceKey = props.nativeSurfaceKey?.trim() || props.testIdPrefix || 'embedded-terminal';
@@ -197,6 +202,9 @@ export const EmbeddedTerminalPane = React.memo(function EmbeddedTerminalPaneNati
             ownerStatesExit={props.ownerStatesExit}
             title={props.title}
             controller={props.controller}
+            rendererFailure={effectiveRenderer === 'xterm-webview' && webViewFailureCode
+                ? { code: webViewFailureCode, retry: retryWebView }
+                : undefined}
             onRequestClose={props.onRequestClose}
             onPaste={onPaste}
             onCopySelection={effectiveRenderer === 'ios-ghosttykit' || effectiveRenderer === 'android-termux' ? onCopySelection : null}

@@ -51,8 +51,21 @@ function keydown(fields: Readonly<{ key: string; ctrlKey?: boolean; metaKey?: bo
  * Boots the real guest page script in node:vm. Only the WebView DOM/layout boundary, the WebView timers and the
  * xterm addons are replaced; the real xterm parser handles every write.
  */
-async function bootXtermWebViewGuest() {
-    const script = buildHtml().match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
+async function bootXtermWebViewGuest(runtime: 'v8' | 'hermes' = 'v8') {
+    const originalToString = Function.prototype.toString;
+    let html: string;
+    try {
+        if (runtime === 'hermes') {
+            // Expo’s native host has function bytecode, while its WebView parses JavaScript source.
+            Function.prototype.toString = function hermesToString(this: Function) {
+                return `function ${this.name}() { [bytecode] }`;
+            };
+        }
+        html = buildHtml();
+    } finally {
+        Function.prototype.toString = originalToString;
+    }
+    const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
     if (!script) throw new Error('WebView module script missing');
     const messages: GuestMessage[] = [];
     const rootListeners = new Map<string, GuestListener[]>();
@@ -191,6 +204,12 @@ describe('buildXtermWebViewHtml', () => {
     beforeEach(() => {
         assets.bundle = '';
         assets.css = '';
+    });
+
+    it('boots and reports the terminal dimensions from a Hermes host', async () => {
+        const guest = await bootXtermWebViewGuest('hermes');
+        guest.advance(50);
+        expect(guest.ofType('ready')).toEqual([{ v: 1, type: 'ready', payload: { cols: guest.layout.cols, rows: guest.layout.rows } }]);
     });
 
     it('suppresses real parser DA replies during replay until completion and resumes live input', async () => {

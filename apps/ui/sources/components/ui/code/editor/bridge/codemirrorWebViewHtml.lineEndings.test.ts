@@ -59,7 +59,7 @@ function withHermesFunctionSource<T>(build: () => T): T {
     try { return build(); } finally { Function.prototype.toString = original; }
 }
 
-function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, runtime: 'v8' | 'hermes' = 'v8') {
+function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, runtime: 'v8' | 'hermes' = 'v8', fontFamily?: string) {
     const messages: Envelope[] = [];
     document.body.innerHTML = '<div id="root"></div>';
     vi.stubGlobal('__CM6__', { ...state, ...view, ...commands, ...language, ...autocomplete, ...search, langs: { javascript }, createCodeMirrorDecorations, createCodeMirrorLanguageIntelligence, createCodeMirrorInlineSuggestions });
@@ -80,7 +80,11 @@ function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, r
         showLineNumbers: true,
         changeDebounceMs,
         maxChunkBytes: 64_000,
+        fontFamily,
     }));
+    const pageStyle = document.createElement('style');
+    pageStyle.textContent = html.match(/<style>([\s\S]*?)<\/style>/)?.[1] ?? '';
+    document.head.append(pageStyle);
     // The WebView runs every classic script the page carries before its bridge module.
     for (const classic of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(classic[1]!)();
     const script = html.match(/<script type="module">([\s\S]*?)<\/script>/)?.[1];
@@ -100,6 +104,7 @@ function bootBridge(onMessage?: (raw: string) => void, changeDebounceMs = 100, r
     };
     const cleanup = () => {
         getView().destroy();
+        pageStyle.remove();
         for (const [type, listener] of documentListeners.mock.calls) {
             if (type === 'message') document.removeEventListener(type, listener);
         }
@@ -129,6 +134,15 @@ describe('native CodeMirror WebView line endings', () => {
                 else Reflect.deleteProperty(Range.prototype, name);
             }
         };
+    });
+
+    it('sets monospace fallbacks in the isolated editor for a native-only font', () => {
+        const bridge = bootBridge(undefined, undefined, 'hermes', 'HappierMono_400Regular');
+        cleanup = bridge.cleanup;
+        bridge.send('init', { doc: 'const answer = 42;' });
+        const editor = bridge.getView();
+        expect(getComputedStyle(editor.dom).fontFamily).toMatch(/^HappierMono_400Regular, .+monospace$/);
+        expect(getComputedStyle(editor.scrollDOM).fontFamily).toBe(getComputedStyle(editor.dom).fontFamily);
     });
 
     it.each([

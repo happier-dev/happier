@@ -279,16 +279,17 @@ describe('EmbeddedTerminalPane native renderer selection', () => {
         }).onPaste).toBe(controller.onPaste);
     });
 
-    it('reconnects and remounts xterm after its boot retry is exhausted without restarting the PTY', async () => {
-        platformState.os = 'android';
+    it.each(['ios', 'android'])('offers an explicit retry after xterm exhausts boot recovery on %s', async (os) => {
+        platformState.os = os;
         resetSurfaceState();
-        const controller = makeController();
+        const controller = { ...makeController(), status: 'not-open' as const };
 
-        await renderScreen(
+        const screen = await renderScreen(
             <EmbeddedTerminalPane
                 title="Terminal"
                 controller={controller}
                 terminalRef={{ current: null }}
+                testIdPrefix="shell"
             />,
         );
 
@@ -308,9 +309,17 @@ describe('EmbeddedTerminalPane native renderer selection', () => {
             });
         });
 
+        expect(controller.retryConnect).not.toHaveBeenCalled();
+        expect(surfaceState.xtermMountCount).toBe(1);
+        expect(screen.getTextContent()).toContain('terminalWorkspace.states.failedTitle');
+        await screen.pressByTestIdAsync('shell-state-card-details-toggle');
+        expect(screen.findByTestId('shell-state-card-details-code')?.props.children).toBe('terminal_boot_failed');
+        await screen.pressByTestIdAsync('shell-retry');
         expect(controller.retryConnect).toHaveBeenCalledTimes(1);
         expect(controller.requestRestart).not.toHaveBeenCalled();
         expect(surfaceState.xtermMountCount).toBe(2);
+        expect(screen.getTextContent()).toContain('terminalWorkspace.states.notOpen');
+        expect(screen.findByTestId('shell-state-card-details-toggle')).toBeNull();
     });
 
     it('selects iOS Ghostty from canonical feature and native availability gates without an override prop', async () => {

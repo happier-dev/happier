@@ -28,6 +28,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
         uiFontScale: typeof params.uiFontScale === 'number' && Number.isFinite(params.uiFontScale) ? params.uiFontScale : 1,
         osFontScale: typeof params.osFontScale === 'number' && Number.isFinite(params.osFontScale) ? params.osFontScale : 1,
     });
+    const fontFamily = params.fontFamily ? `${params.fontFamily}, ui-monospace, monospace` : 'ui-monospace, monospace';
     const fontSizePx = fontMetrics.fontSize;
     const lineHeightPx = fontMetrics.lineHeight;
     const numberFontSizePx = fontMetrics.lineNumberFontSize;
@@ -82,7 +83,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
       }
       .cm-editor {
         height: 100%;
-        font-family: ${params.fontFamily ?? 'monospace'};
+        font-family: ${fontFamily};
         font-size: ${fontSizePx}px;
         line-height: ${lineHeightPx}px;
       }
@@ -605,7 +606,7 @@ export function buildCodeMirrorWebViewHtml(params: Readonly<{
           },
           '.cm-scroller': {
             backgroundColor: theme.backgroundColor,
-            fontFamily: ${JSON.stringify(params.fontFamily ?? 'monospace')},
+            fontFamily: ${JSON.stringify(fontFamily)},
           },
           '.cm-content': {
             color: syntax.defaultColor,

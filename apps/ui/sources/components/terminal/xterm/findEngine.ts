@@ -6,9 +6,7 @@ import { reconcileTerminalFindSnapshot } from '../embedded/terminalFindSnapshot'
 export type XtermFindColors = Readonly<{ matchAll: string; matchCurrent: string }>;
 
 /** Renderer-local Find; matching and selection belong to the supplied xterm addon. */
-export function createXtermFindEngine(term: Terminal, addon: SearchAddon, colors: XtermFindColors,
-    reconcileSnapshot: typeof reconcileTerminalFindSnapshot = reconcileTerminalFindSnapshot,
-): FindEngine & {
+export function createXtermFindEngine(term: Terminal, addon: SearchAddon, colors: XtermFindColors): FindEngine & {
     dispose(): void;
     setColors(colors: XtermFindColors): void;
     applyQuery(query: string, options: TerminalFindSnapshot['options']): void;
@@ -18,7 +16,7 @@ export function createXtermFindEngine(term: Terminal, addon: SearchAddon, colors
     let snapshot: TerminalFindSnapshot = { open: false, query: '', options: { regex: false, matchCase: false }, status: { kind: 'idle' }, retainedLines: 0 };
     const listeners = new Set<() => void>();
     const publish = (next: TerminalFindSnapshot) => {
-        const reconciled = reconcileSnapshot(snapshot, next);
+        const reconciled = reconcileTerminalFindSnapshot(snapshot, next);
         if (reconciled === snapshot) return false;
         snapshot = reconciled;
         for (const listener of listeners) listener();
