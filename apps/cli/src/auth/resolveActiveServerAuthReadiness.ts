@@ -52,6 +52,7 @@ type ActiveServerAuthReadinessDeps = Readonly<{
   signal?: AbortSignal;
   /** Reads the facts only: the saved sign-in is neither renewed nor reconciled with the Home. */
   preview?: boolean;
+  forSignIn?: true;
 }>;
 
 export async function resolveActiveServerAuthReadiness(
@@ -71,7 +72,7 @@ export async function resolveActiveServerAuthReadiness(
   };
   const serverId = configuration.activeServerId;
   const [stored, registration] = await Promise.all([
-    readCredentialsFn().catch(handleCredentialReadError),
+    readCredentialsFn(deps.forSignIn ? { forSignIn: true } : undefined).catch(handleCredentialReadError),
     readMachineRegistrationFn(),
   ]);
   deps.signal?.throwIfAborted();

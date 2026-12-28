@@ -34,7 +34,7 @@ import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
-import { CliReloginRequiredError, clearDeliberateHomeSignOut, readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
+import { CliReloginRequiredError, StoredSignInAddressConflictError, clearDeliberateHomeSignOut, readAccountE2eeCustody, readStoredCredentialCustodyForServerId, readStoredCredentials, saveHttpHomeIdentityId, writeCredentialsDataKey, writeCredentialsLegacy, writeCredentialsTokenOnly, writeRotatedTerminalCredentials, type StoredCredentials } from '@/persistence';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import {
   deriveNativeEmailPasswordAuthenticationKey,
@@ -137,7 +137,8 @@ function throwAccountSecurityResponseFailure(data: unknown, fallback = 'authenti
 }
 
 function projectNativeCommandFailure(error: unknown, fallback: string): Readonly<{ code: string; message: string }> {
-  if (error instanceof NativeEmailCommandError || isMachineSignInRefusedError(error) || isMachineLimitReachedError(error)) return { code: error.code, message: error.message };
+  if (error instanceof NativeEmailCommandError || error instanceof StoredSignInAddressConflictError
+    || isMachineSignInRefusedError(error) || isMachineLimitReachedError(error)) return { code: error.code, message: error.message };
   if (
     (error instanceof Error && error.name === 'AbortError')
     || (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ERR_CANCELED')

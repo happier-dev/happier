@@ -23,6 +23,7 @@ import type { AccountE2eeCustody } from '@happier-dev/sync-client'
 import { dirname, join } from 'node:path'
 import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 import { configuration } from './configuration';
+import { matchesServerProfileAddress, readActiveServerFromSettingsFile } from './configuration/serverSelection';
 import { bindStoredCredentialRecoveryHistory } from './api/client/storedCredentialRecoveryHistory';
 import { readSettingsFileSnapshot, readSettingsFileSnapshotSync, type SettingsFileSnapshot } from './configuration/settingsFileSnapshot';
 import { resolveCliApiToken } from './auth/cliApiToken';
@@ -32,7 +33,7 @@ import {
   DaemonStartupSourceSchema,
   type DaemonStartupSource,
 } from './daemon/ownership/daemonOwnershipMetadata';
-import { deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './server/serverId';
+import { describeServerSelectionRetry, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './server/serverId';
 import { isLocalishServerUrl } from './server/serverUrlClassification';
 import { projectServerProfileObservation, readLegacyProfileObservation, readSavedProfileObservations,
   resolveServerProfileObservationsPath, type SavedProfileObservations } from './server/serverProfileObservationsFile';
@@ -906,7 +907,7 @@ export async function writeAccountE2eeCustodyForServerId(
     if (!stored?.encryption || stored.token !== expectedToken) return false;
     // A newer statement is saved also when the keys are history already, so it can't count after encryption is on again.
     if (encryptionOffAtMs !== undefined && encryptionOffAtMs <= (stored.encryptionOffAtMs ?? -1)) return readAccountE2eeCustody(stored) === custody;
-    await writeProfileCredentialFile(path, { ...stored, accountE2eeCustody: custody === 'historical' ? 'historical' : undefined,
+    await writeProfileCredentialFile(serverId, path, { ...stored, accountE2eeCustody: custody === 'historical' ? 'historical' : undefined,
       ...(encryptionOffAtMs === undefined ? {} : { encryptionOffAtMs }) });
     return true;
   });
@@ -1141,7 +1142,7 @@ export async function commitMachineRecoverySignIn(
   return withProfileCredentialMutation(serverId, async (path) => {
     const stored = await readStoredProfileCredentialFile(serverId, path, 'custody');
     if (signal.aborted || configuration.activeServerId !== serverId || !sameStoredCredentials(expected, stored)) return false;
-    await writeProfileCredentialFile(path, { ...expected, token }, { fsync: true });
+    await writeProfileCredentialFile(serverId, path, { ...expected, token }, { fsync: true });
     await removeMigratedCloudCredentials(serverId, path);
     return true;
   });
@@ -1164,7 +1165,7 @@ export async function commitMachineContentRootToCredentials(
     const stored = await readStoredProfileCredentialFile(serverId, path, 'custody');
     if (sameStoredCredentials(upgraded, stored)) return true;
     if (!sameStoredCredentials(expected, stored)) return false;
-    await writeProfileCredentialFile(path, upgraded, { fsync: true });
+    await writeProfileCredentialFile(serverId, path, upgraded, { fsync: true });
     await removeMigratedCloudCredentials(serverId, path);
     return true;
   });
@@ -1176,7 +1177,7 @@ export async function readCredentials(): Promise<Credentials | null> {
 }
 
 export async function readStoredCredentials(
-  options: Readonly<{ serverId?: string | null }> = {},
+  options: Readonly<{ serverId?: string | null; forSignIn?: boolean }> = {},
 ): Promise<StoredCredentials | null> {
   const serverId = options.serverId === undefined ? configuration.activeServerId : options.serverId;
   if (serverId !== null && options.serverId !== undefined && !isServerIdFilesystemSafe(serverId)) return null;
@@ -1207,7 +1208,63 @@ export async function readStoredCredentials(
   const primaryPath = options.serverId === undefined
     ? configuration.privateKeyFile
     : join(configuration.serversDir, serverId, 'access.key');
-  return await readStoredProfileCredentialFile(serverId, primaryPath, 'invocation');
+  return await readStoredProfileCredentialFile(serverId, primaryPath, 'invocation', options.forSignIn);
+}
+
+/**
+ * The selected profile owns its saved addresses. A URL-only selection owns a sign-in
+ * when there is no readable binding to another address.
+ */
+async function allowsStoredCredentialHome(
+  serverId: string,
+  options: Readonly<{ serverUrl?: string; bind?: true }> = {},
+): Promise<boolean> {
+  const active = serverId === configuration.activeServerId;
+  if (options.serverUrl !== undefined) {
+    const saved = readActiveServerFromSettingsFile(configuration.settingsFile)?.servers[serverId];
+    if (saved) return matchesServerProfileAddress(saved, options.serverUrl);
+  } else {
+    // ID-only operations on another profile are local custody operations. The
+    // consumer already selected that profile or holds its admitted Home route.
+    if (!active) return true;
+    if (configuration.unboundHomeAddress) return false;
+    if (configuration.activeHomeIsSaved) return true;
+  }
+
+  try {
+    const address = createServerAddressComparableKey(options.serverUrl ?? configuration.serverUrl);
+    const savedAddress = readSavedProfileObservations(configuration.settingsFile)?.[serverId]?.credentialHomeAddress;
+    if (savedAddress !== undefined) return savedAddress === address;
+    if (!options.bind) return true;
+    const observations = await updateServerProfileObservations(current => {
+      if (current[serverId]?.credentialHomeAddress !== undefined) return current;
+      return { ...current, [serverId]: { ...current[serverId], credentialHomeAddress: address } };
+    });
+    return observations[serverId]?.credentialHomeAddress === address;
+  } catch {
+    logger.debug('Could not read or record the Home sign-in address.');
+    return true;
+  }
+}
+
+/** The released URL-to-profile migration must authorize the source before copying it. */
+export function bindStoredCredentialToHomeAddress(serverId: string, serverUrl: string): Promise<boolean> {
+  return allowsStoredCredentialHome(serverId, { serverUrl, bind: true });
+}
+
+export class StoredSignInAddressConflictError extends Error {
+  readonly code = 'stored_sign_in_address_conflict';
+
+  constructor() {
+    const instruction = describeServerSelectionRetry(Boolean(process.env.HAPPIER_ACTIVE_SERVER_ID?.trim()));
+    super(`This computer keeps a sign-in for another address here. ${instruction} the command again with --server-url <address> --persist.`);
+    this.name = 'StoredSignInAddressConflictError';
+  }
+}
+
+function findStoredProfileCredentialFile(serverId: string, primaryPath: string): string | null {
+  const legacyPath = configuration.legacyPrivateKeyFile;
+  return existsSync(primaryPath) ? primaryPath : serverId === 'cloud' && existsSync(legacyPath) ? legacyPath : null;
 }
 
 type StoredCredentialReadPurpose = 'invocation' | 'custody';
@@ -1222,10 +1279,14 @@ async function readStoredProfileCredentialFile(
   serverId: string,
   primaryPath: string,
   purpose: StoredCredentialReadPurpose,
+  forSignIn = false,
 ): Promise<StoredCredentials | null> {
-  const legacyPath = configuration.legacyPrivateKeyFile;
-  const path = existsSync(primaryPath) ? primaryPath : serverId === 'cloud' && existsSync(legacyPath) ? legacyPath : null;
+  const path = findStoredProfileCredentialFile(serverId, primaryPath);
   if (path) {
+    if (!await allowsStoredCredentialHome(serverId, { bind: true })) {
+      if (forSignIn) throw new StoredSignInAddressConflictError();
+      return null;
+    }
     const credentials = await readStoredCredentialsFile(path, purpose);
     if (purpose === 'invocation' && credentials?.encryption
       && credentials.encryption.type !== 'dataKey' && credentials.encryption.recoveryLocator
@@ -1238,7 +1299,8 @@ async function readStoredProfileCredentialFile(
           const { resolveStoredProfileHttpBaseUrl } = await import('./api/client/serverHttpBaseUrl');
           return resolveStoredProfileHttpBaseUrl(serverId, origin);
         }, async serverBaseUrl => {
-          if (!sameStoredCredentials(credentials, await readStoredCredentialsFile(path, purpose))) return null;
+          if (!await allowsStoredCredentialHome(serverId)
+            || !sameStoredCredentials(credentials, await readStoredCredentialsFile(path, purpose))) return null;
           const { readCliAccountPredecessorHistory } = await import('./api/client/accountKvJsonTransport');
           return await readCliAccountPredecessorHistory({ credentials, serverBaseUrl, usage: 'fresh-authority',
             allowUnavailableHistory: true });
@@ -1247,7 +1309,7 @@ async function readStoredProfileCredentialFile(
     }
     return credentials;
   }
-  if (lastStoredCredentialRevision?.path === primaryPath || (serverId === 'cloud' && lastStoredCredentialRevision?.path === legacyPath)) {
+  if (lastStoredCredentialRevision?.path === primaryPath || (serverId === 'cloud' && lastStoredCredentialRevision?.path === configuration.legacyPrivateKeyFile)) {
     lastStoredCredentialRevision = undefined;
   }
   return null;
@@ -1356,11 +1418,11 @@ export async function writeCredentialsLegacy(credentials: { secret: Uint8Array, 
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, { token: credentials.token, ...await newSignInKeyTime(serverId, path),
+    await writeProfileCredentialFile(serverId, path, { token: credentials.token, ...await newSignInKeyTime(serverId, path),
       ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
       encryption: { type: 'legacy', secret: credentials.secret,
       ...(credentials.recoveryLocator ? { recoveryLocator: credentials.recoveryLocator,
-        ...(credentials.legacyContentKey ? { legacyContentKey: credentials.legacyContentKey } : {}) } : {}) } });
+        ...(credentials.legacyContentKey ? { legacyContentKey: credentials.legacyContentKey } : {}) } : {}) } }, { forSignIn: true });
     await removeMigratedCloudCredentials(serverId, path);
   }, configuration.privateKeyFile);
 }
@@ -1378,9 +1440,9 @@ export async function writeCredentialsDataKey(credentials: {
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, { token, ...(refreshCredential ? { refreshCredential } : {}),
+    await writeProfileCredentialFile(serverId, path, { token, ...(refreshCredential ? { refreshCredential } : {}),
       ...(accountE2eeCustody ? { accountE2eeCustody } : await newSignInKeyTime(serverId, path)),
-      encryption: { ...material, type: 'dataKey' } });
+      encryption: { ...material, type: 'dataKey' } }, { forSignIn: true });
     await removeMigratedCloudCredentials(serverId, path);
   }, configuration.privateKeyFile);
 }
@@ -1395,7 +1457,7 @@ export async function writeRotatedTerminalCredentials(
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, { token, encryption, ...await newSignInKeyTime(serverId, path) }, { fsync: true });
+    await writeProfileCredentialFile(serverId, path, { token, encryption, ...await newSignInKeyTime(serverId, path) }, { fsync: true, forSignIn: true });
     await removeMigratedCloudCredentials(serverId, path);
   }, configuration.privateKeyFile);
 }
@@ -1414,7 +1476,7 @@ export type TokenOnlyCredentialRefreshOptions = Readonly<{ previousAccountId?: s
 export async function prepareCredentialsTokenOnlyForServerId(
   serverIdRaw: string,
   credentials: Readonly<{ token: string; refreshCredential?: string }>,
-  options: TokenOnlyCredentialRefreshOptions = {},
+  options: TokenOnlyCredentialRefreshOptions & Readonly<{ forSignIn?: true }> = {},
 ): Promise<StoredCredentials> {
   const serverId = String(serverIdRaw ?? '').trim();
   const token = String(credentials.token ?? '').trim();
@@ -1422,9 +1484,11 @@ export async function prepareCredentialsTokenOnlyForServerId(
   if (!isServerIdFilesystemSafe(serverId) || !token) throw new Error('Invalid server credential target.');
   const accountId = decodeJwtPayload(token)?.sub;
   const primaryPath = join(configuration.serversDir, serverId, 'access.key');
-  const path = existsSync(primaryPath) ? primaryPath
-    : serverId === 'cloud' && existsSync(configuration.legacyPrivateKeyFile) ? configuration.legacyPrivateKeyFile : null;
+  const path = findStoredProfileCredentialFile(serverId, primaryPath);
   if (!path) return { token, ...refresh, encryption: null };
+  if (!await allowsStoredCredentialHome(serverId, { bind: true })) {
+    throw options.forSignIn ? new StoredSignInAddressConflictError() : new Error('Not signed in');
+  }
   // A failed storage read must not silently erase the retained key.
   const raw = await readFile(path, 'utf8');
   let value: unknown;
@@ -1465,7 +1529,8 @@ export async function writeCredentialsTokenOnly(
   await ensureHappyHomeDirExists();
   const serverId = configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options));
+    const prepared = await prepareCredentialsTokenOnlyForServerId(serverId, credentials, { ...options, forSignIn: true });
+    await writeProfileCredentialFile(serverId, path, prepared, { forSignIn: true });
     await removeMigratedCloudCredentials(serverId, path);
   });
 }
@@ -1478,7 +1543,7 @@ export async function writeCredentialsTokenOnlyForServerId(
 ): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options));
+    await writeProfileCredentialFile(serverId, path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options));
   });
 }
 
@@ -1490,7 +1555,7 @@ export async function writeStoredCredentialsForServerId(
   const serverId = String(serverIdRaw ?? '').trim();
   const token = String(credentials.token ?? '').trim();
   if (!token) throw new Error('Invalid server credential target.');
-  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(path, { ...credentials, token }));
+  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(serverId, path, { ...credentials, token }));
 }
 
 /** Rotate one stored sign-in only while its exact token and refresh credential still match. */
@@ -1503,14 +1568,18 @@ export async function replaceStoredCredentialsForServerIdIfCurrent(
   return await withProfileCredentialMutation(serverId, async (path) => {
     const current = await readStoredProfileCredentialFile(serverId, path, 'custody');
     if (!sameStoredCredentials(expected, current)) return current;
-    await writeProfileCredentialFile(path, replacement);
+    await writeProfileCredentialFile(serverId, path, replacement);
     return replacement;
   });
 }
 
 export async function removeStoredCredentialsForServerId(serverIdRaw: string): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
-  await withProfileCredentialMutation(serverId, unlinkIfPresent);
+  await withProfileCredentialMutation(serverId, async (path) => {
+    if (!await allowsStoredCredentialHome(serverId)) return;
+    await unlinkIfPresent(path);
+    await forgetSavedHttpHomeIdentity(serverId, path);
+  });
 }
 
 async function unlinkIfPresent(path: string): Promise<void> {
@@ -1548,31 +1617,31 @@ function getProfileCredentialPath(serverId: string): string {
 export async function clearCredentials(options: Readonly<{ serverId?: string; deliberateSignOut?: true }> = {}): Promise<void> {
   const serverId = options.serverId ?? configuration.activeServerId;
   await withProfileCredentialMutation(serverId, async (path) => {
+    if (!await allowsStoredCredentialHome(serverId)) return;
     if (!options.deliberateSignOut) {
       if (existsSync(path)) await unlink(path).catch(() => {});
       await removeMigratedCloudCredentials(serverId, path);
-      return;
-    }
-
-    // Publish deliberate intent before the credential disappears, so a new
-    // invocation cannot mistake this transition for first-time setup.
-    const markerPath = homeSignOutMarkerPath(path);
-    const createdMarker = await writeFile(markerPath, '', { flag: 'wx', mode: 0o600 }).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === 'EEXIST') return false;
+    } else {
+      // Publish deliberate intent before the credential disappears, so a new
+      // invocation cannot mistake this transition for first-time setup.
+      const markerPath = homeSignOutMarkerPath(path);
+      const createdMarker = await writeFile(markerPath, '', { flag: 'wx', mode: 0o600 }).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'EEXIST') return false;
+          throw error;
+        },
+      );
+      try {
+        await removeMigratedCloudCredentials(serverId, path, { requireRemoval: true });
+        await unlinkIfPresent(path);
+      } catch (error) {
+        if (createdMarker) await unlinkIfPresent(markerPath);
         throw error;
-      },
-    );
-    try {
-      await removeMigratedCloudCredentials(serverId, path, { requireRemoval: true });
-      await unlinkIfPresent(path);
-    } catch (error) {
-      if (createdMarker) await unlinkIfPresent(markerPath);
-      throw error;
+      }
     }
+    await forgetSavedHttpHomeIdentity(serverId, path);
   }, getProfileCredentialPath(serverId));
-  await forgetSavedHttpHomeIdentity(serverId);
 }
 
 async function withProfileCredentialMutation<T>(
@@ -1591,10 +1660,15 @@ async function withProfileCredentialMutation<T>(
 }
 
 async function writeProfileCredentialFile(
+  serverId: string,
   path: string,
   credentials: StoredCredentials,
-  options: Readonly<{ fsync?: boolean }> = {},
+  options: Readonly<{ fsync?: boolean; forSignIn?: true }> = {},
 ): Promise<void> {
+  if (!await allowsStoredCredentialHome(serverId, { bind: true })) {
+    if (options.forSignIn) throw new StoredSignInAddressConflictError();
+    throw new Error('Not signed in');
+  }
   const contents = JSON.stringify(encodeStoredCredentials(credentials), null, 2);
   await forgetReleasedPlainAccountSettings(credentialServerDir(path), credentials.token);
   await writeFileAtomically({
@@ -1785,6 +1859,7 @@ export async function saveHttpHomeIdentityId(input: Readonly<{
   homeServerIdentityId: string;
   replace?: true;
 }>): Promise<void> {
+  if (!await allowsStoredCredentialHome(input.serverId)) throw new Error('Not signed in');
   await updateServerProfileObservations(current => {
     const saved = current[input.serverId];
     if (saved?.homeConnectionDescriptor !== undefined
@@ -1794,12 +1869,14 @@ export async function saveHttpHomeIdentityId(input: Readonly<{
   if (input.replace) heldHttpHomeIdentities.delete(heldHttpHomeKey(input.serverId));
 }
 
-/** The saved Home belongs to the sign-in it accepted, so forgetting that sign-in forgets both. */
-async function forgetSavedHttpHomeIdentity(serverId: string): Promise<void> {
+/** Forget the Home observations that belonged to the removed sign-in. */
+async function forgetSavedHttpHomeIdentity(serverId: string, credentialPath: string): Promise<void> {
+  if (findStoredProfileCredentialFile(serverId, credentialPath)) return;
   heldHttpHomeIdentities.delete(heldHttpHomeKey(serverId));
-  if (!readSavedProfileObservations(configuration.settingsFile)?.[serverId]?.homeServerIdentityId) return;
+  const observation = readSavedProfileObservations(configuration.settingsFile)?.[serverId];
+  if (!observation?.homeServerIdentityId && observation?.credentialHomeAddress === undefined) return;
   await updateServerProfileObservations(current => {
-    const { homeServerIdentityId: _forgotten, ...saved } = current[serverId] ?? {};
+    const { homeServerIdentityId: _forgotten, credentialHomeAddress: _address, ...saved } = current[serverId] ?? {};
     return { ...current, [serverId]: saved };
   });
 }

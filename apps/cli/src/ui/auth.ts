@@ -8,6 +8,7 @@ import { delay, delayUnrefAbortable } from "@/utils/time";
 import { returnNullOnCliReloginRequired } from '@/auth/returnNullOnCliReloginRequired';
 import {
     hasDeliberateHomeSignOut,
+    StoredSignInAddressConflictError,
     prepareCredentialsTokenOnlyForServerId,
     readStoredCredentials,
     readStoredCredentialCustodyForServerId,
@@ -857,7 +858,7 @@ async function waitForAuthentication(
                             ...(remainingRequestTimeoutMs() === undefined ? {} : { timeoutMs: remainingRequestTimeoutMs() }),
                         });
                         if (params.deferCredentialPersistence) {
-                            const credentials = await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token });
+                            const credentials = await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token }, { forSignIn: true });
                             return { credentials, persist, accountMlDsa65PublicKey };
                         }
                         return { credentials: await persist(), accountMlDsa65PublicKey };
@@ -988,7 +989,7 @@ async function waitForAuthentication(
                     }
                 }
             } catch (error) {
-                if (error instanceof CredentialRequestRedirectError) throw error;
+                if (error instanceof CredentialRequestRedirectError || error instanceof StoredSignInAddressConflictError) throw error;
                 throwIfCancelled();
                 if (error instanceof AuthenticationCancelledError || error instanceof AuthenticationDeclinedError) throw error;
                 if (waitExpired()) {

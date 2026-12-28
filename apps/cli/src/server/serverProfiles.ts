@@ -1,6 +1,6 @@
-import { clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
+import { bindStoredCredentialToHomeAddress, clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { deriveServerIdFromName, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
+import { describeServerSelectionRetry, deriveServerIdFromName, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
 import { resolveObservedServerProfileUrls } from '@/server/serverProfileObservationsFile';
 import { createServerAddressComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { createHomeCredentialDestinationV1, HomeApplicationOriginV1Schema, HomeConnectionDescriptorV1Schema, isHomeCredentialDestinationAllowedV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -54,12 +54,14 @@ async function maybeAdoptDerivedServerProfileState(params: Readonly<{
   ]
     .map((value) => normalizeServerUrlForEnvId(value))
     .filter(Boolean)
-    .flatMap((value) => [deriveServerIdFromUrl(value), deriveLegacyEnvServerIdFromUrl(value)])
-    .filter((value) => value !== params.targetServerId);
+    .flatMap((serverUrl) => [deriveServerIdFromUrl(serverUrl), deriveLegacyEnvServerIdFromUrl(serverUrl)]
+      .map((id) => ({ id, serverUrl })))
+    .filter(({ id }) => id !== params.targetServerId);
 
-  for (const candidateId of candidates) {
+  for (const { id: candidateId, serverUrl } of candidates) {
     const sourceKeyPath = join(serversDir, candidateId, 'access.key');
     if (!existsSync(sourceKeyPath)) continue;
+    if (!await bindStoredCredentialToHomeAddress(candidateId, serverUrl)) continue;
     try {
       await updateSettings(async (current) => {
         const cursors = await readAccountChangesCursors();
@@ -521,7 +523,7 @@ export async function getServerProfile(
 export async function describeNoActiveHome(): Promise<string> {
   const hasEnvironmentSelection = !configuration.serverUrl
     && isServerIdFilesystemSafe(process.env.HAPPIER_ACTIVE_SERVER_ID?.trim() ?? '');
-  const instruction = hasEnvironmentSelection ? 'Unset HAPPIER_ACTIVE_SERVER_ID, then run' : 'Run';
+  const instruction = describeServerSelectionRetry(hasEnvironmentSelection);
   return (await listServerProfiles()).length > 0
     ? `No Home is active now. ${instruction} "happier server use <name>" to choose a saved one.`
     : `No Home is set up on this computer. ${instruction} "happier setup" to choose one.`;
@@ -607,20 +609,23 @@ export async function addServerProfile(opts: Readonly<{
   const now = Date.now();
   let createdProfile!: ServerProfile;
 
-  await updateSettings((current: any) => {
+  await updateSettings(async (current: any) => {
     const servers = current?.servers && typeof current.servers === 'object' ? current.servers : {};
     assertValidStoredHomeDescriptors(servers);
     const idCollision = coerceProfile((servers as any)[id]);
+    const hasForeignSignIn = async (targetId: string): Promise<boolean> =>
+      existsSync(join(configuration.serversDir, targetId, 'access.key'))
+      && !await bindStoredCredentialToHomeAddress(targetId, serverUrl);
     if (
-      idCollision
-      && (
+      (idCollision && (
         idCollision.homeConnectionDescriptor !== undefined
         || String((servers as any)[id]?.serverUrl ?? '').trim() !== serverUrl
-      )
+      ))
+      || (!idCollision && await hasForeignSignIn(id))
     ) {
       let attempt = 2;
       let nextId = `${id}-${attempt}`;
-      while ((servers as any)[nextId]) {
+      while ((servers as any)[nextId] || await hasForeignSignIn(nextId)) {
         attempt += 1;
         nextId = `${id}-${attempt}`;
       }

@@ -12,7 +12,7 @@ import type {
 import { configuration } from '@/configuration';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { resolveDaemonStartupSourceServiceManagedState } from '@/daemon/ownership/daemonOwnershipMetadata';
-import { DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, reclaimDeadDaemonPublication } from '@/persistence';
+import { DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, readStoredCredentialCustodyForServerId, reclaimDeadDaemonPublication } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
@@ -336,43 +336,6 @@ function resolveComparableKey(rawUrl: string): string | null {
   }
 }
 
-function resolveCredentialPathCandidates(serverId: string): Readonly<{ primaryPath: string; legacyPath: string }> {
-  const primaryPath = join(configuration.serversDir, serverId, 'access.key');
-  const legacyPath = join(configuration.happyHomeDir, 'access.key');
-  return { primaryPath, legacyPath };
-}
-
-async function readAuthTokenFile(path: string): Promise<Readonly<{ present: boolean; token: string | null }>> {
-  let content: string;
-  try {
-    content = await readFile(path, 'utf-8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
-      return { present: false, token: null };
-    }
-    return { present: true, token: null };
-  }
-  try {
-    const raw = JSON.parse(content);
-    const token = typeof raw?.token === 'string' ? raw.token.trim() : '';
-    return { present: true, token: token || null };
-  } catch {
-    return { present: true, token: null };
-  }
-}
-
-async function readAuthTokenForServerId(serverId: string): Promise<string | null> {
-  const { primaryPath, legacyPath } = resolveCredentialPathCandidates(serverId);
-  if (serverId !== 'cloud') {
-    return (await readAuthTokenFile(primaryPath)).token;
-  }
-  const [primary, legacy] = await Promise.all([
-    readAuthTokenFile(primaryPath),
-    readAuthTokenFile(legacyPath),
-  ]);
-  return primary.present ? primary.token : legacy.token;
-}
-
 type ServerServiceInstallation = Readonly<{ installed: boolean; platform?: string; installedPath?: string }>;
 
 /**
@@ -434,7 +397,7 @@ export async function listDaemonStatusesForAllKnownServers(): Promise<DaemonStat
       (serverId === activeServerId ? (configuration.serverUrl ?? '').toString().trim() : '');
     const [{ daemonStatePath, state, presence }, token, { registration, activeReadiness }] = await Promise.all([
       resolveDaemonStateForServer(serverId),
-      readAuthTokenForServerId(serverId),
+      readStoredCredentialCustodyForServerId(serverId).then(credentials => credentials?.token ?? null, () => null),
       serverId === activeServerId
         ? activeReadinessPromise.then(async (readiness) => ({
             registration: await readMachineRegistration(serverId),

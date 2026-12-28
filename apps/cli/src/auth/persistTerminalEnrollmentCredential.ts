@@ -209,7 +209,7 @@ export async function registerAndPersistTerminalEnrollmentCredential(params: Rea
     timeoutMs: Math.max(1, params.homeRetry.deadlineMs - Date.now()),
   });
   const credentials = prepared.encryptionType === 'tokenOnly'
-    ? await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: params.token }, { previousAccountId })
+    ? await prepareCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: params.token }, { previousAccountId, forSignIn: true })
     : prepared.credentials;
   params.assertCurrent();
   const machineId = await registerTerminalEnrollmentMachine(credentials, params.runtimeOrigin, params.managedEnrollment,

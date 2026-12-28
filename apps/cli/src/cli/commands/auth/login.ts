@@ -99,6 +99,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   });
 
   if (forceAuth) {
+    const existing = !rePair ? await readStoredCredentials({ forSignIn: true }).catch(returnNullOnCliReloginRequired) : null;
     const out = createOutputBuilder();
     out.line(warn('Force authentication requested.'));
     out.blank();
@@ -123,7 +124,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
     }
 
     if (!rePair) {
-      await recordMachineAccountBeforeClearing((await readStoredCredentials().catch(returnNullOnCliReloginRequired))?.token);
+      await recordMachineAccountBeforeClearing(existing?.token);
       await clearCredentials();
       console.log(ok('Cleared credentials'));
     }
@@ -132,7 +133,7 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
   }
 
   if (!forceAuth) {
-    const readiness = await resolveActiveServerAuthReadiness({ ...(signal ? { signal } : {}) });
+    const readiness = await resolveActiveServerAuthReadiness({ forSignIn: true, ...(signal ? { signal } : {}) });
     let existingCreds = readiness.credentials;
 
     if (readiness.unusableReason === 'credentials-rejected' && existingCreds) {

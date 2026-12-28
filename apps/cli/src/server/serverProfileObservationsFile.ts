@@ -11,6 +11,8 @@ export type SavedProfileObservation = Readonly<{
   tailscaleServe?: Readonly<{ localUrl: string; publicUrl: string }>;
   /** Home that accepted this sign-in over plain http without publishing a descriptor. A descriptor supersedes it. */
   homeServerIdentityId?: string;
+  /** Canonical address of a sign-in whose Home has no saved profile. */
+  credentialHomeAddress?: string;
 }>;
 
 export type SavedProfileObservations = Readonly<Record<string, SavedProfileObservation>>;
@@ -46,7 +48,10 @@ export function readSavedProfileObservations(settingsFile: string): SavedProfile
         const homeServerIdentityId = 'homeServerIdentityId' in value && typeof value.homeServerIdentityId === 'string'
           ? value.homeServerIdentityId.trim() : '';
         return [[id, { ...readLegacyProfileObservation(value), ...(tailscaleServe ? { tailscaleServe } : {}),
-          ...(homeServerIdentityId ? { homeServerIdentityId } : {}) }]];
+          ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
+          ...('credentialHomeAddress' in value && typeof value.credentialHomeAddress === 'string'
+            ? { credentialHomeAddress: value.credentialHomeAddress }
+            : {}) }]];
       }
       const lastUsedAt = readLastUsedAt(value);
       return lastUsedAt === undefined ? [] : [[id, { lastUsedAt }]];
@@ -81,7 +86,7 @@ export function projectServerProfileObservation(
   profile: Readonly<Record<string, unknown>>,
 ): Readonly<Record<string, unknown>> {
   if (!observation) return profile;
-  const { lastUsedAt, tailscaleServe, homeServerIdentityId: _homeServerIdentityId, ...descriptor } = observation;
+  const { lastUsedAt, tailscaleServe, homeServerIdentityId: _homeServerIdentityId, credentialHomeAddress: _credentialHomeAddress, ...descriptor } = observation;
   const inferred = tailscaleServe && !profile.publicServerUrl && !descriptor.homeConnectionDescriptor
     && !profile.homeConnectionDescriptor && tailscaleServe.localUrl === profile.serverUrl
     ? tailscaleServe.publicUrl : undefined;

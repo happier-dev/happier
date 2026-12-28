@@ -40,7 +40,12 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
     const serversRaw = (raw as any).servers;
     if (!serversRaw || typeof serversRaw !== 'object') return null;
 
-    const observations = readSavedProfileObservations(path);
+    let observations: ReturnType<typeof readSavedProfileObservations> = null;
+    try {
+      observations = readSavedProfileObservations(path);
+    } catch {
+      // Saved addresses remain usable when their optional observations cannot be read.
+    }
     const servers: Record<string, PersistedServerProfile> = {};
     const normalizeUrl = (value: unknown): string => String(value ?? '').trim().replace(/\/+$/, '');
     for (const [id, value] of Object.entries(serversRaw as Record<string, any>)) {
@@ -105,6 +110,17 @@ function safeCreateComparableServerUrlKey(url: string | null | undefined): strin
   }
 }
 
+export function matchesServerProfileAddress(server: Readonly<{ serverUrl: string; localServerUrl?: string | null }>, url: string): boolean {
+  const targetComparableKey = safeCreateComparableServerUrlKey(url);
+  const serverComparableKey = safeCreateComparableServerUrlKey(server.serverUrl);
+  if (targetComparableKey && serverComparableKey && targetComparableKey === serverComparableKey) return true;
+  if (normalizeServerUrl(server.serverUrl) === url) return true;
+  const local = normalizeServerUrl(server.localServerUrl ?? '');
+  if (local && local === url) return true;
+  const localComparableKey = safeCreateComparableServerUrlKey(server.localServerUrl ?? '');
+  return Boolean(targetComparableKey && localComparableKey && targetComparableKey === localComparableKey);
+}
+
 export function resolveInvocationUrlServerId(settingsFile: string, serverUrl: string): string {
   const addressId = deriveServerIdFromUrl(serverUrl);
   const legacyId = deriveServerIdFromUrl(createServerUrlComparableKey(serverUrl));
@@ -140,8 +156,11 @@ export function resolveServerSelection(params: Readonly<{
   if (policyHome?.locked) {
     const comparableKey = createServerAddressComparableKey(policyHome.url);
     const matchingProfile = Object.values(params.persisted?.servers ?? {}).find((profile) => safeCreateComparableServerUrlKey(profile.serverUrl) === comparableKey);
+    const activeServerId = matchingProfile?.id ?? deriveServerIdFromUrl(policyHome.url);
+    const selectedProfile = params.persisted?.servers[activeServerId];
     return {
-      activeServerId: matchingProfile?.id ?? deriveServerIdFromUrl(policyHome.url),
+      activeServerId,
+      ...(selectedProfile && !matchesServerProfileAddress(selectedProfile, policyHome.url) ? { unboundHomeAddress: true } : {}),
       serverUrl: policyHome.url,
       apiServerUrl: policyHome.url,
       webappUrl: resolveDefaultWebappUrl(policyHome.url, buildDefaultProfile),
@@ -153,16 +172,6 @@ export function resolveServerSelection(params: Readonly<{
   const normalizeUrl = (value: string | null): string | null => {
     const out = normalizeServerUrl(value ?? '');
     return out ? out : null;
-  };
-  const matchesUrl = (server: Readonly<{ serverUrl: string; localServerUrl?: string | null }>, url: string): boolean => {
-    const targetComparableKey = safeCreateComparableServerUrlKey(url);
-    const serverComparableKey = safeCreateComparableServerUrlKey(server.serverUrl);
-    if (targetComparableKey && serverComparableKey && targetComparableKey === serverComparableKey) return true;
-    if (normalizeServerUrl(server.serverUrl) === url) return true;
-    const local = normalizeServerUrl(server.localServerUrl ?? '');
-    if (local && local === url) return true;
-    const localComparableKey = safeCreateComparableServerUrlKey(server.localServerUrl ?? '');
-    return Boolean(targetComparableKey && localComparableKey && targetComparableKey === localComparableKey);
   };
 
   const envCanonicalServerUrl = normalizeUrl(params.envPublicServerUrl) ?? normalizeUrl(params.envServerUrl);
@@ -185,7 +194,7 @@ export function resolveServerSelection(params: Readonly<{
       ?? (envPublicServerUrl ? normalizeUrl(params.envServerUrl) : null)
       ?? envCanonicalServerUrl;
 
-    if (explicitActivePersisted && !matchesUrl(explicitActivePersisted, envCanonicalServerUrl)) {
+    if (explicitActivePersisted && !matchesServerProfileAddress(explicitActivePersisted, envCanonicalServerUrl)) {
       const canonical = normalizeServerUrl(explicitActivePersisted.serverUrl);
       const apiServerUrl = resolveServerProfileApiUrl(explicitActivePersisted);
       return {
@@ -211,8 +220,8 @@ export function resolveServerSelection(params: Readonly<{
           if (
             explicitActive
             && (
-              matchesUrl(explicitActive, envCanonicalServerUrl)
-              || (!!envApiServerUrl && matchesUrl(explicitActive, envApiServerUrl))
+              matchesServerProfileAddress(explicitActive, envCanonicalServerUrl)
+              || (!!envApiServerUrl && matchesServerProfileAddress(explicitActive, envApiServerUrl))
             )
           ) {
             return explicitActive;
@@ -225,15 +234,15 @@ export function resolveServerSelection(params: Readonly<{
             localServerUrl?: string | null;
             webappUrl: string;
           }> | null =>
-            Object.values(params.persisted!.servers).find((server) => matchesUrl(server, url)) ?? null;
+            Object.values(params.persisted!.servers).find((server) => matchesServerProfileAddress(server, url)) ?? null;
 
           const canonicalMatch =
-            (persistedActive && matchesUrl(persistedActive, envCanonicalServerUrl) ? persistedActive : null)
+            (persistedActive && matchesServerProfileAddress(persistedActive, envCanonicalServerUrl) ? persistedActive : null)
             ?? findMatch(envCanonicalServerUrl);
 
           if (envApiServerUrl && envApiServerUrl !== envCanonicalServerUrl) {
             const apiMatch =
-              (persistedActive && matchesUrl(persistedActive, envApiServerUrl) ? persistedActive : null)
+              (persistedActive && matchesServerProfileAddress(persistedActive, envApiServerUrl) ? persistedActive : null)
               ?? findMatch(envApiServerUrl);
 
             if (canonicalMatch && apiMatch && canonicalMatch.id !== apiMatch.id) {
@@ -270,7 +279,7 @@ export function resolveServerSelection(params: Readonly<{
       apiServerUrl: envApiServerUrl,
       webappUrl,
       // Without a saved explicit choice, the derived ID can belong to a different address.
-      ...(selectedProfile && !matchesUrl(selectedProfile, envCanonicalServerUrl) ? { unboundHomeAddress: true } : {}),
+      ...(selectedProfile && !matchesServerProfileAddress(selectedProfile, envCanonicalServerUrl) ? { unboundHomeAddress: true } : {}),
     };
   }
 

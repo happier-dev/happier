@@ -76,6 +76,7 @@ class Configuration extends SessionRuntimeConfiguration {
   public readonly homeClientCertificate: unknown;
   public readonly recoveryHomeAddressOverride: RecoveryHomeAddress | undefined;
   public readonly unboundHomeAddress: boolean;
+  public readonly activeHomeIsSaved: boolean;
   /**
    * Deprecated alias: historically used as “public URL for QR/deep links”.
    * In schema v6+ the canonical/share URL is `serverUrl`, so this is always equal to `serverUrl`.
@@ -182,6 +183,7 @@ class Configuration extends SessionRuntimeConfiguration {
     this.publicServerUrl = resolved.serverUrl
     this.webappUrl = resolved.webappUrl
     this.activeServerId = sanitizeServerIdForFilesystem(resolved.activeServerId, 'cloud')
+    this.activeHomeIsSaved = !!persisted && Object.hasOwn(persisted.servers, this.activeServerId);
     this.homeClientCertificate = readServerSelectionCertificate(persisted, this.activeServerId);
 
     this.activeServerDir = join(this.serversDir, this.activeServerId)
