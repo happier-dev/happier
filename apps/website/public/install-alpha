@@ -3,8 +3,6 @@ set -euo pipefail
 
 CHANNEL="${HAPPIER_CHANNEL:-alpha}"
 PRODUCT="${HAPPIER_PRODUCT:-cli}"
-INSTALL_DIR="${HAPPIER_INSTALL_DIR:-$HOME/.happier}"
-STATE_HOME_DIR="${HAPPIER_HOME_DIR:-${INSTALL_DIR}}"
 BIN_DIR="${HAPPIER_BIN_DIR:-$HOME/.local/bin}"
 WITH_DAEMON="${HAPPIER_WITH_DAEMON-}"
 WITH_DAEMON_EXPLICIT=0
@@ -929,7 +927,7 @@ action_uninstall() {
     local fallback_channel=""
     local fallback_root=""
     local candidate_channel=""
-    for candidate_channel in stable preview publicdev alpha; do
+    for candidate_channel in stable preview publicdev; do
       local candidate_root=""
       candidate_root="$(cli_managed_install_root "${candidate_channel}")"
       if [[ -x "${INSTALL_DIR}/${candidate_root}/current/happier" ]]; then
@@ -1099,6 +1097,7 @@ restore_cli_payload_reversion_publications() {
 }
 
 cli_default_channel_matches_selected_channel() {
+  [[ "${CHANNEL}" != "alpha" ]] || return 1
   local state_path="${INSTALL_DIR}/default-cli-release-channel.json"
   if [[ -f "${state_path}" ]]; then
     grep -Eq "\"releaseChannel\"[[:space:]]*:[[:space:]]*\"${CHANNEL}\"" "${state_path}"
@@ -1586,7 +1585,9 @@ should_read_background_service_preflight() {
     return 1
   fi
 
-  if daemon_service_operations_are_explicitly_disabled; then
+  # The legacy preflight inventories every namespace. Alpha's service
+  # installation goes through its own CLI, with no shared-default prompt.
+  if [[ "${CHANNEL}" == "alpha" ]] || daemon_service_operations_are_explicitly_disabled; then
     return 1
   fi
 
@@ -2225,6 +2226,12 @@ case "${ACTION}" in
 esac
 
 CHANNEL="$(normalize_channel "${CHANNEL}")"
+DEFAULT_INSTALL_DIR="$HOME/.happier"
+if [[ "${CHANNEL}" == "alpha" ]]; then
+  DEFAULT_INSTALL_DIR="$HOME/.happier-alpha"
+fi
+INSTALL_DIR="${HAPPIER_INSTALL_DIR:-${DEFAULT_INSTALL_DIR}}"
+STATE_HOME_DIR="${HAPPIER_HOME_DIR:-${INSTALL_DIR}}"
 
 if [[ -n "${INSTALL_VERSION}" ]]; then
   validate_requested_install_version "${INSTALL_VERSION}" || {
@@ -3151,7 +3158,13 @@ fi
 WITH_DAEMON="$(resolve_with_daemon_choice "${services_json}")"
 
 if [[ "${PRODUCT}" == "cli" && "${WITH_DAEMON}" == "1" ]]; then
-  if background_service_inventory_is_supported "${services_json}"; then
+  if [[ "${CHANNEL}" == "alpha" ]]; then
+    info "Setting up automatic startup (user-mode)..."
+    if ! run_background_service_install_compatibly "${DISPLAY_SHIM_PATH}"; then
+      echo "Warning: background service install failed. You can retry manually:" >&2
+      echo "  $(background_service_install_manual_command "${DISPLAY_SHIM_PATH}")" >&2
+    fi
+  elif background_service_inventory_is_supported "${services_json}"; then
     install_strategy="$(resolve_existing_background_service_install_strategy "${services_json}")"
     skip_background_service_install="0"
     echo

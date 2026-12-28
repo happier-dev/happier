@@ -91,6 +91,16 @@ if ($Token) {
 }
 $InstallDir = if ($env:HAPPIER_INSTALL_DIR) { $env:HAPPIER_INSTALL_DIR } elseif ($env:HAPPIER_HOME_DIR) { $env:HAPPIER_HOME_DIR } else { Join-Path $env:USERPROFILE ".happier" }
 $DaemonServiceStateHomeDir = if ($env:HAPPIER_HOME_DIR) { $env:HAPPIER_HOME_DIR } else { $InstallDir }
+if ($Channel -eq "alpha") {
+  # Stable persists its stock state path in the user's environment.
+  $stableDefaultHome = Join-Path $env:USERPROFILE ".happier"
+  if (-not $env:HAPPIER_HOME_DIR -or $env:HAPPIER_HOME_DIR.Trim().Replace('/', '\').TrimEnd([char]92) -eq $stableDefaultHome.Replace('/', '\')) {
+    if (-not $env:HAPPIER_INSTALL_DIR) {
+      $InstallDir = Join-Path $env:USERPROFILE ".happier-alpha"
+    }
+    $DaemonServiceStateHomeDir = $InstallDir
+  }
+}
 $LegacyBinDir = Join-Path $env:USERPROFILE ".local\bin"
 $BinDir = Join-Path $InstallDir "bin"
 if ($env:HAPPIER_BIN_DIR) {
@@ -384,6 +394,7 @@ function Restore-InstallerCliPayloadReversionPublications {
 }
 
 function Test-InstallerDefaultChannelMatchesSelectedChannel {
+  if ($Channel -eq "alpha") { return $false }
   $statePath = Join-Path $InstallDir "default-cli-release-channel.json"
   if (Test-Path $statePath -PathType Leaf) {
     $raw = Get-Content -Path $statePath -Raw -ErrorAction SilentlyContinue
@@ -1733,7 +1744,7 @@ function Sync-InstallerPath {
         $pathEntries = @(
           $userPath -split ';' |
             ForEach-Object { $_.Trim() } |
-            Where-Object { $_ -and $_ -ne $LegacyBinDir -and $_ -ne $BinDir }
+            Where-Object { $_ -and ($Channel -eq "alpha" -or $_ -ne $LegacyBinDir) -and $_ -ne $BinDir }
         )
       }
       $updatedPathEntries = @($BinDir) + $pathEntries
@@ -1797,7 +1808,7 @@ function Invoke-InstallerCliUninstall {
     if ($removesDefault) {
       $markerPath = Join-Path $InstallDir "default-cli-release-channel.json"
       $fallbackChannel = $null
-      foreach ($candidate in @("stable", "preview", "publicdev", "alpha")) {
+      foreach ($candidate in @("stable", "preview", "publicdev")) {
         $candidateRoot = Join-Path $InstallDir (Resolve-CliInstallRootName -ReleaseChannel $candidate)
         $candidateBinary = Join-Path $candidateRoot "current\happier.exe"
         if (Test-Path -LiteralPath $candidateBinary -PathType Leaf) {
@@ -3095,7 +3106,7 @@ try {
   if (Test-Path -LiteralPath $desktopOwnershipPath) {
     Remove-Item -LiteralPath $desktopOwnershipPath -Force
   }
-  if ($LegacyBinDir -ne $BinDir) {
+  if ($Channel -ne "alpha" -and $LegacyBinDir -ne $BinDir) {
     Remove-Item -Path (Join-Path $LegacyBinDir "happier.exe") -Force -ErrorAction SilentlyContinue
   }
 
@@ -3138,6 +3149,10 @@ try {
   if ($WithDaemonExplicit -and (ConvertTo-InstallerBoolean -Raw ([string]$WithDaemonPreference)) -eq "0") {
     $shouldInspectBackgroundServices = $false
   }
+  elseif ($Channel -eq "alpha") {
+    # The unscoped legacy inventory cannot drive setup for alpha's own service.
+    $shouldInspectBackgroundServices = $false
+  }
   if ($shouldInspectBackgroundServices) {
     $backgroundServiceInventory = Get-InstalledBackgroundServiceInventory -CliPath $invoker
   }
@@ -3162,7 +3177,15 @@ try {
 
   $resolvedWithDaemon = Resolve-WithDaemonPreference -Entries $backgroundServiceInventory.Entries -DefaultFollowingMatchesSelectedReleaseChannel $backgroundServiceInventory.DefaultFollowingMatchesSelectedReleaseChannel
   if ($resolvedWithDaemon -ne "0") {
-    if ($backgroundServiceInventory.Supported) {
+    if ($Channel -eq "alpha") {
+      Write-Host "Setting up automatic startup (user-mode)..."
+      $installResult = Invoke-BackgroundServiceInstallCompatibly -CliPath $invoker
+      if (-not $installResult.Ok) {
+        $installCommand = Get-BackgroundServiceInstallManualCommand -CliPath $invoker
+        Write-Warning "background service install failed. You can retry manually: `"$installCommand`""
+      }
+    }
+    elseif ($backgroundServiceInventory.Supported) {
       $installStrategy = Resolve-ExistingBackgroundServiceInstallStrategy -Entries $backgroundServiceInventory.Entries -DefaultFollowingMatchesSelectedReleaseChannel $backgroundServiceInventory.DefaultFollowingMatchesSelectedReleaseChannel
       $installCommand = Get-BackgroundServiceInstallManualCommand -CliPath $invoker
       if ($installStrategy -eq "replace-all") {
