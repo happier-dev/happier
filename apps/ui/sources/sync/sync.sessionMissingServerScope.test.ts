@@ -7532,13 +7532,14 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
     });
 
     it.each([
-        { scenario: 'same-link rotation', relinked: false, superseded: false, staleWake: false, burst: undefined },
-        { scenario: 'replacement link', relinked: true, superseded: false, staleWake: false, burst: undefined },
-        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true, staleWake: false, burst: undefined },
-        { scenario: 'ordinary appends with a stale cursor wake', relinked: false, superseded: true, staleWake: true, burst: undefined },
-        { scenario: 'three discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 3 },
-        { scenario: 'six discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 6 },
-    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake, burst }) => {
+        { scenario: 'same-link rotation', relinked: false, superseded: false, staleWake: false, burst: undefined, retry: false },
+        { scenario: 'retry after a failed Session read', relinked: false, superseded: false, staleWake: false, burst: undefined, retry: true },
+        { scenario: 'replacement link', relinked: true, superseded: false, staleWake: false, burst: undefined, retry: false },
+        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true, staleWake: false, burst: undefined, retry: false },
+        { scenario: 'ordinary appends with a stale cursor wake', relinked: false, superseded: true, staleWake: true, burst: undefined, retry: false },
+        { scenario: 'three discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 3, retry: false },
+        { scenario: 'six discontinuities on a stale in-flight Session read', relinked: false, superseded: false, staleWake: false, burst: 6, retry: false },
+    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake, burst, retry }) => {
         const sessionId = `direct_session_refresh_replaced_source_${scenario.replaceAll(' ', '_')}`;
         storage.getState().applyMachines([createMachine('machine-1')], false);
         storage.getState().applySessions([{
@@ -7710,6 +7711,26 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             resolveNewerHydration(createHydrationResponse());
             await expect(newerHydration).resolves.toMatchObject({ kind: 'available' });
             await (sync as any).getOrCreateMessagesSync(sessionId).awaitQueue();
+        } else if (retry) {
+            resolveHydration(Response.json({}, { status: 503 }));
+            await sourceReplacement;
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBeNull();
+            const readTexts = () => {
+                const messages = storage.getState().sessionMessages[sessionId];
+                return messages?.messageIdsOldestFirst.map(id => messages.messagesById[id])
+                    .filter(message => message?.kind === 'user-text').map(message => message.text);
+            };
+            expect(readTexts()).toEqual(['accepted old source']);
+
+            requestMock.mockResolvedValueOnce(createHydrationResponse());
+            await sync.refreshSessionMessages(sessionId, {
+                serverId: publishedSession.serverId,
+                awaitQueue: false,
+                cloudObservationDemand: new AbortController().signal,
+            });
+            await vi.waitFor(() => {
+                expect(readTexts()).toEqual(['accepted replacement source']);
+            });
         } else {
             resolveHydration(createHydrationResponse(burst ? publishedSession.updatedAt : undefined));
             if (burst) freshResponse.resolve(createHydrationResponse(publishedSession.updatedAt + 1));

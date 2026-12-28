@@ -16,7 +16,7 @@ export function useVisibleSessionTranscriptRefresh(sessionId: string, serverId: 
             if (!presence.get().visible) demand.abort();
         });
         try {
-            await sync.refreshSessionMessages(sessionId, { awaitQueue: false, cloudObservationDemand: demand.signal });
+            await sync.refreshSessionMessages(sessionId, { serverId, awaitQueue: false, cloudObservationDemand: demand.signal });
         } finally {
             unsubscribe();
             if (current.current === demand) current.current = null;

@@ -4636,13 +4636,19 @@ class Sync {
 
         refreshSessionMessages = async (
             sessionId: string,
-            options?: HomeSessionMessageRefreshOptions & Readonly<{ cloudObservationDemand?: AbortSignal }>,
+            options?: HomeSessionMessageRefreshOptions & Readonly<{ serverId?: string | null; cloudObservationDemand?: AbortSignal }>,
         ): Promise<void> => {
             const normalized = String(sessionId ?? '').trim();
             if (!normalized) return;
-            const homeRefresh = this.refreshHomeSessionMessages(normalized, options);
             const demand = options?.cloudObservationDemand;
-            if (!demand) return homeRefresh;
+            if (!demand) return this.refreshHomeSessionMessages(normalized, options);
+            const homeRefresh = !options?.authority && this.externalSessionTranscriptFenceAuthorityKeyBySessionId.has(normalized)
+                ? this.ensureSessionVisibleForMessageRoute(normalized, {
+                    fresh: true,
+                    serverId: options?.serverId ?? undefined,
+                    signal: demand,
+                })
+                : this.refreshHomeSessionMessages(normalized, options);
             await Promise.all([homeRefresh, this.observeCloudSessionTranscript(normalized, demand)]);
         };
 
