@@ -73,7 +73,7 @@ function closeTransport(transport: HomeTransport): void {
   void transport.close().catch(() => process.emitWarning('Failed to release a Home connection.'));
 }
 
-export function retireHomeFetchRoute(origin: string): void {
+function retireHomeFetchRoute(origin: string): void {
   const route = activeFetchRoutes.get(origin);
   if (!route) return;
   activeFetchRoutes.delete(origin);

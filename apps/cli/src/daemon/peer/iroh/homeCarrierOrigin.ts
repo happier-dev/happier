@@ -5,7 +5,7 @@ import { TLSSocket } from 'node:tls';
 import type { ServerOptions } from 'http-proxy';
 
 import { HOME_CARRIER_ADMISSION_HEADER, openHomeCarrierAdmission } from '@/utils/proxy/homeCarrierAdmission';
-import { resolveConfiguredHomeTransportForUrl, retireHomeFetchRoute } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { closeIdleHomeConnections, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 type HomeCarrierOrigin = Readonly<{
   origin: string;
@@ -102,8 +102,8 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
     forward(socket, options => proxy.ws(request, socket, head, options));
   });
   const disconnect = () => {
-    // Drop the pool before a new fetch can race the closed sockets.
-    retireHomeFetchRoute(origin);
+    // Drop the pools before a new request can race the closed sockets.
+    closeIdleHomeConnections(origin);
     for (const request of requests) abandonRequest(request);
     for (const socket of sockets) socket.destroy();
   };

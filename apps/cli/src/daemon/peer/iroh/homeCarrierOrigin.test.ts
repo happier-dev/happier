@@ -19,6 +19,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { fetchHomeConnectionObservation, fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { getDirectHttpAgents } from '@/utils/proxy/agents';
 import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { createHomeCarrierOrigin } from './homeCarrierOrigin';
 
@@ -60,6 +61,33 @@ describe('Home carrier client lifetime', () => {
     } finally {
       await carrier.release();
       await new Promise<void>(resolve => { upstream.close(() => resolve()); upstream.closeAllConnections(); });
+    }
+  });
+
+  it.each(['fetch', 'shared agent'] as const)('answers the first %s request after the upstream was replaced', async client => {
+    const upstreams = ['first', 'second'].map(name => createServer((_request, response) => response.end(name)));
+    const [first, second] = await Promise.all(upstreams.map(upstream => listen(upstream)));
+    const carrier = await createHomeCarrierOrigin(first!);
+    const read = async () => client === 'fetch'
+      ? await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()
+      // Axios sends through this agent. Asking it directly leaves the closed connection no turn to announce itself.
+      : await new Promise<string>((resolve, reject) => {
+        httpRequest(carrier.origin, { agent: getDirectHttpAgents().httpAgent, headers: readHomeCarrierAdmissionHeaders(carrier.origin) }, response => {
+          response.setEncoding('utf8').once('data', resolve).once('error', reject);
+        }).once('error', reject).end();
+      });
+    try {
+      expect(await read()).toBe('first');
+      // The connection of that request is free again and waits for the next one.
+      await new Promise(resolve => setTimeout(resolve, 20));
+      carrier.setVerifiedUpstream(second!);
+      expect(await read()).toBe('second');
+    } finally {
+      await carrier.release();
+      await Promise.all(upstreams.map(upstream => new Promise<void>(resolve => {
+        upstream.close(() => resolve());
+        upstream.closeAllConnections();
+      })));
     }
   });
 
