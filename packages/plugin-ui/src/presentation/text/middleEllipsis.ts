@@ -1,3 +1,5 @@
+import { readHappierTextHead } from './longText.js';
+
 /**
  * Where a one-line middle ellipsis keeps the end: a path's last segment, a name's disambiguating suffix
  * ("devbox · 3ad2"), otherwise the last two fifths. The web draws only a tail ellipsis, so a middle one is
@@ -36,8 +38,8 @@ function splitAtMiddle(value: string): Readonly<{ head: string; tail: string; he
   const suffix = value.lastIndexOf(' · ');
   if (suffix > 0 && suffix < value.length - 3) return { head: value.slice(0, suffix), tail: `\u00a0${value.slice(suffix + 1)}`, headStyle: HEAD, tailStyle: TAIL };
   if (value.length < 8) return null;
-  const cut = Math.ceil(value.length * 0.6);
-  return { head: value.slice(0, cut), tail: value.slice(cut), headStyle: HEAD, tailStyle: TAIL };
+  const head = readHappierTextHead(value, Math.ceil(value.length * 0.6));
+  return { head, tail: value.slice(head.length), headStyle: HEAD, tailStyle: TAIL };
 }
 
 const HEAD = Object.freeze({ flexShrink: 1, minWidth: 0 } as const);
