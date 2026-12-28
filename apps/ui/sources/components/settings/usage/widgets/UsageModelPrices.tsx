@@ -78,6 +78,8 @@ const USAGE_MODEL_PRICES_SHEET_MAX_HEIGHT_PX = 640;
 export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }>) {
   // Every edit saves the whole price map, so rows wait for the first read and Save waits for a current one.
   const { shown: overrides, value: readOverrides, status, retry } = useUsageAccountSettingRead('usageModelPriceOverridesV1');
+  // A second model saved meanwhile would bring back the first one's old price.
+  const [saving, setSaving] = React.useState(false);
   const [refreshedCatalog, setRefreshedCatalog] = React.useState<UsageModelPriceCatalog>();
   // The opening commit draws only the rows the sheet can show; the rest follow in React's deferred, interruptible render,
   // so the sheet's entrance never waits on rows below its fold, and no row the reader can see is ever a placeholder (R138).
@@ -101,7 +103,7 @@ export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResult
         rows={Math.max(1, Math.min(rows.length, firstScreen))} lines={2} showDivider={false} accessibilityLabel={t('usage.board.page.pricesTitle')}
         state={status === 'failed' ? { kind: 'failed', reason: t('common.requestFailed'), onRetry: retry } : { kind: 'loading' }} /> : null}
       {readOverrides === null ? null : <View style={styles.rows}>
-        {rows.slice(0, mounted).map((row, index) => <UsageModelPriceRow key={row.modelId!} row={row} overrides={overrides} writable={status === 'ready'}
+        {rows.slice(0, mounted).map((row, index) => <UsageModelPriceRow key={row.modelId!} row={row} overrides={overrides} writable={status === 'ready' && !saving} onSaving={setSaving}
           mappingTargets={model.mappingTargets} serverId={props.serverId} last={index === rows.length - 1}
           testID={`${props.testID}.model.${row.modelId}`} />)}
         {/* Below the fold until the deferred render lands: the rows' room is held so the sheet never resizes. */}
@@ -332,8 +334,9 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
   props: Readonly<{
     row: UsagePriceEditorRow;
     overrides: UsageModelPriceOverridesV1;
-    /** False while the saved prices could not be read again: what was typed stays, and nothing is saved. */
+    /** False while the saved prices could not be read again or another model is being saved: what was typed stays, and nothing is saved. */
     writable: boolean;
+    onSaving: (saving: boolean) => void;
     mappingTargets: readonly string[];
     serverId: string;
     last: boolean;
@@ -351,6 +354,7 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
   const write = async (override: UsageModelPriceOverridesV1[string] | null, invocation?: CurrentUiContextCommandInvocation) => {
     if (!props.writable) return;
     setBusy(true);
+    props.onSaving(true);
     try {
       const intent = createUsageModelPriceSettingsIntent(props.overrides, {
         modelId,
@@ -364,6 +368,7 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
       if (accepted) setExpanded(false);
     } finally {
       setBusy(false);
+      props.onSaving(false);
     }
   };
   const price = props.row.effectivePrice;

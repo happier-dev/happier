@@ -354,6 +354,57 @@ describe('Usage settings UI Action admission', () => {
         await screen.unmount();
     });
 
+    it('keeps both prices when a second model is saved while the first is still saving on another Home', async () => {
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
+        const other = await harness.addHome({ name: 'Busy Usage Home', serverUrl: 'https://busy-usage.test', accountId: 'busy-usage-account' });
+        const resolved = await resolveServerCredentialAccountScope(other);
+        if (resolved.kind !== 'bound') throw new Error('Second Home did not bind');
+        const price = (rate: number) => ({ kind: 'rates' as const, inputUsdPerMillion: rate, outputUsdPerMillion: rate });
+        const nightHours = { startHour: 23, endHour: 7 };
+        let otherVersion = 2;
+        let otherRaw: Record<string, unknown> = { usageNightHoursV1: nightHours,
+            usageModelPriceOverridesV1: { 'first-model': price(9), 'second-model': price(7) },
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } } };
+        let release = () => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let writes = 0;
+        harness.answer(other, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } }) });
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            otherRaw = settingsInput.parse(input).content.v;
+            return { ...(++writes === 1 ? { respondAfter: held } : {}), body: { success: true, version: ++otherVersion } };
+        } });
+        const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={captureServerCredentialAccountScopeLifetime(resolved)}>
+            <UsageModelPricesEditor slice={priceSlice().slice} serverId={other} testID="prices" />
+        </UsageWidgetPageAuthorityContext.Provider>);
+        const row = (model: string) => `prices.model.${model}`;
+        const canSave = (model: string) => {
+            const save = screen.findByTestId(`${row(model)}.save`);
+            return Boolean(save && !save.props.disabled && !save.props.accessibilityState?.disabled);
+        };
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${row('first-model')}.set`)).toBeTruthy());
+        for (const model of ['first-model', 'second-model']) {
+            await screen.pressByTestIdAsync(`${row(model)}.set`);
+            for (const field of ['input', 'output']) await act(async () => {
+                screen.findAllByType(FieldTextInput).find(node => node.props.testID === `${row(model)}.${field}`)!.props.onChangeText('12');
+            });
+        }
+        await act(async () => { screen.pressByTestId(`${row('first-model')}.save`); });
+        await waitForHomeGovernance(() => expect(writes).toBe(1));
+        if (canSave('second-model')) await act(async () => { screen.pressByTestId(`${row('second-model')}.save`); });
+        await act(async () => { release(); });
+        // What was typed for the second model is still there to save once the first price is stored.
+        if (writes === 1) {
+            await waitForHomeGovernance(() => expect(canSave('second-model')).toBe(true));
+            await act(async () => { screen.pressByTestId(`${row('second-model')}.save`); });
+        }
+        await waitForHomeGovernance(() => expect(writes).toBe(2));
+        expect(otherRaw).toMatchObject({ usageNightHoursV1: nightHours,
+            usageModelPriceOverridesV1: { 'first-model': price(12), 'second-model': price(12) } });
+        await screen.unmount();
+    });
+
     it('hides and restores a Coach finding only on the viewed Home', async () => {
         const { applyUsageCoachPreferences, evaluateUsageCoach } = await import('@happier-dev/protocol/usage/coach/evaluateUsageCoach');
         const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
