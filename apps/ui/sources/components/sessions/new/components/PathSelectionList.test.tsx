@@ -1593,6 +1593,49 @@ describe('PathSelectionList', () => {
         });
     });
 
+    it('keeps saved directories scrollable after a large folder gives way to a missing parent', async () => {
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ payload }) => {
+            const { path } = DaemonFilesystemListDirectoryRequestSchema.parse(payload);
+            if (path === '/missing' || path === '/missing/') return { ok: false, error: 'ENOENT: no such file or directory' };
+            return {
+                ok: true,
+                entries: Array.from({ length: SELECTION_LIST_VIRTUALIZATION_THRESHOLD + 1 }, (_, index) => {
+                    const name = `folder-${String(index).padStart(3, '0')}`;
+                    return { type: 'directory' as const, name, path: `/tmp/${name}` };
+                }),
+            };
+        });
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const screen = await renderScreen(
+            <PathSelectionList initialValue="/tmp/" initialSuggestionMode="browse"
+                favorites={[{ path: '/saved/starred' }]} recents={[{ path: '/saved/last', lastUsedAt: 1 }]}
+                machineHomeDir="/home/me" machineId="m-1" serverId="srv_1" machinePlatform="unix"
+                onCommit={() => {}} onRequestClose={() => {}} />,
+        );
+        try {
+            const typePath = async (path: string) => {
+                await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', path); });
+                await flushPathSelectionDynamicResolver();
+            };
+            await typePath('/tmp/folder-');
+            const directoryScroller = 'path-selection-list:section:in-this-folder:virtualized';
+            expect(screen.findByTestId(directoryScroller)).not.toBeNull();
+
+            await typePath('/tmp/folder-050');
+            expect(screen.findByTestId(directoryScroller)).not.toBeNull();
+
+            await typePath('/missing/name');
+            await vi.waitFor(() => {
+                expect(screen.findByTestId('path-selection-list:path-root:option:recent:/saved/last')).not.toBeNull();
+            });
+            const scroller = screen.findByTestId('path-selection-list:bodyVirtualizedList');
+            expect(scroller?.findAll(node =>
+                node.props.testID === 'path-selection-list:path-root:option:recent:/saved/last').length ?? 0).toBeGreaterThan(0);
+        } finally {
+            act(() => screen.tree.unmount());
+        }
+    });
+
     /**
      * RUX-1 Issue 6: ENOENT detection. The user's screenshot showed
      * "ENOENT: no such file or directory, scandir '/Users/leeroy/Documents/Developmet/happier'"
