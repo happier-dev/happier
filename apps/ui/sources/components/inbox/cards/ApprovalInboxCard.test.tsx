@@ -654,7 +654,6 @@ describe('ApprovalInboxCard', () => {
 
   it.each([true, false])('distinguishes identical Workflow approvals by Home, including accessible names (named peer: %s)', async (named) => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
-    const { resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
     const serverUrl = 'https://home-a.example.test';
     await upsertServerProfile({ serverUrl, name: named ? 'Home A' : serverUrl });
     const profile = await setServerProfileIdentityForUrl('https://home-a.example.test', 'srv_approval_home_a');
@@ -673,7 +672,8 @@ describe('ApprovalInboxCard', () => {
           header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) }} onPress={() => {}} showHome />;
       };
       const screen = await renderScreen(<>{row(profile.id)}{row(serverIdB)}</>);
-      const peerLabel = resolveHomeDisplayLabel(profile, profile.id);
+      // An unnamed Home by its address without the scheme, which a phone row would otherwise spend its width on.
+      const peerLabel = named ? 'Home A' : 'home-a.example.test';
       for (const [serverId, name, other] of [[profile.id, peerLabel, 'Home B'], [serverIdB, 'Home B', peerLabel]]) {
         const rowId = `inbox.approval.${serverId}`;
         const factsNode = screen.findHostByTestId(`${rowId}.summary:facts`);
@@ -683,6 +683,7 @@ describe('ApprovalInboxCard', () => {
         expect.soft(facts).toContain(name);
         expect.soft(label).toContain(name);
         expect.soft(facts).not.toContain(other);
+        expect.soft(facts).not.toContain('https://');
         expect.soft(label).not.toContain(other);
       }
     } finally { await removeServerProfile(profile.id); }

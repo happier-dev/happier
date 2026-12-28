@@ -657,7 +657,6 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
     it('names the unreadable peer Home by its Home switcher label and retries that read', async () => {
         const { InboxContent } = await import('./InboxContent');
         const { removeServerProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
-        const { resolveHomeDisplayLabel } = await import('@/components/settings/server/homeDisplayName');
         const { joinHappierFacts } = await import('@happier-dev/plugin-ui/presentation');
         const serverUrl = 'https://unreadable-peer.example.test';
         const profile = await upsertServerProfile({ serverUrl, name: serverUrl });
@@ -669,7 +668,7 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
             } };
             const { tree } = await renderScreen(<InboxContent model={model} />);
             const line = tree.findByType(SurfaceFreshnessLine);
-            expect(line.props.reason).toBe(joinHappierFacts(resolveHomeDisplayLabel(profile, profile.id), 'inbox.work.stale.sources'));
+            expect(line.props.reason).toBe(joinHappierFacts('unreadable-peer.example.test', 'inbox.work.stale.sources'));
             line.props.action.onPress();
             expect(retry).toHaveBeenCalledOnce();
         } finally { await removeServerProfile(profile.id); }

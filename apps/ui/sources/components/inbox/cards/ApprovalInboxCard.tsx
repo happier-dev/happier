@@ -30,7 +30,7 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
 import { readDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
-import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
@@ -232,7 +232,7 @@ export const ApprovalInboxCard = React.memo(
       typeof value === 'string' && value.trim().length > 0;
     const showHome = props.showHome && Boolean(serverId);
     const homeProfile = showHome ? getServerProfileById(serverId) : null;
-    const homeName = showHome ? resolveHomeDisplayLabel(homeProfile, serverId) : null;
+    const homeName = showHome ? resolveHomeListDisplayLabel(homeProfile, serverId) : null;
     // While the Home's list is still being read, no claim is made about where the session lives.
     const askingSession = isHappierGuardApproval(parsedApproval?.request ?? null, builtIn)
       ? t('detailPages.approval.requesterGuard')
