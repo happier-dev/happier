@@ -118,7 +118,7 @@ describe('ProviderConnectionUsageSectionView failure recovery', () => {
         expect(actionTitle(screen, KEY_ACTION)).toBe('Retry');
         expect(actionTitle(screen, CREDITS_ACTION)).toBe('Replace');
         await screen.pressByTestIdAsync(CREDITS_ACTION);
-        expect(onChooseBillingKey).toHaveBeenCalledWith('managementKey', undefined);
+        expect(onChooseBillingKey).toHaveBeenCalledWith('managementKey', 'repair');
         await screen.pressByTestIdAsync(KEY_ACTION);
         expect(refresh).toHaveBeenCalledOnce();
         expect(onChooseApiKey).not.toHaveBeenCalled();

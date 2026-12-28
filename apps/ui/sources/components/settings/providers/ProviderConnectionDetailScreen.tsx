@@ -332,6 +332,11 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     const usageDeclaration = storedContributionKey
         ? readAccountProviderDeclaration(storedContributionKey, query.declarationContext) : null;
     const usageSources = usageDeclaration?.definition.usageSources ?? NO_USAGE_SOURCES;
+    const usageAuthority = connection && usageSources.length > 0
+        ? providerConnectionUsageAuthority({ sources: usageSources, connection: storedConnection,
+            declaration: usageDeclaration, machineId, grants: query.catalog,
+            secretBindings: readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, connection.connectionId) })
+        : null;
     const accountProbe = machineId === null && addressedScope !== null && connection?.probeCapability === 'catalog';
     const pickerVisibility = useProviderModelPickerVisibility(connection ? props.connectionId : null,
         storedConnection && pickerSourceKind ? {
@@ -505,9 +510,20 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         });
     }, [connectionContributionKey, invalidateProbe, mutation, props.connectionId, query.catalog?.secretBindingsByConnectionId, selectedTargetServerMatchesActiveAccount, storedConnection]);
 
-    const chooseBillingKey = React.useCallback((slotId: string) => bindSecret('account', machineId, slotId), [bindSecret, machineId]);
-    // The same picker and writer as the API key row's Choose key.
-    const chooseApiKey = React.useCallback(() => bindSecret('account', machineId, 'apiKey'), [bindSecret, machineId]);
+    const usageMachineId = usageAuthority?.machineId ?? null;
+    const usageBindings = usageAuthority?.secretBindings;
+    const repairUsageKey = React.useCallback((slotId: string) => {
+        if (usageMachineId && readSavedSecretSlotBindingIdAtScopeV1(usageBindings, usageMachineId, slotId) !== null) {
+            bindSecret('machine', usageMachineId, slotId);
+        } else {
+            bindSecret('account', machineId, slotId);
+        }
+    }, [bindSecret, machineId, usageBindings, usageMachineId]);
+    const chooseBillingKey = React.useCallback((slotId: string, intent?: 'repair') => {
+        if (intent === 'repair') repairUsageKey(slotId);
+        else bindSecret('account', machineId, slotId);
+    }, [bindSecret, machineId, repairUsageKey]);
+    const chooseApiKey = React.useCallback(() => repairUsageKey('apiKey'), [repairUsageKey]);
 
     const duplicate = React.useCallback(async (mode: 'sameSource' | 'asCustom', name: string, allowNavigation: () => void) => {
         if (!connection) return;
@@ -1649,12 +1665,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             </ItemGroup>
             )}
 
-            {usageSources.length > 0 ? (
+            {usageAuthority ? (
                 <ProviderConnectionUsageSection
                     connectionId={connection.connectionId}
-                    {...providerConnectionUsageAuthority({ sources: usageSources, connection: storedConnection,
-                        declaration: usageDeclaration, machineId, grants: query.catalog,
-                        secretBindings: readOwnRecordValue(query.catalog?.secretBindingsByConnectionId, connection.connectionId) })}
+                    {...usageAuthority}
                     providerName={presentation.title}
                     websiteUrl={websiteUrl}
                     serverId={serverId}

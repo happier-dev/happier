@@ -71,7 +71,7 @@ export const ProviderConnectionUsageSection = React.memo(function ProviderConnec
     secretBindings: SavedSecretSlotBindingsV1 | undefined;
     active: boolean;
     /** Null while the selected machine belongs to another Account: the field explains why it is off. */
-    onChooseBillingKey: ((slotId: string, event?: unknown) => void) | null;
+    onChooseBillingKey: ((slotId: string, intent?: 'repair') => void) | null;
     /** Null when the connection has no API key slot or the selected machine belongs to another Account. */
     onChooseApiKey: ((event?: unknown) => void) | null;
     localizeText?: (value: PluginLocalizedStringV2) => string;
@@ -134,7 +134,7 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
     /** Set while a refresh waits for the person's approval. */
     onOpenApproval: (() => void) | null;
     isBillingKeySaved: (slotId: string) => boolean;
-    onChooseBillingKey: ((slotId: string, event?: unknown) => void) | null;
+    onChooseBillingKey: ((slotId: string, intent?: 'repair') => void) | null;
     onChooseApiKey: ((event?: unknown) => void) | null;
     scope?: ServerAccountScope | null;
 }>) {
@@ -169,7 +169,7 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
         }
         if (error.action !== 'add_secret' && error.action !== 'replace_secret') return undefined;
         const choose = billingSlotId === null ? props.onChooseApiKey
-            : props.onChooseBillingKey ? (event?: unknown) => props.onChooseBillingKey?.(billingSlotId, event) : null;
+            : props.onChooseBillingKey ? () => props.onChooseBillingKey?.(billingSlotId, 'repair') : null;
         return choose ? {
             label: error.action === 'add_secret' ? t('settingsProvidersCollection.addKey') : t('settingsProvidersCollection.replace'),
             onPress: choose,
@@ -278,7 +278,7 @@ export const ProviderConnectionUsageSectionView = React.memo(function ProviderCo
                                     testID={rowTestID}
                                     saved={saved}
                                     disabled={!props.onChooseBillingKey}
-                                    onChoose={(event) => props.onChooseBillingKey?.(slot.slotId, event)}
+                                    onChoose={() => props.onChooseBillingKey?.(slot.slotId, undefined)}
                                 />
                             )}
                             rightElementOutsidePressable
