@@ -919,6 +919,11 @@ A resting table uses the same row and focus owner as its narrow-screen and besid
 
 The adapter receives the already-filtered flat or sectioned window, stable item keys, semantic row/header renderers, accessibility and layout facts, and scroll/content-size callbacks. The RN/RNW fallback tunes its moving window to three viewport lengths; the platform also retains its initial batch. This tuning is not a mounted-row ceiling: the performance contract compares mounted work at the same viewport across collection sizes, with native counts characterized on real devices. It publishes a positioning-only handle after mount and withdraws it on unmount: reveal a row, scroll to an offset, or scroll to the end. It does not choose logical focus, change selection or own viewport memory, and exposes no native/DOM ref. List retains pending physical focus until the revealed row mounts. Host-specific virtualizer dependencies remain with their importing host.
 
+A web List with its own RNW scroller leaves its offset in place when a passive
+selection reveal targets a mounted row already fully visible in that scroller.
+An offscreen selection still uses the virtualizer's reveal. Keyboard focus
+requests keep using their separate focus-and-reveal lifecycle.
+
 `components/List.tsx` is the collection interaction adapter over
 `presentation/collection/List.tsx`, not a second row renderer. The presentation
 layer owns the semantic row and its stable primary gridcell (`ListGridRow.tsx`),

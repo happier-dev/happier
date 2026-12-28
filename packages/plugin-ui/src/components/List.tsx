@@ -946,6 +946,20 @@ function isVirtualizedList<Item>(
   return props.items !== undefined || props.sections !== undefined;
 }
 
+/** The RNW fallback draws its scroll view directly inside the List's box. */
+function readListWebScroller(root: unknown, role: string | null): HTMLElement | null {
+  if (role === null || typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return null;
+  return root.querySelector<HTMLElement>(`:scope > [role="${role}"]`);
+}
+
+function isListWebRowVisible(target: HappierFocusable | undefined, root: unknown, role: string | null): boolean {
+  const scroller = readListWebScroller(root, role);
+  if (scroller === null || !(target instanceof HTMLElement) || !scroller.contains(target)) return false;
+  const viewport = scroller.getBoundingClientRect();
+  const row = target.getBoundingClientRect();
+  return row.bottom > row.top && row.top >= viewport.top && row.bottom <= viewport.bottom;
+}
+
 type PrependSnapshot = Readonly<{
   scroller: HTMLElement | null;
   anchor: Readonly<{ element: HTMLElement; top: number }> | null;
@@ -967,9 +981,7 @@ class PreserveListPrepend extends PureComponent<Readonly<{
     const added = keys.length - previous.keys.length;
     if (added <= 0 || !previous.keys.every((key, index) => keys[index + added] === key)) return null;
 
-    const root: unknown = this.props.root.current;
-    if (role === null || !(root instanceof HTMLElement)) return { scroller: null, anchor: null, focused: null };
-    const scroller = root.querySelector<HTMLElement>(`:scope > [role="${role}"]`);
+    const scroller = readListWebScroller(this.props.root.current, role);
     if (scroller === null) return { scroller: null, anchor: null, focused: null };
 
     const { top: viewportTop, bottom: viewportBottom } = scroller.getBoundingClientRect();
@@ -984,8 +996,8 @@ class PreserveListPrepend extends PureComponent<Readonly<{
         break;
       }
     }
-    const active = root.ownerDocument.activeElement;
-    return { scroller, anchor, focused: root.contains(active) ? active : null };
+    const active = scroller.ownerDocument.activeElement;
+    return { scroller, anchor, focused: scroller.parentElement?.contains(active) ? active : null };
   }
 
   componentDidUpdate(previous: Readonly<{ keys: readonly string[] | null }>, _state: unknown, snapshot: PrependSnapshot | null): void {
@@ -1594,6 +1606,18 @@ function VirtualizedList<Item>(
       ? props.selection?.focusRequest ?? props.rovingFocus?.focusRequest
       : (collectionControl.focus.request ?? undefined);
   const handledFocusRequest = useRef<typeof authorFocusRequest>(undefined);
+  const accessibilityPattern =
+    singleChoice !== undefined
+      ? 'radiogroup'
+      : selectionEnabled
+        ? (props.accessibilityPattern ?? 'listbox')
+        : 'listbox';
+  const collectionRole =
+    collectionControl?.collectionRole ??
+    (selectionEnabled ? accessibilityPattern : 'list');
+  // Page rows use the existing physical page; positioned page mode windows them without another scroller.
+  const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
+  const nativeScrollerRole = !pageScroll && virtualizer === NATIVE_COLLECTION_VIRTUALIZER ? collectionRole : null;
   const handledRevealRequest = useRef<typeof props.revealRequest>(undefined);
   const pageTracker = useOptionalPluginUiScrollActivityTracker();
   const tryRevealRequest = useCallback(() => {
@@ -1603,9 +1627,12 @@ function VirtualizedList<Item>(
     const handle = virtualizerHandle.current;
     if (rowIndex === undefined || handle === null || handle.revealReady === false) return;
     handledRevealRequest.current = request;
-    if (!request.onlyAtStart || !pageTracker?.hasScrolled?.()) revealRow(rowIndex);
+    if ((!request.onlyAtStart || !pageTracker?.hasScrolled?.()) &&
+      !isListWebRowVisible(rowFocusRequest.targetForKey(request.key), listRootRef.current, nativeScrollerRole)) {
+      revealRow(rowIndex);
+    }
     request.onHandled?.();
-  }, [props.revealRequest, rowIndexByKey, revealRow, pageTracker]);
+  }, [props.revealRequest, rowIndexByKey, revealRow, pageTracker, rowFocusRequest, nativeScrollerRole]);
   tryRevealRequestRef.current = tryRevealRequest;
   useEffect(tryRevealRequest, [tryRevealRequest]);
   useEffect(() => {
@@ -1791,15 +1818,6 @@ function VirtualizedList<Item>(
     </View>
   ) : undefined;
   const renderItem = props.renderItem;
-  const accessibilityPattern =
-    singleChoice !== undefined
-      ? 'radiogroup'
-      : selectionEnabled
-        ? (props.accessibilityPattern ?? 'listbox')
-        : 'listbox';
-  const collectionRole =
-    collectionControl?.collectionRole ??
-    (selectionEnabled ? accessibilityPattern : 'list');
   const gridRole = collectionRole === 'grid' || collectionRole === 'treegrid';
   // One row projection for both arms. `rowIndex` is the collection-wide
   // navigation position; `index` and `setSize` stay unit-local, which is what a
@@ -1808,8 +1826,6 @@ function VirtualizedList<Item>(
   // only where this fact changed (the rows just above the old and the new selection).
   const rowKeysRef = useRef(rowKeys);
   rowKeysRef.current = rowKeys;
-  // Page rows use the existing physical page; positioned page mode windows them without another scroller.
-  const pageScroll = props.pageLayout !== undefined || collectionControl?.pageScroll === true;
   const pageWidth = useRef<number | null>(null);
   const resolvePageColumns = useCallback((width: number | null) => resolveHappierColumnCountForWidth({
     availableWidthPx: width ?? 0, requestedColumns: props.pageLayout?.columns ?? 1,
@@ -2443,7 +2459,7 @@ function VirtualizedList<Item>(
       <PreserveListPrepend
         keys={Platform.OS === 'web' && props.preserveVisibleContentPositionOnPrepend ? rowKeys : null}
         root={listRootRef}
-        role={!pageScroll && virtualizer === NATIVE_COLLECTION_VIRTUALIZER ? collectionRole : null}
+        role={nativeScrollerRole}
         preserveByContentSize={preservePrependByContentSize}
         onScroll={onCollectionScroll}
       >
