@@ -235,9 +235,9 @@ function SessionRightSidebarModelProvider(props: SessionRightPanelProps & Sessio
         props.paneSurfaceScope, props.scopeId, props.sessionId]);
     const presentation = React.useMemo(() => model.hasMainPages ? {
         surfaces,
-        sideVisible: model.scopeState?.right.isOpen === true && model.activeTab !== model.mainTabId,
+        sideVisible: model.sideVisible,
         onCloseMainSurface: model.backToTranscript,
-    } : 'side' as const, [model.activeTab, model.backToTranscript, model.hasMainPages, model.mainTabId, model.scopeState?.right.isOpen, surfaces]);
+    } : 'side' as const, [model.backToTranscript, model.hasMainPages, model.sideVisible, surfaces]);
     useReportRightPanePlacement(presentation);
     return <SessionRightSidebarContext.Provider value={model}>{props.children}</SessionRightSidebarContext.Provider>;
 }
@@ -376,6 +376,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         : null;
     const hasMainPages = placementContext.presentation === 'desktop' && placementContext.arrangement === 'editor';
     const mainTabId = hasMainPages ? scopeState?.mainTabId ?? null : null;
+    const sideVisible = scopeState?.right.isOpen === true && (mainTabId === null || activeTab !== mainTabId);
     const setMainHidden = mainColumn?.setHidden;
     const showMain = React.useCallback(() => setMainHidden?.(false), [setMainHidden]);
     const callerHostedHtmlRuntime = mountedBoard?.callerHostedHtmlRuntime ?? null;
@@ -526,8 +527,8 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
     mainControls.current = mainColumn;
     const navigationScope = useActiveServerAccountScope(sessionAddress?.serverId ?? null);
     const chromeRevision = React.useMemo(() => ({ hidden: mainColumn?.hidden, mainTabId, activeTab,
-        rightOpen: scopeState?.right.isOpen, rightPaneHiddenByDetails }),
-    [mainColumn?.hidden, mainTabId, activeTab, scopeState?.right.isOpen, rightPaneHiddenByDetails]);
+        sideVisible, rightPaneHiddenByDetails }),
+    [mainColumn?.hidden, mainTabId, activeTab, sideVisible, rightPaneHiddenByDetails]);
     const navigation = useRetainedShallow(usePresentedDetailNavigation({ pageKind: 'session',
         identity: sessionAddress ? sessionAddressKey(sessionAddress) : props.scopeId,
         sessionId: props.sessionId, scope: navigationScope, title: t('navigationPlacement.contextSession'),
@@ -541,7 +542,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
             }, close: () => pane.closeRight() },
         columnState: column => column === 'main'
             ? { visible: !mainColumn?.hidden, activeTab: mainTabId ?? 'chat', setVisible: visible => mainColumn?.setHidden(!visible) }
-            : { visible: scopeState?.right.isOpen === true && activeTab !== mainTabId,
+            : { visible: sideVisible,
                 activeTab: activeTab ?? undefined, setVisible: visible => { if (visible) pane.openRight(); else pane.closeRight(); } },
         customizer: device => resolveSessionNavigationCustomizerProps({ device, detailInput,
             arrangement: placementContext.arrangement, desktopItems: rightPanelTabs,
@@ -579,6 +580,7 @@ function useSessionRightSidebarModel(props: SessionRightPanelProps & SessionRigh
         rightTabSelection,
         activeTab,
         mainTabId,
+        sideVisible,
         hasMainPages,
         backToTranscript,
         placementContext,
@@ -739,11 +741,8 @@ const SessionRightPanelContent = React.memo((props: SessionRightPanelProps & Rea
         serverId: pluginRuntime.serverId,
         paneId: activeTab,
     });
-    // On `screen` presentation this panel IS a route of its own and the transcript lives on
-    // another one, so a navigation jump has to bring the transcript back before it can land.
-    // Beside a mounted transcript (the desktop pane) there is nothing to reveal, and closing
-    // the pane on every jump would throw the reader's navigation list away.
-    const revealTranscriptForNavigationJump = props.presentation === 'screen'
+    // A Session page or a separate screen covers Chat. Beside Chat, keep Navigation open.
+    const revealTranscriptForNavigationJump = inSessionColumn || props.presentation === 'screen'
         ? closeNavigationPane
         : undefined;
 

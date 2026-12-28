@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
-import { createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createSessionFixture, createSessionMessagesFixture, renderScreen } from '@/dev/testkit';
+import type { Message } from '@happier-dev/session-core/messages';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness } from './sessionPaneRuntimeTestHarness';
 import { createSessionPaneScopeId } from './sessionPaneScopeId';
@@ -189,7 +190,18 @@ it('opens and closes People through the mounted rail without a Session Machine',
     } finally { await screen.unmount(); }
 });
 
-it('keeps the selected main body while a companion opens and closes through the same column Actions', async () => {
+it('jumps from Navigation to Chat while keeping the open Files companion', async () => {
+    const prompt = {
+        id: 'm1', localId: null, seq: 1, createdAt: 1000, kind: 'user-text',
+        text: 'Open the project', displayText: 'Open the project',
+    } satisfies Message;
+    storage.setState({ sessionMessages: { s1: createSessionMessagesFixture({
+        isLoaded: true, messageIdsOldestFirst: [prompt.id], messagesById: { [prompt.id]: prompt },
+    }) } });
+    const { transcriptNavigationPaneStore } = await import('@/components/sessions/transcript/navigation/transcriptNavigationPaneStore');
+    const { TranscriptNavigationPanel } = await import('@/components/sessions/transcript/navigation/TranscriptNavigationPanel');
+    const onEntryPress = vi.fn(() => ({ status: 'scrolled' as const }));
+    transcriptNavigationPaneStore.set('s1', { onEntryPress });
     storage.getState().applyLocalSettings({ paneArrangement: 'editor', uiMultiPanePanelsEnabled: true }, { persist: false });
     const scopeId = createSessionPaneScopeId('s1', runtime.serverId);
     const panelProps = { sessionId: 's1', scopeId };
@@ -228,9 +240,39 @@ it('keeps the selected main body while a companion opens and closes through the 
         expect(runtime.pane.scopeState?.mainTabId).toBe('navigation');
         expect(screen.findByType(SessionTranscriptNavigationPane)).toBe(navigationBody);
         await act(async () => {
-            expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'chat' })).toEqual({ ok: true });
+            expect(await invokeScopeAction('shell.column.set', { column: 'side', visible: true, tab: 'files' })).toEqual({ ok: true });
         });
+        const panel = screen.findByType(TranscriptNavigationPanel);
+        const firstTurn = panel.props.entries[0];
+        expect(firstTurn).toMatchObject({ id: 's1:user-turn:1' });
+        await act(async () => { await panel.props.onEntryPress(firstTurn); });
         expect(runtime.pane.scopeState?.mainTabId).toBeNull();
-        expect(runtime.pane.scopeState?.right.activeTabId).toBe('files');
+        expect(runtime.pane.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'files' });
+        await vi.waitFor(() => expect(onEntryPress).toHaveBeenCalledWith(firstTurn));
+    } finally {
+        transcriptNavigationPaneStore.set('s1', null);
+        await screen.unmount();
+    }
+});
+
+it('keeps the selected plugin side panel visible while Chat is open', async () => {
+    storage.getState().applyLocalSettings({ paneArrangement: 'editor', uiMultiPanePanelsEnabled: true }, { persist: false });
+    const scopeId = createSessionPaneScopeId('s1', runtime.serverId);
+    const panelProps = { sessionId: 's1', scopeId };
+    const screen = await renderScreen(<PresentedDetailNavigationProvider><runtime.Wrapper>
+        <AppPaneScopeHost scopeId={scopeId} arrangement="honour" main={<div>Chat</div>}
+            mainColumn={{ hideLabel: 'Hide Session', showLabel: 'Show Session', identity: { name: 'Test Session', mark: null } }}
+            rightSidebarAdapter={{ render: () => <SessionRightPanel {...panelProps} />, renderActionRail: () => <SessionActionRail /> }}
+            wrapScopeContent={content => <SessionRightSidebarProvider {...panelProps}>{content}</SessionRightSidebarProvider>} />
+    </runtime.Wrapper></PresentedDetailNavigationProvider>);
+    try {
+        await act(async () => {
+            runtime.pane.selectRightDestination({
+                kind: 'plugin', destination: { pluginId: 'acme.review', localId: 'review-panel' },
+            });
+        });
+        expect(await invokeScopeAction('shell.column.get', { column: 'main' })).toMatchObject({ activeTab: 'chat' });
+        expect(await invokeScopeAction('shell.column.get', { column: 'side' })).toMatchObject({ visible: true });
+        expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeTruthy();
     } finally { await screen.unmount(); }
 });
