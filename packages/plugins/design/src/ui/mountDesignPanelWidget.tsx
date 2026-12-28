@@ -302,7 +302,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const [mixOpen, setMixOpen] = useState(Boolean(inDetails));
     const [mixParts, setMixParts] = useState<readonly DesignMixPart[]>([]);
     const latestMixParts = useRef(mixParts);
-    const draftWrites = useRef({ unsettled: false });
+    const draftWrites = useRef<{ unsettled: boolean; onRetry?: () => Promise<void> }>({ unsettled: false });
     const [draftNotice, setDraftNotice] = useState<DesignPanelNotice>();
     const [mixPreview, setMixPreview] = useState<DesignPanelMix>();
     const [failure, setFailure] = useState<string | null>(null);
@@ -419,14 +419,15 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         onRetry?: () => Promise<void>) {
         if (draft) {
             // A failed write is still the draft shown here. Returning must not overwrite it with its older saved value.
-            const write = { unsettled: true };
+            const write: typeof draftWrites.current = { unsettled: true };
             draftWrites.current = write;
             setDraftNotice(undefined);
             const result = await draft.update(change);
             if (signal.aborted || draftWrites.current !== write) return;
             if (result.status === 'unavailable') {
+                write.onRetry = onRetry;
                 setDraftNotice({ tone: 'failed', text: designMixDraftSaveFailure(), action: {
-                    label: say('plugins.design.ui.retry', 'Retry'), onPress: () => { void (onRetry ? onRetry() : saveDraft(change, onSaved)); },
+                    label: say('plugins.design.ui.retry', 'Retry'), onPress: () => { void (write.onRetry ? write.onRetry() : saveDraft(change, onSaved)); },
                 } });
                 return;
             }
@@ -457,8 +458,30 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         }, onRetry);
     }
 
+    async function clearCurrentSelection(parts: readonly DesignMixPart[], onSaved?: () => void) {
+        if (!sameMixParts(latestMixParts.current, parts)) return;
+        if (!draft) return clearSelection(onSaved);
+        const written = draftWrites.current;
+        const current = await draft.read();
+        if (signal.aborted || !current || written !== draftWrites.current || !sameMixParts(latestMixParts.current, parts)) return;
+        if (current.selecting && sameMixParts(current.parts, parts)) {
+            await clearSelection(onSaved, () => clearCurrentSelection(parts, onSaved));
+        } else {
+            draftWrites.current = { unsettled: false };
+            setDraftNotice(undefined);
+            reconcileDraft(current);
+        }
+    }
+
     function cancelSelection() {
-        void clearSelection(() => setMixPreview(undefined));
+        const retry = draftWrites.current.onRetry;
+        if (retry) {
+            void retry();
+            return;
+        }
+        const parts = latestMixParts.current;
+        const close = () => setMixPreview(undefined);
+        void clearSelection(close, () => clearCurrentSelection(parts, close));
     }
 
     function finishExplore(value: DesignExploreAttachmentValue | undefined) {
@@ -480,8 +503,11 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
 
     async function explore(parts: DesignExploreAttachmentValue['parts']) {
         setNotice(undefined);
+        const selection = latestMixParts.current;
         const value = await input.explore?.open({ intent: 'explore', previous: current, mode, parts });
-        if (finishExplore(value) && parts.length) cancelSelection();
+        if (finishExplore(value) && parts.length && !draftWrites.current.unsettled) {
+            await clearCurrentSelection(selection, () => setMixPreview(undefined));
+        }
     }
 
     function actOnPart(candidate: DesignPanelCandidateSelection | undefined, part: DesignMixPart,
@@ -513,29 +539,13 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     async function previewMix() {
         setRefusal(undefined);
         setNotice(undefined);
-        async function clearAppliedSelection() {
-            if (!draft) {
-                if (sameMixParts(latestMixParts.current, mixParts)) await clearSelection();
-                return;
-            }
-            const written = draftWrites.current;
-            const current = await draft.read();
-            if (signal.aborted || !current || written !== draftWrites.current) return;
-            if (current.selecting && sameMixParts(current.parts, mixParts)) {
-                await clearSelection(undefined, clearAppliedSelection);
-            } else {
-                written.unsettled = false;
-                setDraftNotice(undefined);
-                reconcileDraft(current);
-            }
-        }
         try {
             await input.prepareMix?.(mixParts, results.candidates, {
                 preview(value) {
                     if (!value || value.outcome || sameMixParts(latestMixParts.current, mixParts)) setMixPreview(value);
                 },
                 clearSelection: async () => {
-                    if (!draftWrites.current.unsettled) await clearAppliedSelection();
+                    if (!draftWrites.current.unsettled) await clearCurrentSelection(mixParts);
                 },
                 notice: setNotice,
                 readPinned,

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { importDesignHtml } from '../../artifacts/designMarkup.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { createDesignMixFixture } from '../../../testkit/designMixFixture.js';
 import { DesignProposalDiscussionReceiptSchema } from '../../actions/designProposalContracts.js';
@@ -169,6 +170,35 @@ describe('Targeted Mix as mix/apply input', () => {
             expect(Object.values(tree.nodes).filter(node => node.kind === 'element' && node.attributes['data-component'] === 'PlanCard')).toHaveLength(2);
             expect(tree.nodes[header.layerId]).toBeDefined();
             expect(preview.frames.f1!.layerTree).toEqual(tree);
+        } finally { await fixture.dispose(); }
+    });
+
+    it.each([false, true])('inserts a part when the first container with the same key is protected (second container picked: %s)', async pickSecond => {
+        const { designMixApplyInput } = await import('./designNavigation.js');
+        const hero = createPricingHeroResult();
+        const destination = importDesignHtml('<header>Pricing</header><section data-component="tier"><h2>First title</h2></section><section data-component="tier"><h2>Second title</h2></section>');
+        const source = importDesignHtml('<section data-component="tier"><h2>Alternate title</h2></section>');
+        hero.frames.f1!.layerTree = destination;
+        hero.frames.f2!.layerTree = source;
+        const [headerId, firstTierId, secondTierId] = destination.roots;
+        const firstTier = destination.nodes[firstTierId!];
+        if (firstTier?.kind !== 'element') throw new Error('Expected the first tier container');
+        const firstTitleId = firstTier.children[0]!;
+        const fixture = await createDesignMixFixture({ team: true });
+        try {
+            const artifactId = 'destination';
+            fixture.rows.set(artifactId, hero);
+            const pinned = { ref: { serverId: 'home', artifactId }, revision: fixture.revisions.get(artifactId)! };
+            const input = designMixApplyInput(hero, pinned, [
+                designMixPart(hero, 'f1', firstTitleId, 1),
+                designMixPart(hero, 'f1', (pickSecond ? secondTierId : headerId)!, 1),
+                designMixPart(hero, 'f2', source.roots[0]!, 2),
+            ], '');
+            expect(await fixture.invoke(DESIGN_ACTION_IDS.mixApply, input)).toMatchObject({ kind: 'applied' });
+            const saved = fixture.rows.get(artifactId)!.frames.f1!.layerTree;
+            expect(saved.nodes[firstTitleId]).toEqual(destination.nodes[firstTitleId]);
+            expect(saved.nodes[secondTierId!]).toEqual(destination.nodes[secondTierId!]);
+            expect(saved.roots).toEqual([...destination.roots, expect.any(String)]);
         } finally { await fixture.dispose(); }
     });
 

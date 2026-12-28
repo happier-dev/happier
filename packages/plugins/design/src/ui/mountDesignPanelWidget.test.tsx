@@ -1955,6 +1955,75 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(picks(card)).toHaveLength(0);
     });
 
+    it('keeps new Details picks when retrying a refused cancellation on the card', async () => {
+        const { native, hostApi, openSurface } = await mixedDesigns();
+        native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<header>A plan</header><main>More of the plan</main>');
+        let refuseCleanup = true;
+        const host = {
+            ...hostApi,
+            async deviceState(request, options) {
+                if (refuseCleanup && request.operation === 'update' && request.set.selecting === false) {
+                    return { status: 'unavailable', reason: 'storage_unavailable' } as const;
+                }
+                return hostApi.deviceState!(request, options);
+            },
+        } satisfies typeof hostApi;
+        const card = await mountJourney(runId, host);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+        await card.click('Cancel');
+        const retryCleanup = card.element.querySelector<HTMLButtonElement>('[role="alert"] button');
+        expect(retryCleanup).not.toBeNull();
+        await details.pick(['ArrowDown', 'ArrowRight', ' ']);
+        expect(selectedIn(details, 1)).toContain('2 selected');
+        refuseCleanup = false;
+        await act(async () => retryCleanup!.click());
+        expect(selectedIn(card, 1)).toContain('2 selected');
+        const reopened = await mountJourney(runId, host);
+        expect(selectedIn(reopened, 1)).toContain('2 selected');
+    });
+
+    it('keeps new Details picks when Cancel follows refused cleanup after Apply', async () => {
+        const { native, hostApi, openSurface } = await mixedDesigns();
+        native.rows.get('destination')!.frames[frameId]!.layerTree = importDesignHtml('<header>A plan</header><main>More of the plan</main>');
+        native.rows.get('first')!.frames[frameId]!.layerTree = importDesignHtml('<section>First alternate part</section><aside>Second alternate part</aside>');
+        let refuseCleanup = true;
+        const host = {
+            ...hostApi,
+            async deviceState(request, options) {
+                if (refuseCleanup && request.operation === 'update' && request.set.selecting === false) {
+                    return { status: 'unavailable', reason: 'storage_unavailable' } as const;
+                }
+                return hostApi.deviceState!(request, options);
+            },
+        } satisfies typeof hostApi;
+        const card = await mountJourney(runId, host);
+        await card.click('Select parts');
+        await card.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(card.element, 2)?.click());
+        await card.pick(['ArrowDown', ' ']);
+        await card.click('Open in Details');
+        const details = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+
+        await card.click('Mix');
+        await card.click('Apply to Pricing');
+        expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+        expect(card.element.querySelector('[role="alert"] button')).not.toBeNull();
+        await card.click('Back to parts');
+
+        await act(async () => findVariantTab(details.element, 2)?.click());
+        await details.pick(['ArrowDown', 'ArrowRight', ' ']);
+        expect(selectedIn(details, 2)).toContain('2 selected');
+        refuseCleanup = false;
+        await card.click('Cancel');
+        expect(selectedIn(card, 2)).toContain('2 selected');
+        const reopened = await mountJourney(runId, host);
+        expect(selectedIn(reopened, 1)).toContain('1 selected');
+        expect(selectedIn(reopened, 2)).toContain('2 selected');
+    });
+
     it('follows a Mix the card opens and cancels while Details stands beside it', async () => {
         const { hostApi, openSurface } = await mixedDesigns();
         const card = await mountJourney(runId, hostApi);
@@ -2703,7 +2772,12 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(text.sort()).toEqual(missing ? ['Anchor', 'Replacement hero'] : ['Anchor', 'Replacement headline', 'Replacement hero']);
     });
 
-    it.each([false, true])('implements the displayed Mix with the copied section and replaced text intact (applied: %s)', async applyFirst => {
+    it.each([
+        { applyFirst: false, otherPicks: [2, 3], keepChild: false },
+        { applyFirst: true, otherPicks: [3, 2], keepChild: false },
+        { applyFirst: false, otherPicks: [2, 3], keepChild: true },
+        { applyFirst: true, otherPicks: [3, 2], keepChild: true },
+    ])('implements the displayed Mix (applied: $applyFirst, keep child: $keepChild)', async ({ applyFirst, otherPicks, keepChild }) => {
         const refusal = { ok: false as const, errorCode: 'session_access_denied', error: 'session_access_denied',
             requestId: 'refused-implement-send' };
         let refuseSend = false;
@@ -2716,10 +2790,18 @@ describe('Design Panel journeys from the mounted card', () => {
             design.frames[frameId]!.layerTree = importDesignHtml(markup);
             return design;
         }
-        const original = frameWith('<header data-component="title">Old headline</header><main>Exact block</main>');
+        const original = frameWith('<header data-component="title">Old headline</header><main>'
+            + (keepChild ? '<aside>Exact block</aside>' : 'Exact block') + '</main>');
+        if (keepChild) {
+            const main = Object.values(original.frames[frameId]!.layerTree.nodes)
+                .find(node => node.kind === 'element' && node.tag === 'main');
+            if (main?.kind !== 'element') throw new Error('Expected the destination container');
+            main.attributes['data-component'] = 'tier';
+        }
         native.rows.set('destination', original);
         native.titles.set('destination', 'Pricing');
-        native.rows.set('first', frameWith('<section>Inserted tier</section>'));
+        native.rows.set('first', frameWith(keepChild
+            ? '<section data-component="tier">Inserted tier</section>' : '<section>Inserted tier</section>'));
         native.rows.set('second', frameWith('<header data-component="title">Replacement headline</header>'));
         const variants = ['destination', 'first', 'second'].map((artifactId, index) => {
             const current = pinned(artifactId);
@@ -2759,16 +2841,19 @@ describe('Design Panel journeys from the mounted card', () => {
             await act(async () => tab.click());
         };
         await page.click('Select parts');
-        await page.pick(['ArrowDown', ' ']);
-        await open(2);
-        await page.pick(['ArrowDown', ' ']);
-        await open(3);
-        await page.pick(['ArrowDown', ' ']);
+        if (keepChild) await page.pick(['ArrowDown', 'ArrowRight', 'ArrowDown', ' ']);
+        else await page.pick(['ArrowDown', ' ']);
+        for (const index of otherPicks) {
+            await open(index);
+            await page.pick(['ArrowDown', ' ']);
+        }
         await page.click('Mix');
-        const drawing = page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot;
+        const host = page.element.querySelector<HTMLElement>('.dpc-live .dpc-host');
+        const drawing = host?.shadowRoot;
         if (!drawing) throw new Error('The Mix preview did not draw a frame');
         const shown = [...drawing.querySelectorAll('header, main, section')].map(node => [node.localName, node.textContent]);
         expect(shown).toEqual([['header', 'Replacement headline'], ['main', 'Exact block'], ['section', 'Inserted tier']]);
+
         expect(native.sends).toEqual([]);
         expect(native.rows.get('destination')).toEqual(original);
         if (applyFirst) {
@@ -2805,11 +2890,15 @@ describe('Design Panel journeys from the mounted card', () => {
         if (!result || result.status !== 'ready' || !result.context) throw new Error('The receiving Agent could not open the preview');
         const envelope = JSON.parse(result.context);
         const tree = DesignFrameV1Schema.parse(envelope.bundle.destination.frame).layerTree;
+        function layerText(id: string): string {
+            const layer = tree.nodes[id];
+            if (!layer) throw new Error('Expected the previewed layer');
+            return layer.kind === 'text' ? layer.text : layer.children.map(layerText).join('');
+        }
         const received = tree.roots.map(id => {
             const layer = tree.nodes[id];
             if (layer?.kind !== 'element') throw new Error('Expected the previewed structural element');
-            const copy = tree.nodes[layer.children[0]!];
-            return [layer.tag, copy?.kind === 'text' ? copy.text : null];
+            return [layer.tag, layerText(id)];
         });
         expect(received).toEqual(shown);
         if (applyFirst) {
