@@ -304,11 +304,12 @@ function managedNativeReadFailure(error: unknown): ProviderObservationV1 & { rea
         ...(nativeCause ? { nativeCause } : {}) };
 }
 
-function hasUnverifiedSshService(machine: ManagedMachineFullV1, provisioner?: MachineProvisionerContributionV1): boolean {
+function readUnfinishedGuestStartup(machine: ManagedMachineFullV1, provisioner?: MachineProvisionerContributionV1): 'native' | 'ssh' | undefined {
     const reason = readManagedBootstrapReasonV1(machine.observation?.reason);
-    return Boolean(machine.enrolledMachineId && provisioner && !provisioner.bootstrapTransport && reason?.step === 'bootstrap'
-        && (reason.code === 'ssh_command_failed' || reason.code === 'daemon_service_not_ready'
-            || reason.code === 'daemon_process_start_failed'));
+    if (!machine.enrolledMachineId || reason?.step !== 'bootstrap') return undefined;
+    if (reason.code === 'native_boot_unconfirmed') return 'native';
+    if (provisioner && !provisioner.bootstrapTransport && (reason.code === 'ssh_command_failed'
+        || reason.code === 'daemon_service_not_ready' || reason.code === 'daemon_process_start_failed')) return 'ssh';
 }
 
 function pendingEnrollmentPolicyObservation(machine: ManagedMachineFullV1): ProviderObservationV1 | undefined {
@@ -341,7 +342,7 @@ function withManagedBootstrapObservation(machine: ManagedMachineFullV1, observat
         const nativeCause = machine.observation?.nativeCause;
         return { ...observation, reason: VERCEL_BOOTSTRAP_STOPPED_REASON, ...(nativeCause ? { nativeCause } : {}) };
     }
-    if ((machine.enrolledMachineId || observation.reason) && !hasUnverifiedSshService(machine, provisioner)) return observation;
+    if ((machine.enrolledMachineId || observation.reason) && !readUnfinishedGuestStartup(machine, provisioner)) return observation;
     const retained = !stopped && readManagedBootstrapReasonV1(machine.observation?.reason) ? machine.observation : undefined;
     if (retained) return retainBootstrapFailure(observation, retained);
     if (observation.availability !== 'present' || observation.power !== 'running') return observation;
@@ -422,7 +423,7 @@ export async function inspectManagedMachine(input: Pick<ManagedMachineReconcilia
     }
     if (machine.enrolledMachineId && readManagedBootstrapReasonV1(machine.observation?.reason)
         && (!readManagedBootstrapRetryRefusalV1(machine.observation) || observation.power === 'running')
-        && observation.availability === 'present' && !hasUnverifiedSshService(machine, provisioner)
+        && observation.availability === 'present' && !readUnfinishedGuestStartup(machine, provisioner)
         && !pendingEnrollmentPolicyObservation(machine)) await input.complete?.(machine);
     return await input.home.row('report', { ...input.home.correlation(machine), result: { kind: 'bound', resource: machine.resource },
         observation: withManagedBootstrapObservation(machine, observation, provisioner) });
@@ -447,7 +448,7 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         const nativeCause = machine.observation?.nativeCause;
         throw new ManagedMachineControllerError(retryRefusal, undefined, nativeCause ? { kind: 'managedNative', nativeCause } : undefined);
     }
-    const resumeSetup = retry && !input.signInAgain && hasUnverifiedSshService(machine, provisioner);
+    const resumeSetup = retry && !input.signInAgain && readUnfinishedGuestStartup(machine, provisioner) === 'ssh';
     const resumePolicies = retry && !input.signInAgain && machine.resource && machine.enrolledMachineId && pendingEnrollmentPolicyObservation(machine)
         ? input.bootstrap.complete : undefined;
     const pendingPolicy = Boolean(pendingEnrollmentPolicyObservation(machine));
@@ -531,7 +532,7 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
     if (machine.enrolledMachineId && input.action === 'machines.managed.acquire') {
         if (!machine.resource) return machine;
         const observation = ProviderObservationV1Schema.parse(await invoke('inspect', { resource: machine.resource.value }));
-        const complete = observation.availability === 'present' && !hasUnverifiedSshService(machine, provisioner)
+        const complete = observation.availability === 'present' && !readUnfinishedGuestStartup(machine, provisioner)
             ? input.bootstrap.complete : undefined;
         const resumeCreation = Boolean(pendingEnrollmentPolicyObservation(machine));
         if (complete) await completeRetainedEnrollment(resumeCreation, complete);

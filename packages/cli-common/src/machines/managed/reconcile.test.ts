@@ -807,6 +807,41 @@ describe('portable managed reconciliation', () => {
         expect(run.read().observation).toEqual({ observedAt: 2, availability: 'absent', reason: 'managed_not_found' });
     });
 
+    it.each(['machines.managed.inspect', 'machines.managed.acquire'] as const)(
+        'preserves an enrolled guest startup failure on %s until Retry succeeds', async action => {
+            const run = boundary({ ...machine, allocation: 'bound', resource });
+            const failure = new ManagedMachineControllerError('native_boot_unconfirmed', undefined,
+                { kind: 'managedNative', nativeCause: { httpStatusClass: '5xx' } });
+            await expect(reconcileManagedMachine({ ...run.input, bootstrap: {
+                ...run.input.bootstrap, enroll: async enrollment => {
+                    await run.input.bootstrap.enroll(enrollment);
+                    throw failure;
+                },
+            } })).rejects.toBe(failure);
+            expect(run.read().enrolledMachineId).toBe('guest');
+
+            const completed: string[] = [];
+            const bootstrap = { ...run.input.bootstrap, complete: async (row: ManagedMachineFullV1) => {
+                completed.push(row.enrolledMachineId!);
+            } };
+            const observed = await reconcileManagedMachine({ ...run.input, machine: run.read(), action, bootstrap });
+            expect(observed.observation).toEqual({ observedAt: 1, availability: 'present', power: 'running',
+                reason: 'bootstrap.native_boot_unconfirmed', nativeCause: { httpStatusClass: '5xx' } });
+            expect(completed).toEqual([]);
+            const absent = await reconcileManagedMachine({ ...run.input, machine: observed, action: 'machines.managed.inspect',
+                createNative: () => ({ invoke: async () => ({ observedAt: 2, availability: 'absent' }) }), bootstrap });
+            expect(absent.observation).toEqual({ observedAt: 2, availability: 'absent' });
+            expect(completed).toEqual([]);
+            const retried = await reconcileManagedMachine({ ...run.input, machine: observed,
+                action: 'machines.managed.bootstrap.retry', bootstrap: { ...bootstrap, enroll: async enrollment => {
+                    expect(enrollment.machine).toMatchObject({ resource, enrolledMachineId: 'guest' });
+                    return await run.input.bootstrap.enroll(enrollment);
+                } } });
+            expect(retried.observation).toEqual({ observedAt: 1, availability: 'present', power: 'running' });
+            expect(completed).toEqual(['guest']);
+            expect(run.roles).toEqual(['bootstrap', 'inspect', 'bootstrap', 'inspect']);
+        });
+
     it('does not hide native absence or carry an obsolete bootstrap diagnostic after enrollment', async () => {
         const failed = { ...machine, allocation: 'bound' as const, resource,
             observation: { observedAt: 1, availability: 'unavailable' as const, reason: 'bootstrap.auth_request_expired' } };
