@@ -29,6 +29,7 @@ import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAcco
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { publishMachineActivities } from '@/sync/domains/machines/machineActivity';
 import { resetMachinePoolSyncRuntimeForTests } from '@/sync/engine/machines/machinePoolSyncRuntime';
+import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { FocusReturnProvider } from '@/keyboard/focusReturn';
 import { machinePoolSettingsRowTestId } from '../sections/MachinePoolsSection';
 import { t } from '@/text';
@@ -942,8 +943,12 @@ describe('MachinePoolEditorScreen', () => {
         boundaries.pools = [poolView(1)];
         await act(async () => publishBoundaryState());
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
-        const element = <MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(1).pool.id} />;
-        const screen = await renderScreen(element);
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolView(1).pool.id} />);
+        const refreshWarning = 'settings.machinePools.editor.refreshFailed';
+
+        await act(async () => {
+            getStorage().setState({ machineListStatusByServerId: { [boundaries.serverId]: 'error' } });
+        });
 
         // The pool list boundary starts failing after the row is already hydrated.
         boundaries.request.mockImplementation((url: string, init?: RequestInit) => (
@@ -951,20 +956,21 @@ describe('MachinePoolEditorScreen', () => {
                 ? Promise.reject(new Error('network_unreachable'))
                 : actionResponse(url, init)
         ));
-        await act(async () => {
-            const { storage } = await import('@/sync/domains/state/storage');
-            storage.getState().setMachinePoolListStatus(boundaries.serverId, 'error');
-        });
-        await screen.update(element);
+        await act(async () => { await invalidateMachinePoolProjection(boundaries.serverId).catch(() => {}); });
 
         // A failed read is not an offline Home, and it must not silently remove administration.
         expect(screen.findByTestId('settings.machinePools.editor.offline')).toBeNull();
-        expect(screen.findByTestId('settings.machinePools.editor.refreshFailed')).not.toBeNull();
+        expect(screen.findByTestId(refreshWarning)).not.toBeNull();
         expect(screen.findByTestId('settings.machinePools.editor.name')?.props.editable).toBe(true);
 
-        boundaries.request.mockClear();
+        boundaries.request.mockClear().mockImplementation(actionResponse);
         await screen.pressByTestIdAsync('settings.machinePools.editor.retry');
-        await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => url.endsWith('/v1/machines/pools/list'))).toBe(true));
+        await vi.waitFor(() => {
+            expect(boundaries.request.mock.calls.some(([url]) => url.endsWith('/v1/machines/pools/list'))).toBe(true);
+            expect(getStorage().getState().machinePoolListStatusByServerId[boundaries.serverId]).toBe('idle');
+        });
+        expect(getStorage().getState().machineListStatusByServerId[boundaries.serverId]).toBe('error');
+        expect(screen.findByTestId(refreshWarning)).toBeNull();
     });
 
     it('reports feature discovery failure truthfully and keeps the editor fail closed', async () => {
@@ -1641,6 +1647,7 @@ describe('MachinePoolEditorScreen', () => {
             } }],
         });
         boundaries.pools = [];
+        boundaries.machineStatus = 'error';
         await getServerFeaturesSnapshot({ serverId: homeId, force: true });
         await act(async () => publishBoundaryState());
         const [{ MachinePoolEditorRoute }, { NavigationTitleChromeProvider }] = await Promise.all([
@@ -1659,7 +1666,9 @@ describe('MachinePoolEditorScreen', () => {
         ).map((node) => node.props.children);
         expect(headings).not.toContain(t('machinePools.newPoolTitle'));
 
-        expect(screen.findByTestId(`settings.machinePools.home.${boundaries.serverId}`)).not.toBeNull();
+        const home = screen.findByTestId(`settings.machinePools.home.${boundaries.serverId}`);
+        expect(home).not.toBeNull();
+        expect(screen.getTextContent(home!)).not.toContain(t('machinePools.refreshFailed'));
         expect(screen.findByTestId('settings.machinePools.editor.name')).toBeNull();
         expect(boundaries.create).not.toHaveBeenCalled();
 

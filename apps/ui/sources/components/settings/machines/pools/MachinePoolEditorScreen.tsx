@@ -250,7 +250,6 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     // and using the same canonical refresh owner.
     const refreshFailed = !homeOffline
         && (poolProjection?.featureStatus === 'error'
-            || isMachinePoolRefreshFailed(machineListStatus)
             || isMachinePoolRefreshFailed(poolProjection?.status ?? 'loading'));
     const [retrying, setRetrying] = React.useState(false);
     const retryRefresh = React.useCallback(async () => {
@@ -986,8 +985,7 @@ function MachinePoolHomeChooserScreen() {
                 const featureUnavailable = projection?.featureStatus === 'disabled';
                 const featurePending = !projection || projection.featureStatus === 'loading';
                 const featureError = projection?.featureStatus === 'error';
-                const refreshFailed = isMachinePoolRefreshFailed(group.status)
-                    || featureError
+                const refreshFailed = featureError
                     || isMachinePoolRefreshFailed(projection?.status ?? 'loading');
                 const subtitle = signedOut
                     ? t('machinePools.homeOffline')

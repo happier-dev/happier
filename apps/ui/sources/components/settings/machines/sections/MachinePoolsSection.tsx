@@ -123,7 +123,7 @@ export const MachinePoolsSection = React.memo(function MachinePoolsSection(props
             // A failed read is not an offline Home. Rows stay readable and administration stays
             // reachable; only the connection summary stops claiming to be a current observation.
             const refreshFailed = featureEnabled && !homeOffline
-                && (isMachinePoolRefreshFailed(group.status) || isMachinePoolRefreshFailed(projection.status));
+                && isMachinePoolRefreshFailed(projection.status);
             const unavailable = !featureEnabled || homeOffline || refreshFailed;
             const rows = rowsByServerId.get(group.serverId) ?? [];
             // A search lists what it matched: a Home whose Pools it left out has nothing to say here.
