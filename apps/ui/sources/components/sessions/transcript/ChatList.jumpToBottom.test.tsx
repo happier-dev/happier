@@ -120,7 +120,7 @@ describe('ChatList (jump-to-bottom)', () => {
                 const readLegendProps = () => chatListHarnessState.legendListProps as LegendListProps<unknown>;
                 await triggerLegendChatListInitialFill(screen, {
                     contentHeight: 3000, layoutHeight: 600,
-                    state: { startBuffered: 0, endBuffered: readLegendProps().data.length - 1, scroll: 2400 },
+                    state: { startBuffered: 0, endBuffered: readLegendProps().data!.length - 1, scroll: 2400 },
                 });
                 await act(async () => readLegendProps().onLoad?.({ elapsedTimeInMs: 0 }));
                 expect(readLegendProps().initialScrollAtEnd).toBe(true);

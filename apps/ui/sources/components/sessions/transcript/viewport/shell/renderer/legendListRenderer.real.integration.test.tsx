@@ -509,7 +509,7 @@ describe('Legend installed web-package cleanup', () => {
             expect(distanceFromLiveTail(scroller)).toBeGreaterThan(1);
         }
 
-        await act(async () => { void listRef.current?.scrollToEnd({ animated: false }); });
+        await act(async () => { void listRef.current?.scrollToEnd?.({ animated: false }); });
         await flushLegendWork();
         expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
         const explicitOffset = scroller.scrollTop;
