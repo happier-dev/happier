@@ -183,6 +183,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     const managingPicks = !readOnly && picksOpen;
     const [makingPdf, setMakingPdf] = React.useState(false);
     const pdfWaits = makingPdf && (props.pdfWaitingFor?.length ?? 0) > 0;
+    const pdfBusy = makingPdf && !pdfWaits;
     // The name field stands in for a row, so it starts where the rows' text does.
     const rowInset = ITEM_ROW_PADDING_HORIZONTAL[useResolvedItemDensity()];
     const commitName = () => {
@@ -391,8 +392,8 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                         subtitle={pdfWaits ? t('boards.digest.pdfWaiting', { widgets: props.pdfWaitingFor!.join(', ') }) : props.pdfNote}
                         subtitleLines={0}
                         showChevron={false}
-                        loading={makingPdf}
-                        disabled={makingPdf && !pdfWaits}
+                        loading={pdfBusy}
+                        disabled={pdfBusy}
                         onPress={() => {
                             // Pressed again while it waits, the first press goes on and closes the menu.
                             const download = props.onDownloadPdf?.();

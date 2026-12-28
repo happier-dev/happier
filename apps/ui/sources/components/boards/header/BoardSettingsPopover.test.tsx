@@ -172,7 +172,7 @@ describe('Board settings picked items', () => {
         />, layout);
         await screen.pressByTestIdAsync('board-settings.download-pdf');
         expect(download).toHaveBeenCalledOnce();
-        expect(screen.findByTestId('board-settings.download-pdf')?.props.disabled).toBe(true);
+        expect(screen.findHostByTestId('board-settings.download-pdf')?.props.disabled).toBe(true);
         expect(onOpenChange).not.toHaveBeenCalledWith(false);
         await act(async () => { saved(); });
         expect(onOpenChange).toHaveBeenCalledWith(false);
