@@ -1348,7 +1348,6 @@ function DoActionRows(props: Readonly<{
     const spec = value.actionId === null ? null : findWorkflowActionSpec(value.actionId, specs, { authored: true });
     const fields = React.useMemo(
         () => (spec === null ? [] : resolveEffectiveActionInputFields(spec, value.input)
-            .filter(field => !field.path.includes('.'))
             .map(field => choices?.fixedInputFields.includes(field.path) ? { ...field, disabled: true } : field)),
         [spec, value.input, choices?.fixedInputFields],
     );

@@ -1683,6 +1683,33 @@ describe('Run a workflow trigger inputs', () => {
             definition: WORKFLOW_STARTER_EXAMPLES_V1.find((entry) => entry.key === 'ask-once')!.definition },
             inputs: { request: 'Review the changes' } });
     });
+    it.each(['workingTree', 'comparisonId'] as const)('saves comparison capture using %s', async mode => {
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        const actionId = 'scm.diffSummary.capture';
+        const comparisonId = 'a'.repeat(64);
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const screen = await renderScreen(<TriggerPopover testID="capture-trigger" anchorRef={React.createRef()}
+            onRequestClose={vi.fn()} whenKinds={['turnEnds']} sessionId="session-1" serverId={serverId}
+            initial={{ when: { kind: 'turnEnds' }, enabled: true, then: {
+                kind: 'doAction', actionId, input: mode === 'comparisonId' ? { comparisonId } : {},
+            } }} workflowOptions={[]} onSubmit={submit} />);
+        const edit = async (path: string, value: string) => {
+            await act(async () => screen.changeTextByTestId(`capture-trigger-action-field-${path}`, value));
+        };
+        await edit('cwd', '/repo');
+        if (mode === 'workingTree') await edit('source.kind', 'workingTree');
+        await screen.pressByTestIdAsync('capture-trigger-submit');
+
+        const target = submit.mock.lastCall?.[1].target;
+        const action = target?.kind === 'inline' ? target.definition.blocks[0] : undefined;
+        if (action?.kind !== 'action') throw new Error('Expected the comparison capture Action');
+        expect(action.actionId).toBe(actionId);
+        const input = Object.fromEntries(Object.entries(action.input).flatMap(([name, value]) =>
+            value.kind === 'literal' ? [[name, value.value]] : []));
+        expect(getActionSpec(actionId).inputSchema.parse(input)).toMatchObject(mode === 'workingTree'
+            ? { cwd: '/repo', source: { kind: 'workingTree' } } : { cwd: '/repo', comparisonId });
+    });
+
     it('shows defaults, refuses missing or invalid inputs, and submits typed edits', async () => {
         const { WORKFLOW_STARTER_EXAMPLES_V1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
         const askOnce = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'ask-once')!.definition;
