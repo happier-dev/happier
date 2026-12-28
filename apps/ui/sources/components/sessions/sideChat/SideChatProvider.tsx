@@ -41,7 +41,7 @@ export function useSideChatRecordSession(sideChat: SideChatControls | null, reco
         const chats = presentation.read();
         for (let i = chats.length - 1; i >= 0; i -= 1) {
             const chat = chats[i]!;
-            if (chat.recordRef?.kind === kind && chat.recordRef.id === id) return chat.address;
+            if (!chat.writeDenied && chat.recordRef?.kind === kind && chat.recordRef.id === id) return chat.address;
         }
         return null;
     }, [presentation, kind, id]);

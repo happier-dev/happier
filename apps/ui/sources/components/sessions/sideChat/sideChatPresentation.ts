@@ -45,6 +45,8 @@ export function sideChatFloatingDragLayer(zOrder: number): number {
 export type SideChat = SideChatFrame & Readonly<{
     address: SessionAddress;
     recordRef?: CurrentUiContextRecordRef;
+    routeClaim?: SideChatRouteClaimResult;
+    writeDenied?: boolean;
     collapsed: boolean;
 }>;
 
@@ -102,7 +104,7 @@ export function createSideChatPresentation(
             const n = next[ni]!;
             if (p.address !== n.address
                 || p.recordRef!.kind !== n.recordRef!.kind
-                || p.recordRef!.id !== n.recordRef!.id) {
+                || p.recordRef!.id !== n.recordRef!.id || Boolean(p.writeDenied) !== Boolean(n.writeDenied)) {
                 return false;
             }
             pi += 1;
@@ -221,7 +223,9 @@ export function createSideChatPresentation(
             desktop = next;
             if (!desktop && chats.length > 1) update(chats.slice(-1));
         },
-        open(target: SessionAddress, recordRef?: CurrentUiContextRecordRef | null, draftFrame?: SideChatFrame): boolean {
+        open(target: SessionAddress, recordRef?: CurrentUiContextRecordRef | null, draftFrame?: SideChatFrame,
+            routeClaim?: SideChatRouteClaimResult,
+        ): boolean {
             if (target.serverId !== serverId || !target.sessionId.trim()) return false;
             const existing = chats.find(chat => chat.address.sessionId === target.sessionId);
             const address = existing?.address ?? target;
@@ -238,7 +242,9 @@ export function createSideChatPresentation(
                 show({ ...draftFrame, address, collapsed: false, recordRef: pin });
                 return true;
             }
-            const willShow = !existing || existing !== chats.at(-1) || existing.collapsed || repinned;
+            const claim = routeClaim ?? existing?.routeClaim;
+            const claimChanged = claim?.status !== existing?.routeClaim?.status;
+            const willShow = !existing || existing !== chats.at(-1) || existing.collapsed || repinned || claimChanged;
             if (willShow) {
                 const alreadyFront = existing !== undefined && existing === chats.at(-1);
                 if (desktop && existing && existing.placement === 'floating') {
@@ -247,6 +253,7 @@ export function createSideChatPresentation(
                         collapsed: false,
                         ...(alreadyFront ? {} : { zOrder: nextZOrder++ }),
                         recordRef: pin,
+                        routeClaim: claim,
                     };
                     if (alreadyFront) {
                         const nextChats = chats.slice();
@@ -261,8 +268,8 @@ export function createSideChatPresentation(
                     }
                 } else {
                     show(existing
-                        ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), recordRef: pin }
-                        : { ...createFrame(), address, collapsed: false,
+                        ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), recordRef: pin, routeClaim: claim }
+                        : { ...createFrame(), address, collapsed: false, routeClaim: claim,
                             rect: Object.hasOwn(device.rects, address.sessionId) ? device.rects[address.sessionId] : undefined,
                             ...(pin ? { recordRef: pin } : {}) });
                 }
@@ -286,7 +293,7 @@ export function createSideChatPresentation(
                 const refusal = await request.resolve(target);
                 if (refusal !== null) return { status: 'unavailable', reason: refusal };
             }
-            let result: SideChatRouteClaimResult = { status: 'applied' };
+            let result: SideChatRouteClaimResult = existing?.routeClaim ?? { status: 'applied' };
             if (!existing || recordRef) {
                 if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
                 result = await request.claim(target, recordRef);
@@ -296,14 +303,23 @@ export function createSideChatPresentation(
             if (isSideChatOpenPresented(result)) {
                 const acceptedPin = result.status === 'applied' ? recordRef : undefined;
                 const savedPin = request.readSavedRecord ? request.readSavedRecord(target) ?? null : undefined;
-                presentation.open(target, acceptedPin ?? savedPin);
+                presentation.open(target, acceptedPin ?? savedPin, undefined, result);
             }
             return result;
         },
-        updateRecordPin(sessionId: string, recordRef: CurrentUiContextRecordRef | undefined) {
+        updateSessionBinding(sessionId: string, binding: Readonly<{
+            savedPin?: CurrentUiContextRecordRef | null;
+            writeDenied?: boolean;
+            routeClaim?: SideChatRouteClaimResult;
+        }>) {
             const chat = findEntry(chats, sessionId);
-            if (!chat || (chat.recordRef?.kind === recordRef?.kind && chat.recordRef?.id === recordRef?.id)) return;
-            update(chats.map(entry => entry === chat ? { ...entry, recordRef } : entry), 'floating-state', sessionId);
+            if (!chat) return;
+            const recordRef = binding.savedPin === undefined ? chat.recordRef : binding.savedPin ?? undefined;
+            const writeDenied = binding.writeDenied ?? Boolean(chat.writeDenied);
+            const routeClaim = binding.routeClaim ?? chat.routeClaim;
+            if (chat.recordRef?.kind === recordRef?.kind && chat.recordRef?.id === recordRef?.id
+                && Boolean(chat.writeDenied) === writeDenied && chat.routeClaim?.status === routeClaim?.status) return;
+            update(chats.map(entry => entry === chat ? { ...entry, recordRef, writeDenied, routeClaim } : entry), 'floating-state', sessionId);
         },
         raiseFrame,
         focus(sessionId: string, draftOrder = 0) {

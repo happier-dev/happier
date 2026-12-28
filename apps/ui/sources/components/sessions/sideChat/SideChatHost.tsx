@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Keyboard, Platform, TextInput, View, useWindowDimensions, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -29,13 +30,15 @@ import { useReportSessionCockpitComposerChromeHeight, useReportSessionCockpitPag
 import { readDocumentFocusReturnTarget, readPressFocusReturnTarget, restoreFocusToBestTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { Modal } from '@/modal';
 import { resolveSideChatFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import { isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
+import { useActiveServerAccountScopeLifetime, useSessionSelector } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { sync } from '@/sync/sync';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
 
@@ -268,9 +271,17 @@ function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
     return { lifetime, presentation };
 }
 
+function readSideChatRecordPin(session: Session | null | undefined): CurrentUiContextRecordRef | null | undefined {
+    const ownerMetadata = session && readSessionOwnerMetadataView(session);
+    return ownerMetadata ? ownerMetadata.sideChatUiRouteV1?.recordPin ?? null : undefined;
+}
+
 function readSavedSideChatRecord({ sessionId }: SideChatTarget): CurrentUiContextRecordRef | undefined {
-    const session = storage.getState().sessions[sessionId];
-    return session ? readSessionOwnerMetadataView(session)?.sideChatUiRouteV1?.recordPin : undefined;
+    return readSideChatRecordPin(storage.getState().sessions[sessionId]) ?? undefined;
+}
+
+function selectSideChatRecordBinding(session: Session | null) {
+    return { savedPin: readSideChatRecordPin(session), writeDenied: isSessionWriteKnownDenied(session) };
 }
 
 type SwitcherAnchor = React.RefObject<unknown>;
@@ -470,7 +481,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         });
         if (!lifetime.isCurrent()) return;
         if (result.status === 'applied') {
-            presentation?.updateRecordPin(chat.address.sessionId, readSavedSideChatRecord(chat.address));
+            presentation?.updateSessionBinding(chat.address.sessionId, { routeClaim: result });
         } else {
             Modal.alert(t('sideChat.reclaim'), resolveSideChatFailureMessage(result.reason));
         }
@@ -1076,6 +1087,10 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     const isDraft = sessionId === null;
     const focused = slice?.focused ?? isDraft;
     const serverId = chat?.address.serverId ?? '';
+    const binding = useSessionSelector(sessionId ?? '', serverId, useShallow(selectSideChatRecordBinding));
+    React.useLayoutEffect(() => {
+        if (sessionId && binding) presentation.updateSessionBinding(sessionId, binding);
+    }, [presentation, sessionId, binding]);
     const pageTookSeat = useSideChatBodyTakenOver(chat?.address ?? null);
     const collapsed = chat ? !isSideChatBodyVisible(chat, pageTookSeat) : Boolean(desktop && props.draft?.collapsed);
     const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
