@@ -20,7 +20,12 @@ import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 
 type CliActionExecutorLike = Pick<ReturnType<typeof createCliActionExecutorFromCredentials>, 'execute'>;
 
-async function withResolvedSessionInput(actionId: string, input: unknown, sessionId: string): Promise<unknown> {
+/** The named Session supplies what its own Agent's tools would: its id, and its Machine and folder where the Action defaults to them. */
+async function withResolvedSessionInput(actionId: string, given: unknown, sessionId: string,
+  location: Readonly<{ machineId?: string | null; rootPath?: string | null }>): Promise<unknown> {
+  const { bindContextualActionToolInput } = await import('@happier-dev/protocol/actions/actionToolContext');
+  const input = bindContextualActionToolInput({ actionId, input: given,
+    context: { defaultSessionMachineId: location.machineId, defaultSessionRootPath: location.rootPath } });
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
     return input;
   }
@@ -116,6 +121,7 @@ export async function cmdSessionActionsExecute(
   let sessionId: string;
   let executor: CliActionExecutorLike;
   let approvalContext: ActionExecutorContext = { serverId };
+  let location: Readonly<{ machineId?: string | null; rootPath?: string | null }> = {};
   if (!credentials) {
     const { executeSessionMcpAction } = await import('@/cli/commands/toolsSessionMcp');
     sessionId = idOrPrefix;
@@ -197,12 +203,11 @@ export async function cmdSessionActionsExecute(
       throw new Error(failure.message ?? failure.code);
     }
     sessionId = sessionTarget.sessionId;
-    const locality = readSessionOwnerLocality({
-      metadata: tryDecryptSessionOwnerMetadataView({ credentials,
-        accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
-        rawSession: sessionTarget.rawSession }),
-      rawSession: sessionTarget.rawSession,
-    });
+    const metadata = tryDecryptSessionOwnerMetadataView({ credentials,
+      accountEncryptionMode: sessionTarget.accountEncryptionCurrentness.mode,
+      rawSession: sessionTarget.rawSession });
+    const locality = readSessionOwnerLocality({ metadata, rawSession: sessionTarget.rawSession });
+    location = { machineId: locality?.machineId, rootPath: typeof metadata?.path === 'string' ? metadata.path : null };
     approvalContext = await enrichCliActionApprovalContext({
       context: approvalContext,
       machineId: locality?.machineId,
@@ -227,6 +232,7 @@ export async function cmdSessionActionsExecute(
     actionId,
     parseInputJsonOrThrow(readFlagValue(argv, '--input-json')),
     sessionId,
+    location,
   );
   const actionRes = await executor.execute(
     actionId as ActionId,

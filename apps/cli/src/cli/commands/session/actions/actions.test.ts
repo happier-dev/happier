@@ -458,6 +458,30 @@ describe('happier session actions (unit)', () => {
     }
   });
 
+  it.each([
+    ['its own Machine and folder', {}, { machineId: 'machine-1', rootPath: '/work/app' }],
+    ['no folder of its own on another Machine', { machineId: 'machine-2' }, { machineId: 'machine-2' }],
+  ])('gives a code Action %s', async (_name, chosen, expected) => {
+    resolveSessionTransportContext.mockResolvedValueOnce({
+      ok: true,
+      sessionId: 'sess-1',
+      rawSession: { id: 'sess-1', encryptionMode: 'plain', metadata: JSON.stringify({ machineId: 'machine-1', path: '/work/app' }) },
+      ctx: null,
+      accountEncryptionCurrentness: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
+      mode: 'plain' as const,
+    });
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'ok' } });
+    const preview = { path: 'src/a.ts', languageId: 'typescript', operation: { kind: 'preview' } };
+    const output = captureConsoleJsonOutput();
+    try {
+      await handleSessionCommand(['actions', 'execute', 'sess-1', 'code.format.apply',
+        '--input-json', JSON.stringify({ ...preview, ...chosen }), '--json'], {
+        readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
+      });
+      expect(execute.mock.calls[0]?.slice(0, 2)).toEqual(['code.format.apply', { ...preview, ...expected }]);
+    } finally { output.restore(); }
+  });
+
   it('does not inject the resolved positional session id into non-session-targeted action input', async () => {
     resolveSessionTransportContext.mockResolvedValueOnce({
       ok: true,
