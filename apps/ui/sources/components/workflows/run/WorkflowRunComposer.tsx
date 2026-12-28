@@ -452,8 +452,10 @@ export function WorkflowRunComposer(
     machineName: startPlacement?.machineName ?? scopedMachineName, machineHomeDir: startPlacement?.machineHomeDir });
   // The files are read from their own computer when the Run starts, so its being away is said before the press.
   const copyTarget = startPlacement?.pool ?? startPlacement?.target;
-  const copySource = retained === null && copyTarget && 'sessionPlacement' in copyTarget ? readSessionProjectFilesCopySourceOperandV1({
-    placement: copyTarget.sessionPlacement,
+  const copyPlacement = copyTarget && 'sessionPlacement' in copyTarget ? copyTarget.sessionPlacement : undefined;
+  const copySource = retained === null && copyPlacement ? readSessionProjectFilesCopySourceOperandV1({
+    // A Pool's computer isn't known yet; only the files it will get matter here.
+    placement: copyPlacement.kind === 'pool' ? { ...copyPlacement, kind: 'managed' } : copyPlacement,
     projectFiles: startPlace.preset?.projectFiles })?.input : undefined;
   const madeWithoutKey = useStartsWithoutAccountKey(startPlacement?.accountLifetime?.scope.serverId ?? props.serverId ?? null,
     retained === null && startPlace.preset ? managedMachinePresetOrigin(startPlace.preset) : undefined);
