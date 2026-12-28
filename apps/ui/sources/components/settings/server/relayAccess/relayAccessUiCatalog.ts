@@ -28,11 +28,13 @@ export function relayAccessProviderUsesPrerequisitesStep(providerId: RelayAccess
 export function relayAccessProviderSupportsTarget(
     providerId: RelayAccessProviderId,
     _target: RelayAccessTaskTarget | null | undefined,
+    canChooseCredentials = true,
 ): boolean {
-    return getAvailableRelayAccessProviderDescriptors().some(descriptor => descriptor.id === providerId);
+    return getAvailableRelayAccessProviderDescriptors(canChooseCredentials).some(descriptor => descriptor.id === providerId);
 }
 
-export function getAvailableRelayAccessProviderDescriptors(): readonly RelayAccessProviderDescriptor[] {
+export function getAvailableRelayAccessProviderDescriptors(canChooseCredentials = true): readonly RelayAccessProviderDescriptor[] {
     return filterRelayAccessProviderDescriptors(resolveSetupSurfacePolicy().relayAccess)
-        .filter(descriptor => descriptor.definition.targets.includes('homeRelay'));
+        .filter(({ definition }) => definition.targets.includes('homeRelay')
+            && (canChooseCredentials || !definition.credentialPurposes.some((requirement) => requirement.required)));
 }

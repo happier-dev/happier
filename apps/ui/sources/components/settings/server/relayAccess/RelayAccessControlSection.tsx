@@ -43,7 +43,7 @@ import {
     relayAccessProviderUiCatalog,
     relayAccessProviderUsesPrerequisitesStep,
 } from './relayAccessUiCatalog';
-import { RelayAccessCredentialFields } from './RelayAccessCredentialFields';
+import { RelayAccessCredentialFields, useRelayAccessCredentialScopeAvailable } from './RelayAccessCredentialFields';
 import { useRelayAccessControl, type RelayAccessControlOptions } from './useRelayAccessControl';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -168,14 +168,16 @@ export const RelayAccessControlSection = React.memo(function RelayAccessControlS
         setSelectedProviderId(next);
     }, [presentation, props.wizardSelectedProviderId, resolvedProviderId]);
 
+    const credentialScopeAvailable = useRelayAccessCredentialScopeAvailable(actionScope, presentation === 'wizard');
+    const canChooseCredentials = presentation !== 'wizard' || credentialScopeAvailable;
     const visibleProviderIds = React.useMemo(() => {
         if (props.forcedProviderId) {
-            return relayAccessProviderSupportsTarget(props.forcedProviderId, target)
+            return relayAccessProviderSupportsTarget(props.forcedProviderId, target, canChooseCredentials)
                 ? [props.forcedProviderId]
                 : [];
         }
-        return getAvailableRelayAccessProviderDescriptors().map((descriptor) => descriptor.id);
-    }, [props.forcedProviderId, target]);
+        return getAvailableRelayAccessProviderDescriptors(canChooseCredentials).map((descriptor) => descriptor.id);
+    }, [props.forcedProviderId, target, canChooseCredentials]);
 
     const selectedDescriptor = visibleProviderIds.includes(selectedProviderId)
         ? relayAccessProviderDescriptors.find((descriptor) => descriptor.id === selectedProviderId)

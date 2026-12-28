@@ -1,3 +1,4 @@
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { parseRelayAccessConfig, readBuiltinRelayAccessProviderId, type RelayAccessConfig } from '@happier-dev/cli-common/relayAccess/catalog';
 import React from 'react';
@@ -720,7 +721,10 @@ describe('OnboardingWizardSurface', () => {
         }
     });
 
-    const enterRemoteRelayAccess = async (screen: Awaited<ReturnType<typeof renderScreen>>) => {
+    const enterRemoteRelayAccess = async (
+        screen: Awaited<ReturnType<typeof renderScreen>>,
+        runWithRelayAccessTarget?: import('../checklists/remoteSsh/RemoteSshChecklistStep').RemoteSshCompletion['runWithRelayAccessTarget'],
+    ) => {
         await pressOnboarding(screen, 'onboarding-wizard-relay:remoteComputer');
         await pressOnboarding(screen, 'onboarding-wizard-primary');
         const home = await profiles.adoptHomeProfile({ descriptor: HomeConnectionDescriptorV1Schema.parse(createdSshHomeDescriptor), source: 'manual', descriptorAuthority: 'current_connection_observation' });
@@ -731,6 +735,7 @@ describe('OnboardingWizardSurface', () => {
                 machineId: 'remote-machine',
                 home,
                 relayAccessTarget: { kind: 'ssh', ssh: { target: 'root@remote.example.test', auth: 'agent' } },
+                runWithRelayAccessTarget,
                 mode: 'remoteRelayHost',
             });
         });
@@ -792,7 +797,7 @@ describe('OnboardingWizardSurface', () => {
         expect(firstProps).toBeTruthy();
 
         await act(async () => {
-            (firstProps?.onWizardSelectedProviderIdChange as ((providerId: 'lan' | 'cloudflareNamed') => void) | undefined)?.('cloudflareNamed');
+            (firstProps?.onWizardSelectedProviderIdChange as ((providerId: 'lan') => void) | undefined)?.('lan');
         });
         await flushHookEffects({ cycles: 1, turns: 1 });
 
@@ -803,7 +808,7 @@ describe('OnboardingWizardSurface', () => {
         expect(nextProps).toBeTruthy();
         expect(nextProps?.onWizardSelectedProviderIdChange).toBe(firstProps?.onWizardSelectedProviderIdChange);
         expect(nextProps?.onWizardRequestProviderDetails).toBe(firstProps?.onWizardRequestProviderDetails);
-        expect(screen.findByType(LocalRelayAccessControlSection as never).props.wizardSelectedProviderId).toBe('cloudflareNamed');
+        expect(screen.findByType(LocalRelayAccessControlSection as never).props.wizardSelectedProviderId).toBe('lan');
         expect(nextProps).toMatchObject({ serverProfileId: expect.any(String) });
 
         const localRelayAccessSection = screen.findByType(LocalRelayAccessControlSection as never) as unknown as {
@@ -841,36 +846,86 @@ describe('OnboardingWizardSurface', () => {
         expect(screen.findByType(LocalRelayAccessControlSection as never).props.wizardSelectedProviderId).toBe(selectedProvider);
     });
 
-    it('routes relay access Cloudflare choice to the shared prereqs step', async () => {
-
-
-
-
+    it('offers signed-out setup public access methods that do not require a connected Account', async () => {
         await focusHomeAtAddress('http://127.0.0.1:3005');
-        {
-            const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
-            const screen = await renderScreen(
-                React.createElement(OnboardingWizardSurface, {
-                    layout: 'portrait',
-                    isDesktopShell: true,
-                    initialStepId: 'relay_select',
-                    authEntryOptions: baseAuthOptions,
-                }),
-            );
-            await enterRemoteRelayAccess(screen);
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(
+            <OnboardingWizardSurface layout="portrait" isDesktopShell initialStepId="relay_select" authEntryOptions={baseAuthOptions} />,
+        );
+        await enterRemoteRelayAccess(screen);
 
-            expect(screen.findByType(WizardModalShell as never).props.title).toBe('setupOnboarding.relayAccessWizardTitle');
-            expect(screen.findByType(LocalRelayAccessControlSection as never)?.props).toBeTruthy();
-            expect(typeof (screen.findByType(LocalRelayAccessControlSection as never)?.props as any)?.onWizardRequestProviderDetails).toBe('function');
+        expect(screen.findAllByTestId('settings.server.relayAccess.choice:cloudflareNamed')).toHaveLength(0);
+        await pressOnboarding(screen, 'settings.server.relayAccess.choice:tailscaleFunnel');
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        expect(getOnboardingStepId(screen)).toBe('relay_access_prereqs');
+    });
 
-            await act(async () => {
-                (screen.findByType(LocalRelayAccessControlSection as never)?.props as any)?.onWizardRequestProviderDetails?.('cloudflareNamed');
-            });
-            await flushHookEffects({ cycles: 2, turns: 2 });
+    it('configures Named Tunnel with a connected Account from the matching Home', async () => {
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const { getDefaultSystemTaskRunner } = await import('@/components/systemTasks');
+        const { connectedAccountPurposeTargetChoiceId } = await import('@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices');
+        const accountId = 'account-a';
+        const features = createRootLayoutFeaturesResponse({
+            features: { connectedServices: { enabled: true } },
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
+        });
+        const serverUrl = 'http://127.0.0.1:3005';
+        const fetchHome = runtimeFetchMock.getMockImplementation()!;
+        runtimeFetchMock.mockImplementation((input, init) => {
+            const url = String(input);
+            if (url === `${serverUrl}/v1/features` || url === `${serverUrl}/v1/features/authenticated`) {
+                return Promise.resolve(Response.json(features));
+            }
+            return fetchHome(input, init);
+        });
+        const serverId = await homes.addHome({ name: 'Relay Home', serverUrl, accountId });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const account = {
+            service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' },
+            accountId: '35f1d8ec-633c-4bda-9e0d-7055ac95b8af',
+        };
+        storage.setState({
+            profileScope: { serverId, accountId },
+            profile: AccountProfileSchema.parse({
+                ...storage.getState().profile,
+                id: accountId,
+                connectedAccountsV4: [{
+                    ref: account,
+                    status: 'connected',
+                    authenticationModeId: 'token',
+                    revisionSemantics: 'revisioned',
+                    credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+                    configurationReady: true,
+                    configurationRevision: null,
+                    displayName: 'Team tunnels',
+                    scopes: [],
+                }],
+            }),
+        });
 
-            expect(screen.findByType(WizardModalShell as never).props.title).toBe('setupOnboarding.relayAccessWizardTitle');
-            expect(screen.findAllByType(RelayAccessConfigFieldsStep as never).filter(node => node.props.definition.providerId === 'cloudflareNamed')).toHaveLength(1);
-        }
+        const screen = await renderScreen(
+            <OnboardingWizardSurface layout="portrait" isDesktopShell initialStepId="relay_select" authEntryOptions={baseAuthOptions} />,
+        );
+        await enterRemoteRelayAccess(screen, (run) => run(
+            { kind: 'ssh', ssh: { target: 'root@remote.example.test', auth: 'agent' } },
+            (spec) => getDefaultSystemTaskRunner().start(spec),
+        ));
+        await pressOnboarding(screen, 'settings.server.relayAccess.choice:cloudflareNamed');
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+        expect(getOnboardingStepId(screen)).toBe('relay_access_prereqs');
+        await act(async () => {
+            screen.findByTestId('onboarding-wizard-relay-access-prereqs-hostname')?.props.onChangeText('relay.example.test');
+        });
+        const chooser = 'onboarding-wizard-relay-access-prereqs:credential:tunnel.manage';
+        await pressOnboarding(screen, chooser);
+        const choiceId = connectedAccountPurposeTargetChoiceId({ kind: 'account', account });
+        await pressOnboarding(screen, `${chooser}:choice:${choiceId}`);
+        await pressOnboarding(screen, 'onboarding-wizard-primary');
+
+        expect(nativeTaskScene.relayAccessSelection).toMatchObject({
+            credentialRefs: [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount', account } }],
+        });
     });
 
     it.each([
