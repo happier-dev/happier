@@ -308,7 +308,7 @@ export function PersonalHomeBootstrapGate(props: PersonalHomeBootstrapGateProps)
                             activeTask={activeTask}
                             detail={controller.snapshot.detail}
                             onOpenDetails={props.onOpenDetails}
-                            onRetry={controller.retry}
+                            onRetry={controller.snapshot.action === 'choose-existing-runtime' ? handleUseExisting : controller.retry}
                             onStartHome={startHome}
                         />
                     ) : null}

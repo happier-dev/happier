@@ -1,10 +1,11 @@
 import { useSegments } from 'expo-router';
 import * as React from 'react';
-import { useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
+import { useCurrentRouteParamsSelector, useCurrentRoutePathnameSelector } from '@/components/appShell/workspace/currentRouteLocation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 
+import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { isPublicRouteForUnauthenticated } from '@/auth/routing/authRouting';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
@@ -76,9 +77,9 @@ import {
 } from './runPersonalHomeBootstrapFromSystemTasks';
 import type { PersonalHomeBootstrapOperationContext, PersonalHomeBootstrapOperationRunner } from './usePersonalHomeBootstrapController';
 
-export function shouldBypassPersonalHomeBootstrapForSegments(segments: readonly string[]): boolean {
+export function shouldBypassPersonalHomeBootstrapForSegments(segments: readonly string[], signedOutHomeIntent = false): boolean {
     const normalized = segments.filter((segment) => !(segment.startsWith('(') && segment.endsWith(')')));
-    if (normalized.length === 0 || normalized[0] === 'index') return false;
+    if (normalized.length === 0 || normalized[0] === 'index') return signedOutHomeIntent;
     return isPublicRouteForUnauthenticated([...segments]);
 }
 
@@ -847,16 +848,19 @@ function PersonalHomeBootstrapRuntimeInner(props: Readonly<{
     );
 }
 
-function selectPersonalHomeBootstrapBypass(pathname: string): boolean {
-    return shouldBypassPersonalHomeBootstrapForSegments(pathname.split('/').filter(Boolean));
-}
-
 function EligibleDesktopPersonalHomeBootstrapRouteGate(props: Readonly<{
     children: React.ReactNode;
     requested: boolean;
     onSettled: (profile?: ServerProfile) => void;
 }>): React.ReactElement {
-    const pathnameBypass = useCurrentRoutePathnameSelector(selectPersonalHomeBootstrapBypass);
+    const homeStepRequested = useCurrentRouteParamsSelector(
+        React.useCallback(({ step }) => (Array.isArray(step) ? step[0] : step) === 'home', []),
+    );
+    const signedOutHomeIntent = useOptionalAuth()?.isAuthenticated !== true && homeStepRequested;
+    const pathnameBypass = useCurrentRoutePathnameSelector(React.useCallback(
+        (pathname) => shouldBypassPersonalHomeBootstrapForSegments(pathname.split('/').filter(Boolean), signedOutHomeIntent),
+        [signedOutHomeIntent],
+    ));
     const expoSegments = useSegments();
     if (pathnameBypass || shouldBypassPersonalHomeBootstrapForSegments(expoSegments)) {
         return <>{props.children}</>;
