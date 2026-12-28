@@ -4,7 +4,7 @@ import { resolveOrganizationPolicyFilePath } from '@happier-dev/cli-common/organ
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
-const policy = vi.hoisted(() => ({ path: '', read: (): Buffer => Buffer.from('') }));
+const policy = vi.hoisted(() => ({ path: '', read: (): Buffer<ArrayBuffer> => Buffer.from('') }));
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
   // The installed policy lives at a machine-wide system path.
@@ -18,7 +18,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function policyDocument(required: readonly string[]): Buffer {
+function policyDocument(required: readonly string[]): Buffer<ArrayBuffer> {
   return Buffer.from(JSON.stringify({ schemaVersion: 4, organization: 'Example',
     plugins: { catalog: { url: 'https://plugins.example.com/catalog.json' }, required } }));
 }
