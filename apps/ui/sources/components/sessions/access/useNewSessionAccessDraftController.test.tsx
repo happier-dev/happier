@@ -1144,6 +1144,47 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         }
     });
 
+    it.each(['Private', 'Retry'] as const)('handles a failed Team choice when the person chooses %s', async (choice) => {
+        const profile = await upsertServerProfile({ name: 'Team choice Home', serverUrl: 'https://team-choice.example.test' });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
+            token: `e30.${Buffer.from(JSON.stringify({ sub: 'creator' })).toString('base64url')}.signature`,
+        });
+        creationDecisionNetworkMode.enabled = true;
+        let teamReads = 0;
+        setRuntimeFetch(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === '/v1/auth/ping') return new Response('{}');
+            if (pathname !== '/v1/session-access/principals/resolve') return new Response('{}', { status: 404 });
+            const { creationTeamId } = JSON.parse(String(init?.body ?? '{}')) as { creationTeamId?: string };
+            if (!creationTeamId) return new Response(JSON.stringify({ v: 1, principals: [] }));
+            if (creationTeamId === 'team-b' && ++teamReads === 1) return new Response('{}', { status: 503 });
+            return new Response(JSON.stringify({ v: 1, principals: [], creationDecision: {
+                v: 1, teamId: creationTeamId, teamName: creationTeamId, requiredByPolicy: false,
+                defaultGrant: creationTeamId === 'team-b' ? { accessLevel: 'edit', canApprovePermissions: false } : null,
+                externalSharingPolicy: 'allowed',
+            } }));
+        });
+        let latest: Controller | null = null;
+        await renderScreen(<Probe initial={null} initialPrimaryTeamId="team-a" availability="available"
+            scope={{ serverId: profile.id, accountId: 'creator' }} onReady={(controller) => { latest = controller; }} />);
+        await vi.waitFor(() => expect(latest?.model.context?.options.some((option) => option.teamId === 'team-a')).toBe(true));
+        await act(async () => { latest!.actions.setContext('team-b'); });
+        await vi.waitFor(() => expect(latest?.model.context?.unavailableReason?.action?.label).toBe(t('common.retry')));
+
+        if (choice === 'Private') {
+            await act(async () => { latest!.actions.setContext(null); });
+            expect(latest!.model.context?.primaryTeamId).toBeNull();
+            expect(latest!.model.context?.confirmation).toBeUndefined();
+            expect(latest!.model.grants).toEqual([]);
+            expect(teamReads).toBe(1);
+        } else {
+            await act(async () => { latest!.model.context?.unavailableReason?.action?.onPress(); });
+            expect(teamReads).toBe(2);
+            await vi.waitFor(() => expect(latest!.model.context?.primaryTeamId).toBe('team-b'));
+            expect(latest!.model.grants[0]?.level.value).toBe('edit');
+        }
+    });
+
     it('offers Retry on a transient creation decision and reconciles the Team policy', async () => {
         const profile = await upsertServerProfile({ name: 'Retry decision Home', serverUrl: 'https://retry-decision.example.test' });
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({

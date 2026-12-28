@@ -408,6 +408,8 @@ export function useNewSessionAccessDraftController(input: Readonly<{
         if (decision) {
             const key = JSON.stringify([scope.serverId, scope.accountId, decision.teamId, creationDecisionRetryRevision]);
             creationDecisionCache.current = { key, value: decision };
+        } else {
+            setPendingContextDecision(null);
         }
         onPrimaryTeamIdChange(decision?.teamId ?? null);
         setPendingConfirmation(null);
