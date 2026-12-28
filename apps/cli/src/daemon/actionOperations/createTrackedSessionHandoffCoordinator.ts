@@ -36,6 +36,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readInstalledHandoffReplacementChoice } from '@/workspaces/sync/workspaceSyncTypes';
 import { readWorkspaceSyncChildMachineFacts } from '@/workspaces/sync/workspaceSyncTargetAuthority';
 import { resolveWorkspaceTransferRootWithScmWorkspace } from '@/scm/workspace';
 import { resolveSessionHandoffWorkspaceSessionPath } from '@/session/handoff/paths/sessionHandoffPathNormalization';
@@ -325,19 +326,21 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
     const targetReplacementApproval = parsedTargetReplacementApproval?.data;
     const targetReplacementApprovalReceiptId = readNonEmptyString(rawInput.handoffTargetReplacementApprovalReceiptId) ?? undefined;
     const targetReplacementApprovalActionInput = rawInput.handoffTargetReplacementApprovalActionInput;
-    // The person's installed copy carries the reviewed input directly. A retained
-    // approval or a handoff with requester custody still uses its saved receipt.
-    const installedPersonCopy = workspaceAction?.kind === 'copy_once' && hostInput.context?.authority === 'present_user'
+    // The person's installed Handoff carries their reviewed choice directly.
+    // Retained approvals and requester Handoffs keep their existing receipt path.
+    const installedReplacementChoice = readInstalledHandoffReplacementChoice(workspaceAction);
+    const installedPersonHandoff = installedReplacementChoice !== undefined && hostInput.context?.authority === 'present_user'
       && !requester && !hostInput.context.externalActionExecutionAuthorization
-      && (!admission || admission.actorAccountId === admission.custodianAccountId);
+      && (!admission || admission.actorAccountId === admission.custodianAccountId)
+      && (installedReplacementChoice === 'copy_once' || !hostInput.context.sessionActionOrigin && !hostInput.context.callerInputAuthorization);
     if ((targetReplacementApproval !== undefined) !== (targetReplacementApprovalActionInput !== undefined)
       || (targetReplacementApprovalReceiptId !== undefined && !targetReplacementApproval)
-      || (targetReplacementApproval && !targetReplacementApprovalReceiptId && !installedPersonCopy)) {
+      || (targetReplacementApproval && !targetReplacementApprovalReceiptId && !installedPersonHandoff)) {
       return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
     }
     // The target reviewed the App's Action ID. Home gives each forwarded RPC
     // its own request ID, which still owns the transport lifetime.
-    const operationId = installedPersonCopy && targetReplacementApproval && !targetReplacementApprovalReceiptId
+    const operationId = installedPersonHandoff && targetReplacementApproval && !targetReplacementApprovalReceiptId
       ? readNonEmptyString(rawInput.actionRequestId) ?? hostOperationId
       : hostOperationId;
     const daemonMaterializesEndpoints = !managedTarget
@@ -856,7 +859,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
               ...(hostInput.context?.verifyMachineAdmissionCurrent
                 ? { verifyMachineAdmissionCurrent: hostInput.context.verifyMachineAdmissionCurrent } : {}),
             } : {}),
-          } } : installedPersonCopy && targetReplacementApproval && !targetReplacementApprovalReceiptId
+          } } : installedPersonHandoff && targetReplacementApproval && !targetReplacementApprovalReceiptId
             && admission && targetMachineId === source.sourceMachineId
             ? { workspaceSyncContext: {
                 signal: hostInput.signal,

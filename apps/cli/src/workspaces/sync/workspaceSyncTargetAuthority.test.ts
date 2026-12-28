@@ -3525,6 +3525,7 @@ describe('workspace sync target bootstrap authority', () => {
         request.targetReplacementApprovalReceiptId,
         request.targetReplacementApprovalActionInput,
         preflight.approval,
+        ...(mode === 'same-Account confirmation' ? ['copy_once'] : []),
       );
     } finally {
       await harness.authority.releaseAllRetainedBootstraps();

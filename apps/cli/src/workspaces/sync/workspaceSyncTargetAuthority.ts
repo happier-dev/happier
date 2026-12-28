@@ -346,6 +346,7 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
     actionReceiptId: string | undefined,
     actionInput: unknown,
     approval: import('@happier-dev/protocol').HandoffTargetReplacementApprovalV1,
+    installedChoice?: 'copy_once' | 'keep_synced',
   ): Promise<void>;
   assertCommittedCopyRemovalAuthorized?(actionReceiptId: string, actionInput: ProjectWorkerCopyRetireInputV1): Promise<void>;
   /** Installed Project owner; the current retirement keeps its original operation. */
@@ -3965,15 +3966,27 @@ export function createWorkspaceSyncTargetAuthority(
         // native confirmation or persisted receipt. Other families retain the target check.
         if (!sourceInvocation && !admitted) {
           const admission = context?.machineAdmission;
-          const installedCopy = request.owner.kind === 'copy_once' && !context?.callerInputAuthorization
+          const ownInstalledAdmission = !context?.callerInputAuthorization
             && admission !== undefined && admission.actorAccountId === admission.custodianAccountId;
-          if (!dependencies.assertTargetReplacementAuthorized || (!request.targetReplacementApprovalReceiptId && !installedCopy)) {
+          const installedCopy = ownInstalledAdmission && request.owner.kind === 'copy_once';
+          // The controller stages this exact link in the installed Account before
+          // requesting bootstrap. A transient relationship alone cannot consume a
+          // native confirmation on the receiving computer.
+          const installedLink = ownInstalledAdmission && admission.actorAccountId === dependencies.localAccountId
+            && !context?.requesterSessionBootstrap && !context?.sessionActionOrigin
+            && !context?.localActionContext?.externalActionExecutionAuthorization
+            && context?.callerAuthority === 'present_user'
+            && owner.relationship?.mode === 'keep_synced' && request.transientRelationship !== undefined
+            && invocationSnapshot.relationships.some(candidate => candidate.relationshipId === owner.relationshipId && !candidate.enabled);
+          const installedChoice = installedCopy ? 'copy_once' : installedLink ? 'keep_synced' : undefined;
+          if (!dependencies.assertTargetReplacementAuthorized || (!request.targetReplacementApprovalReceiptId && !installedChoice)) {
             throw authorityError('approval_stale', 'Workspace target replacement approval has no Action receipt');
           }
           await dependencies.assertTargetReplacementAuthorized(
             request.targetReplacementApprovalReceiptId,
             request.targetReplacementApprovalActionInput,
             approval,
+            ...(request.targetReplacementApprovalReceiptId === undefined && installedChoice ? [installedChoice] as const : []),
           );
         }
         if (approval.serverId !== localServerId) {

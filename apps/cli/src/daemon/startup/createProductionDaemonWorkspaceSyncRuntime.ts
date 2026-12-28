@@ -162,7 +162,7 @@ import { createWorkspaceSyncPeerIdentityValidator } from '@/workspaces/sync/tran
 import { inspectRetiredWorkspaceReplicationState } from '@/workspaces/sync/workspaceSyncLegacyState';
 import { materializeWorkspaceSyncForOpen, sameExecutionWorkspace, type WorkspaceSyncHandoffAdapter, type WorkspaceSyncPrivateExecution, type PrepareWorkspaceSyncHandoffInput,
   type RetainedWorkspaceSyncPrivateExecution, type WorkspaceSyncManagedCopySource } from '@/workspaces/sync/workspaceSyncHandoffAdapter';
-import { createWorkspaceSyncSeedRequestKey, type WorkspaceSyncRequesterTarget } from '@/workspaces/sync/workspaceSyncTypes';
+import { createWorkspaceSyncSeedRequestKey, readInstalledHandoffReplacementChoice, type WorkspaceSyncRequesterTarget } from '@/workspaces/sync/workspaceSyncTypes';
 import type { SessionHandoffWorkspaceCaptureRequestV3, SessionHandoffWorkspaceCaptureResultV3 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { requesterWorkspaceCaptureRequired, requiresRequesterWorkspaceCapture } from '@/api/machine/machineRpcAuthorization';
 import {
@@ -336,10 +336,13 @@ export function createWorkspaceDestinationApprovalAuthorizer(): (
   actionReceiptId: string | undefined,
   actionInput: unknown,
   approval: HandoffTargetReplacementApprovalV1,
+  installedChoice?: 'copy_once' | 'keep_synced',
 ) => Promise<void> {
-  return async (actionReceiptId, actionInput) => {
+  return async (actionReceiptId, actionInput, _approval, installedChoice) => {
     const belongsToDestinationAction = actionReceiptId === undefined
-      ? getActionSpec('session.handoff').inputSchema.safeParse(actionInput).data?.workspaceAction?.kind === 'copy_once'
+      ? installedChoice !== undefined && readInstalledHandoffReplacementChoice(
+          getActionSpec('session.handoff').inputSchema.safeParse(actionInput).data?.workspaceAction,
+        ) === installedChoice
       : isWorkspaceDestinationActionInput(actionInput);
     if (!belongsToDestinationAction) {
       throw compositionError(
@@ -2416,7 +2419,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       ...(!retained ? {
         prepareRequesterTarget: async (relationship, requester) => {
           const target = resolveRelationshipBootstrapTarget(factories.getProjectSnapshot(), relationship, semanticServerId);
-          if (target.machineId === input.localMachineId) return undefined;
+          if (target.machineId === input.localMachineId) {
+            const { context } = requester;
+            return context.callerAuthority === 'present_user' && !context.callerInputAuthorization
+              && !context.localActionContext && canUseInstalledRelationshipOwner(context)
+              ? { context, cleanupContext: context } : undefined;
+          }
           const handoffRoot = requester.context.localActionContext?.externalActionExecutionAuthorization;
           if (handoffRoot?.binding.actionId === 'session.handoff' && !handoffRoot.binding.handoffContinuation
             && !handoffRoot.binding.handoffPreflight
