@@ -130,12 +130,13 @@ export async function probeServerReadiness(params: Readonly<{
     // transport was even constructed, without producing evidence the ping does not already carry. `/health`
     // remains the probe for the tokenless case, where no authenticated route can be used.
     if (!params.token) {
+        let healthResponse: Response | undefined;
         try {
             // Public health probes retain the platform's existing redirect behavior.
             const fetchAtIssue = createHomeTransportFetch(homeCarrier, undefined, undefined, { redirectPolicy: 'platform', certificateEndpoint: params.certificateEndpoint });
             const url = `${endpoint}/health`;
             const init = { method: 'GET', headers: { Accept: 'application/json' }, signal: params.signal };
-            const healthResponse = params.certificateEndpoint && !homeCarrier
+            healthResponse = params.certificateEndpoint && !homeCarrier
                 ? await fetchWithCredentialRedirectRefusal(url, init, fetchAtIssue)
                 : await fetchAtIssue(url, init);
             if (healthResponse.status === 400 && new URL(endpoint).protocol === 'https:') {
@@ -163,6 +164,10 @@ export async function probeServerReadiness(params: Readonly<{
                 ...(failure ? { failure }
                     : { errorMessage: error instanceof Error ? error.message : String(error) }),
             };
+        } finally {
+            if (healthResponse && !healthResponse.bodyUsed) {
+                void healthResponse.body?.cancel().catch(() => undefined);
+            }
         }
 
         return { status: 'ready' };
