@@ -17,14 +17,14 @@ it('has every chapter a jump link or a saved link points to', () => {
 
 it('reads completely before a script runs', () => {
     render();
-    for (const text of ['Let people order a cake for Saturday.', 'Reviews the redirect', 'Everybody builds in a worktree of their own.', 'The code is back at turn 3.', 'Push to main?', 'Your Codex session is on maya@mayapark.dev.', 'happier attach', 'A report, then your review', 'Another machine? Message a session there', '3 sessions under release-train.', 'Read-only', 'The box is narrower than the number.']) expect(document.body.textContent).toContain(text);
+    for (const text of ['Let people order a cake for Saturday.', 'It starts with a recap of what came before.', 'Reviews the redirect', 'No blocking issues.', 'One page. The lead has marked it ready for your review.', 'The code is back at turn 3.', 'Push to main?', 'Your Codex session is on maya@mayapark.dev.', 'happier attach', 'A report, then your review', 'No blocking findings', '3 sessions under release-train.', 'Review on build-01', 'The box is narrower than the number.', 'This session runs through ChatGPT / Codex']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
 
 it('gives every control of the live scenes a name of its own', () => {
     render();
-    const nameless = [...document.querySelectorAll<HTMLElement>(['fld', 'brd', 'hng', 'flp', 'snp'].map((s) => `.${s} button`).join())].filter((b) => !(b.getAttribute('aria-label') || b.textContent!.trim()));
-    expect(document.querySelectorAll('.fld button, .brd button, .hng button, .flp button, .snp button').length).toBeGreaterThan(30);
+    const nameless = [...document.querySelectorAll<HTMLElement>(['knt', 'kng', 'shp', 'fld', 'hng', 'nws', 'rpw', 'snp', 'scn', 'wlt'].map((s) => `.${s} button`).join())].filter((b) => !(b.getAttribute('aria-label') || b.textContent!.trim()));
+    expect(document.querySelectorAll('.kng button').length).toBe(NAMED_AGENTS.length - 1);
     expect(nameless).toEqual([]);
 });
 

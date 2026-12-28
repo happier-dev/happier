@@ -1,4 +1,4 @@
-// One session on both sides of the screen: your terminal, running off its left edge, and your phone. A scripted turn plays in the
+// One session in two places: your terminal and your phone, side by side. A scripted turn plays in the
 // terminal and arrives on the phone step by step. It stops at a permission prompt; "Approve on phone" (or an automatic tap after a
 // pause while on screen) approves it, and both sides finish the turn. Then it is your turn: what you type on one side appears on the
 // other. The third tab runs it the other way: the session starts on the phone, `happier attach` joins it from a terminal, and Ctrl-]
