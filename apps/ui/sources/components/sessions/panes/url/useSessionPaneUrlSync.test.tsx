@@ -622,8 +622,8 @@ describe('useSessionPaneUrlSync', () => {
                     setParams={setParams}
                 />);
 
-        expect(pane.openBottom).toHaveBeenCalledWith({ tabId: 'terminal' });
-        expect(pane.setBottomTab).toHaveBeenCalledWith('terminal');
+        expect(pane.openBottom.mock.calls).toEqual([[{ tabId: 'terminal', present: false }]]);
+        expect(pane.setBottomTab).not.toHaveBeenCalled();
     });
 
     it('persists pane closures so a later remount does not reopen cleared pane state', async () => {
@@ -855,7 +855,7 @@ describe('useSessionPaneUrlSync', () => {
                 </React.StrictMode>);
 
         expect(pane.openRight).toHaveBeenCalledWith({ tabId: 'files', present: false });
-        expect(pane.openBottom).toHaveBeenCalledWith({ tabId: 'terminal' });
+        expect(pane.openBottom.mock.calls).toEqual([[{ tabId: 'terminal', present: false }]]);
         expect(pane.openDetailsTab).toHaveBeenCalledWith(expect.objectContaining({ key: 'commit:abc1234', kind: 'commit' }), { present: false });
         expect(setParams).toHaveBeenCalledTimes(0);
 
@@ -1378,7 +1378,7 @@ describe('useSessionPaneUrlSync', () => {
         );
 
         expect(pane.openRight).toHaveBeenCalledWith({ tabId: 'files', present: false });
-        expect(pane.openBottom).toHaveBeenCalledWith({ tabId: 'terminal' });
+        expect(pane.openBottom.mock.calls).toEqual([[{ tabId: 'terminal', present: false }]]);
         expect(pane.openDetailsTab).toHaveBeenCalledWith(
             expect.objectContaining({
                 key: 'file:src/app.ts',

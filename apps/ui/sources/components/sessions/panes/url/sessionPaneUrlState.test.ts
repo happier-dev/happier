@@ -415,8 +415,8 @@ describe('sessionPaneUrlState', () => {
                 bottomTabId: 'terminal',
             });
 
-            expect(pane.openBottom).toHaveBeenCalledWith({ tabId: 'terminal' });
-            expect(pane.setBottomTab).toHaveBeenCalledWith('terminal');
+            expect(pane.openBottom.mock.calls).toEqual([[{ tabId: 'terminal', present: false }]]);
+            expect(pane.setBottomTab).not.toHaveBeenCalled();
             expect(pane.openRight).toHaveBeenCalledTimes(0);
             expect(pane.setRightTab).toHaveBeenCalledTimes(0);
             expect(pane.openDetailsTab).toHaveBeenCalledTimes(0);
@@ -936,8 +936,8 @@ describe('sessionPaneUrlState', () => {
             reconcileSessionPaneScopeFromUrlState(pane as any, { bottomTabId: 'terminal' });
 
             expect(pane.closeRight).toHaveBeenCalledTimes(1);
-            expect(pane.openBottom).toHaveBeenCalledWith({ tabId: 'terminal' });
-            expect(pane.setBottomTab).toHaveBeenCalledWith('terminal');
+            expect(pane.openBottom.mock.calls).toEqual([[{ tabId: 'terminal', present: false }]]);
+            expect(pane.setBottomTab).not.toHaveBeenCalled();
             expect(pane.closeDetails).toHaveBeenCalledTimes(1);
         });
     });

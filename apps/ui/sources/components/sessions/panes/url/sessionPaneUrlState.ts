@@ -502,12 +502,7 @@ export function createSessionFileDetailsTab(file: Readonly<Omit<WorkspaceFileOpe
 }
 
 export function applySessionPaneUrlState(
-    pane: Readonly<{
-        openRight: AppPaneScopeApi['openRight'];
-        openBottom: (options?: Readonly<{ tabId?: string }>) => void;
-        setBottomTab: (tabId: string) => void;
-        openDetailsTab: AppPaneScopeApi['openDetailsTab'];
-    }>,
+    pane: Pick<AppPaneScopeApi, 'openRight' | 'openBottom' | 'openDetailsTab'>,
     state: SessionPaneUrlState,
     address?: SessionAddress | null,
 ): void {
@@ -515,8 +510,7 @@ export function applySessionPaneUrlState(
         pane.openRight({ tabId: state.rightTabId, present: false });
     }
     if (state.bottomTabId) {
-        pane.openBottom({ tabId: state.bottomTabId });
-        pane.setBottomTab(state.bottomTabId);
+        pane.openBottom({ tabId: state.bottomTabId, present: false });
     }
 
     if (!state.details) return;
@@ -531,36 +525,14 @@ export function applySessionPaneUrlState(
 }
 
 export function reconcileSessionPaneScopeFromUrlState(
-    pane: Readonly<{
-        openRight: AppPaneScopeApi['openRight'];
-        closeRight: () => void;
-        openBottom: (options?: Readonly<{ tabId?: string }>) => void;
-        closeBottom: () => void;
-        setBottomTab: (tabId: string) => void;
-        openDetailsTab: AppPaneScopeApi['openDetailsTab'];
-        closeDetails: () => void;
-    }>,
+    pane: Pick<AppPaneScopeApi, 'openRight' | 'closeRight' | 'openBottom' | 'closeBottom' | 'openDetailsTab' | 'closeDetails'>,
     state: SessionPaneUrlState | null,
     address?: SessionAddress | null,
 ): void {
-    if (state?.rightTabId) {
-        pane.openRight({ tabId: state.rightTabId, present: false });
-    } else {
-        pane.closeRight();
-    }
-
-    if (state?.bottomTabId) {
-        pane.openBottom({ tabId: state.bottomTabId });
-        pane.setBottomTab(state.bottomTabId);
-    } else {
-        pane.closeBottom();
-    }
-
-    if (state?.details) {
-        applySessionPaneUrlState(pane, { details: state.details }, address);
-    } else {
-        pane.closeDetails();
-    }
+    if (!state?.rightTabId) pane.closeRight({ present: false });
+    if (!state?.bottomTabId) pane.closeBottom({ present: false });
+    if (state) applySessionPaneUrlState(pane, state, address);
+    if (!state?.details) pane.closeDetails();
 }
 
 /** The Session details link for one Details tab, or null when a link cannot name it (a contributed tab). */
