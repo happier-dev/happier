@@ -307,6 +307,7 @@ export function designMixApplyInput(
         selections: picked.map((part): MixSelection => {
             const key = part.componentKey ?? (part.source ? undefined : designMixComponentKey(work.frames[part.frameId]?.layerTree.nodes[part.layerId]));
             const match = key ? byKey.get(key) : undefined;
+            if (key && match) byKey.delete(key);
             const target = match ? { kind: 'replace' as const, nodeId: match }
                 : { kind: 'insert' as const, parentId: null, index: appended++ };
             return { nodeId: part.layerId, target };
