@@ -34,10 +34,15 @@ export type ToolCallOutcome =
   | Readonly<{ kind: 'status'; indicator: ToolStatusIndicatorKind }>;
 
 /** Structured MCP output takes precedence over supplementary text; otherwise retain text/bridge decoding. */
-export function readDecodedToolResult(tool: ToolCall): unknown {
+export function readDecodedToolResult(
+  tool: ToolCall,
+  actionId = readHappierActionCallId(tool.name, tool.input),
+): unknown {
   const candidates = readHappierActionToolResultCandidates(
     tool.result,
     tool.input,
+    // Happier's Action result precedes any warnings or automation notices in MCP content.
+    { mcpText: actionId ? 'primary' : 'combined' },
   );
   const envelope = candidates[0];
   if (isRecord(envelope) && envelope.structuredContent != null)
@@ -58,7 +63,7 @@ export function resolveToolCallOutcome(
     return { kind: 'status', indicator };
   const actionId = readHappierActionCallId(tool.name, tool.input);
   if (!actionId) return { kind: 'status', indicator };
-  const decoded = readDecodedToolResult(tool);
+  const decoded = readDecodedToolResult(tool, actionId);
   const approval = ActionApprovalRequestCreatedResultSchema.safeParse(decoded);
   if (approval.success)
     return { kind: 'approval_requested', artifactId: approval.data.artifactId };

@@ -87,6 +87,7 @@ export function readHappierActionExecuteActionId<T extends string>(
 /** Only documented executor and MCP text/structured envelopes are candidates. */
 export function readHappierActionToolResultCandidates(result: unknown, input?: unknown, options?: Readonly<{
     includeCustomMcpShellResults?: true;
+    mcpText?: 'primary' | 'combined';
 }>): readonly unknown[] {
     const normalized = maybeParseJson(result);
     const parsed = readHappierActionToolPayload(normalized);
@@ -106,14 +107,14 @@ export function readHappierActionToolResultCandidates(result: unknown, input?: u
     if (blocks?.length) {
         const texts: string[] = [];
         for (const block of blocks) {
-            if (isRecord(block) && block.type === 'image') continue;
+            if (!options?.mcpText && isRecord(block) && block.type === 'image') continue;
             if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string') return candidates;
             texts.push(block.text);
         }
         if (texts.length === 0) return candidates;
-        candidates.push(maybeParseJson(texts.join('')));
-        // An Action result can carry its payload and its automation notices as separate blocks.
-        if (texts.length > 1) for (const text of texts) candidates.push(maybeParseJson(text));
+        candidates.push(maybeParseJson(options?.mcpText === 'primary' ? texts[0] : texts.join('')));
+        // Candidate searches can also inspect each Action payload and notice individually.
+        if (!options?.mcpText && texts.length > 1) for (const text of texts) candidates.push(maybeParseJson(text));
     }
     const bridge = readShellBridgeCall(input, options?.includeCustomMcpShellResults);
     if (bridge?.json) {

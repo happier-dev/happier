@@ -254,6 +254,33 @@ describe('ToolFullView as the tool-details page', () => {
     }
   });
 
+  it.each(['bare', 'wrapped'] as const)('shows the receipt and opens its Artifact alongside an automation notice (%s)', async (shape) => {
+    const content = [
+      { type: 'text', text: JSON.stringify({ kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'session.archive' }) },
+      { type: 'text', text: JSON.stringify({ automationNotices: [{ code: 'action_automations_not_checked', reason: 'matching_unavailable' }] }) },
+    ];
+    const tool = makeToolCall({ ...archiveAskedCall, result: shape === 'bare' ? content : { content, structuredContent: null } });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="tool-message-2" sessionId="s1"
+      serverId="home-1" header={<ToolDetailsPageHeader tool={tool} metadata={null} />} />);
+    expect(headerOutcome(screen)).toBe('toolView.approvalRequested.title');
+    const link = screen.tree.root.findAll((node) => node.props.testID === 'tool-details-approval-request'
+      && typeof node.props.onPress === 'function')[0];
+    expect(link).toBeDefined();
+    await act(async () => { link.props.onPress(); });
+    expect(approvalNavigation.push).toHaveBeenLastCalledWith(buildApprovalHref('approval-1', 'home-1'));
+  });
+
+  it.each([
+    { content: [{ type: 'text', text: 'First item\n' }, { type: 'text', text: 'Second item' }], expected: 'First item\nSecond item' },
+    { content: [{ type: 'text', text: 'Only item' }], expected: 'Only item' },
+    { content: [{ type: 'text', text: 'Supplement' }], structuredContent: { answer: 'Structured item' }, expected: 'Structured item' },
+  ])('shows the complete MCP result in order (%#)', async ({ expected, ...result }) => {
+    const tool = makeToolCall({ name: 'mcp__external__lookup', input: {}, state: 'completed', result });
+    const screen = await renderScreen(<ToolFullView tool={tool} owningMessageId="tool-message-data" sessionId="s1"
+      header={<ToolDetailsPageHeader tool={tool} metadata={null} />} />);
+    expect(collectHostText(screen.tree).join('\n')).toContain(expected);
+  });
+
   it('uses structured approval output alongside explanatory MCP text in both header and Result', async () => {
     const approval = { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'session.archive' };
     const tool = makeToolCall({ ...archiveAskedCall, result: {
