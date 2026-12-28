@@ -27,6 +27,7 @@ import { readsWholeTeamCredentialUsage } from '@/app/usage/teamCredentialUsageIn
 import { readTeamCredentialBrokerPlacement } from "./brokerPlacementResolver";
 import {
     projectTeamCredentialEntitlement,
+    mayUseTeamCredentialExternalApiKey,
     resolveTeamCredentialEntitlementInTx,
     isTeamCredentialEntitlementCatalogVisible,
     type TeamCredentialEntitlementDecision,
@@ -411,6 +412,7 @@ async function resolveProjectionStatusInTx(
 type ResourceAdministrationAuthority = Readonly<{
     isQualifiedTeamManager: boolean;
     isQualifiedTeamMember: boolean;
+    readsOwnExternalApiKeys?: boolean;
 }>;
 
 type ResourceListFacts = Readonly<{
@@ -580,6 +582,7 @@ async function projectSummary(
             isSourceCustodian: sourceOwnerView,
             isQualifiedTeamManager: authority.isQualifiedTeamManager,
             isQualifiedTeamMember: authority.isQualifiedTeamMember,
+            readsOwnExternalApiKeys: authority.readsOwnExternalApiKeys,
         }),
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
@@ -1504,6 +1507,9 @@ export async function readTeamCredentialResourceAdministrationInTx(tx: Tx, input
     const projected = await projectSummary(tx, row, audience, input.actorAccountId, {
         isQualifiedTeamManager: viewer.manageCredentials,
         isQualifiedTeamMember: true,
+        // Managers read every key already; only the source custodian needs their own use right here.
+        readsOwnExternalApiKeys: !viewer.manageCredentials && mayUseTeamCredentialExternalApiKey(
+            await resolveTeamCredentialEntitlementInTx(tx, { resourceId: row.id, accountId: input.actorAccountId })),
     }, { brokerPresentation });
     if (!projected.ok) return { ok: false as const, error: "resource_corrupt" as const };
     const source = readTeamCredentialSourceBinding(row.sourceBindingJson);

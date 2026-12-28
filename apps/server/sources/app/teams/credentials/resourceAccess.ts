@@ -75,6 +75,11 @@ export function isTeamCredentialEntitlementCatalogVisible(entitlement: TeamCrede
     return entitlement.ok || entitlement.reason === 'resource_corrupt' || entitlement.reason === 'source_owner_required';
 }
 
+/** External API keys reach the provider through the sharing computer, so only a brokered grant may use one. */
+export function mayUseTeamCredentialExternalApiKey(entitlement: TeamCredentialEntitlementDecision): boolean {
+    return entitlement.ok && entitlement.mayBroker;
+}
+
 /** One eligibility projection for recipient pages and scalar metadata counts.
  * Principal arms start at their existing indexes. Custodian withdrawal is tested
  * against the resource's own Team, retaining the same unavailable-source row as

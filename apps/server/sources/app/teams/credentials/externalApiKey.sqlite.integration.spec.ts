@@ -21,6 +21,7 @@ import {
     verifyTeamCredentialExternalApiKeyInTx,
 } from "./externalApiKey";
 import { readTeamCredentialActivityInTx } from "./resourceActivity";
+import { readTeamCredentialResourceAdministrationInTx } from "./resourceRead";
 import {
     admitTeamCredentialExternalProviderRequestInTx,
     authorizeTeamCredentialExternalProviderModelCatalogInTx,
@@ -858,6 +859,53 @@ describe("Team credential external API key owner", () => {
         await expect(inTx(tx => listTeamCredentialExternalApiKeysInTx(tx, {
             actorAccountId: member.id, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
         }))).resolves.toMatchObject({ ok: true, keys: [{ keyId: ownKey.key.keyId, teamMembershipId: membership.id }] });
+    });
+
+    it("tells the member who shared a credential whether they may use their own external key", async () => {
+        const createAccount = () => db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const [manager, custodian, otherMember] = await Promise.all([createAccount(), createAccount(), createAccount()]);
+        const team = await db.team.create({ data: { name: "Own external key team" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
+        const [membership, otherMembership] = await Promise.all([custodian, otherMember].map(account =>
+            db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } }),
+        ));
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: custodian.id, displayName: storedPlainPrivateLabel("Shared by a member"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "own-external-key",
+                connectionSecurityFingerprint: "connection-security:v1:own-external-key", credentialSlotId: "apiKey" }),
+            memberGrants: { create: [membership, otherMembership].map(row => ({ teamMembershipId: row.id, deliveryMode: "brokered" })) },
+        } });
+        const createKey = (actorAccountId: string, teamMembershipId: string) => inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
+            authentication: TEST_AUTHENTICATION, actorAccountId, resourceId: resource.id, teamMembershipId,
+            keyId: crypto.randomUUID(), label: plainPrivateLabel("Key"), expiresAt: null,
+        }));
+        const ownKey = await createKey(manager.id, membership.id);
+        expect(await createKey(manager.id, otherMembership.id)).toMatchObject({ ok: true });
+        if (!ownKey.ok) throw new Error(ownKey.error);
+        const read = async (actorAccountId: string) => {
+            const result = await inTx(tx => readTeamCredentialResourceAdministrationInTx(tx, {
+                actorAccountId, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
+            }));
+            if (!result.ok) throw new Error(result.error);
+            return result.resource.capabilities;
+        };
+        const list = () => inTx(tx => listTeamCredentialExternalApiKeysInTx(tx, {
+            actorAccountId: custodian.id, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
+        }));
+
+        const listed = await list();
+        expect(listed.ok && listed.keys.map(key => [key.keyId, key.canAuthorize])).toEqual([[ownKey.key.keyId, true]]);
+        expect(await read(custodian.id)).toMatchObject({ readOwnExternalApiKeys: true, managePolicy: false });
+        await expect(createKey(custodian.id, membership.id)).resolves.toMatchObject({ ok: false, error: "resource_forbidden" });
+        // A manager reads every key already and gets no second answer.
+        const managerView = await read(manager.id);
+        expect(managerView.managePolicy).toBe(true);
+        expect(managerView).not.toHaveProperty("readOwnExternalApiKeys");
+
+        await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: resource.id, teamMembershipId: membership.id } });
+        await expect(list()).resolves.toMatchObject({ ok: false, error: "resource_forbidden" });
+        expect(await read(custodian.id)).not.toHaveProperty("readOwnExternalApiKeys");
     });
 
     it("requires current resource access and external-compatible Session policy", async () => {

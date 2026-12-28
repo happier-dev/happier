@@ -27,7 +27,7 @@ import { AccountStatus } from "@/storage/enums.generated";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { isTeamCredentialResourceOutsider, resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
+import { isTeamCredentialResourceOutsider, mayUseTeamCredentialExternalApiKey, resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
 import {
     recordTeamCredentialExternalApiKeyActivitiesInTx,
     recordTeamCredentialExternalApiKeyActivityInTx,
@@ -213,7 +213,7 @@ async function project(
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         expiresAt: row.expiresAt?.toISOString() ?? null,
         authenticationStatus: qualification.status,
-        canAuthorize: row.membership.accountId === actorAccountId && ownEntitlement?.ok === true && ownEntitlement.mayBroker
+        canAuthorize: row.membership.accountId === actorAccountId && ownEntitlement !== null && mayUseTeamCredentialExternalApiKey(ownEntitlement)
             && (row.expiresAt === null || row.expiresAt > new Date()),
     });
 }
@@ -329,7 +329,7 @@ export async function createTeamCredentialExternalApiKeyInTx(
         return { ok: false, error: "member_not_eligible" };
     }
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: membership.accountId });
-    if (!entitlement.ok || !entitlement.mayBroker) return { ok: false, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
+    if (!mayUseTeamCredentialExternalApiKey(entitlement)) return { ok: false, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
         ? entitlement.reason : "member_not_eligible" };
     const label = await prepareTeamCredentialExternalApiKeyLabelForWriteInTx({
         tx,
@@ -393,7 +393,7 @@ export async function listTeamCredentialExternalApiKeysInTx(
     let entitlement: TeamCredentialEntitlementDecision | null = null;
     if (!manager) {
         entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.actorAccountId });
-        if (!entitlement.ok || !entitlement.mayBroker) return { ok: false, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
+        if (!mayUseTeamCredentialExternalApiKey(entitlement)) return { ok: false, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
             ? entitlement.reason : managerQualification?.ok === false
             ? managerQualification.error
             : isTeamCredentialResourceOutsider({
@@ -458,7 +458,7 @@ export async function authorizeTeamCredentialExternalApiKeyInTx(
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: row.resourceId, accountId: actorAccountId });
-    if (!entitlement.ok || !entitlement.mayBroker) return { ok: false, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
+    if (!mayUseTeamCredentialExternalApiKey(entitlement)) return { ok: false, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
         ? entitlement.reason : "resource_forbidden" };
     const actor = await resolveTeamActorContextInTx(tx, { teamId: row.resource.team.id, actorAccountId });
     if (!actor) return { ok: false, error: "resource_forbidden" };
@@ -664,7 +664,7 @@ export async function resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
         return { ok: false, reason: "resource_forbidden" };
     }
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: row.resourceId, accountId: row.membership.accountId });
-    if (!entitlement.ok || !entitlement.mayBroker) return { ok: false, reason: !entitlement.ok && entitlement.reason === 'team_seat_required'
+    if (!mayUseTeamCredentialExternalApiKey(entitlement)) return { ok: false, reason: !entitlement.ok && entitlement.reason === 'team_seat_required'
         ? entitlement.reason : "resource_forbidden" };
     const actor = await resolveTeamActorContextInTx(tx, { teamId: row.resource.teamId, actorAccountId: row.membership.accountId });
     if (!actor) return { ok: false, reason: "resource_forbidden" };

@@ -519,6 +519,9 @@ export const TeamCredentialResourceAdministrationCapabilitiesV1Schema = lazyZodS
   disable: z.boolean(),
   enable: z.boolean(),
   delete: z.boolean(),
+  /** A viewer who is no manager may see and authorize the External API keys assigned to them.
+   * Sent only when true, on the exact resource read. Managers read every key through `managePolicy`. */
+  readOwnExternalApiKeys: z.optional(z.literal(true)),
 }));
 
 const sourceOwnerDisplayNameV1Schema = lazyZodSchema(() => z._default(

@@ -8,6 +8,7 @@ type AdministrationCapabilityInput = Readonly<{
     isSourceCustodian: boolean;
     isQualifiedTeamManager: boolean;
     isQualifiedTeamMember: boolean;
+    readsOwnExternalApiKeys?: boolean;
 }>;
 
 /**
@@ -42,5 +43,6 @@ export function projectTeamCredentialResourceAdministrationCapabilities(
         disable: input.resource.enabled && (manager || custodian),
         enable: !input.resource.enabled && manager,
         delete: manager || custodian,
+        ...(input.readsOwnExternalApiKeys ? { readOwnExternalApiKeys: true } : {}),
     });
 }

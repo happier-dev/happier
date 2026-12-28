@@ -636,9 +636,9 @@ const CredentialDetail = React.memo(function CredentialDetail(props: Readonly<{
                     title={t('teams.credentials.detail.usage')}
                     onPress={() => router.push(teamCredentialUsagePath(context.address, resourceId))}
                 />
-                {capabilities.managePolicy && (
-                    externalApiAvailability.available
-                    || externalApiAvailability.reason === 'home_not_public_https'
+                {(externalApiAvailability.available
+                    ? capabilities.managePolicy || capabilities.readOwnExternalApiKeys === true
+                    : capabilities.managePolicy && externalApiAvailability.reason === 'home_not_public_https'
                 ) ? (
                     <Item
                         testID="team-credential-open-external-api"

@@ -207,6 +207,47 @@ describe('TeamCredentialDetailScreen', () => {
         expect(screen.findByTestId('team-credential-open-external-api')).toBeNull();
     });
 
+    it.each([
+        { name: 'offers', readOwnExternalApiKeys: true as const, available: true, shown: true },
+        { name: 'does not offer', readOwnExternalApiKeys: undefined, available: true, shown: false },
+        { name: 'does not offer deployment recovery in place of', readOwnExternalApiKeys: true as const, available: false, shown: false },
+    ])('$name the External API page to the member who shared the credential (use: $readOwnExternalApiKeys, available: $available)', async ({ readOwnExternalApiKeys, available, shown }) => {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada',
+            teamsEnabled: true, credentialResourcesEnabled: true,
+            credentialResourcesExternalApiEnabled: true,
+            credentialResourcesExternalApiAvailability: available
+                ? { available: true, baseUrl: 'https://home-a.example/api/provider-broker/v1', protocols: [...TEAM_CREDENTIAL_EXTERNAL_PROVIDER_PROTOCOLS_V1] }
+                : { available: false, reason: 'home_not_public_https' },
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, {
+            body: teamSummaryFixture({ viewerRole: 'member', capabilities: teamCapabilitiesFixture({}) }),
+        });
+        harness.answer(serverId, GET_PATH, { body: teamCredentialResourceFixture({
+            capabilities: {
+                manageAudience: false, managePolicy: false, manageLimits: false,
+                updateBrokerPlacement: true, narrowDisclosure: false, widenDisclosure: false,
+                refreshDirectMaterial: false, disable: true, enable: false, delete: true,
+                ...(readOwnExternalApiKeys ? { readOwnExternalApiKeys } : {}),
+            },
+        }) });
+
+        const { TeamCredentialDetailScreen } = await import('./TeamCredentialDetailScreen');
+        const screen = await renderScreen(
+            <TeamCredentialDetailScreen serverId={serverId} teamId="team-1" resourceId="resource-1" />,
+        );
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-state')).not.toBeNull());
+
+        if (!shown) {
+            expect(screen.findByTestId('team-credential-open-external-api')).toBeNull();
+            return;
+        }
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-open-external-api')).not.toBeNull());
+        await screen.pressByTestIdAsync('team-credential-open-external-api');
+        expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/credentials/resource-1/external-api`);
+    });
+
     it('keeps the External API recovery destination visible when only public HTTPS is unavailable', async () => {
         const serverId = await harness.addHome({
             name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada',
