@@ -32,7 +32,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { fetchAndApplySessionById, type SessionByIdContentDemand, type SessionByIdEncryption, type SessionByIdPrefetchedRead } from '@/sync/engine/sessions/sessionById';
 import { fetchOperationAccountEncryptionIdentity, fetchAccountEncryptionIdentity, captureAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
+import { readSessionDetailAccessProjectionVersion, resolveSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import { bindCurrentAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 
 import {
@@ -552,14 +552,28 @@ async function claimLockedStepSession(params: Parameters<typeof maintainAuthoriz
 }
 
 /** Ordinary reads publish immediately; explicit maintenance keeps its containing work budget. */
-async function completeAuthorizedFullRead(input: Parameters<typeof maintainAuthorizedFullRead>[0] & Readonly<{
+async function completeAuthorizedFullRead(input: Omit<Parameters<typeof maintainAuthorizedFullRead>[0], 'result'> & Readonly<{
     awaitDisplayProjectionMaintenance?: true;
 }>): Promise<CapturedTupleRead> {
-    let params = input;
-    if (input.result.unclaimedStepSession) {
+    let { readParams } = input;
+    let result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
+    if (!result.ok && result.errorCode === 'not_found' && !readParams.prefetched
+        && readParams.accessProjectionVersion === undefined && readParams.serverId
+        && (readParams.contentDemand === undefined || readParams.contentDemand === 'session')
+        && !readParams.signal?.aborted && readParams.isCurrent?.() !== false) {
+        // A legacy 404 cannot answer for a Team-only Session until we know the Home's sharing decision.
+        const version = await resolveSessionDetailAccessProjectionVersion(readParams.serverId, readParams.signal);
+        if (version === 1) {
+            readParams = { ...readParams, accessProjectionVersion: version };
+            result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
+        }
+    }
+
+    let params = { ...input, readParams, result };
+    if (result.unclaimedStepSession) {
         // Nothing is shown before the claim is settled. This read publishes the Session, open or locked.
-        await claimLockedStepSession(input);
-        params = { ...input, result: await fetchAndApplySessionById({ ...input.readParams, prefetched: undefined, fresh: true }) };
+        await claimLockedStepSession(params);
+        params = { ...params, result: await fetchAndApplySessionById({ ...readParams, prefetched: undefined, fresh: true }) };
     }
     if (params.requestedTuple || params.awaitDisplayProjectionMaintenance) return maintainAuthorizedFullRead(params);
     const snapshot = params.result.ok ? params.result.metadataTupleMutationSnapshot : null;
@@ -781,9 +795,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
             accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(params.serverId),
             clientEncryptionRequirement,
         } satisfies Parameters<typeof fetchAndApplySessionById>[0];
-        const result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
         return await completeAuthorizedFullRead({
-            result,
             readParams,
             awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
             requestedTuple: params.includeMetadataTupleMutationSnapshot === true,
@@ -868,9 +880,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         accessProjectionVersion: params.prefetched ? params.prefetched.accessProjectionVersion : readSessionDetailAccessProjectionVersion(context.targetServerId),
         clientEncryptionRequirement: scopedClientEncryptionRequirement,
     } satisfies Parameters<typeof fetchAndApplySessionById>[0];
-    const result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
     return await completeAuthorizedFullRead({
-        result,
         readParams,
         awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
         requestedTuple: params.includeMetadataTupleMutationSnapshot === true,

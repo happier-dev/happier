@@ -2774,6 +2774,81 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(encryption.getSessionEncryption(sessionId)).toBeNull();
     });
 
+    it.each([
+        { scenario: 'encrypted Account', mode: 'e2ee', availability: 'encrypted_access_pending' },
+        { scenario: 'plain Account', mode: 'plain', availability: 'recipient_encryption_setup_required' },
+        { scenario: 'absent or inaccessible Session', mode: 'e2ee', availability: null },
+    ] as const)('settles a cold Team Session link for $scenario', async ({ mode, availability }) => {
+        const sessionId = availability ? `team-shared-pending-${mode}` : 'team-session-not-found';
+        const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+        const { deleteServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { resolveSessionBlockedSurfaceState } = await import('@/components/sessions/shell/sessionBlockedSurfaceState');
+        const { useHydrateSessionForRoute } = await import('@/hooks/session/useHydrateSessionForRoute');
+        const fixture = await createEncryptedSessionFixture(sessionId);
+        if (mode === 'e2ee') {
+            await applyEncryptedHomeForSessionListTest(fixture.credentials);
+        } else {
+            const originalFetch = runtimeFetchMock.getMockImplementation()!;
+            runtimeFetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+                new URL(url).pathname === '/v1/account/encryption/currentness'
+                    ? Response.json(createPlainAccountEncryptionCurrentnessFixture({ updatedAt: 0 }))
+                    : originalFetch(url, init));
+            await applySelectedHomeForSessionListTest();
+        }
+        const { serverId, serverUrl } = getActiveServerSnapshot();
+        deleteServerFeaturesSnapshot({ serverId });
+        const originalFetch = runtimeFetchMock.getMockImplementation()!;
+        runtimeFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+            const target = new URL(url);
+            return target.origin === serverUrl && target.pathname === '/v1/features'
+                ? Response.json(createRootLayoutFeaturesResponse())
+                : originalFetch(url, init);
+        });
+        const capabilities = projectLegacySessionAccessCapabilitiesV1({ level: 'edit' });
+        const session = SessionCurrentProjectionRecordV1Schema.parse({
+            ...fixture.row, metadataLayoutVersion: 1, agentState: null, dataEncryptionKey: null,
+            responsibleAccountId: null, responsibleAccount: null,
+            share: { accessLevel: 'edit', canApprovePermissions: false },
+            effectiveAccess: {
+                v: 1, level: 'edit', capabilities,
+                sources: [{ kind: 'team', teamId: 'invited-team', requiredByTeamPolicy: false }],
+            },
+        });
+        requestMock.mockImplementation(async (path: string) => {
+            const target = new URL(path, serverUrl);
+            if (target.pathname === `/v1/sessions/${sessionId}/turns`) {
+                return Response.json(buildSessionTurnsProjectionV1({ sessionId, updatedAt: 2, turns: [] }));
+            }
+            if (target.pathname !== `/v2/sessions/${sessionId}`) return undefined;
+            // The Home's legacy owner/direct negotiation hides Team-only Sessions.
+            if (!availability || target.searchParams.get('accessProjectionVersion') !== '1') {
+                return Response.json({ error: 'Session not found' }, { status: 404 });
+            }
+            return Response.json({ session });
+        });
+
+        const hook = await renderHook(() => useHydrateSessionForRoute(sessionId, 'cold-team-link', { serverId }));
+        try {
+            await vi.waitFor(() => {
+                const route = hook.getCurrent();
+                const session = storage.getState().sessions[sessionId];
+                if (!availability) {
+                    expect(route).toMatchObject({ kind: 'missing', sessionId, cause: 'not_found' });
+                    expect(session).toBeUndefined();
+                    return;
+                }
+                expect(route).toMatchObject({ kind: 'available', sessionId });
+                expect(resolveSessionBlockedSurfaceState({
+                    authSurfaceState: null, routeHydrationState: route, sessionPresent: Boolean(session),
+                    contentAvailability: session?.encryptedContentAvailability,
+                })).toEqual({ kind: 'content_blocked', availability });
+                expect(session?.metadata).toBeNull();
+            });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('settles a known locked recipient route and hook without a content cipher', async () => {
         const sessionId = 'settled_locked_recipient_route';
         const { Encryption } = await import('@/sync/encryption/encryption');
