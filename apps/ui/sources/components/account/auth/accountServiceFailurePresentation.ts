@@ -105,7 +105,8 @@ export function describeAccountServiceFailure(code: AccountServiceFailureCode): 
                 case 'partial_commit':
                     return homeEnrollmentFailure(t('connect.homeEnrollmentPartialCommitBody'));
                 case 'transport_unavailable':
-                    return homeEnrollmentFailure(t('connect.homeEnrollmentRetryBody'));
+                    return homeEnrollmentFailure(t(code.reason === 'relays_missing'
+                        ? 'connect.browserHomeUnreachable' : 'connect.homeEnrollmentRetryBody'));
                 case 'failed':
                     return code.reason === NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE
                         ? { title: t('connect.updateRequiredTitle'), body: t('connect.updateRequiredBody') }

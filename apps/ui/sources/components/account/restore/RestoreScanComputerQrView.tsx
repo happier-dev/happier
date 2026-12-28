@@ -260,6 +260,7 @@ const SCANNER_RESULT_HEADINGS: Readonly<Record<HomeEnrollmentScannerResult, Read
     partial_commit: { titleKey: 'connect.pairingPartialTitle', iconName: 'warning' },
     retryable_error: { titleKey: 'connect.pairingUnfinishedTitle', iconName: 'warning' },
     home_unreachable: { titleKey: 'connect.pairingUnfinishedTitle', iconName: 'warning' },
+    relays_missing: { titleKey: 'welcome.serverUnavailableTitle', iconName: 'warning' },
     expired: { titleKey: 'connect.pairingExpiredTitle', iconName: 'clock' },
     invalid_proposed_expiry: { titleKey: 'connect.pairingInvalidTitle', iconName: 'link-break' },
     pair_id_conflict: { titleKey: 'connect.pairingInvalidTitle', iconName: 'link-break' },
@@ -765,7 +766,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         }
                         if (!transportResolution.ok) {
                             if (transportResolution.certificateRepair) publishCertificateRepair(transportResolution.certificateRepair);
-                            else publishTerminalResult('home_unreachable');
+                            else publishTerminalResult(transportResolution.reason === 'relays_missing' ? transportResolution.reason : 'home_unreachable');
                             return;
                         }
                         const approvalTarget = { ...transportResolution.transport, serverId: link.profile.id };
@@ -970,7 +971,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         return;
                     }
                     if (transportResolution.reason !== 'iroh_transport_unavailable') {
-                        publishTerminalResult('retryable_error');
+                        publishTerminalResult(transportResolution.reason === 'relays_missing' ? transportResolution.reason : 'retryable_error');
                         return;
                     }
 

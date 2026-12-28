@@ -47,7 +47,12 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
 vi.mock('expo-router/build/react-navigation/native/index', async () => ({ ...(await import('@/dev/testkit/mocks/reactNavigation'))
     .createReactNavigationNativeMock({ usePreventRemove: locked => boundary.preventRemove(locked) }),
     useIsFocused: () => boundary.focused }));
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/text', async () => {
+    const { en } = await import('@/text/translations/en');
+    return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+        translate: key => key === 'connect.browserHomeUnreachable' ? en.connect.browserHomeUnreachable : key,
+    });
+});
 // Native camera SDK only: scanner permission, deduplication and restore routing remain real.
 vi.mock('expo-camera', () => ({ CameraView: 'CameraView',
     useCameraPermissions: () => [boundary.permission, boundary.requestPermission] }));
@@ -388,6 +393,26 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-enrollment-retry')).toBeNull();
         await expectNoAdoption();
     });
+    it('ends a browser scan after one attempt when its private Home route requires a relay', async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal('location', { origin: 'https://app.test', href: 'https://app.test/restore' });
+        const worker = installBrowserIrohSharedWorkerBoundary({ respond: () => Response.json(features) });
+        const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...home, revision: 2,
+            endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] });
+        const screen = await mount();
+        const { completion } = await beginScan(screen, HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptor }));
+
+        // A terminal result must render before either a retry wake or invite expiration.
+        const firstResult = screen.getTextContent();
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); await completion; });
+        expect.soft(firstResult).toContain('This browser can’t reach this Home. An HTTPS address for this Home can help.');
+        expect.soft(screen.getTextContent()).not.toContain('connect.pairingQrExpired');
+        expect.soft(screen.findByTestId('restore-enrollment-retry')).toBeNull();
+        expect.soft(boundary.retried).not.toHaveBeenCalled();
+        expect(worker.commands.filter(command => command.kind === 'acquireLease')).toHaveLength(0);
+        await expectNoAdoption();
+    });
+
     it('retries transient browser-Iroh setup and probes the exact Home through its real semantic carrier', async () => {
         vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0);
         vi.stubGlobal('location', { origin: 'https://app.test', href: 'https://app.test/restore' });

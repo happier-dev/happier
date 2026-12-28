@@ -4250,6 +4250,7 @@ export const ru: TranslationStructure = {
     wrongHomeBody: "Этот запрос попал в другой Home. Отсканируйте QR-код Home, который хотите добавить.",
     unsupportedEnrollmentResponseBody: "Этот Home вернул ответ, который данная версия Happier не может использовать. Обновите Happier или отсканируйте другой Home.",
     updateRequiredTitle: "Требуется обновление",
+    browserHomeUnreachable: "Этот браузер не может подключиться к этому Home. HTTPS-адрес для этого Home может помочь.",
     pairingExpiredTitle: "Срок действия кода истёк",
     pairingWrongHomeTitle: "Этот код для другого Home",
     pairingUsedTitle: "Уже использован на другом устройстве",

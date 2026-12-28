@@ -35,7 +35,8 @@ import type { HomeLoginContinuationResult } from './homeLoginApproval';
 export type AccountPostAuthFailureCode =
     | { source: 'directory'; code: AccountDirectoryErrorCodeV1 }
     | { source: 'home_auth'; code: 'restore_required' | 'encryption_setup_required' }
-    | { source: 'home'; code: Exclude<HomeLoginContinuationResult['kind'], 'enrolled' | 'approval_required'>;
+    | { source: 'home'; code: 'transport_unavailable'; reason?: 'relays_missing' }
+    | { source: 'home'; code: Exclude<HomeLoginContinuationResult['kind'], 'enrolled' | 'approval_required' | 'transport_unavailable'>;
         reason?: Extract<HomeLoginContinuationResult, { kind: 'failed' }>['reason'] }
     | { source: 'directory_validation'; code: Extract<AccountServiceDirectoryClassification, { kind: 'invalid' }>['reason'] }
     | { source: 'local'; code: 'session_mismatch' | 'link_failed' | 'refresh_failed' | 'account_mode_unavailable' | 'entry_failed' };
@@ -269,7 +270,13 @@ async function completeMaterial(input: AccountPostAuthInput, homeServerIdentityI
         const transportResult = await resolveHomeEnrollmentTransport(descriptor, {
             directoryEnrollment: true, verification: { kind: 'authenticated', token: credentials.token },
         });
-        if (!transportResult.ok) return failure('material', { source: 'home', code: 'transport_unavailable' }, 'retry_stage', true, homeServerIdentityId, homeAccountId);
+        if (!transportResult.ok) {
+            if (transportResult.reason === 'relays_missing') {
+                return failure('material', { source: 'home', code: 'transport_unavailable', reason: transportResult.reason },
+                    'stop', true, homeServerIdentityId, homeAccountId);
+            }
+            return failure('material', { source: 'home', code: 'transport_unavailable' }, 'retry_stage', true, homeServerIdentityId, homeAccountId);
+        }
         const transport = transportResult.transport;
         try {
             const request = transport.createRequest({ credentials });
@@ -371,9 +378,11 @@ async function completeEnrollment(input: AccountPostAuthInput, homeServerIdentit
             result.reason === 'account_mismatch' ? 'use_home_auth' : 'stop', false, homeServerIdentityId);
     }
     if (result.kind === 'failed' && 'error' in result && result.error) return projectFailure('enroll', result.error, false, homeServerIdentityId);
-    return failure('enroll', { source: 'home', code: result.kind },
-        result.kind === 'transport_unavailable' ? 'retry_stage' : 'stop',
-        result.kind === 'partial_commit', homeServerIdentityId);
+    if (result.kind === 'transport_unavailable') {
+        const reason = result.reason === 'relays_missing' ? result.reason : undefined;
+        return failure('enroll', { source: 'home', code: result.kind, reason }, reason ? 'stop' : 'retry_stage', false, homeServerIdentityId);
+    }
+    return failure('enroll', { source: 'home', code: result.kind }, 'stop', result.kind === 'partial_commit', homeServerIdentityId);
 }
 
 async function runPostAuth(input: AccountPostAuthInput, stage: 'link' | 'refresh' | 'enroll' = 'link', retryTarget?: string, relink = false): Promise<AccountPostAuthResult> {

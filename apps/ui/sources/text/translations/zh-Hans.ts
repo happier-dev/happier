@@ -4337,6 +4337,7 @@ export const zhHans: TranslationStructure = {
     wrongHomeBody: "此请求到达了另一个 Home。请扫描要添加的 Home 的二维码。",
     unsupportedEnrollmentResponseBody: "此 Home 返回了当前版本 Happier 无法使用的响应。请更新 Happier 或扫描其他 Home。",
     updateRequiredTitle: "需要更新",
+    browserHomeUnreachable: "此浏览器无法访问此 Home。为此 Home 设置 HTTPS 地址可能有帮助。",
     pairingExpiredTitle: "此代码已过期",
     pairingWrongHomeTitle: "此代码属于另一个 Home",
     pairingUsedTitle: "已在另一台设备上使用",

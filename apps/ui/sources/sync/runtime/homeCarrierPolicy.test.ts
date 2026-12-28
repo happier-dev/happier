@@ -325,6 +325,26 @@ describe('acquireEligibleHomeCarrier', () => {
         expect(wrongHome.map((request) => request.authorization)).toEqual([null]);
     });
 
+    it('carries missing browser relays through enrollment only when no application route can recover', async () => {
+        const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');
+        const iroh = { kind: 'iroh' as const, endpointId: endpoint.endpointId };
+        const privateOnly = { ...baseInput.descriptor, endpoints: [iroh] };
+        await expect.soft(resolveHomeEnrollmentTransport(privateOnly)).resolves.toMatchObject({
+            ok: false, reason: 'relays_missing',
+        });
+
+        const withHttps = { ...privateOnly, endpoints: [iroh, { kind: 'https' as const, url: 'https://public.example.test' }] };
+        serveHome({ readinessStatus: 503 });
+        await expect(resolveHomeEnrollmentTransport(withHttps)).resolves.toMatchObject({
+            ok: false, reason: 'iroh_transport_unavailable',
+        });
+        resetServerFeaturesClientForTests();
+        serveHome();
+        const recovered = await resolveHomeEnrollmentTransport(withHttps);
+        expect(recovered).toMatchObject({ ok: true, transport: { runtimeOrigin: 'https://public.example.test' } });
+        if (recovered.ok) await recovered.transport.close();
+    });
+
     it('keeps strict gateway repair on the retained HTTPS address of a mixed Home', async () => {
         setHost('desktop');
         const { resolveHomeEnrollmentTransport } = await import('@/auth/enrollment/homeEnrollmentTransport');

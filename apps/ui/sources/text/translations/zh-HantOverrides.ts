@@ -4783,6 +4783,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         wrongHomeBody: '此要求送達了另一個 Home。請掃描要加入的 Home 的 QR 碼。',
         unsupportedEnrollmentResponseBody: '此 Home 傳回了目前版本 Happier 無法使用的回應。請更新 Happier 或掃描其他 Home。',
         updateRequiredTitle: '需要更新',
+        browserHomeUnreachable: "此瀏覽器無法存取此 Home。為此 Home 設定 HTTPS 位址可能有幫助。",
         pairingExpiredTitle: "此代碼已過期",
         pairingWrongHomeTitle: "此代碼屬於另一個 Home",
         pairingUsedTitle: "已在另一台裝置上使用",

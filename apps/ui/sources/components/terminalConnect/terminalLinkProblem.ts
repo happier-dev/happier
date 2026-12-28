@@ -29,6 +29,15 @@ export function terminalLinkProblemMessage(params: Readonly<{
         label: t('terminal.goToHome'),
         onPress: params.onHome,
     };
+    if (params.code === 'relays_missing') {
+        return {
+            kind: 'message',
+            title: t('welcome.serverUnavailableTitle'),
+            description: t('connect.browserHomeUnreachable'),
+            tone: 'critical',
+            action: goHome,
+        };
+    }
     if (params.linkState === 'refused' && params.code === 'present_user_required') {
         return {
             kind: 'message',

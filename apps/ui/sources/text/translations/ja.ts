@@ -4889,6 +4889,7 @@ export const ja: TranslationStructure = {
     wrongHomeBody: "このリクエストは別のHomeに届きました。追加するHomeのQRコードをスキャンしてください。",
     unsupportedEnrollmentResponseBody: "このHomeから、現在のHappierでは使用できない応答が返されました。Happierを更新するか、別のHomeをスキャンしてください。",
     updateRequiredTitle: "更新が必要です",
+    browserHomeUnreachable: "このブラウザーからこの Home にアクセスできません。Home に HTTPS アドレスを設定すると、接続できる場合があります。",
     pairingExpiredTitle: "このコードは期限切れです",
     pairingWrongHomeTitle: "このコードは別の Home 用です",
     pairingUsedTitle: "別のデバイスで使用済みです",

@@ -24,6 +24,7 @@ import { HomeClientCertificateTransportError, readHomeClientCertificateFailure, 
 const HOME_ENROLLMENT_TRANSPORT_FAILURE_REASONS = [
     'no_approved_application_origin',
     'iroh_transport_unavailable',
+    'relays_missing',
     'iroh_transport_failed_closed',
     'client_certificate',
 ] as const;
@@ -190,9 +191,8 @@ export async function resolveHomeEnrollmentTransport(
             return {
                 ok: false,
                 homeServerIdentityId: descriptor.homeServerIdentityId,
-                reason: acquired.kind === 'unavailable' || acquired.fallbackAllowed
-                    ? 'iroh_transport_unavailable'
-                    : 'iroh_transport_failed_closed',
+                reason: acquired.kind === 'unavailable' ? acquired.reason ?? 'iroh_transport_unavailable'
+                    : acquired.fallbackAllowed ? 'iroh_transport_unavailable' : 'iroh_transport_failed_closed',
                 ...(cause ? { cause } : {}),
             };
         }

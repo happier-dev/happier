@@ -50,7 +50,7 @@ export type AcquiredHomeCarrier =
     | Readonly<{ kind: 'browser_iroh'; carrier: BrowserIrohHomeCarrier; release: () => Promise<void> }>
     | Readonly<{ kind: 'native_iroh'; lease: IrohHomeRuntimeOriginLease; release: () => Promise<void> }>
     | Readonly<{ kind: 'https'; runtimeOrigin: string; verifiedHttpsBindingId?: string | null }>
-    | Readonly<{ kind: 'unavailable'; error: unknown }>
+    | Readonly<{ kind: 'unavailable'; error: unknown; reason?: 'relays_missing' }>
     | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean; certificateRepair?: HomeClientCertificateRepair }>;
 
 export function isTransientHomeCarrierFailure(verdict: AcquiredHomeCarrier): boolean {
@@ -93,6 +93,12 @@ export function readHomeApplicationCarrierEligibility(): HomeApplicationCarrierE
 type UiIrohCarrierValue =
     | Readonly<{ kind: 'browser'; carrier: BrowserIrohHomeCarrier }>
     | Readonly<{ kind: 'native'; lease: IrohHomeRuntimeOriginLease }>;
+
+class BrowserHomeRelaysMissing extends IrohError {
+    constructor() {
+        super('unavailable', 'Browser Iroh Home carrier ineligible: relays_missing');
+    }
+}
 
 function browserRequestFor(input: HomeCarrierAcquisitionInput): BrowserIrohHomeCarrierRequest {
     const endpoint = input.descriptor.endpoints.find((candidate) => candidate.kind === 'iroh');
@@ -366,10 +372,8 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 const request = browserRequestFor(input);
                 const eligibility = resolveBrowserIrohHomeCarrierEligibility(request, browserHost);
                 if (!eligibility.eligible) {
-                    throw new IrohError(
-                        eligibility.reason === 'relays_missing' ? 'unavailable' : 'invalid_descriptor',
-                        `Browser Iroh Home carrier ineligible: ${eligibility.reason}`,
-                    );
+                    if (eligibility.reason === 'relays_missing') throw new BrowserHomeRelaysMissing();
+                    throw new IrohError('invalid_descriptor', `Browser Iroh Home carrier ineligible: ${eligibility.reason}`);
                 }
                 const carrier = await acquireBrowserIrohHomeCarrier(request);
                 return {
@@ -412,6 +416,9 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         if (result.error instanceof IrohError && result.error.code === 'unavailable'
             && isTransientHomeCarrierError(applicationOriginFailure)) {
             return { kind: 'unavailable', error: applicationOriginFailure };
+        }
+        if (!declaredApplicationOrigin && result.error instanceof BrowserHomeRelaysMissing) {
+            return { ...result, reason: 'relays_missing' };
         }
         return result;
     }

@@ -3825,6 +3825,7 @@ const enConnect = {
   unsupportedEnrollmentResponseBody:
     'This Home returned a response this version of Happier cannot use. Update Happier or scan another Home.',
   updateRequiredTitle: 'Update required',
+  browserHomeUnreachable: "This browser can’t reach this Home. An HTTPS address for this Home can help.",
   pairingExpiredTitle: "This code expired",
   pairingWrongHomeTitle: "This code is for a different Home",
   pairingUsedTitle: "Already used on another device",

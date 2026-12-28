@@ -36,6 +36,7 @@ export type HomeEnrollmentPresentationModel = Readonly<{
         | 'common.loading'
         | 'common.success'
         | 'connect.addPhoneQrInstructions'
+        | 'connect.browserHomeUnreachable'
         | 'connect.homeAddedPreservedFocusBody'
         | 'connect.homeEnrollmentPartialCommitBody'
         | 'connect.homeEnrollmentRetryBody'
@@ -83,6 +84,7 @@ export type HomeEnrollmentScannerResult =
     | 'retryable_error'
     /** The Home this device approves for did not answer: no transport, or its features could not be read. */
     | 'home_unreachable'
+    | 'relays_missing'
     | 'expired'
     | 'invalid_request'
     | 'already_requested'
@@ -164,6 +166,14 @@ const TERMINAL_SCANNER_PRESENTATIONS: Readonly<Record<HomeEnrollmentScannerResul
         contextualFacts: 'target',
         recoveryAction: 'retry',
         liveRegion: 'polite',
+        activity: false,
+    },
+    relays_missing: {
+        phase: 'invalid_request',
+        primaryTranslationKey: 'connect.browserHomeUnreachable',
+        contextualFacts: 'target',
+        recoveryAction: 'none',
+        liveRegion: 'assertive',
         activity: false,
     },
     expired: {
@@ -312,6 +322,7 @@ export function resolveRequesterApprovalProblem(result: HomeEnrollmentScannerRes
         case 'already_requested': return { kind: 'already_added', next: 'open_devices' };
         case 'wrong_target': return { kind: 'wrong_home', next: null };
         case 'home_unreachable': return { kind: 'unreachable', next: 'try_again' };
+        case 'relays_missing': return { kind: 'unreachable', next: null };
         case 'retryable_error':
         case 'malformed_response':
             return { kind: 'unfinished', next: 'try_again' };
