@@ -332,7 +332,8 @@ const readAnswer = (read: () => AgentState, answer: PersonAnswer) => vi.waitFor(
   const [requestId, { nativeChoices }] = open[0]!;
   if (!nativeChoices) return { requestId };
   const choice = nativeChoices.choices.find(({ decision, scope }) => answer === 'approved_for_session'
-    ? scope !== 'once' && (decision === 'approved' || decision === answer) : scope === 'once' && decision === answer)
+    ? scope !== 'once' && (decision === 'approved' || decision === answer)
+    : decision === answer && (scope === 'once' || answer === 'abort'))
     // Some Agents offer a single "Reject", which they call an abort.
     ?? (answer === 'denied' ? nativeChoices.choices.find(({ decision }) => decision === 'abort') : undefined);
   if (!choice) throw new Error(`The person is not offered '${answer}', only: ${nativeChoices.choices.map(offered => offered.label).join(', ')}`);

@@ -214,6 +214,105 @@ it('honors an explicitly chosen Ask first Mode in a background Claude Run', () =
   } finally { await run.dispose(); }
 }));
 
+it('answers Stop on a Claude permission card in a kept Run', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun(engine, 'Move the draft into place');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const occurrenceId = run.readRun()?.inputTurns?.occurrenceId;
+    expect(occurrenceId).toBeTruthy();
+    const tool = vi.fn();
+    const approval = vendor.askForTool(askFirstBash, tool);
+    void approval.catch(() => undefined);
+    await vi.waitFor(() => expect(run.openAsks).toBe(1));
+
+    await run.answer('abort');
+
+    expect(await approval).toBe('refused');
+    expect(tool).not.toHaveBeenCalled();
+    expect(run.openAsks).toBe(0);
+    expect(await run.outcome()).toMatchObject({ status: 'cancelled' });
+    expect(run.readRun()).toMatchObject({ status: 'running', inputTurns: { occurrenceId } });
+
+    expect(await run.sendAppRun('Next message')).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(vendor.prompts.at(-1)?.text).toMatch(/Next message$/));
+    await vendor.say('The Run answered the next message');
+    await vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    expect(run.shown()).toContain('The Run answered the next message');
+    expect(run.readRun()?.inputTurns?.occurrenceId).toBe(occurrenceId);
+  } finally { await run.dispose(); }
+}));
+
+it('keeps the main Claude turn running when the person stops a background helper from its permission card', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun(engine, 'Start a helper and continue with the draft');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const turnId = run.readRun()?.inputTurns?.current?.turnId;
+    expect(turnId).toBeTruthy();
+    // Claude Code 2.1.353 uses the background task's agent id on its Bash request.
+    const agentId = 'a226dae3abc99a741';
+    await vendor.replay!([{
+      type: 'system', subtype: 'task_started', uuid: '$id', session_id: '$conversation',
+      task_id: agentId, task_type: 'local_agent', is_backgrounded: true,
+    }]);
+    const approval = vendor.readToolApproval(askFirstBash.name, askFirstBash.input, agentId);
+    void approval.catch(() => undefined);
+    await vi.waitFor(() => expect(run.openAsks).toBe(1));
+
+    await run.answer('abort');
+
+    expect(await approval).toMatchObject({ behavior: 'deny', interrupt: true });
+    expect(run.openAsks).toBe(0);
+    await vendor.replay!([{
+      type: 'system', subtype: 'task_notification', uuid: '$id', session_id: '$conversation',
+      task_id: agentId, status: 'stopped',
+    }]);
+    await vendor.say('The main turn finished the draft.');
+    await vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+    expect(run.readRun()?.inputTurns?.last).toMatchObject({
+      turnId, state: 'completed', result: { kind: 'text', value: 'The main turn finished the draft.' },
+    });
+  } finally { await run.dispose(); }
+}));
+
+it('keeps the Session permission mode when the person stops from a Claude permission card', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Move the draft into place', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode: 'default', permissionModeUpdatedAt: 1,
+  }));
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const approval = vendor.readToolApproval(askFirstBash.name, askFirstBash.input);
+    void approval.catch(() => undefined);
+    await conversation.answerNativeChoice('stop');
+
+    expect(await approval).toMatchObject({ behavior: 'deny', interrupt: true });
+    expect(conversation.readMetadata()).toMatchObject({ permissionMode: 'default', permissionModeUpdatedAt: 1 });
+  } finally { await conversation.dispose(); }
+}));
+
+it('offers a Claude plan approval in a kept Run without requiring a Session mode change', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun({ ...engine, acpSessionModeId: 'plan' }, 'Plan the draft revision');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const approval = vendor.readToolApproval('ExitPlanMode', { plan: 'Revise the draft' });
+    void approval.catch(() => undefined);
+    await vi.waitFor(() => expect(run.openAsks).toBe(1));
+    const [request] = Object.values(run.pendingAsks);
+    expect(request?.nativeChoices?.choices.map(choice => choice.id)).toEqual(['allow', 'deny', 'stop']);
+
+    await run.answer('approved');
+    expect(await approval).toMatchObject({ behavior: 'allow' });
+    await vendor.finishTurn();
+    expect(await run.outcome()).toMatchObject({ status: 'completed' });
+  } finally { await run.dispose(); }
+}));
+
 const startupRefusal = 'The Agent launcher refused to initialize';
 
 it.each([

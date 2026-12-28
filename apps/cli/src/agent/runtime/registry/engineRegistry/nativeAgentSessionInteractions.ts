@@ -34,7 +34,7 @@ import {
     createPluginSessionsInventory,
     readPluginSessionsSubagentObservation,
 } from '@/session/services/pluginSessionsInventory';
-import { combineSignals, createNativePermissionDecisionApplication, createPluginSessionHandleCapabilitiesFactory, readNativeObservedPermissionDecision, requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
+import { bindNativePermissionChoices, combineSignals, createNativePermissionDecisionApplication, createPluginSessionHandleCapabilitiesFactory, readNativeObservedPermissionDecision, requestNativePermissionDecision } from '@/session/services/pluginSessionHandleCapabilities';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { executePluginSessionMessageAction } from '@/session/services/executePluginSessionMessageAction';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
@@ -235,10 +235,9 @@ async function presentBoundPermissionRequest(
                     : {}),
                 ...(request.kind === 'approval' && permissionContext?.toolCallId
                     ? { toolCallId: permissionContext.toolCallId } : {}),
-                ...(request.kind === 'approval' && request.nativeChoices !== undefined
-                    ? { nativeChoices: request.nativeChoices } : {}),
-                ...(request.kind === 'approval' && params.buildNativeChoices
-                    ? { buildNativeChoices: params.buildNativeChoices } : {}),
+                ...(request.kind === 'approval' ? bindNativePermissionChoices({
+                    nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices,
+                }, params.applyPermissionModeIntent) : {}),
                 ...(request.kind === 'questions' && permissionContext?.lifetime === 'occurrence'
                     ? { origin: 'host_occurrence_question' as const }
                     : permissionContext?.origin ? { origin: permissionContext.origin } : {}),

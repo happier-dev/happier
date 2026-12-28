@@ -218,7 +218,7 @@ export function createClaudeNativePermissionEngine(
       if (sessionModes && result.decision === 'approved') {
         await completeClaudePlanModeBestEffort({ agentRuntime: { modes: sessionModes }, logger: context.services.logger }, toolName);
       }
-      return resolveClaudePermissionResult(toolName, input, result);
+      return resolveClaudePermissionResult(toolName, input, result, options.onPermissionAbort);
     },
   });
 }

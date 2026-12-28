@@ -105,6 +105,30 @@ function permissionUnavailable(code: string): never {
   throw new PluginError({ code, message: 'Session permission scope is unavailable' });
 }
 
+type NativePermissionChoiceOptions = Pick<NonNullable<Parameters<ProviderEnforcedPermissionHandler['handleToolCall']>[3]>,
+  'nativeChoices' | 'buildNativeChoices'>;
+
+/** Use the same mode owner for the offered choices and their application. */
+export function bindNativePermissionChoices(
+  { nativeChoices, buildNativeChoices }: NativePermissionChoiceOptions,
+  applyPermissionModeIntent: PluginSessionLiveCapabilities['applyPermissionModeIntent'],
+): NativePermissionChoiceOptions {
+  if (applyPermissionModeIntent) return { nativeChoices, buildNativeChoices };
+
+  const withoutModeChanges = (offer: NonNullable<NativePermissionChoiceOptions['nativeChoices']>) => ({
+    ...offer, choices: offer.choices.filter(choice => choice.response.mode === undefined),
+  });
+  return {
+    ...(nativeChoices ? { nativeChoices: withoutModeChanges(nativeChoices) } : {}),
+    ...(buildNativeChoices ? {
+      buildNativeChoices: Object.assign(
+        (facts: Parameters<typeof buildNativeChoices>[0]) => withoutModeChanges(buildNativeChoices(facts)),
+        { acceptsListedToolApproval: buildNativeChoices.acceptsListedToolApproval },
+      ),
+    } : {}),
+  };
+}
+
 export function createNativePermissionDecisionApplication(params: Readonly<{
   toolName?: string;
   acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
@@ -137,7 +161,7 @@ export async function requestNativePermissionDecision(params: Readonly<{
   if (!toolName) return permissionUnavailable('plugin_session_permission_tool_unavailable');
   const requestId = request.toolCallId?.trim() || request.requestId?.trim()
     || `plugin-session-permission:${randomUUID()}`;
-  const acknowledgeDecisionApplication = request.nativeChoices
+  const acknowledgeDecisionApplication = request.nativeChoices || params.buildNativeChoices
     ? createNativePermissionDecisionApplication(params) : params.acknowledgeDecisionApplication;
   const result = await params.permissionHandler.handleToolCall(requestId, toolName,
     request.input ?? Object.freeze({}), {
@@ -148,8 +172,8 @@ export async function requestNativePermissionDecision(params: Readonly<{
         ? { origin: 'host_occurrence_question' as const, lifetime: 'occurrence' as const } : {}),
       ...(request.source?.trim() ? { source: request.source.trim() } : {}),
       ...(request.traceSummary ? { traceSummary: request.traceSummary } : {}),
-      ...(request.nativeChoices ? { nativeChoices: request.nativeChoices } : {}),
-      ...(params.buildNativeChoices ? { buildNativeChoices: params.buildNativeChoices } : {}),
+      ...bindNativePermissionChoices({ nativeChoices: request.nativeChoices, buildNativeChoices: params.buildNativeChoices },
+        params.applyPermissionModeIntent),
       signal: params.signal,
       ...(acknowledgeDecisionApplication ? { acknowledgeDecisionApplication } : {}),
     });

@@ -1876,6 +1876,13 @@ export function createClaudeAgentSdkTurnOperations(
             options: {
                 ...config.options,
                 ...noToolsLaunchOptions,
+                onPermissionAbort: (agentId) => {
+                    // A Stop for the main request can end as error_during_execution.
+                    // Claude stops a background agent's request within the shared query.
+                    if (activeQuery === turnQuery && agentId === null && !cancelledQueries.has(turnQuery)) {
+                        cancelledQueries.set(turnQuery, 'user');
+                    }
+                },
                 beforePromptGeneration: async ({ signal }) => {
                     const turnId = readTurnId?.();
                     if (turnId) await sessionContext?.agentRuntime.awaitTurnPublication?.(turnId, signal);

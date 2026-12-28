@@ -355,7 +355,7 @@ describe('native Agent current-session interactions', () => {
         expect(response.hookSpecificOutput?.decision).toMatchObject({ behavior: 'allow',
             updatedPermissions: [{ type: 'setMode', mode: 'default', destination: 'session' }] });
         expect(fixture.session.__getMetadata()).toMatchObject({ permissionMode: 'default' });
-        expect(implicit).toEqual([]);
+        expect(implicit?.map(choice => choice.id)).toEqual(['allow']);
 
         const policies: FollowPolicyV1[] = [{ preset: 'custom', events: { needs_you: { approval: { delivery: 'interrupt' } } } }];
         const legacyEvent = readForegroundAgentRequestFollowEvent({ tool: request.tool });

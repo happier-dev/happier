@@ -71,6 +71,6 @@ export function buildClaudePermissionChoices(input: Readonly<{
         }
     }
     choices.push({ id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', ...(exitPlan ? { allowsFeedback: true } : {}), response: { approved: false, decision: 'denied' } },
-        { id: 'stop', label: 'Stop', decision: 'abort', scope: 'session', response: { approved: false, decision: 'abort', mode: 'read-only' } });
+        { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } });
     return { requirementId: input.requestId, source: 'claude', choices } satisfies NativePermissionChoicesV1;
 }

@@ -1034,6 +1034,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             }
             const toolName = typeof record.request.tool_name === 'string' ? record.request.tool_name : '';
             const agentId = readSessionHookSidechainAgentId(record.request);
+            const onPermissionAbort = this.config.options?.onPermissionAbort;
             const toolUseId = typeof record.request.tool_use_id === 'string' ? record.request.tool_use_id : undefined;
             const requireExplicitApproval = record.request.requires_user_interaction === true
                 || record.request.suppress_always_allow_rule === true
@@ -1043,6 +1044,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             return canCallTool(toolName, normalizeToolInput(record.request.input), {
                 requestId: record.request_id,
                 signal,
+                ...(onPermissionAbort ? { onPermissionAbort: () => onPermissionAbort(agentId) } : {}),
                 ...(toolUseId ? { toolUseId } : {}),
                 ...(agentId ? { agentId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),

@@ -17,7 +17,7 @@ import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 export type ClaudeQuestion = Readonly<{ question: string; header: string; multiSelect: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
 export type ClaudeVendor = SimulatedVendor & {
-  readToolApproval(name: string, input: unknown): Promise<Readonly<{ behavior?: string; message?: string }>>;
+  readToolApproval(name: string, input: unknown, agentId?: string): Promise<Readonly<{ behavior?: string; message?: string; interrupt?: boolean }>>;
   refuseInitialization(reason: string | null): void;
   /** The model asks the person; resolves with the answers Claude was given, or null for a refusal. */
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
@@ -122,6 +122,8 @@ export const withClaudeEngine = (
       }
     }
   });
+  const finishInterruptedTurn = () => result({ subtype: 'error_during_execution', is_error: true,
+    errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'], queued_turn_count: 0 });
   const readPermissionAnswer = async (id: string) => {
     const answer = await vi.waitFor(() => {
       const found = (sdk.written as WireRecord[]).find(record => record.type === 'control_response' && record.response?.request_id === id);
@@ -130,9 +132,10 @@ export const withClaudeEngine = (
     });
     return answer.response?.response ?? {};
   };
-  const askPermission = async (name: string, input: unknown, toolUseId?: string) => {
+  const askPermission = async (name: string, input: unknown, options?: { toolUseId?: string; agentId?: string }) => {
     const id = randomUUID();
-    await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: toolUseId ?? `tool-${id}`, input,
+    await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: options?.toolUseId ?? `tool-${id}`, input,
+      ...(options?.agentId ? { agent_id: options.agentId } : {}),
       // Claude marks both tools this way in every recorded conversation.
       ...(name === 'ExitPlanMode' || name === 'AskUserQuestion' ? { requires_user_interaction: true } : {}) } });
     return await readPermissionAnswer(id);
@@ -220,10 +223,11 @@ export const withClaudeEngine = (
       await sdk.emit(row);
     },
     finishTurn: () => result({}),
-    readToolApproval: askPermission,
+    readToolApproval: (name, input, agentId) => askPermission(name, input, { agentId }),
     async askForTool({ name, input }, runAllowedTool) {
-      const { behavior, updatedPermissions } = await askPermission(name, input);
+      const { behavior, updatedPermissions, interrupt } = await askPermission(name, input);
       if (behavior === 'allow') await runAllowedTool?.();
+      if (behavior === 'deny' && interrupt) await finishInterruptedTurn();
       return behavior !== 'allow' ? 'refused' : updatedPermissions?.length ? 'allowed from now on' : 'allowed';
     },
     async runWithNativePermissionMode({ name, input }, run) {
@@ -236,15 +240,14 @@ export const withClaudeEngine = (
       const message = (content: object) => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
         message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [content] } });
       await message({ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input: { questions } });
-      const { behavior, updatedInput, interrupt, message: denial } = await askPermission('AskUserQuestion', { questions }, toolUseId);
+      const { behavior, updatedInput, interrupt, message: denial } = await askPermission('AskUserQuestion', { questions }, { toolUseId });
       const answers = behavior === 'allow' ? updatedInput?.answers ?? {} : null;
       await sdk.emit({ type: 'user', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
         message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUseId, ...(answers ? {} : { is_error: true }),
           content: answers ? `Your questions have been answered: ${Object.entries(answers).map(([asked, label]) => `"${asked}"="${label}"`).join(', ')}.` : denial ?? 'Permission denied' }] },
         ...(answers ? { tool_use_result: { questions, answers } } : {}) });
       if (behavior === 'deny' && interrupt) {
-        await result({ subtype: 'error_during_execution', is_error: true,
-          errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'], queued_turn_count: 0 });
+        await finishInterruptedTurn();
       }
       return answers;
     },

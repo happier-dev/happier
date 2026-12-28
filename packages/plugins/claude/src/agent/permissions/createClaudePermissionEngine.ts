@@ -29,6 +29,7 @@ export type ClaudePermissionEngine = Readonly<{
             preToolUse?: true;
             nativePermissionMode?: string | null;
             offerSessionEditApproval?: true;
+            onPermissionAbort?: () => void;
         }>,
     ): Promise<PermissionResult>;
 }>;
@@ -102,6 +103,7 @@ export function resolveClaudePermissionResult(
     toolName: string,
     input: unknown,
     result: ClaudePermissionDecision,
+    onPermissionAbort?: () => void,
 ): PermissionResult {
     if (result.decision === 'approved' || result.decision === 'approved_for_session'
         || result.decision === 'approved_execpolicy_amendment') {
@@ -109,6 +111,7 @@ export function resolveClaudePermissionResult(
         return { behavior: 'allow', updatedInput: resolveAllowedToolInput(toolName, normalizeToolInput(input), result),
             ...(updatedPermissions ? { updatedPermissions } : {}) };
     }
+    if (result.decision === 'abort' && result.nativeChoice) onPermissionAbort?.();
     return {
         behavior: 'deny',
         message: result.reasonCode
@@ -181,7 +184,7 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
             ) {
                 await completeClaudePlanModeBestEffort(ctx, toolName);
             }
-            return resolveClaudePermissionResult(toolName, normalizedInput, result);
+            return resolveClaudePermissionResult(toolName, normalizedInput, result, options.onPermissionAbort);
         },
     });
 }
