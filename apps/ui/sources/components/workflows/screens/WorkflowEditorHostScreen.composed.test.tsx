@@ -5332,8 +5332,11 @@ describe('WorkflowEditorHostScreen composition', () => {
         await reopened.unmount();
     });
 
-    it('recovers unsaved edits after abrupt editor loss, then saves them explicitly', async () => {
-        const boundary = await serveMountedDraftActionHome();
+    it.each(['schedule alone', 'schedule and private Folder Event'] as const)('recovers unsaved edits after abrupt editor loss (%s)', async (mode) => {
+        const { FOLDER_FILE_ARRIVED_EVENT_REF_V1: eventRef } = await import('@happier-dev/protocol/plugins/events/machineServiceObservationV1');
+        const boundary = await serveMountedDraftActionHome(undefined, true, undefined, undefined, 'plain', [
+            { event: eventRef, payloadSchema: { type: 'object', properties: {} } },
+        ]);
         const project = { machineId: 'machine-a', directory: '/owned/recovered-workflow' };
         setEditorMachines([createMachineFixture({ id: project.machineId, activeAt: Date.now() })]);
         const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
@@ -5352,9 +5355,28 @@ describe('WorkflowEditorHostScreen composition', () => {
         });
         const section = readBodyProps()?.triggersSection;
         if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Expected Workflow trigger editing');
-        await act(async () => section.props.onChangeDraft(editWorkflowTriggerDraft(section.props.draft, {
-            kind: 'add', clientId: 'recover-disabled-schedule', trigger: schedule,
-        })));
+        const eventClientId = 'recover-folder-event';
+        const privateFolder = '/owned/private-watched-folder-fixture';
+        await act(async () => {
+            const withSchedule = editWorkflowTriggerDraft(section.props.draft, {
+                kind: 'add', clientId: 'recover-disabled-schedule', trigger: schedule,
+            });
+            section.props.onChangeDraft(mode === 'schedule alone' ? withSchedule : editWorkflowTriggerDraft(withSchedule, {
+                kind: 'add', clientId: eventClientId, trigger: { kind: 'pluginEvent', enabled: false, eventRef,
+                    sourceInstanceId: 'folder-watch', sourceContractVersion: 1, sourceConfig: { directory: privateFolder },
+                    displayLabel: 'Watched folder', filter: null, maximumObservationAgeMs: null,
+                    observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                        machineId: project.machineId, pluginId: eventRef.pluginId, materializationId: 'folder-watch',
+                    } },
+                },
+            }));
+        });
+        if (mode === 'schedule and private Folder Event') {
+            const storage = getPersistenceStorage();
+            const key = storage.getAllKeys().find(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX));
+            expect(storage.getString(key!) ?? '').toContain(eventClientId);
+            expect(storage.getString(key!) ?? '').not.toContain(privateFolder);
+        }
         expect(boundary.updates).toHaveLength(0);
         expect(boundary.automationCreates).toHaveLength(0);
         await screen.unmount();
@@ -5366,6 +5388,16 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.settings).toMatchObject({
             projectTarget: project, triggers: { rows: [{ trigger: schedule }] },
         });
+        if (mode === 'schedule and private Folder Event') {
+            const findEvent = () => reopened.findByType(WorkflowEditorBody)?.findAllByType(WorkflowTriggerBlock)
+                .find(block => block.props.testID === `workflow-editor-trigger:new:${eventClientId}`);
+            if (!findEvent()) await reopened.pressByTestIdAsync('workflow-editor-when-toggle');
+            expect(findEvent()?.props).toMatchObject({
+                enabled: false, incomplete: true, when: { kind: 'pluginEvent', value: null, eventRef },
+            });
+            await act(async () => findEvent()!.props.onRemove());
+            await vi.waitFor(() => expect(readBodyProps()!.hasTriggerRow!(eventClientId)).toBe(false));
+        }
         expect(boundary.updates).toHaveLength(0);
         expect(boundary.automationCreates).toHaveLength(0);
         await reopened.pressByTestIdAsync('workflow-editor-save');

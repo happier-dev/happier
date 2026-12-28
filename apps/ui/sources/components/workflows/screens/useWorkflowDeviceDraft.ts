@@ -118,13 +118,26 @@ function encode(draft: WorkflowDeviceDraft): string {
         }
     }
 
-    for (const row of triggers.rows) {
-        // Restore a saved row's definition from the Home. A new private row requires setup again.
-        if (row.trigger?.kind === 'pluginEvent' && 'sourceConfig' in row.trigger
-            && row.trigger.sourceConfig && Object.keys(row.trigger.sourceConfig).length > 0) {
-            omitField(row, 'trigger', row.trigger.sourceConfig, null);
+    const eventsRequiringSetup: WorkflowTriggerIncomplete['pending'][number][] = [];
+    const rows = triggers.rows.filter(row => {
+        const trigger = row.trigger;
+        if (trigger?.kind !== 'pluginEvent' || !('sourceConfig' in trigger)
+            || !trigger.sourceConfig || Object.keys(trigger.sourceConfig).length === 0) return true;
+        if (row.identity.triggerId !== undefined) {
+            // Recover a saved row's private setup from the Home.
+            omitField(row, 'trigger', trigger.sourceConfig, null);
+            return true;
         }
-    }
+        // A new private Event has no saved setup to recover. Keep it as a pending row.
+        const { pluginId, localId } = trigger.eventRef;
+        eventsRequiringSetup.push({
+            clientId: row.identity.clientId,
+            enabled: row.enabled,
+            when: { kind: 'pluginEvent', value: null, eventRef: { pluginId, localId } },
+        });
+        omittedPrivateValues = true;
+        return false;
+    });
     const omitWhenSetup = (when: TriggerWhenValue) => {
         if (when.kind === 'pluginEvent' && when.value) {
             omitField(when.value, 'sourceConfig', when.value.sourceConfig, {});
@@ -140,7 +153,12 @@ function encode(draft: WorkflowDeviceDraft): string {
     }
     for (const when of Object.values(incompleteTriggers.edits)) omitWhenSetup(when);
 
-    return JSON.stringify({ version: 1, ...draft, omittedPrivateValues }, function (this: object, key, value: unknown) {
+    const snapshot = eventsRequiringSetup.length === 0 ? draft.snapshot : {
+        ...draft.snapshot,
+        triggers: { ...triggers, rows },
+        incompleteTriggers: { ...incompleteTriggers, pending: [...incompleteTriggers.pending, ...eventsRequiringSetup] },
+    };
+    return JSON.stringify({ version: 1, ...draft, snapshot, omittedPrivateValues }, function (this: object, key, value: unknown) {
         const replacement = replacements.get(this);
         return replacement?.key === key ? replacement.value : value;
     });

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -93,7 +94,9 @@ it('keeps public JSON intact while omitting typed Workflow secrets', async () =>
         ...draft.snapshot,
         draft: { ...draft.snapshot.draft, inputs: [{ name: 'payload', valueType: 'json', required: false, default: value }],
             blocks: [series], onRunFailure: [{ ...action, execution: { environmentVariables: { API_KEY: privateValue } } }] },
-        triggers: { ...draft.snapshot.triggers, rows: [{ identity: { clientId: 'existing' }, trigger, enabled: true }] },
+        triggers: { ...draft.snapshot.triggers, rows: [{
+            identity: { clientId: 'existing', triggerId: AutomationTriggerIdSchema.parse('saved-event') }, trigger, enabled: true,
+        }] },
         incompleteTriggers: { edits: {}, pending: [{ clientId: 'unfinished',
             when: { kind: 'pluginEvent', value: null, eventRef }, eventSeed: { eventRef, setupInput: { token: privateValue } },
         }] },
