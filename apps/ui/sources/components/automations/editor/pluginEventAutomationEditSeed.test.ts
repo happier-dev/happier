@@ -130,14 +130,15 @@ describe('pluginEventAutomationEditSeed', () => {
         const home = homeOf('11111111-1111-4111-8111-111111111111');
         expect(readHealthCheckMonitorPlacementEditSeed(home, homeTriggerId, { mode: 'plain' })).toEqual({
             automationId: machine.id, triggerId: homeTriggerId, expectedRevision: 5, enabled: true,
-            placement: 'home', definition: request.definition, state: {}, machineSource: { ...seed.source, cameFrom: true },
+            placement: 'home', definition: request.definition, state: {}, machineSource: { ...seed.source, originalCheckId: undefined,
+                waitingCheckId: 'ready', waitsForThisCheck: true },
         });
         // A source that is off and gave the Home another check is no place to put this one.
         const elsewhere = readHealthCheckMonitorPlacementEditSeed(homeOf('22222222-2222-4222-8222-222222222222'), homeTriggerId, { mode: 'plain' });
         expect(elsewhere).toMatchObject({ placement: 'home' });
         expect(elsewhere).not.toHaveProperty('machineSource');
         expect(readHealthCheckMonitorPlacementEditSeed(home, triggerId, { mode: 'plain' })).toMatchObject({
-            homeChecks: [{ triggerId: homeTriggerId, definition: request.definition }] });
+            homeChecks: [] });
         expect(readPluginEventAutomationEditSeed(home, homeTriggerId, { mode: 'plain' })).toBeNull();
 
         const original = readPluginEventAutomationPrivateDetail(machine, triggerId, { mode: 'plain' });
@@ -168,7 +169,7 @@ describe('pluginEventAutomationEditSeed', () => {
                 placementSeed: { placement: 'machine', sealed: true, source: seed.source },
             });
             expect(await reader.readPlacementSeed(rotated, homeTriggerId)).toMatchObject({
-                placement: 'home', machineSource: { ...seed.source, cameFrom: true },
+                placement: 'home', machineSource: { ...seed.source, waitingCheckId: 'ready', waitsForThisCheck: true },
             });
         } finally {
             reader.dispose();

@@ -11,8 +11,8 @@ import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/
 import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_REFS_V1, type HealthCheckCauseV1, type HealthCheckStatusV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import {
-    HealthCheckSourceConfigV1Schema, isHomeMonitorEventSourceV1,
-    type HealthCheckSourceConfigV1, type HomeMonitorDefinitionV1,
+    HealthCheckSourceConfigV1Schema, isHealthCheckSourceMovedToHomeV1, isHomeMonitorEventSourceV1,
+    type HealthCheckSourceConfigV1, type HomeMonitorDefinitionV1, type HomeMonitorMachineOriginV1,
 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { HealthCheckSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -108,10 +108,14 @@ export type HealthCheckMonitorPlacementEditSeed = Readonly<{
     | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1; state: HomeCheckState;
         /** The Environment it was added for. */
         subject?: HealthCheckSubjectV1;
-        machineSource?: HealthCheckMachineSource & Readonly<{ cameFrom: boolean }> }>
+        machineSource?: HealthCheckMachineSource & Readonly<{
+            originalCheckId?: string;
+            waitingCheckId?: string;
+            waitsForThisCheck: boolean;
+        }> }>
     /** `homeChecks`: what the Home already runs for the same Automation. `sealed`: this device opened the source and the Home cannot. */
     | Readonly<{ placement: 'machine'; source: HealthCheckMachineSource; sealed?: true;
-        homeChecks: readonly Readonly<{ triggerId: AutomationTriggerId; definition: HomeMonitorDefinitionV1 }>[] }>
+        homeChecks: readonly Readonly<{ triggerId: AutomationTriggerId; movedFrom: HomeMonitorMachineOriginV1; definition: HomeMonitorDefinitionV1 }>[] }>
 );
 
 export type PluginEventAutomationStoredContentAccess =
@@ -293,22 +297,30 @@ function prepareHealthCheckPlacement(definition: AutomationDefinition, trigger: 
                 return source ? { ...identity, placement: 'machine', source, ...(mode === 'e2ee' && { sealed: true as const }),
                     homeChecks: siblings.flatMap(sibling => {
                         const saved = sibling.enabled && isHomeMonitorEventSourceV1(sibling) ? readHomeMonitorStoredAutomationDefinitionV1(sibling.triggerDefinitionEnvelope) : null;
-                        return saved ? [{ triggerId: sibling.id, definition: saved.definition }] : [];
+                        return saved?.movedFrom ? [{ triggerId: sibling.id, movedFrom: saved.movedFrom, definition: saved.definition }] : [];
                     }) } : null;
             },
         };
     }
     const stored = readHomeMonitorStoredAutomationDefinitionV1(trigger.triggerDefinitionEnvelope);
     if (!stored) return null;
-    const { definition: monitor, pending } = stored;
+    const { definition: monitor, movedFrom, pending } = stored;
     const result = readHomeMonitorResultV1(stored, trigger);
     return {
         machines: siblings.flatMap(sibling => prepareHealthCheckMachineSource(sibling) ?? []),
         project(sources: readonly (HealthCheckMachineSource | null)[]): HealthCheckMonitorPlacementEditSeed {
-            const origin = sources.find(source => source?.sourceSelectorId === trigger.sourceSelectorId);
-            const machineSource = origin ?? sources.find(source => source?.enabled);
+            const origin = sources.find(source => source?.sourceSelectorId === (movedFrom?.sourceSelectorId ?? trigger.sourceSelectorId));
+            const originTrigger = siblings.find(sibling => sibling.id === origin?.triggerId);
+            const waitingCheck = origin?.config.checks.length === 1 ? origin.config.checks[0] : undefined;
+            const waitsForThisCheck = waitingCheck !== undefined && originTrigger !== undefined
+                && isHealthCheckSourceMovedToHomeV1(originTrigger, [trigger])
+                && (!movedFrom || movedFrom.checkId === waitingCheck.checkId);
+            const machineSource = origin && (origin.enabled || waitsForThisCheck) ? origin : sources.find(source => source?.enabled);
+            const waitingCheckId = waitsForThisCheck ? waitingCheck.checkId : undefined;
+            const originalCheckId = machineSource && machineSource === origin ? movedFrom?.checkId : undefined;
             return { ...identity, placement: 'home', definition: monitor, ...(stored.subject && { subject: stored.subject }),
-                ...(machineSource && { machineSource: { ...machineSource, cameFrom: machineSource === origin } }), state: {
+                ...(machineSource && { machineSource: { ...machineSource, originalCheckId, waitingCheckId,
+                    waitsForThisCheck } }), state: {
                     ...(result && { result }),
                     ...(pending && { waitingAlert: { failedAt: pending.dueMs, ...(pending.reason && { reason: pending.reason }) } }),
                 } };

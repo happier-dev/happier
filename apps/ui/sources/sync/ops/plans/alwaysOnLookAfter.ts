@@ -270,7 +270,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
 }
 
 /** A check the Home does not run yet. `create` saves what its failure starts, once the Home has room for one more. */
-export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject'> & {
+export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'movedFrom'> & {
     placement: 'new';
     automationId: string;
     triggerId: string;
@@ -316,6 +316,7 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
     const input = buildHealthCheckMonitorPlacementInputV1({ automationId, triggerId, check,
         ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision, preserveEnabled: true } : { expectedRevision: null,
             ...(seed.sourceSelectorId !== undefined && { sourceSelectorId: seed.sourceSelectorId }),
+            ...(seed.movedFrom && { movedFrom: seed.movedFrom }),
             ...(seed.previousStatus && { previousStatus: seed.previousStatus }),
             ...(seed.startsNothing && { startsNothing: seed.startsNothing }),
             ...(seed.subject && { subject: seed.subject }) }) });

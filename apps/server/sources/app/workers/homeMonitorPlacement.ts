@@ -87,7 +87,9 @@ export async function setHomeMonitor(params: Readonly<{
             if (!capacity.selfHosted && input.definition.intervalSeconds < 60) {
                 return { ok: false, error: 'monitor_interval_too_short' };
             }
-            const subject = current ? readStoredHomeMonitor(current.definitionEnvelope)?.subject : input.subject;
+            const stored = current && readStoredHomeMonitor(current.definitionEnvelope);
+            const subject = current ? stored?.subject : input.subject;
+            const movedFrom = current ? stored?.movedFrom : input.movedFrom;
             const enabled = !input.preserveEnabled || current?.enabled !== false;
             if (enabled && capacity.serverMonitors.effective !== null) {
                 const active = await readHomeMonitorPlacementUsageInTx(tx, accountId,
@@ -109,7 +111,8 @@ export async function setHomeMonitor(params: Readonly<{
             if (input.definition.kind === 'daemon_offline' && !await tx.machine.findFirst({
                 where: homeMonitorPresenceMachineWhere(accountId, input.definition.target.machineId), select: { id: true },
             })) return { ok: false, error: 'machine_monitor_unavailable' };
-            const state: StoredHomeMonitor = { v: 1, definition, ...(subject && { subject }), consecutiveFailures: 0,
+            const state: StoredHomeMonitor = { v: 1, definition, ...(subject && { subject }),
+                ...(movedFrom && { movedFrom }), consecutiveFailures: 0,
                 ...(!current && input.previousStatus && { previousStatus: input.previousStatus }) };
             const value = { definitionEnvelope: JSON.stringify(state), enabled, scheduledAt: enabled ? now : null, revision, updatedAt: now,
                 eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,

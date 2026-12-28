@@ -2,7 +2,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encr
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1 } from '../plugins/webhooks/endpointV1.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
-import { HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
+import { HomeMonitorMachineOriginV1Schema, HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckCauseV1Schema, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
 import { HealthCheckSubjectV1Schema } from '../deployments/healthCheckSubjectV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
@@ -1914,6 +1914,7 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
     preserveEnabled: z.optional(z.literal(true)),
     /** A new check that takes over from a Machine source holding nothing else: they share its selector, and the source is switched off. */
     sourceSelectorId: z.optional(AutomationSourceSelectorIdV1Schema),
+    movedFrom: z.optional(HomeMonitorMachineOriginV1Schema),
     /** A new check whose Machine already treated the current failure as one: it starts nothing a second time. */
     previousStatus: z.optional(z.enum(['down', 'degraded'])),
     /** A new check with no Workflow: the Home saves it under `automationId`, and a failure only tells the person. */
@@ -1929,7 +1930,7 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
 export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacementSetInputV1Schema>;
 export type HomeCheckPlacementInputV1 = Extract<HomeMonitorPlacementSetInputV1, { placement: 'server' }>;
 /** `expectedRevision: null`: a check the Home does not run yet. */
-export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'expectedRevision' | 'preserveEnabled'> & {
+export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'expectedRevision' | 'preserveEnabled' | 'movedFrom'> & {
   automationId: string;
   triggerId: string;
   check: HealthCheckDefinitionV1;

@@ -134,7 +134,7 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
       if (home || settings?.sourceCheckCount === 1) {
         // The computer's source that waited for this check goes with it, unless it holds more.
         const source = placementSeed?.placement === 'home' ? placementSeed.machineSource : undefined;
-        const waiting = source?.cameFrom && !source.enabled && source.config.checks.length <= 1 && !source.config.alerts ? source.triggerId : null;
+        const waiting = source?.waitsForThisCheck && !source.config.alerts ? source.triggerId : null;
         // An observation-only Automation with no other trigger can be withdrawn as a whole.
         const withdrawAutomation = row.native.observationOnly
           && row.native.triggers.every(trigger => trigger.id === saved.triggerId || trigger.id === waiting);

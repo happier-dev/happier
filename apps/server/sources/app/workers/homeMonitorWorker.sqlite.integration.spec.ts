@@ -563,6 +563,7 @@ it('adds a moved check beside its computer\'s sealed source, and starts nothing 
     const sourceId = AutomationTriggerIdSchema.parse(randomUUID());
     const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+    const movedFrom = { sourceSelectorId, checkId: 'readiness' };
     const sealedSource = JSON.stringify({ t: 'encrypted', c: seal({ checks: ['private path'] }, 'automation_trigger_definition') });
     await db.automationTrigger.create({ data: { id: sourceId, automationId: automation.id, kind: 'pluginEvent', enabled: true, revision: 0,
         eventPluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, eventLocalId: HEALTH_CHECK_EVENT_REFS_V1.status.localId,
@@ -581,7 +582,7 @@ it('adds a moved check beside its computer\'s sealed source, and starts nothing 
     } });
     try {
         expect(await setHomeMonitor({ accountId: account.id, now: new Date(clock), input: { placement: 'server', automationId: automation.id,
-            triggerId, expectedRevision: null, definition, sourceSelectorId, previousStatus: 'down' } }))
+            triggerId, expectedRevision: null, definition, sourceSelectorId, movedFrom, previousStatus: 'down' } }))
             .toEqual({ ok: true, placement: 'server', revision: 0 });
         expect(await read(sourceId)).toEqual(source);
         expect(await read(triggerId)).toMatchObject({ eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId, watcherMachineId: null, sourceSelectorId });
@@ -594,8 +595,8 @@ it('adds a moved check beside its computer\'s sealed source, and starts nothing 
         }
         const { consecutiveFailures, ...stored } = JSON.parse((await read(triggerId)).definitionEnvelope!);
         expect(consecutiveFailures).toBeGreaterThanOrEqual(2);
-        // The Home learns what adding the check there tells it: the check, and nothing of where it came from.
-        expect(stored).toEqual({ v: 1, definition, previousStatus: 'down', cause: expect.objectContaining({ httpStatus: 503, expectStatus: 200 }) });
+        // The origin survives worker writes, and the Machine source remains sealed.
+        expect(stored).toEqual({ v: 1, definition, movedFrom, previousStatus: 'down', cause: expect.objectContaining({ httpStatus: 503, expectStatus: 200 }) });
         expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(0);
     } finally {
         await worker.stop();
