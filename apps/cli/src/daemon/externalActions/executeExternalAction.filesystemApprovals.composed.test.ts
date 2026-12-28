@@ -184,6 +184,27 @@ describe('Machine filesystem approval continuity from UI and paired terminal', (
       expect(await readFile(join(h.directory, 'outside'), 'utf8')).toBe('outside unchanged');
     } finally { await h.close(); }
   });
+  it('uses the typed copy requester for a file export on another Account’s computer', async () => {
+    const actionId = 'daemon.filesystem.copy';
+    const exportId = 'daemon.filesystem.download';
+    const h = await createHarness(exportId, 'default', false, 'srv_n2', undefined, false, false, {
+      authentication: 'terminal', machineCustodianAccountId: 'host', machineRole: 'manage',
+      additionalActionIds: [actionId],
+    });
+    try {
+      const endpoint = { serverId: 'srv_n2', machineId: h.ref.machineId, rootPath: h.rootPath };
+      const result = await h.runPublicCli({
+        kind: 'target_copy', source: { ...endpoint, path: 'original' },
+        destination: { ...endpoint, path: 'copy.bin' }, overwrite: false, recursive: false,
+      }, actionId, { fromAnotherComputer: true, requestId: 'test-copy-request', yes: true });
+
+      expect(h.rpcOutcomes, JSON.stringify({ error: result.ok ? null : result.error, paths: h.networkPaths })).toContainEqual(
+        expect.objectContaining({ actionId: exportId, accountId: 'account', custodianAccountId: 'host',
+          opensRequesterCredentials: false }));
+      expect(h.hasApproval()).toBe(false);
+    } finally { await h.close(); }
+  });
+
   it.each(['delete', 'copy'] as const)('uses the guest’s saved choice to %s on a shared computer', async operation => {
     const actionId = operation === 'delete' ? 'daemon.filesystem.delete' : 'daemon.filesystem.copy';
     const h = await createHarness(actionId, operation === 'delete' ? 'default' : 'ask', false, 'srv_n2', undefined, false, false, {

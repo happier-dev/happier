@@ -55,3 +55,4 @@ export {
     resolveServerRoutedTransferMaxBytesFromFeatures,
     SESSION_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR,
 } from './policy/serverRoutedTransferPolicy.js';
+export { createPreparedMachineTransferRpcRequester, type PreparedMachineTransferRpc } from './preparedMachineTransferRpcRequester.js';

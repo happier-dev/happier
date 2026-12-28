@@ -1579,7 +1579,7 @@ describe('exact-machine filesystem Actions', () => {
       copySocketBoundary.create.mockReset(); eligibility.mockRestore(); reads.mockRestore(); writes.mockRestore(); network.mockRestore();
     }
   });
-  it.each(['mcp', 'agent'] as const)('uses captured Account-JWT exact Home RPC without a per-Home daemon for admitted %s copy', async surface => {
+  it.each(['mcp', 'agent', 'cli'] as const)('uses captured Account-JWT exact Home RPC without a per-Home daemon for admitted %s copy', async surface => {
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-one', session: 'filesystem-terminal-fixture' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const } satisfies persistence.StoredCredentials;
     for (const serverId of ['source', 'destination']) {
@@ -1613,18 +1613,20 @@ describe('exact-machine filesystem Actions', () => {
     // lookup, policy and the byte-client admission remain real.
     copySocketBoundary.create.mockReturnValue(networkSocket);
     try {
-      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'destination', serverApiUrl: 'https://destination.example.test',
-        serverIdentityId: 'srv_destination', machineId: 'destination-machine', pluginActionExecutionOwner: 'current_process',
-        actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ actionsSettingsV1: {
-          v: 1, actions: {}, approvalWaivedSurfaces: { 'daemon.filesystem.copy': [surface] },
-        } }) }),
-      });
+      const actionsSettingsProvider = createActionSettingsProvider({ accountSettings: accountSettingsParse({ actionsSettingsV1: {
+        v: 1, actions: {}, approvalWaivedSurfaces: { 'daemon.filesystem.copy': [surface] },
+      } }) });
       const input = { kind: 'target_copy', source: { serverId: 'source', machineId: 'source-machine', rootPath: '/source', path: 'binary' },
         destination: { serverId: 'destination', machineId: 'destination-machine', rootPath: '/destination', path: 'binary' }, overwrite: false, recursive: false };
+      const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'destination', serverApiUrl: 'https://destination.example.test',
+        serverIdentityId: 'srv_destination', actionsSettingsProvider,
+        ...(surface === 'cli' ? { externalActionClient: true } :
+          { machineId: 'destination-machine', pluginActionExecutionOwner: 'current_process' }),
+      });
       const result = await executor.execute('daemon.filesystem.copy', input, { surface, authority: 'account_automation', actionRequestId: 'copy-request',
-        serverId: 'destination', externalActionTarget: { kind: 'machine', machineId: 'destination-machine' } });
-      expect(result).toMatchObject({ ok: false });
-      expect(rpcRequests).toEqual([{ v: 1, kind: 'targeted_action_rpc', target: { kind: 'machine', machineId: 'source-machine' },
+        serverId: 'destination', ...(surface === 'cli' ? {} : { externalActionTarget: { kind: 'machine', machineId: 'destination-machine' } }) });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+      expect(rpcRequests, JSON.stringify(result)).toEqual([{ v: 1, kind: 'targeted_action_rpc', target: { kind: 'machine', machineId: 'source-machine' },
         input: { rootPath: '/source', path: 'binary', asZip: false, format: 'entry_tree', destination: { destinationId: expect.any(String) } } }]);
       expect(copySocketBoundary.create.mock.calls[0]?.[0]).toBe('https://source.example.test/');
       expect(copySocketBoundary.create.mock.calls[0]?.[1]).toMatchObject({ auth: { token: credentials.token, authorityCeiling: 'account_automation' } });

@@ -17,6 +17,13 @@ import { prepareWorkspaceFileExport } from '@/machines/transfer/prepareWorkspace
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from './machineRpcAuthorization';
 import { registerMachineRpcHandlers } from './rpcHandlers';
+import { createPreparedFilesystemTransferClient } from '@/machines/transfer/preparedFilesystemTransferClient';
+import { createPreparedFilesystemTransferActionExecutor, projectPreparedFilesystemActionResult } from '@/machines/transfer/createPreparedFilesystemTransferActionExecutor';
+import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
+import { ActionOperationActionInputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
+import { createActionOperationRpcHandlers } from '@/daemon/actionOperations/actionOperationRpcHandlers';
+import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
+import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
 
 it('binds a finite routed manifest to the admitted prepared operation and requester', async () => {
   const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
@@ -217,5 +224,53 @@ it('writes and aborts the original prepared import through registered RPC phases
     await expect(readFile(join(directory, 'cancelled.bin'))).rejects.toMatchObject({ code: 'ENOENT' });
   } finally {
     await registration.dispose(); await lifecycle.stop(); await rm(directory, { recursive: true, force: true });
+  }
+});
+
+it('copies a file through the Home’s prepared phases for the requester on another Account’s machine', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-prepared-copy-rpc-'));
+  const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+  const receiver = registerPreparedFilesystemRpc(lifecycle);
+  const store = createActionOperationStore();
+  let sequence = 0;
+  const runner = createActionOperationRunner({ store, generateOperationId: () => `home-copy-${++sequence}`,
+    resolveAction: actionId => ({ actionId, title: 'File transfer', operation: { version: 1, visibility: 'activity',
+      progress: 'reported', presentation: { onStart: 'activity' } } }) });
+  const effect = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: directory,
+    accessPolicy: { kind: 'restrictedRoots', roots: [directory] } });
+  const accountId = 'guest';
+  const client = createPreparedFilesystemTransferClient({
+    openMachineTunnel: async () => { throw Object.assign(new Error('Peer route unavailable'), { code: 'peer_unavailable' }); },
+    // The test transport replaces only the Home socket. Actual RPC admission, prepared capabilities and bytes remain real.
+    resolvePreparedCopyRpc: async () => ({
+      homeId: preparedHomeId, accountId,
+      invoke: (method, { t: _tag, ...payload }) => receiver.call(accountId, method, payload),
+    }),
+    executeAction: async (actionId, input, context) => {
+      if (actionId === 'action.operations.get') {
+        const operations = createActionOperationRpcHandlers({ store, runner,
+          machineId: 'machine', resolveAccountId: async () => accountId });
+        const result = await executeActionOperationActionV1({ actionId,
+          input: ActionOperationActionInputSchemasV1[actionId].parse(input), transport: ({ payload }) => operations.get(payload) });
+        return { ok: true, result };
+      }
+      return runner.observe({ actionId, scope: { accountId, machineId: 'machine' },
+        execute: async operation => projectPreparedFilesystemActionResult(await effect({ actionId, input,
+          context: { ...context, runtimeAccountId: 'owner', operationAcceptance: operation.operationAcceptance, signal: operation.signal },
+          requesterAccountId: accountId })) });
+    },
+  });
+  try {
+    const bytes = Buffer.from([0, 255, 128, 42]);
+    await writeFile(join(directory, 'Grüße.bin'), bytes);
+    const target = { serverId: 'home', machineId: 'machine', rootPath: directory };
+    const result = await client.copy({ source: { ...target, path: 'Grüße.bin' },
+      destination: { ...target, path: 'received.bin' }, overwrite: false, recursive: false });
+    expect(result, JSON.stringify(result)).toMatchObject({ success: true, status: 'completed' });
+    expect(await readFile(join(directory, 'received.bin'))).toEqual(bytes);
+  } finally {
+    await receiver.registration.dispose();
+    await lifecycle.stop();
+    await rm(directory, { recursive: true, force: true });
   }
 });

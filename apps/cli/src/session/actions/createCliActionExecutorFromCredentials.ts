@@ -42,6 +42,7 @@ import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { getDaemonMachineAdmissionTransport, getDaemonClientActionExecutor, getDaemonConfidentialSecretFillExecutor, getDaemonConfidentialActionInputsExecutor, getDaemonSessionSecretRequestTargetResolver, MachineAdmissionTransportUnavailableError } from '@/daemon/machineAdmissionTransport';
 import { resolveCliApiTokenForSdk } from '@/auth/cliApiToken';
 import {
@@ -196,7 +197,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { bindPresentUserActionConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { projectRequesterSessionCredentialDisclosure, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
-import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
+import { callExactMachineRpc, readMachineRpcRequestDisposition, withSharedMachineRpcTransport } from '@/session/transport/rpc/machineRpc';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { createCredentialedFilesystemTransferClient } from '@/machines/transfer/createCredentialedFilesystemTransferClient';
@@ -1447,6 +1448,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         },
         ...(context.externalActionTarget ? { target: context.externalActionTarget } : {}),
       });
+    const hasMountedFilesystemCopy = (actionId: string, input: unknown): boolean =>
+      Boolean(params.filesystemActionExecute) && actionId === 'daemon.filesystem.copy'
+      && (FilesystemPreparedCopyInputSchema.safeParse(input).success || FilesystemTargetCopyInputSchema.safeParse(input).success);
     const routeHostChildAction = (credentials: StoredCredentials): NonNullable<ActionExecutorDeps['routeHostChildAction']> =>
       async ({ actionId, input, context, admittedTerminalMachineEffect }) => {
         const root = context.externalActionExecutionAuthorization?.binding;
@@ -1456,7 +1460,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const target = context.externalActionTarget ?? (stop ? { kind: 'machine' as const, machineId: stop.target.machineId } : undefined);
         if (admittedTerminalMachineEffect) {
           if (!isOriginalCliActionContext(context) || target?.kind !== 'machine' || !context.actionRequestId
-            || context.authenticatedLocalRootCustody || context.machineAdmission
+            || hasMountedFilesystemCopy(actionId, input) || context.authenticatedLocalRootCustody || context.machineAdmission
             || params.machineActionDirectTargetTransport?.machineId === target.machineId) return null;
           const signedRootId = await parseSignedRootActionId(actionId);
           if (!signedRootId) return null;
@@ -1853,8 +1857,6 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // and Ask at this Account; native delivery spends a new signed Stop.
       if (isOriginalCliActionContext(context)
         && (isLocalServiceStopActionIdV1(actionId) || actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1)) return { context };
-      const mountedFilesystemCopy = params.filesystemActionExecute && actionId === 'daemon.filesystem.copy'
-        && (FilesystemPreparedCopyInputSchema.safeParse(input).success || FilesystemTargetCopyInputSchema.safeParse(input).success);
       // Finite original CLI work is admitted at Home before the selected
       // retained guest is online. Keep policy/approval in the shared executor;
       // admitted Session/Run origins retain their existing credentialed owner.
@@ -2375,7 +2377,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       if (usesDaemonIngress && hasStoredSessionCredentialProvenance(credentials)
         && originalCliCaller && (!settingsAction || clientAction && (ownDaemon || originalMachineTarget))
         && (((ordinary || machineCliSignIn) && ownDaemon) || cliSessionCreation?.success || originalMachineTarget)
-        && !mountedFilesystemCopy && !originalFiniteProjectAction) {
+        && !hasMountedFilesystemCopy(actionId, input) && !originalFiniteProjectAction) {
         const parsedSignedRootId = await parseSignedRootActionId(actionId);
         if (!parsedSignedRootId) return { context: originalContext,
           invocation: createOneShotPatInvocation(async () => actionFailure('unsupported')) };
@@ -3290,6 +3292,8 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
               import('@/machines/transfer/createCredentialedFilesystemTransferClient'),
               import('@/machines/transfer/preparedFilesystemTransferClient'),
             ]);
+            const useOriginalRequester = !deploymentAdmission && !pat && sourceHome === destinationHome
+              && isOriginalCliActionContext(admittedContext) && admittedContext.authority === 'present_user';
             const invoke = (home: typeof sourceHome, machineId: string): Parameters<typeof createPreparedFilesystemTransferClient>[0]['executeAction'] => async (id, value, targetContext) => {
               await assertCurrent();
               if (deploymentAdmission && id !== 'daemon.filesystem.download' && id !== 'daemon.filesystem.copy'
@@ -3304,6 +3308,24 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
                 const endpointExecutor = createCliActionExecutionCoreFromCredentials({ ...home, machineId,
                   readCredentials: currentCredentialsFor(home) });
                 result = await endpointExecutor.execute(id, value, endpointContext);
+              } else if (id !== 'action.operations.get' && useOriginalRequester) {
+                const target = { kind: 'machine' as const, machineId };
+                const accountId = readAccountIdFromToken(home.credentials.token);
+                const authentication = readAuthTokenProvenance(decodeJwtPayload(home.credentials.token), { allowLegacyHome: true })?.provenance.kind;
+                const requestId = randomUUID();
+                const invocation = accountId && (authentication === 'account' || authentication === 'terminal')
+                  ? projectExternalActionRequesterInvocationV1({
+                    actionId: id, context: { surface: 'cli', authority: admittedContext.authority, actionCaller: { kind: 'host' } },
+                    account: { accountId, serverId: home.serverId, serverIdentityId: home.serverIdentityId },
+                    target, authentication: { kind: authentication },
+                  }) : null;
+                if (!invocation) return actionFailure('admission_unavailable');
+                result = await dispatchOriginalAccountAction({ actionId: id, input: value, target, requestId,
+                  credentials: home.credentials, serverHttpBaseUrl: home.serverApiUrl, serverIdentityId: home.serverIdentityId,
+                  authority: invocation.authority, signal,
+                  // The caller already admitted this exact copy. Its byte legs use the same requester.
+                  invocation: { ...invocation, requesterPolicy: { actionId: id, requestId, approvalRequired: false } },
+                });
               } else {
                 const invokePhase = async (method: string, payload: unknown) => callExactMachineRpc({ credentials: home.credentials, serverUrl: home.serverApiUrl,
                   machineId, method, request: payload,
@@ -3356,6 +3378,21 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
                 ...(deploymentArchive ? { deploymentArchive } : {}), ...(signal ? { signal } : {}) });
             };
             const client = createPreparedFilesystemTransferClient({
+              resolvePreparedCopyRpc: async request => {
+                if (!useOriginalRequester) return undefined;
+                const home = sourceHome;
+                const machineId = request.targetMachineId;
+                const { isAnotherPersonsMachine } = await import('@/api/machine/resolveCurrentAccountMachineTarget');
+                if (!await runWithServerHttpBaseUrl(home.serverApiUrl, () => isAnotherPersonsMachine({
+                  credentials: home.credentials, machineId, signal: request.signal,
+                }))) return undefined;
+                const homeId = home.serverIdentityId ?? await resolveServerProfileHomeIdentityId(home.serverId);
+                const accountId = readAccountIdFromToken(home.credentials.token);
+                if (!homeId || !accountId) throw machineCarrierUnavailableError();
+                return { homeId, accountId, invoke: (method, payload, signal) => callExactMachineRpc({
+                  credentials: home.credentials, serverUrl: home.serverApiUrl, machineId, method, request: payload, signal, timeoutMs: null,
+                }) };
+              },
               openMachineTunnel: async request => {
                 await assertCurrent();
                 let transport: typeof sourceTransport;
@@ -3389,7 +3426,8 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
                 return actionFailure('target_unavailable');
               },
             });
-            const result = await client.copy({ ...parsed, ...(preparedAdmission ? { preparedAdmission } : {}), ...(signal ? { signal } : {}) });
+            const copy = () => client.copy({ ...parsed, ...(preparedAdmission ? { preparedAdmission } : {}), ...(signal ? { signal } : {}) });
+            const result = useOriginalRequester ? await withSharedMachineRpcTransport(copy) : await copy();
             const failureCause = readActionOutputDiagnostic(result)?.failureCause;
             return 'kind' in result || result.success ? { ok: true, result }
               : { ok: false, errorCode: result.errorCode ?? 'filesystem_transfer_failed', error: result.error, details: result,
