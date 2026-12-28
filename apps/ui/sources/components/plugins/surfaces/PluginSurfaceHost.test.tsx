@@ -16683,13 +16683,15 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             return <PluginSurfacePlacementHost placement={publication.placement} pluginUiProjection={publication.projection} platform="web"
                 binding={{ createMountedHostApiHandlers: mountedFactory, readStoredImage }} />;
         }
-        const render = (publication: typeof initialPublication) => <React.Suspense fallback={
+        const render = (publication: typeof initialPublication, presented = true) => <React.Suspense fallback={
             React.createElement('View', { testID: 'uncommitted-machine-publication' })
         }><AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: publication.projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
             machineId: null, serverId: 'server_1', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
             reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
-        }}><ObservedAccountPage publication={publication} /><MachinePublicationGate /></AppShellPluginUiProjectionValueProvider></React.Suspense>;
+        }}><PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+            <ObservedAccountPage publication={publication} /><MachinePublicationGate />
+        </PluginSurfaceFocusEligibilityProvider></AppShellPluginUiProjectionValueProvider></React.Suspense>;
         reactNativeSurfaceRuntime.enabled = true;
         reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(() => (
             React.createElement('View', { testID: 'account-renderer-continuity-probe' })
@@ -16827,6 +16829,26 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 expect(readRenderContext().hostApi).toBe(committedMachine.hostApi);
                 expect(enteredSignal!.aborted).toBe(false);
             }
+            // A launch can update a retained Account renderer before it is presented again.
+            // Its input-bearing watch must reach the same Machine once presentation returns.
+            const refusal = { ok: false, reason: 'unavailable', code: 'database_target_unavailable' } as const;
+            const openWatch = vi.fn(async () => refusal);
+            const machineRpc = realResourceTransport.request;
+            realResourceTransport.request = async (method, payload) =>
+                method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN ? openWatch() : machineRpc?.(method, payload);
+            const mountedContext = readRenderContext();
+            await expect(mountedContext.hostApi.watchResource('status', () => {}, { input: { attempt: 1 } }))
+                .rejects.toMatchObject({ code: refusal.code });
+            await screen.update(render(currentPublication, false));
+            expect(readRenderContext().hostApi).toBe(mountedContext.hostApi);
+            const second = mountedContext.hostApi.watchResource('status', () => {}, { input: { attempt: 2 } });
+            void second.catch(() => {});
+            expect(openWatch).toHaveBeenCalledTimes(1);
+            await screen.update(render(currentPublication));
+            await expect(second).rejects.toMatchObject({ code: refusal.code });
+            expect(openWatch).toHaveBeenCalledTimes(2);
+            realResourceTransport.request = machineRpc;
+
             const ownResource = { id: 'status', pluginId, resourceKind: 'config' as const, scope: 'global' as const, title: 'Before' };
             currentPublication = { ...currentPublication, projection: { ...currentPublication.projection,
                 resourcesById: { ...currentPublication.projection.resourcesById, [`${pluginId}/status`]: ownResource },

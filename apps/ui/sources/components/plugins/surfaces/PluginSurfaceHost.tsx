@@ -2543,8 +2543,12 @@ function PluginSurfaceHostMount(props: Readonly<(
     // Publish each positive loading prerequisite used by the controller's
     // existing Machine gate. Account reads and surface activity remain
     // independent of these Machine facts.
+    // A retained surface can receive its next launch before it is presented again.
+    // Its exact, reachable supplier is waiting on presentation to resume selection.
     const machinePrerequisitesPending = isPluginSurfaceMachineConnectionPending({
-        needsMachineExecution, executionLoading: pluginExecution.loading,
+        needsMachineExecution,
+        executionLoading: pluginExecution.loading || (!layoutPresented && daemonInteraction.daemonReachable
+            && pluginExecution.selectedSupply?.phase === 'current' && pluginExecution.selectedSupply.interactionEnabled),
         targetReadRequired: mountedTargetSnapshotRequired, targetReadReady: mountedTargetReady,
         targetReadLoading: mountedTargetRead.phase === 'loading', machineId,
     });
