@@ -29,7 +29,7 @@ import {
   usePluginHostApi,
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
-import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from '../consoleParameters.js';
+import { parameterInput, readConsoleParameter, type ConsoleParameterInputs } from '../consoleParameters.js';
 import { savedQueryRef, type SavedQuery } from '../savedQueries.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
 
@@ -182,7 +182,7 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
   const host = usePluginHostApi();
   const { edit, cloudAccess, onUnsavedEdits, query } = props;
   const [kind, setKind] = useState<'table' | 'chart'>(edit ? 'chart' : 'table');
-  const [draftParameters, setDraftParameters] = useState<readonly ConsoleParameterInput[] | null>(null);
+  const [draftParameters, setDraftParameters] = useState<ConsoleParameterInputs | null>(null);
   const [columns, setColumns] = useState<readonly string[]>([]);
   const [mapping, setMapping] = useState<AnalyticsViewSeriesMappingV1>(() => edit?.presentation.series ?? {
     periodColumn: '', measureColumn: '', granularity: 'day',
@@ -205,8 +205,11 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
     const value = edit?.parameters?.[index] ?? defaultValue;
     return { index: index + 1, placeholder: name, defaultInput: value === undefined ? blankParameter : parameterInput(value) };
   });
-  const inputs = draftParameters ?? slots.map(slot => slot.defaultInput);
-  const values = inputs.map(input => input === blankParameter ? undefined : readConsoleParameter(input));
+  const inputs = draftParameters ?? [];
+  const values = slots.map(slot => {
+    const input = inputs[slot.index - 1] ?? slot.defaultInput;
+    return input === blankParameter ? undefined : readConsoleParameter(input);
+  });
   const parameters = values.filter((value): value is DatabaseValueV1 => value !== undefined);
   const invalidParameters = parameters.length !== values.length;
   const submittedParameters = draftParameters === null ? edit?.parameters : parameters;

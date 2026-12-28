@@ -1,4 +1,5 @@
-import type { DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+import { bindSavedDatabaseQueryParametersV1, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
     DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
@@ -19,9 +20,10 @@ import type { createConsoleState } from './consoleState.js';
 import type { WorkbenchClient, WorkbenchOptions, WorkbenchControlBinding } from './models.js';
 import { createKeyedState } from './state.js';
 import { projectConsoleBindSlots, readConsoleStatementLayout, selectConsoleStatements, type ConsoleSelection } from './consoleSelection.js';
-import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from './consoleParameters.js';
+import { parameterInput, readConsoleParameter, type ConsoleParameterInputs } from './consoleParameters.js';
 import { databaseActionSettlement } from './actionSettlement.js';
 import { workbenchTargetKey } from '../targetIdentity.js';
+import { nativeStatementParameters } from '../statementParameters.js';
 import { normalizeSavedQuerySql, savedQueryBadge, savedQueryRef, type SavedQuery } from './savedQueries.js';
 
 type ConsoleReadRequest = DatabaseReadStatementInputV1 | DatabaseStatementReadSavedQueryInputV1;
@@ -75,7 +77,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
     const text = instance.consoleState(targetKey);
     const selection = createKeyedState<ConsoleSelection>(() => ({ start: 0, end: 0 }));
     const execution = createKeyedState<ConsoleExecution>(() => ({ mode: 'read', running: false }));
-    const parameterInputs = createKeyedState<readonly (readonly ConsoleParameterInput[])[]>(() => []);
+    const parameterInputs = createKeyedState<readonly ConsoleParameterInputs[]>(() => []);
     // The saved query the Console holds, with its SQL; a page-local leaf, never a setting.
     const { saved, savedListRevision } = instance.consoleSavedState(targetKey);
     let cancellation = new AbortController();
@@ -152,24 +154,37 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
                 }
                 void flushDraft();
                 const inputsByStatement = parameterInputs.get('parameters');
-                const values = statements.map(({ slots, statementIndex, unmatched }) => {
-                    if (unmatched) return [undefined];
-                    const inputs = inputsByStatement[statementIndex];
-                    const byBind: (ConsoleParameterInput | undefined)[] = [];
-                    for (const slot of slots) {
-                        const input = inputs?.[slot.index - 1];
-                        if (input) byBind[slot.bindIndex - 1] = input;
-                    }
-                    return Array.from(byBind, input => readConsoleParameter(input ?? { type: 'text', text: '' }));
-                });
-                if (values.some(inputs => inputs.some(value => value === undefined))) {
-                    execution.set('run', { mode, running: false, error: { code: 'invalid_parameters', message: 'A parameter does not match its selected type.' } });
-                    return null;
-                }
-                const operands: DatabaseStatementV1[] = statements.map((statement, index) => ({ sql: statement.sql,
-                    parameters: (values[index] ?? []).filter((value): value is DatabaseValueV1 => value !== undefined) }));
                 // The saved-query Action resolves the pinned revision and its connection itself.
                 const savedOperand = explainMode ? null : statements[0]!.savedQuery;
+                let operands: DatabaseStatementV1[];
+                try {
+                    operands = statements.map(({ sql: statementSql, slots, statementIndex, unmatched, savedQuery }) => {
+                        const invalidParameter = () => new PluginError({
+                            code: 'invalid_parameters', message: 'A parameter does not match its selected type.',
+                        });
+                        if (unmatched) throw invalidParameter();
+                        const inputs = inputsByStatement[statementIndex];
+                        const overrides = slots.map(slot => {
+                            const draft = inputs?.[slot.index - 1];
+                            if (draft === undefined) return undefined;
+                            const value = readConsoleParameter(draft);
+                            if (value === undefined) throw invalidParameter();
+                            return value;
+                        });
+                        if ((savedOperand && !overrides.some(value => value !== undefined)) || (!savedQuery && !inputs?.length)) {
+                            return { sql: statementSql, parameters: [] };
+                        }
+                        const values: readonly DatabaseValueV1[] = savedQuery
+                            ? bindSavedDatabaseQueryParametersV1({ parameters: overrides }, { ...savedQuery, sql: statementSql }).statement.parameters
+                            : overrides.map(value => value ?? { type: 'text', value: '' });
+                        const parameters = savedOperand ? values : nativeStatementParameters(slots.map(slot => slot.bindIndex), values);
+                        return { sql: statementSql, parameters: [...parameters] };
+                    });
+                } catch (error) {
+                    if (!isPluginError(error)) throw error;
+                    execution.set('run', { mode, running: false, error: { code: error.code, message: error.message } });
+                    return null;
+                }
                 const demandMatches = !savedOperand || workbenchTargetKey(target) === workbenchTargetKey({
                     kind: 'connection', ...savedOperand.connectionRef,
                 });
@@ -308,7 +323,7 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
         setSelection: (value: ConsoleSelection) => { const held = selection.get('selection'); if (held.start !== value.start || held.end !== value.end) selection.set('selection', value); },
         setMode: (mode: ConsoleExecution['mode']) => { const held = execution.get('run'); if (held.mode !== mode) execution.set('run', { ...held, mode }); },
         setParameters: (value: readonly (readonly DatabaseValueV1[])[]) => { parameterInputs.set('parameters', value.map(inputs => inputs.map(parameterInput))); },
-        setStatementInputs(statementIndex: number, inputs: readonly ConsoleParameterInput[]) {
+        setStatementInputs(statementIndex: number, inputs: ConsoleParameterInputs) {
             const next = parameterInputs.get('parameters').slice();
             next[statementIndex] = inputs;
             parameterInputs.set('parameters', next);

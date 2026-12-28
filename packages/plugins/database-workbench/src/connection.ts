@@ -9,18 +9,40 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1, type DeploymentDatabaseEndpointV1 } from '@happier-dev/plugin-sdk';
 import { bindManagedDatabaseLogin, readManagedDatabaseEndpoint, builtinDatabaseConnectionEngine, databaseConnectionComputerUse, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
+import { databaseConsoleStatementsV1, DatabaseStatementError } from '@happier-dev/databases/statements';
 import { builtinDatabaseCapabilities } from './capabilities.js';
+import { nativeStatementParameters } from './statementParameters.js';
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
 
+/** Private demand input. Saved definitions count actual parameters, which can skip SQLite bind indices. */
+export type DatabaseWorkbenchOperationInput = DatabaseOperationInputV1 & Readonly<{ savedParameterOrder?: true }>;
+
 /** Free engines need no SQL execution to quote an admitted statement. */
 export async function executeDatabaseWorkbenchOperation(
-    descriptor: Pick<DatabaseDescriptorV1, 'capabilities'>,
+    descriptor: Pick<DatabaseDescriptorV1, 'capabilities' | 'engine'>,
     connection: Pick<DatabaseWorkbenchConnection, 'execute'>,
-    input: DatabaseOperationInputV1,
+    input: DatabaseWorkbenchOperationInput,
     signal?: AbortSignal,
 ): Promise<DatabaseOperationResultV1> {
     signal?.throwIfAborted();
+    if (input.savedParameterOrder) {
+        const { savedParameterOrder: _savedParameterOrder, ...statementInput } = input;
+        input = statementInput;
+        if (descriptor.engine === 'sqlite' && input.operation === 'statement.run' && input.mode === 'read' && input.statement.parameters.length) {
+            const { sql, parameters } = input.statement;
+            try {
+                const [layout] = databaseConsoleStatementsV1(sql, descriptor.engine);
+                if (layout?.parameterSlots.length === parameters.length) {
+                    const indices = layout.parameterSlots.map(slot => slot.index);
+                    input = { ...input, statement: { sql, parameters: [...nativeStatementParameters(indices, parameters)] } };
+                }
+            } catch (error) {
+                // The engine reports malformed SQL through its ordinary refusal path.
+                if (!(error instanceof DatabaseStatementError)) throw error;
+            }
+        }
+    }
     if (input.operation === 'statement.run' && input.mode === 'read'
         && (input.pricing?.kind === 'estimate' || input.pricing?.kind === 'free' || input.pricing?.kind === 'billing')) {
         const priced = descriptor.capabilities.some(capability => capability.operation === 'statement.run'

@@ -11,6 +11,7 @@ import {
 import {
   readConsoleParameter,
   type ConsoleParameterInput,
+  type ConsoleParameterInputs,
 } from '../consoleParameters.js';
 import type { ConsoleParameterSlot } from '../consoleSelection.js';
 
@@ -34,8 +35,8 @@ const VALUE_FIELD = { width: 220, maxWidth: '100%' } as const;
 export function ConsoleParameters(
   props: Readonly<{
     slots: readonly ConsoleParameterSlot[];
-    inputs: readonly ConsoleParameterInput[];
-    onChange: (inputs: readonly ConsoleParameterInput[]) => void;
+    inputs: ConsoleParameterInputs;
+    onChange: (inputs: ConsoleParameterInputs) => void;
     lead?: string;
     /** A field after the slot's value (Save query names the parameter there). */
     renderNameField?: (slot: ConsoleParameterSlot) => React.ReactNode;
@@ -53,12 +54,9 @@ export function ConsoleParameters(
   if (props.slots.length === 0) return null;
   const inputAt = (slot: ConsoleParameterSlot) => props.inputs[slot.index - 1] ?? slot.defaultInput;
   const replace = (slot: ConsoleParameterSlot, next: ConsoleParameterInput) => {
-    const length = Math.max(props.inputs.length, ...props.slots.map((candidate) => candidate.index));
-    props.onChange(Array.from({ length }, (_unused, at) => {
-      if (at === slot.index - 1) return next;
-      return props.inputs[at] ?? props.slots.find((candidate) => candidate.index === at + 1)?.defaultInput
-        ?? { type: 'text' as const, text: '' };
-    }));
+    const inputs = props.inputs.slice();
+    inputs[slot.index - 1] = next;
+    props.onChange(inputs);
   };
   // The block's lead says what these are for (lab p7AddNow/params "Parameters · sent separately…"); then one wrapping
   // line of compact fields, each named by its placeholder, its type a quiet word before its value.

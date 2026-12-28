@@ -20,7 +20,7 @@ function rangeParameter(defaultValue: DatabaseValueV1 | undefined, instant: numb
 
 export function bindSavedDatabaseQueryParametersV1(
     input: Readonly<{
-        parameters: readonly DatabaseValueV1[];
+        parameters: readonly (DatabaseValueV1 | undefined)[];
         range?: DatabaseStatementReadSavedQueryInputV1['range'];
     }>,
     value: Pick<SavedDatabaseQueryV1, 'connectionRef' | 'sql' | 'parameters'>,

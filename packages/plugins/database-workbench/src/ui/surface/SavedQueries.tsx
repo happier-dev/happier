@@ -42,7 +42,7 @@ import {
   useDatabaseSavedQueryRecord,
   useWorkbenchInstance,
 } from '../hooks.js';
-import { parameterInput, readConsoleParameter, type ConsoleParameterInput } from '../consoleParameters.js';
+import { parameterInput, readConsoleParameter, type ConsoleParameterInput, type ConsoleParameterInputs } from '../consoleParameters.js';
 import { consoleParameterSlots, readConsoleStatementLayout } from '../consoleSelection.js';
 import {
   canAttestSavedQuery,
@@ -230,7 +230,7 @@ export function SaveQueryFlow(
     [savedSql, descriptor.engine],
   );
   const [label, setLabel] = React.useState(saved?.label ?? '');
-  const [editedDefaults, setEditedDefaults] = React.useState<readonly ConsoleParameterInput[]>();
+  const [editedDefaults, setEditedDefaults] = React.useState<ConsoleParameterInputs>();
   const [editedNames, setEditedNames] = React.useState<Readonly<Record<number, string>>>({});
   const [audience, setAudience] = React.useState(KEEP_AUDIENCE);
   const [execution, setExecution] = React.useState<PluginActionExecution>({

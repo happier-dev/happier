@@ -720,6 +720,12 @@ describe('saved queries in the Console', () => {
       ],
     });
     if (!revision) throw new Error('Expected the saved revision');
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(instance.console(targetKey).execution.get('run').result).toMatchObject({
+      ok: true, provenance: { savedQuery: { revision: 2 } },
+      results: [{ rows: [{ cells: [{ type: 'text', value: 'quarterly' }, { type: 'text', value: 'south' }] }] }],
+    });
     await act(async () => { await instance.console(targetKey).openSaved({ ...revision, sql }); });
     await settle();
     await act(async () => control.press('Run'));
@@ -761,6 +767,82 @@ describe('saved queries in the Console', () => {
     const otherSlot = slot === 1 ? 2 : 1;
     await act(async () => typeInto(`Value of ?${otherSlot}`, ''));
     await run(slot === 1 ? 'override' : '', slot === 2 ? 'override' : '');
+  });
+
+  it('passes untouched saved defaults to Explain and Analyze', async () => {
+    const sql = 'SELECT ?1 AS period, ?2 AS region';
+    const { control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
+    const parameters = [{ type: 'text', value: 'monthly' }, { type: 'text', value: 'north' }];
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Report range', connectionRef, sql,
+      parameters: parameters.map((defaultValue, index) => ({ name: `?${index + 1}`, defaultValue })),
+    }));
+    await act(async () => { await instance.console(targetKey).openSaved({ ...saved, sql }); });
+    await settle();
+
+    await act(async () => control.press('Explain'));
+    await settle();
+    expect(instance.console(targetKey).execution.get('run').result).toMatchObject({ ok: true, operation: 'statement.explain' });
+    // SQLite refuses Analyze, so observe the actual Explain action inputs at the daemon boundary.
+    await act(async () => control.press('Analyze'));
+    await settle();
+    expect(remote.invoked.filter(call => call.action.endsWith('statement/explain')).map(call => call.input)).toEqual([
+      expect.objectContaining({ mode: 'plan', statement: { sql, parameters } }),
+      expect.objectContaining({ mode: 'analyze', statement: { sql, parameters } }),
+    ]);
+  });
+
+  it('runs a saved SQLite query with only the second native parameter slot', async () => {
+    const sql = 'SELECT ?2 AS period';
+    const { control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Report with one numbered slot', connectionRef, sql,
+      parameters: [{ name: 'period', defaultValue: { type: 'text', value: 'monthly' } }],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...saved, sql }); });
+    await settle();
+    await act(async () => typeInto('Value of ?2', 'quarterly'));
+    await act(async () => control.press('Run'));
+    await settle();
+
+    expect(console.execution.get('run').result).toMatchObject({
+      ok: true, provenance: { savedQuery: { revision: saved.revision } },
+      results: [{ rows: [{ cells: [{ type: 'text', value: 'quarterly' }] }] }],
+    });
+    await act(async () => { await console.openSaved({ ...saved, sql }); });
+    await settle();
+    await act(async () => control.press('Run'));
+    await settle();
+    const defaultResult = { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'monthly' }] }] }] };
+    expect(console.execution.get('run').result).toMatchObject(defaultResult);
+    await expect(remote.invoke(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), {
+      operation: 'statement.run', mode: 'read', parameters: [],
+      savedQuery: { ownerAccountId: saved.ownerAccountId, rowId: saved.rowId, revision: saved.revision },
+    })).resolves.toMatchObject(defaultResult);
+  });
+
+  it('requires a value for a saved parameter without a default and accepts explicitly empty text', async () => {
+    const sql = 'SELECT ?1 AS period, ?2 AS region';
+    const { control, remote, instance, targetKey } = await mountConsole({ sql, holdSqliteConnection: true });
+    const saved = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Required period', connectionRef, sql,
+      parameters: [{ name: 'period' }, { name: 'region', defaultValue: { type: 'text', value: 'north' } }],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => { await console.openSaved({ ...saved, sql }); });
+    await settle();
+    await act(async () => typeInto('Value of ?2', 'south'));
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(console.execution.get('run').error?.code).toBe('database_saved_query_parameter_missing');
+    await act(async () => typeInto('Value of ?1', 'weekly'));
+    await act(async () => typeInto('Value of ?1', ''));
+    await act(async () => control.press('Run'));
+    await settle();
+    expect(console.execution.get('run').result).toMatchObject({
+      ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: '' }, { type: 'text', value: 'south' }] }] }],
+    });
   });
 
   it('keeps the saved default when editing the statement around an unchanged parameter', async () => {

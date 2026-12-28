@@ -16,7 +16,7 @@ import { PluginError, type JsonValue, type PluginInvocationContext } from '@happ
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import { databaseActionOperationClass } from '@happier-dev/plugin-sdk/actions';
 import type { DatabaseActionProducers } from './actions.js';
-import { executeDatabaseWorkbenchOperation, type DatabaseWorkbenchConnection } from './connection.js';
+import { executeDatabaseWorkbenchOperation, type DatabaseWorkbenchConnection, type DatabaseWorkbenchOperationInput } from './connection.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1, type DatabaseOperationExecution, type DatabaseStatisticsEnabled, type DatabaseWriteDemand } from './resources.js';
 import { projectDatabaseFinding } from './insights/findings.js';
 import { emitDatabaseFindingObservation } from './insights/events.js';
@@ -45,7 +45,7 @@ type CompletedOperation = Readonly<{
 }>;
 
 export type ExecuteResolvedDatabaseOperation = (
-    input: DatabaseOperationInputV1, context: PluginInvocationContext,
+    input: DatabaseWorkbenchOperationInput, context: PluginInvocationContext,
 ) => Promise<CompletedOperation>;
 
 function projectStatementFailureForCaller(result: DatabaseOperationResultV1, caller: PluginInvocationContext['caller']) {
@@ -165,7 +165,8 @@ export function createDatabaseRuntime(options: Readonly<{
                 if (!resolveSavedStatement) throw new PluginError({ code: 'database_saved_queries_unavailable' });
                 const { connectionRef, statement, status } = await resolveSavedStatement(input, context);
                 const { result } = await executeResolvedOperation({ operation: input.operation, mode: input.mode,
-                    target: { kind: 'connection', ...connectionRef }, statement, demand: input.demand, pricing: input.pricing,
+                    target: { kind: 'connection', ...connectionRef }, statement, savedParameterOrder: true,
+                    demand: input.demand, pricing: input.pricing,
                     ...(input.subscriptionId === undefined ? {} : { subscriptionId: input.subscriptionId }),
                 }, context);
                 return result.ok && result.operation === 'statement.run'
