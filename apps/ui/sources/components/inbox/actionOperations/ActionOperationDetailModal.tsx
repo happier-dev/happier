@@ -367,10 +367,10 @@ export const ActionOperationDetailModal = React.memo(
       status.label.kind === 'producer' ||
       status.label.value === 'reconnecting' ||
       status.label.value === 'unavailable';
-    const openSessionId =
-      detail.nextAction?.kind === 'open_session'
-        ? detail.nextAction.sessionId
-        : destinationSessionId;
+    const explicitSession = detail.nextAction?.kind === 'open_session' ? detail.nextAction : null;
+    const openSessionId = explicitSession?.sessionId ?? destinationSessionId;
+    const openSessionServerId = explicitSession ? operation.serverId
+      : readActionOperationDestinationServerId(snapshot, operation.serverId);
 
     const openRun = detail.nextAction?.kind === 'open_run' ? detail.nextAction : null;
 
@@ -797,11 +797,7 @@ export const ActionOperationDetailModal = React.memo(
                   }}
                 />
               ) : null}
-              {openSessionId &&
-              readActionOperationDestinationServerId(
-                snapshot,
-                operation.serverId,
-              ) ? (
+              {openSessionId && openSessionServerId ? (
                 <RoundButton
                   title={t('runs.openSession')}
                   testID="action-operation-open-session"
@@ -809,10 +805,7 @@ export const ActionOperationDetailModal = React.memo(
                     router.push(
                       createActivitySurfaceSessionRoute(
                         openSessionId,
-                        readActionOperationDestinationServerId(
-                          snapshot,
-                          operation.serverId,
-                        ),
+                        openSessionServerId,
                       ),
                     );
                     props.onClose();

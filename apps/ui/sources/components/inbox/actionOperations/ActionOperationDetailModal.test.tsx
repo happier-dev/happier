@@ -695,6 +695,29 @@ describe('ActionOperationDetailModal', () => {
         expect(screen.findByTestId('action-operation-result.url')).not.toBeNull();
     });
 
+    it.each(['fork', 'takeover'] as const)('opens the recorded Session and Home only when asked during %s recovery', async (kind) => {
+        const serverId = 'recovery-home';
+        const machineId = 'recovery-machine';
+        const sessionId = kind === 'fork' ? 'parent-session' : 'retained-session';
+        const snapshot = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'session-recovery', revision: 1, state: 'running',
+            actionId: kind === 'fork' ? 'session.fork' : 'sessions.external.takeover.start',
+            scope: { accountId: 'account-1', machineId, sessionId },
+            title: 'Resume work', createdAt: 1_000, startedAt: 1_100, cancellation: 'unsupported',
+            ...(kind === 'fork' ? { domainRef: { kind: 'forkRequest', id: 'fork-1' } }
+                : { progress: { kind: 'phase', phase: 'awaiting_user_resume', label: 'Needs resume' } }),
+        });
+        actionOperationStore.mergeSnapshots({ serverId, snapshots: [snapshot] });
+        if (kind === 'fork') actionOperationStore.setMachineObservation({ serverId, machineId }, 'unavailable');
+        const onClose = vi.fn();
+        const screen = await renderScreen(<ActionOperationDetailModal serverId={serverId}
+            operationId={snapshot.operationId} onClose={onClose} />);
+        expect(routerPush).not.toHaveBeenCalled();
+        await pressTestInstanceAsync(screen.findByTestId('action-operation-open-session'));
+        expect(routerPush).toHaveBeenCalledWith(`/session/${sessionId}?serverId=${serverId}`);
+        expect(onClose).toHaveBeenCalledOnce();
+    });
+
     it('opens the spawned session only through the explicit completion action', async () => {
         actionOperationStore.mergeSnapshots({ serverId: 'home-a', snapshots: [{
             version: 1,
