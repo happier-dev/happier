@@ -943,6 +943,19 @@ describe('signed Account Action transport purpose', () => {
       expect(await db.artifact.findUnique({ where: { id: doc }, select: { headerVersion: true, deletedAt: true } }))
         .toEqual({ headerVersion: 1, deletedAt: null });
 
+      // A token given List artifacts by name reads the pages of titles, never the contents.
+      const inventory = await (await minter(['artifact.list']))('artifact.list');
+      const page = '/v1/artifacts?limit=500&includeStoredSize=true&browserListed=true';
+      const documents = await send(inventory, 'artifact.list', 'GET', page);
+      expect.soft(documents.statusCode, documents.body).toBe(200);
+      for (const [effect, method, path, body] of [
+        ['artifact.list', 'GET', `${page}&includeBody=true`, undefined],
+        ['artifact.list', 'GET', `/v1/artifacts/${doc}`, undefined],
+        ['artifact.get', 'GET', `/v1/artifacts/${doc}`, undefined],
+        ['artifact.list', 'POST', '/v1/artifacts', record('doc')],
+      ] as const) expect.soft((await send(inventory, effect, method, path, body)).statusCode, `${effect} ${method} ${path}`).toBe(401);
+      await expect((await minter(['artifact.list'], true))('artifact.list')).rejects.toMatchObject({ code: 'credential_scope_denied', grantReason: 'target_not_granted' });
+
       // The token's own Action list and target scope still decide first.
       await expect(listOnly('crews.update')).rejects.toMatchObject({ code: 'credential_scope_denied' });
       const scopedMint = await minter(CREW_ACTION_IDS_V1, true);

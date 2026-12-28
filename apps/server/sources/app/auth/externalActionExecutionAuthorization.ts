@@ -6079,6 +6079,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     if (root === 'artifact.get' && verified.effectActionId === root) return isArtifactGetHttpPurpose(proof)
         || isArtifactRecipientKeyPreparationHttpPurpose(proof);
+    if (root === 'artifact.list' && verified.effectActionId === root) return isArtifactListHttpPurpose(proof);
     if (root === ARTIFACT_CREATE_ACTION_ID_V1 && verified.effectActionId === root && isTeamArtifactCreateRecipientRead(proof)) return true;
     if (root === 'action.operations.cancel') return verified.signedChildPurpose.requesterOperationRead === 'pendingDeploymentCancel'
         || isExternalActionDeploymentPendingCancelPurpose({

@@ -1111,6 +1111,17 @@ it('lists exactly the Sessions a limited remote assistant was given, and opens w
   });
 }, 90_000);
 
+it('lists the documents for a remote assistant that was given List artifacts by name', async () => {
+  await withRemoteAssistantHome(async ({ token, artifactId, connect }) => {
+    for (const grant of [API_TOKEN_FULL_GRANT_V1, { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['artifact.list'] } }]) {
+      const listed = await (await connect(token, true, grant))('artifact.list', {});
+      expect(JSON.parse(listed).result.isError, listed).toBeFalsy();
+      expect(listed).toContain(artifactId);
+      expect(listed).toContain(ARTIFACT_CANARY);
+    }
+  });
+}, 90_000);
+
 it('gives a limited remote assistant none of the lists that answer for the whole Account', async () => {
   await withRemoteAssistantHome(async ({ token, machineId, artifactId, connect, saveWorkflow, seedSavedSecret }) => {
     const [automationId, { resourceId: secretId }] = [await saveWorkflow(), await seedSavedSecret()];
