@@ -127,7 +127,7 @@ function createFileServerIdentityStore(path: string): ServerIdentityStore {
     };
 }
 
-function resolveServerIdentityStore(env: NodeJS.ProcessEnv): ServerIdentityStore {
+function resolveServerIdentityStore(env: ServerConfigEnv): ServerIdentityStore {
     if (!isSharedDatabaseConsumer(env)) return databaseServerIdentityStore;
     const recordPath = resolveServerIdentityRecordPathFromEnv(env);
     if (!recordPath) {
@@ -194,7 +194,7 @@ export async function carryServerIdentityIntoDatabaseCopy(params: Readonly<{
     }
 }
 
-async function resolveServerIdentityId(env: NodeJS.ProcessEnv): Promise<string> {
+async function resolveServerIdentityId(env: ServerConfigEnv): Promise<string> {
     const pinned = readPinnedServerIdentityId(env);
     const store = resolveServerIdentityStore(env);
     if (pinned) {
@@ -209,7 +209,7 @@ async function resolveServerIdentityId(env: NodeJS.ProcessEnv): Promise<string> 
 
 /** One persisted identity per process; all callers share cold initialization and warm reads. */
 export async function getOrCreateServerIdentityId(
-    env: NodeJS.ProcessEnv = process.env,
+    env: ServerConfigEnv = process.env,
 ): Promise<string> {
     if (cachedServerIdentityId) return cachedServerIdentityId;
     serverIdentityInFlight ??= resolveServerIdentityId(env)

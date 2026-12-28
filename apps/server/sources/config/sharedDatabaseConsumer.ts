@@ -29,7 +29,7 @@ export function resolveServerPrivateRuntimeDir(env: ServerConfigEnv): string | n
 }
 
 /** Where a shared-database consumer keeps its own Home identity; null without a light data directory. */
-export function resolveServerIdentityRecordPathFromEnv(env: NodeJS.ProcessEnv): string | null {
+export function resolveServerIdentityRecordPathFromEnv(env: ServerConfigEnv): string | null {
     const dataDir = resolveServerLightDataDir(env);
     return dataDir ? resolveServerIdentityRecordPath(dataDir) : null;
 }
