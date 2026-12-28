@@ -85,7 +85,7 @@ import { nowServerMs } from '@/sync/runtime/time';
 import { TurnFailureRecovery } from '@/components/sessions/transcript/events/TurnFailureRecovery';
 import { TeamCredentialDenialRecovery } from '@/components/sessions/transcript/events/TeamCredentialDenialRecovery';
 import { AgentAuthRequiredRecovery } from '@/components/sessions/transcript/events/AgentAuthRequiredRecovery';
-import { isRuntimeIssueStatedByStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
+import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { useTranscriptRuntimeIssueRepeatCount } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
 import { isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readDiscussionInputOrigin, readHostDiscussionInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { useDiscussionTitles } from '@/components/discussions/useDiscussionTitles';
@@ -125,7 +125,7 @@ import {
   useTranscriptSessionCommon,
 } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { isReadOnlyTranscriptPermissionReason, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
-import { useStorage, useIsFollowedByUserTextMessage, useSessionDisplayNameSource, useSessionSelector } from '@/sync/domains/state/storage';
+import { useStorage, useIsFollowedByUserTextMessage, useSessionDisplayNameSource } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
@@ -1034,12 +1034,8 @@ function TranscriptTextNoticeRow(props: Readonly<{
     : runtimeIssue?.source === 'auth_error' ? <AgentAuthRequiredRecovery issue={runtimeIssue} /> : runtimeIssue && (runtimeIssue?.failureCause?.phase === 'turn' || isAgentsAtOnceLimitIssue(runtimeIssue)) ? <TurnFailureRecovery issue={runtimeIssue} address={sessionAddress} /> : null;
   // A start failure is said once, by the composer notice (with its action and Details) while it stands;
   // the row reads as history once the Session recovers.
-  const statedByStartFailureNotice = useSessionSelector(props.sessionId, props.serverId, (session) => (
-    runtimeIssue !== null && session !== null && isRuntimeIssueStatedByStartFailureNotice(runtimeIssue, {
-      issue: session.lastRuntimeIssue, sessionActive: session.active === true,
-      permissionModeUpdatedAt: session.permissionModeUpdatedAt, modelModeUpdatedAt: session.modelModeUpdatedAt,
-    })));
-  if (statedByStartFailureNotice) return null;
+  const visibleStartFailure = React.useContext(VisibleSessionStartFailureContext);
+  if (runtimeIssue && visibleStartFailure?.code === runtimeIssue.code && visibleStartFailure.occurredAt === runtimeIssue.occurredAt) return null;
   return (
     <TranscriptJumpAttention
       sessionAddress={sessionAddress}

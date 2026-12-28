@@ -1,3 +1,4 @@
+import { createContext } from 'react';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { isSessionNativeConversationUnreachable, presentSessionRuntimeIssue, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -99,10 +100,4 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
  * The notice is the one voice for a start that failed: the transcript row the host committed for that
  * same failure defers to it while it is shown, and reads as history once the Session recovers.
  */
-export function isRuntimeIssueStatedByStartFailureNotice(
-    rowIssue: Pick<SessionRuntimeIssueV1, 'code' | 'occurredAt'>,
-    input: Parameters<typeof resolveSessionStartFailureNotice>[0],
-): boolean {
-    const notice = resolveSessionStartFailureNotice(input);
-    return notice !== null && notice.issue.code === rowIssue.code && notice.issue.occurredAt === rowIssue.occurredAt;
-}
+export const VisibleSessionStartFailureContext = createContext<Pick<SessionRuntimeIssueV1, 'code' | 'occurredAt'> | null>(null);

@@ -51,6 +51,7 @@ vi.mock('@expo/vector-icons', async () => {
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 await import('./MessageView');
+const { VisibleSessionStartFailureContext } = await import('../startFailure/sessionStartFailureNotice');
 
 const FAILURE_TEXT = 'custom-acp turn failed: Internal error: Cannot connect to API: Unable to connect. Is the computer able to access the url?';
 
@@ -492,8 +493,7 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).toContain(reason);
     });
 
-    it('leaves a start failure to the composer notice while it states it, and keeps the row once the Session recovers', async () => {
-        // CALM-1110: the same "couldn't start" cause read in a top banner and again as a transcript row.
+    it('shows a public startup failure even when a private Session with the same failure is cached', async () => {
         const { MessageView } = await import('./MessageView');
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { storage } = await import('@/sync/domains/state/storage');
@@ -504,8 +504,16 @@ describe('MessageView runtime failure rows', () => {
         storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: 'home-a', active: false, lastRuntimeIssue: issue })]);
         const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId="s1" serverId="home-a" />,
             createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'home-a', messages }));
+        expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+
+        const row = <MessageView message={messages[0]!} metadata={null} sessionId="s1" serverId="home-a" />;
+        await screen.update(<VisibleSessionStartFailureContext.Provider value={issue}>
+            {row}
+        </VisibleSessionStartFailureContext.Provider>);
         expect(screen.findByTestId('transcript-event-runtime-issue')).toBeNull();
-        await act(() => { storage.getState().applySessions([createSessionFixture({ id: 's1', serverId: 'home-a', active: true, lastRuntimeIssue: issue })]); });
+        await screen.update(<VisibleSessionStartFailureContext.Provider value={null}>
+            {row}
+        </VisibleSessionStartFailureContext.Provider>);
         expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
     });
 

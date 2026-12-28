@@ -180,6 +180,7 @@ import { createSessionCompanionPanePresentation } from "@/components/sessions/co
 import type { PaneMainColumnState } from "@/components/appShell/panes/mainColumn/usePaneMainColumn";
 import { ComposerAuxiliaryFrame } from "./view/ComposerAuxiliaryFrame";
 import { SessionStartFailureBanner } from "@/components/sessions/startFailure/SessionStartFailureBanner";
+import { VisibleSessionStartFailureContext } from "@/components/sessions/startFailure/sessionStartFailureNotice";
 import { SessionHandoffFailureNotice } from "@/components/sessions/handoff/SessionHandoffFailureNotice";
 import { createSessionAgentSignInRoute } from "@/components/sessions/presentation/sessionAgentAuthRequiredPresentation";
 import { dispatchProviderRecoveryAction } from '@/providers/connection/recovery';
@@ -2742,7 +2743,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
           </>
       );
       const content = (
-          <>
+          <VisibleSessionStartFailureContext.Provider value={startFailureBanner ? startFailureNotice?.issue ?? null : null}>
               <SessionTranscriptContent
                   sessionId={sessionId}
                   sessionSurfaceKey={sessionSurfaceKey}
@@ -2759,7 +2760,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   onEditPendingMessage={handleEditPendingMessage}
                   routeHydrationPending={routeHydrationPending}
               />
-          </>
+          </VisibleSessionStartFailureContext.Provider>
       );
     const placeholder = (
         <SessionTranscriptPlaceholder
