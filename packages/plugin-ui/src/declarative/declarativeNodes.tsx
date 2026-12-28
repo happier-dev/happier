@@ -422,15 +422,25 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
             const renderPlotOverlay = context.host.renderSeriesLens;
             if ('series' in node) {
                 const series = new Map<string, { id: string; label: string; points: HappierSeriesPoint[] }>();
+                const categories = new Map<string, HappierSeriesPoint>();
                 for (const row of rows) {
                     const name = String(readPluginDeclarativeDataFieldV1(row, node.series));
                     let entry = series.get(name);
                     if (!entry) { entry = { id: name, label: name, points: [] }; series.set(name, entry); }
-                    entry.points.push(createHappierSeriesCategoryPoint(
-                        readPluginDeclarativeDataFieldV1(row, node.x), Number(readPluginDeclarativeDataFieldV1(row, node.value))));
+                    const point = createHappierSeriesCategoryPoint(
+                        readPluginDeclarativeDataFieldV1(row, node.x), Number(readPluginDeclarativeDataFieldV1(row, node.value)));
+                    entry.points.push(point);
+                    if (!categories.has(point.id)) categories.set(point.id, point);
+                }
+                const orderedSeries = [...series.values()];
+                const first = orderedSeries[0];
+                if (first) {
+                    // Chart geometry takes the bucket order from the first series that names each bucket.
+                    const firstPoints = new Map(first.points.map(point => [point.id, point]));
+                    first.points = [...categories.values()].map(point => firstPoints.get(point.id) ?? { ...point, y: null });
                 }
                 return <StackedSeriesChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} variant={node.style}
-                    size="full" barEmphasis="none" fitHeight={context.widgetPresentation?.geometry?.height} series={[...series.values()]}
+                    size="full" barEmphasis="none" fitHeight={context.widgetPresentation?.geometry?.height} series={orderedSeries}
                     renderPlotOverlay={renderPlotOverlay} />;
             }
             return <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}

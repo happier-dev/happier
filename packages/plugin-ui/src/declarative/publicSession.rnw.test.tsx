@@ -49,7 +49,12 @@ describe('public Session portable declarative rendering', () => {
             item: { ...externalChartVisual.item, source: { kind: 'declarative', document: {
                 ...externalChartVisual.item.source.document,
                 root: { ...externalChartVisual.item.source.document.root, data: { kind: 'value', value:
-                    externalChartVisual.item.source.document.root.data.value.map(row => ({ ...row, privateNote: 'undisplayed-secret' })) } },
+                    [
+                        { day: 'Monday', station: 'North', rain: 0.00004 },
+                        { day: 'Tuesday', station: 'South', rain: 0 },
+                        { day: 'Wednesday', station: 'North', rain: 3 },
+                        { day: 'Monday', station: 'South', rain: 7 },
+                    ].map(row => ({ ...row, privateNote: 'undisplayed-secret' })) } },
             } } },
         });
         if (authored.item.source.kind !== 'declarative') throw new Error('Expected the admitted chart document');
@@ -68,11 +73,13 @@ describe('public Session portable declarative rendering', () => {
             act(() => mounted.container.querySelector<HTMLButtonElement>('[data-testid="plugin-declarative-chart-values-toggle"]')!.click());
             const rows = [...mounted.container.querySelectorAll('[data-testid^="plugin-declarative-chart-values-row-"]')]
                 .map(row => row.getAttribute('aria-label'));
-            expect(rows).toHaveLength(2);
+            expect(rows.map(row => row?.split(':')[0])).toEqual(['Monday', 'Tuesday', 'Wednesday']);
             expect(rows[0]).toEqual(expect.stringContaining('North: 0.00004'));
             expect(rows[0]).toEqual(expect.stringContaining('South: 7'));
             expect(rows[1]).toEqual(expect.stringContaining('North: —'));
             expect(rows[1]).toEqual(expect.stringContaining('South: 0'));
+            expect(rows[2]).toEqual(expect.stringContaining('North: 3'));
+            expect(rows[2]).toEqual(expect.stringContaining('South: —'));
             expect(mounted.container.textContent).not.toContain('undisplayed-secret');
         } finally { mounted.unmount(); }
     });
