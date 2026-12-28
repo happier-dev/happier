@@ -601,7 +601,7 @@ describe('redactVoiceToolResultValue', () => {
     expect(JSON.stringify(redacted)).not.toContain('permission_required');
     expect(JSON.stringify(redacted)).not.toContain('action_required');
     expect(JSON.stringify(redacted)).not.toContain('PRIVATE');
-    expect(redacted).toMatchObject({ operational: { primary: 'working', reasons: ['working'] } });
+    expect(redacted).toMatchObject({ runtime: 'waiting', operational: { primary: 'working', reasons: ['working'] } });
     expect(awareness.operational.primary).toBe('action_required');
   });
   it.each([
@@ -859,6 +859,35 @@ describe('redactVoiceToolResultForProvider', () => {
       expect(withheld).toMatchObject({ ok: true, result: { status: 'replied', outcome: { kind: outcome.kind, messageRef,
         withheld: expect.stringContaining('Privacy & data') } } });
     }
+  });
+
+  it.each([false, true])('projects an addressed Session reply with an additional target: %s', async includeRefusal => {
+    const target = { serverId: 'home', sessionId: 's1' };
+    const other = { serverId: 'other-home', sessionId: 's2' };
+    const messageRef = { kind: 'session' as const, session: target, messageId: 'm1' };
+    const answer = { kind: 'answer' as const, text: 'MAPLE READY', messageRef };
+    const refused = { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied' };
+    const executor = createActionExecutor({
+      resolveSessionReference: async ({ context, sessionId }) => {
+        const address = [target, other].find(entry => entry.serverId === context.serverId && entry.sessionId === sessionId);
+        return address ? { kind: 'unique', address } : { kind: 'none' };
+      },
+      sessionSendMessage: async ({ sessionId }) => sessionId === other.sessionId
+        ? refused : { status: 'replied', localId: 'l1', outcome: answer },
+    });
+    const actionId = 'session.message.send';
+    const result = await executor.execute(actionId, {
+      sessionId: { selector: 'sessions', addresses: includeRefusal ? [target, other] : [target] },
+      message: 'Send a reply.', reply: 'wait',
+    }, { surface: 'voice', authority: 'present_user', serverId: target.serverId });
+    const envelope = (outcome: unknown) => ({ ok: true, result: { kind: 'fanout', results: [
+      { target, result: { ok: true, result: { status: 'replied', localId: 'l1', outcome } } },
+      ...(includeRefusal ? [{ target: other, result: { ...refused, requestId: expect.any(String) } }] : []),
+    ] } });
+    expect(result).toEqual(envelope(answer));
+    expect(redactVoiceActionExecutionResultForProvider(actionId, result, { ...SHARE_ALL, shareRecentMessages: true })).toEqual(result);
+    expect(redactVoiceActionExecutionResultForProvider(actionId, result, { ...SHARE_ALL, shareRecentMessages: false }))
+      .toEqual(envelope({ kind: 'answer', messageRef, withheld: expect.any(String) }));
   });
 
   const runState = { runId: 'run-1', intent: 'delegate', status: 'failed', startedAtMs: 1 };

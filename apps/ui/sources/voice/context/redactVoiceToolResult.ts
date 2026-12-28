@@ -13,6 +13,7 @@ import {
   SESSION_LIST_ACTION_ID_V1,
   SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1,
   SESSION_SPAWN_NEW_ACTION_ID_V1,
+  SESSION_STATUS_GET_ACTION_ID_V1,
   WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1,
   isComputerVoiceShareActionId,
@@ -363,6 +364,7 @@ export function formatVoiceWithheldContentNotice(prefs: VoiceToolResultRedaction
   const off = [
     ...(prefs.shareRecentMessages === true ? [] : [t('settingsVoice.privacy.shareRecentMessages')]),
     ...(prefs.shareSessionSummary ? [] : [t('settingsVoice.privacy.shareSessionSummary')]),
+    ...(prefs.sharePermissionRequests ? [] : [t('settingsVoice.privacy.sharePermissionRequests')]),
     ...(prefs.shareDeviceInventory === true ? [] : [t('settingsVoice.privacy.shareDeviceInventory')]),
   ];
   return off.length === 0 ? '' : `Turned off for Voice: ${off.map(name => `"${name}"`).join(', ')}. Tools leave that content out. When the person asks about it, say: "${formatVoicePrivacyRefusal()}" Do not retry, and do not ask a Session for it unless they ask you to.\n\n`;
@@ -685,6 +687,12 @@ export function redactVoiceToolResultForProvider(
     return projectActionResultForProvider(value);
   }
   let resultRecord = readResultRecord(value);
+  if (resultRecord.kind === 'fanout' && Array.isArray(resultRecord.results)) {
+    return { ...(resultRecord.ok === true ? { ok: true } : {}), kind: 'fanout', results: resultRecord.results.map(entry => {
+      const { target, result } = readResultRecord(entry);
+      return { target, result: redactVoiceActionExecutionResultForProvider(actionId, result, prefs) };
+    }) };
+  }
   const workflowStart = actionId === WORKFLOW_RUN_START_ACTION_ID_V1;
   if (resultRecord.ok === false && (resultRecord.errorCode === 'action_disabled'
     || workflowStart && resultRecord.errorCode === 'invalid_input')) {
@@ -704,6 +712,14 @@ export function redactVoiceToolResultForProvider(
     value = body.ok === true ? { ...body, ...ask } : body;
   }
   if (prefs?.shareRecentMessages !== true) value = withholdSessionText(actionId, value);
+  if (actionId === SESSION_STATUS_GET_ACTION_ID_V1 && prefs?.sharePermissionRequests !== true && resultRecord.ok !== false) {
+    const { pendingRequests: _pendingRequests, ...status } = readResultRecord(value);
+    if (status.agentState != null) {
+      const { pendingRequestsCount: _pendingRequestsCount, ...agentState } = readResultRecord(status.agentState);
+      status.agentState = agentState;
+    }
+    value = status;
+  }
   const optionsLookup = actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1;
   if (optionsLookup || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
     const result = readResultRecord(value);

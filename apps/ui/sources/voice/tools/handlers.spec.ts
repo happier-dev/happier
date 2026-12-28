@@ -1409,6 +1409,55 @@ describe('voice tool handlers', () => {
     }
   });
 
+  it.each([
+    { outcome: 'accepted', sharing: true },
+    { outcome: 'accepted', sharing: false },
+    { outcome: 'held and refused', sharing: true },
+    { outcome: 'held and refused', sharing: false },
+  ])('reads an addressed named send as $outcome with sharing $sharing', async ({ outcome, sharing }) => {
+    const { redactVoiceToolResultForProvider } = await import('@/voice/context/redactVoiceToolResult');
+    const { readActionReadoutDisposition, resolveSpokenActionOutcome } = await import('@/voice/context/spokenActionOutcome');
+    const { t } = await import('@/text');
+    const previous = account.request.getMockImplementation();
+    if (!previous) throw new Error('Voice Home boundary is missing');
+    const accepted = outcome === 'accepted';
+    const refused = { errorCode: 'permission_denied', error: 'permission_denied' };
+    const held = { status: 'held', localId: 'fanout-send', code: 'session_input_target_unavailable',
+      failureCause: projectActionFailureCauseV1({ code: 'held_by_person' }, SESSION_MESSAGE_SEND_ACTION_ID_V1, { allowUnknownErrorCode: true }) };
+    if (!accepted) {
+      const boundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: homeUrlA, serverIdentityId: 'srv_voice_tools_a', accountId: 'account-a', machineId: 'm1',
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, tokenEpoch: 0,
+        execute: input => SessionSendMessageInputSchema.parse(input).sessionId === 's1'
+          ? SessionMessageSendResultV1Schema.parse(held)
+          : refused,
+        failure: result => result === refused ? refused : null,
+      });
+      account.request.mockImplementation(async (request, init) =>
+        await boundary.handle(new URL(String(request)), init) ?? previous(request, init));
+    }
+    const addresses = ['s1', 's2'].map(sessionId => ({ sessionId, serverId: homeA }));
+    const args = { sessionId: { selector: 'sessions', addresses }, message: 'Please run the checks.', reply: 'none' };
+    const tools = createVoiceToolHandlers({ currentServerId: homeA, resolveSessionId: () => null });
+    try {
+      const raw = JSON.parse(await tools.sendSessionMessage(args, { effectId: 'addressed-readout-send' }));
+      const expected = addresses.map((target, index) => ({ target, result: accepted
+        ? { ok: true, result: { status: 'accepted' } }
+        : index === 0 ? { ok: true, result: held } : { ok: false, errorCode: refused.errorCode } }));
+      expect(raw).toMatchObject({ ok: true, kind: 'fanout', results: expected });
+      const result = redactVoiceToolResultForProvider('sendSessionMessage', raw, {
+        shareFilePaths: sharing, shareSessionSummary: sharing, shareRecentMessages: sharing,
+        sharePermissionRequests: sharing, shareDeviceInventory: sharing,
+      });
+      expect(resolveSpokenActionOutcome({ t: 'sendSessionMessage', args, result })).toBe(accepted
+        ? t('session.askRecord.sent') : `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`);
+      expect(readActionReadoutDisposition(result)).toBe(accepted ? undefined : 'end');
+      expect(result).toMatchObject({ ok: true, kind: 'fanout', results: expected });
+    } finally {
+      account.request.mockImplementation(previous);
+    }
+  });
+
   it.each(['named', 'generic'] as const)('sends a message only for the person, and otherwise has Voice ask first (%s)', async route => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { Message } from "@happier-dev/session-core/messages";
 import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
@@ -462,6 +463,18 @@ describe('buildVoiceInitialContext', () => {
     expect(out).toContain(canApproveRequests ? 'Voice approvals are enabled' : 'Voice approvals are off');
     if (canApproveRequests) expect(out).toContain('Use the canonical request tools to approve or deny');
     else expect(out).toContain('It waits for a tap on its card on the screen');
+  });
+
+  it.each([false, true])('names the permission request choice in the startup notice only when it is off (%s)', sharePermissionRequests => {
+    const settings = storage.getState().settings;
+    storage.setState({ settings: { ...settings, voice: { ...settings.voice, privacy: {
+      ...settings.voice.privacy, sharePermissionRequests, shareRecentMessages: true,
+      shareSessionSummary: true, shareDeviceInventory: true,
+    } } } });
+
+    const out = buildVoiceInitialContext(VOICE_AGENT_GLOBAL_SESSION_ID);
+
+    expect(out.includes(`"${t('settingsVoice.privacy.sharePermissionRequests')}"`)).toBe(!sharePermissionRequests);
   });
 
   it('does not include a target session pending permission request when sharing is disabled', () => {

@@ -7,6 +7,7 @@ import {
   createHydratedPlainMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { redactVoiceActionExecutionResultForProvider } from '@/voice/context/redactVoiceToolResult';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
@@ -158,26 +159,59 @@ it('keeps supported, native unsupported and unknown compact evidence distinct in
   expect(homes.requests.filter(request => request.path.startsWith('/v1/machines'))).toHaveLength(0);
 });
 
-it('exposes the pending native permission offer and published operands through the exact-Home status Action', async () => {
-  const serverId = await homes.addHome({ name: 'Pending', serverUrl: 'https://pending-status.test', accountId: 'alice', currentAccount: true });
+it.each(['scalar', 'addressed'] as const)('projects the %s status Action for Voice according to permission sharing', async mode => {
+  const serverUrl = 'https://pending-status.test';
+  const serverId = await homes.addHome({ name: 'Pending', serverUrl, accountId: 'alice', currentAccount: true });
+  const addressed = mode === 'addressed';
   const argumentsFixture = { text: 'Check the fixture' };
   const nativeChoices = { requirementId: 'requirement-1', source: 'native-agent', choices: [
     { id: 'approve-one', label: 'Approve once', decision: 'approved' as const, scope: 'once' as const,
       response: { approved: true as const, decision: 'approved' as const } },
   ] };
+  const observedAt = Date.now();
+  const managedSessions = { total: 1, working: 0, needsYou: 1, stalled: 0, finished: 0, attentionPrimary: 'permission_required' } as const;
   const session = createSessionFixture({ id: 'pending-session', active: true, encryptionMode: 'plain',
+    activeAt: observedAt, latestTurnStatus: 'waiting', latestTurnStatusObservedAt: observedAt, managedSessions,
     access: createSessionAccessFixture('owner'),
+    metadata: { ...createSessionFixture().metadata!, summary: { text: 'Maple Session', updatedAt: 1 } },
     agentState: { controlledByUser: false, requests: { 'request-1': { tool: 'native-tool', kind: 'permission',
       turnId: 'turn-1', arguments: argumentsFixture, createdAt: 1, nativeChoices } } } });
   homes.answer(serverId, `/v2/sessions/${session.id}`, { body: createPlainSessionByIdResponseFixture(session) });
-  const result = await createDefaultActionExecutor().execute('session.status.get', { sessionId: session.id },
-    { surface: 'ui', serverId, expectedAccountId: 'alice' });
-  expect(result).toMatchObject({ ok: true, result: { pendingRequests: [{ requestId: 'request-1', turnId: 'turn-1',
-    kind: 'permission', tool: 'native-tool', arguments: argumentsFixture, nativeChoices }],
-    agentState: { controlledByUser: false, pendingRequestsCount: 1 } } });
-  if (result.ok) {
-    expect(SessionStatusActionResultV1Schema.parse(result.result)).toEqual(result.result);
-  }
+  const target = { serverId, sessionId: session.id };
+  const actionId = 'session.status.get';
+  const executor = createDefaultActionExecutor({
+    // The test Home serves exact Session references over the same HTTP boundary as the status read.
+    resolveSessionReference: async ({ context, sessionId }) => {
+      if (context.serverId !== serverId || sessionId !== session.id) return { kind: 'none' };
+      const response = await httpBoundary.request(new URL(`/v2/sessions/${sessionId}`, serverUrl).href, {
+        headers: { Authorization: `Bearer ${createAccountTokenForTests('alice', { currentAccount: true })}` },
+      });
+      return response?.ok ? { kind: 'unique', address: { serverId, sessionId } } : { kind: 'none' };
+    },
+  });
+  const result = await executor.execute(actionId,
+    { sessionId: addressed ? { selector: 'sessions', addresses: [target] } : session.id },
+    { surface: 'voice', serverId, expectedAccountId: 'alice' });
+  const envelope = (leaf: unknown) => addressed
+    ? { ok: true, result: { kind: 'fanout', results: [{ target, result: leaf }] } }
+    : leaf;
+  const leaf = { ok: true, result: { session: { id: session.id, title: 'Maple Session', latestTurnStatus: 'waiting' },
+    awareness: { managedSessions },
+    pendingRequests: [{ requestId: 'request-1', turnId: 'turn-1', kind: 'permission', tool: 'native-tool',
+      arguments: argumentsFixture, nativeChoices }],
+    agentState: { controlledByUser: false, pendingRequestsCount: 1 } } };
+  expect(result, JSON.stringify(result)).toMatchObject(envelope(leaf));
+  if (!addressed && result.ok) expect(SessionStatusActionResultV1Schema.parse(result.result)).toEqual(result.result);
+  const prefs = { shareFilePaths: true, shareSessionSummary: true, shareRecentMessages: true, shareDeviceInventory: true };
+  expect(redactVoiceActionExecutionResultForProvider(actionId, result, { ...prefs, sharePermissionRequests: true })).toEqual(result);
+  const projected = redactVoiceActionExecutionResultForProvider(actionId, result, { ...prefs, sharePermissionRequests: false });
+  expect(projected).toMatchObject(envelope({ ok: true, result: {
+    session: leaf.result.session, awareness: { managedSessions }, agentState: { controlledByUser: false },
+  } }));
+  expect(JSON.stringify(projected)).not.toMatch(/pendingRequests|native-tool|Check the fixture|approve-one/);
+  const withoutSummary = redactVoiceActionExecutionResultForProvider(actionId, result,
+    { ...prefs, sharePermissionRequests: false, shareSessionSummary: false });
+  expect(JSON.stringify(withoutSummary)).not.toContain('Maple Session');
 });
 
 it('projects only admitted native selections through the exact-Home status Action', async () => {
