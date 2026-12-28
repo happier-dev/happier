@@ -307,7 +307,10 @@ export function createHetznerNativeClient(options: HetznerNativeClientOptions) {
         // https://docs.hetzner.cloud/reference/cloud#tag/servers/DELETE/servers/{id}
         if (action?.status === 'running') return { kind: 'incomplete' as const, remaining,
           nativeOperation: { ...resource, deleteActionId: action.id } };
-        if (action?.status === 'error') throw new HetznerNativeError('native_action_failed');
+        if (action?.status === 'error') {
+          if ((await inspectServer(resource)).kind === 'present') return { kind: 'refused' as const, code: 'native_action_failed' };
+          throw new HetznerNativeError('native_action_failed');
+        }
         // An initial DELETE without an action already returned exact not_found.
         // A successful action or a later continuation still needs server readback.
         if ((continuing || action !== undefined) && (await inspectServer(resource)).kind !== 'absent') {

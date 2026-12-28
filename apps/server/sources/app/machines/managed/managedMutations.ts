@@ -1198,6 +1198,11 @@ export async function reportManagedIntent(canonical: ManagedControllerIntentRepo
                 : getActivePrismaRuntime().DbNull;
         } else {
             data.admittedInput = settleSubmittedEffect(observedSettlement ? currentObservation : undefined);
+            // A terminal native Delete refusal leaves the bound resource as the retry target.
+            if (pending.intent === 'delete' && row.allocation === 'bound'
+                && canonical.result.kind === 'refused' && canonical.result.code === 'native_action_failed') {
+                data.nativeOperationRef = getActivePrismaRuntime().DbNull;
+            }
             if (currentObservation?.availability === "absent") data.cleanup = getActivePrismaRuntime().DbNull;
             else if (row.archivedAt === null && !preservesNewerCleanup) data.cleanup = canonical.result.kind === "refused" && ownsCleanup
                 ? { disposition: "unavailable", reason: canonical.result.code }

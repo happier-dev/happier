@@ -2461,7 +2461,21 @@ describe("managed acquisition durable authority", () => {
         expect(await reportManagedIntent({ ...destroyCorrelation, result: { kind: 'unknown' }, observation: {
             observedAt: 50, availability: 'present', power: 'stopped',
         } })).toMatchObject({ machine: { nativeOperationRef, submittedNativeEffect: { requestId: 'destroy-custody-delete' } } });
-        const settled = await reportManagedIntent({ ...destroyCorrelation, result: { kind: 'confirmed' }, observation: {
+        const refused = await reportManagedIntent({ ...destroyCorrelation, result: { kind: 'refused', code: 'native_action_failed' } });
+        expect(refused.machine).toMatchObject({ allocation: 'bound', resource: retainedResource,
+            cleanup: { disposition: 'unavailable', reason: 'native_action_failed' } });
+        expect(refused.machine.submittedNativeEffect).toBeUndefined();
+        expect(refused.machine.nativeOperationRef).toBeUndefined();
+
+        const retry = { ...destroyCorrelation, expectedIntentRevision: 2, requestId: 'destroy-custody-retry' };
+        const submittedRetry = await submitManagedIntent(retry);
+        expect(submittedRetry).toMatchObject({ submitted: true, machine: { resource: retainedResource } });
+        expect(submittedRetry.machine.nativeOperationRef).toBeUndefined();
+        const ambiguousRetry = await reportManagedIntent({ ...retry, result: { kind: 'unknown' } });
+        expect(ambiguousRetry.machine.submittedNativeEffect).toMatchObject({ requestId: 'destroy-custody-retry' });
+        expect(ambiguousRetry.machine.nativeOperationRef).toBeUndefined();
+
+        const settled = await reportManagedIntent({ ...retry, result: { kind: 'confirmed' }, observation: {
             observedAt: 100, availability: 'absent',
         } });
         expect(settled).toMatchObject({ machine: { allocation: 'confirmed-absent' } });

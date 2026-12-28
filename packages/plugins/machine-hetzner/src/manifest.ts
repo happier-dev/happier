@@ -237,7 +237,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
         try {
           const continuing = !('resource' in input);
           const result = await (await runtime(context)).destroy(resource, continuing);
-          if (result.kind === 'confirmed') return { kind: 'confirmed' as const };
+          if (result.kind === 'confirmed' || result.kind === 'refused') return result;
           const code = 'code' in result ? result.code : undefined;
           const nativeCause = 'nativeCause' in result ? result.nativeCause : undefined;
           if (!code && !nativeCause) {
