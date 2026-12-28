@@ -283,7 +283,7 @@ async function dispatchChannelSwitch(
     case 'keep':
       console.log('');
       console.log(muted(`Keeping the ${fromChannel} stack active. The ${finding.toChannel} CLI stays available via \`h${finding.toChannel}\` for occasional use.`));
-      return true;
+      return false;
     case 'switch': {
       // Stop the old daemon (if any), then start a daemon with the current CLI.
       if (finding.fromStack.runningDaemon) {

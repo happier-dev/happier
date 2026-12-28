@@ -81,6 +81,46 @@ describe('runGuidedRepair', () => {
         expect(spawnSyncMock).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['self', 'update', '--dev']), expect.any(Object));
     });
 
+    it.each(['keep', 'switch'] as const)('handles later findings and startup consent after choosing %s', async (choice) => {
+        promptMultipleChoiceMock.mockResolvedValue(choice);
+        promptConfirmYesNoMock.mockResolvedValue(false);
+        spawnSyncMock.mockReturnValue({ status: 0 });
+        const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const startupQuestion = vi.fn(async () => true);
+
+        const shouldApply = await runGuidedRepair({
+            findings: [{
+                kind: 'channel_switch_recommended', severity: 'info', autoApplyWithoutPrompt: false,
+                toChannel: 'dev', willActiveServerChange: false, targetChannelHasLocalRelay: false,
+                fromStack: {
+                    releaseChannel: 'preview', ringId: 'preview', hasCurrentCli: false, archetype: 'cli-daemon-hosted',
+                    activeServerUrl: 'https://example.test', isHostedCloudActive: true,
+                    localRelay: null, runningDaemon: null, automaticStartup: null,
+                },
+            }, {
+                kind: 'machine_not_registered_for_profile', severity: 'warning', autoApplyWithoutPrompt: false,
+                serverId: 'cloud', serverName: 'Cloud', serverUrl: 'https://example.test',
+            }],
+            currentCli: { releaseChannel: 'dev', version: '0.12.0', invoker: 'hdev' },
+            confirmAutomaticStartupPlan: startupQuestion,
+        });
+
+        const displayed = output.mock.calls.flat().join('\n');
+        if (choice === 'keep') {
+            expect.soft(displayed).not.toContain('Re-run');
+            expect.soft(promptConfirmYesNoMock).toHaveBeenCalledWith(expect.stringContaining('register this machine'), { default: 'yes' });
+            expect.soft(startupQuestion).toHaveBeenCalledOnce();
+            expect.soft(shouldApply).toBe(true);
+            expect(spawnSyncMock).not.toHaveBeenCalled();
+        } else {
+            expect(displayed).toContain('Re-run');
+            expect(promptConfirmYesNoMock).not.toHaveBeenCalled();
+            expect(startupQuestion).not.toHaveBeenCalled();
+            expect(shouldApply).toBe(false);
+            expect(spawnSyncMock).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['daemon', 'start']), expect.any(Object));
+        }
+    });
+
     it.each([false, true])('starts daemon repair using the finding Home (runtime-only: %s)', async (isRuntimeOnly) => {
         spawnSyncMock.mockReturnValue({
             pid: 1234,
