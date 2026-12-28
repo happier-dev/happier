@@ -807,13 +807,19 @@ describe('Team seat review sheet', () => {
     await screen.unmount();
   });
 
-  it('keeps the sheet open and asks for a new approval when a paid place has been taken', async () => {
+  it.each([
+    { name: 'a paid place has been taken', priorDueNow: 0, currentDueNow: 1200, before: '$0', after: '$12' },
+    { name: 'a subscription renews', priorDueNow: 1, currentDueNow: 2400, before: '$0.01', after: '$24' },
+  ])('keeps the sheet open and asks for a new approval when $name', async ({ priorDueNow, currentDueNow, before, after }) => {
     const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
-    const paidPlace = seats({ nextSeatDueNowMinor: 0, nextSeatBuysSeat: false });
-    harness.answer(serverId, SEATS_PATH, { body: paidPlace });
+    const terms = (dueNowMinor: number) => JSON.stringify({ subscriptionId: 'plan-oak', currency: 'usd', monthlyMinor: 2400, dueNowMinor });
+    const priorTerms = priorDueNow > 0 ? terms(priorDueNow) : undefined;
+    const currentTerms = terms(currentDueNow);
+    const original = seats({ nextSeatDueNowMinor: priorDueNow, nextSeatBuysSeat: priorDueNow > 0, nextSeatPurchase: priorTerms });
+    harness.answer(serverId, SEATS_PATH, { body: original });
     harness.answer(serverId, DECIDE_PATH, { select: () => {
       harness.answer(serverId, SEATS_PATH, { body: seats({
-        nextSeatDueNowMinor: 1200, nextSeatBuysSeat: true, nextSeatPurchase: 'plan-oak',
+        nextSeatDueNowMinor: currentDueNow, nextSeatBuysSeat: true, nextSeatPurchase: currentTerms,
       }) });
       return { status: 409, body: { error: 'team_seat_request_conflict', details: { reason: 'seat_price_confirmation_required' } } };
     } });
@@ -827,7 +833,7 @@ describe('Team seat review sheet', () => {
           <TeamSeatReviewSheet
             context={context}
             subject={{ kind: 'request', requestId: 'seat-1', requestedRole: 'member', name: 'Jun', accountId: 'account-jun', avatarUrl: null, askedAt: '2026-12-05T09:00:00.000Z' }}
-            seats={paidPlace}
+            seats={original}
             onDecided={onDecided}
             onClose={onClose}
             setChrome={setChrome}
@@ -840,24 +846,24 @@ describe('Team seat review sheet', () => {
       expect(chrome()?.footer).toBeTruthy();
       return chrome()!.footer!;
     });
-    expect(screen.getTextContent()).toContain('$0');
+    expect(screen.getTextContent()).toContain(before);
     const initialFooter = await renderScreen(footer);
     await initialFooter.pressByTestIdAsync('team-seat-review-confirm');
     await vi.waitFor(() => {
       expect(chrome()?.subtitle).toBe('teams.billing.priceConfirmationRequired');
-      expect(screen.getTextContent()).toContain('$12');
+      expect(screen.getTextContent()).toContain(after);
     });
     expect(onClose).not.toHaveBeenCalled();
     expect(onDecided).not.toHaveBeenCalled();
-    expect(harness.requestsFor(DECIDE_PATH)[0]?.input).not.toHaveProperty('purchaseShown');
+    expect((harness.requestsFor(DECIDE_PATH)[0]?.input as { purchaseShown?: string })?.purchaseShown).toBe(priorTerms);
 
     harness.answer(serverId, DECIDE_PATH, { body: { requestId: 'seat-1', status: 'confirmed' } });
     const refreshedFooter = await renderScreen(chrome()!.footer!);
     await refreshedFooter.pressByTestIdAsync('team-seat-review-confirm');
     await vi.waitFor(() => expect(onDecided).toHaveBeenCalledOnce());
     expect(harness.requestsFor(DECIDE_PATH).map((request) => request.input)).toEqual([
-      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision: 'approve', renewalShown: false },
-      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision: 'approve', renewalShown: false, purchaseShown: 'plan-oak' },
+      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision: 'approve', renewalShown: false, ...(priorTerms ? { purchaseShown: priorTerms } : {}) },
+      { v: 1, teamId: 'team-1', requestId: 'seat-1', decision: 'approve', renewalShown: false, purchaseShown: currentTerms },
     ]);
     await refreshedFooter.unmount();
     await initialFooter.unmount();

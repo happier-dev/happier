@@ -14,7 +14,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import { assertTeamCanGrowInTx, type TeamGrowthRefusal } from "./teamGrowth";
 import { hasActiveTeamPlan } from "./teamGrowth";
-import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
+import { AUTOMATIC_TEAM_SEAT_PURCHASE, scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { isSeatedTeamRole, SEATED_TEAM_ROLE_WHERE } from "./effectiveMembership";
 import { acquireTeamMutationLockInTx } from "../actorContext";
 import { applyReadyDirectorySourceFactsForAccountInTx } from "../directory/directoryProjectionRepository";
@@ -83,7 +83,7 @@ type TeamMemberAdmissionParams = Readonly<{
     /** An owner already agreed to the seat's charge; the caller confirms it with Polar after this transaction. */
     seatApproved?: boolean;
     /** An owner agreed when they made the invitation; the seat is confirmed in the background, like an automatic one. */
-    seatApprovedEarlier?: boolean;
+    invitationSeatApproval?: Readonly<{ purchaseShown: string | null }>;
     publishSeatRequestChange?: boolean;
     env?: NodeJS.ProcessEnv;
 }>;
@@ -94,7 +94,7 @@ export async function approveWaitingTeamSeatRequestInTx(
 ): Promise<boolean> {
     const approved = await tx.teamSeatRequest.updateMany({
         where: { id: input.requestId, teamId: input.teamId, status: input.status },
-        data: { status: "pending_confirmation", purchaseAgreed: false },
+        data: { status: "pending_confirmation", purchaseAgreed: false, purchaseShown: null },
     });
     if (approved.count === 0) return false;
     if (input.status === "pending_approval" && input.publishChange !== false) {
@@ -111,6 +111,7 @@ export async function queueTeamSeatRequestInTx(
     tx: Tx,
     input: TeamSeatRequestTarget & Readonly<{
         autoApproveSeats: boolean;
+        invitationSeatApproval?: TeamMemberAdmissionParams["invitationSeatApproval"];
         seatApproved?: boolean;
         context?: TeamSeatRequestContext;
         publishChange?: boolean;
@@ -151,14 +152,18 @@ export async function queueTeamSeatRequestInTx(
         const replaced = await tx.teamSeatRequest.deleteMany({ where: { id: previous.id, status: previous.status } });
         if (replaced.count === 0) return { ok: false, error: "team_seat_request_conflict" };
     }
+    const confirmInBackground = !seatApproved && (input.autoApproveSeats || input.invitationSeatApproval !== undefined);
+    const purchaseShown = !confirmInBackground ? null : input.autoApproveSeats
+        ? AUTOMATIC_TEAM_SEAT_PURCHASE : input.invitationSeatApproval?.purchaseShown ?? null;
     const request = await tx.teamSeatRequest.create({
         data: {
-            ...teamSeatRequestData(input, seatApproved || input.autoApproveSeats, context),
-            purchaseAgreed: input.autoApproveSeats && !seatApproved,
+            ...teamSeatRequestData(input, seatApproved || confirmInBackground, context),
+            purchaseAgreed: purchaseShown !== null,
+            purchaseShown,
         },
         select: { id: true },
     });
-    if (input.autoApproveSeats && !seatApproved) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
+    if (confirmInBackground) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
     if (input.publishChange !== false) await publishTeamChangedInTx(tx, { teamId: input.teamId });
     return { ok: true, outcome: "seat_pending", requestId: request.id, seatApproved };
 }
@@ -301,7 +306,7 @@ async function admitTeamMemberWithConfirmedRequestInTx(
             return await queueTeamSeatRequestInTx(tx, {
                 teamId: params.teamId, accountId: params.accountId, requestedRole: params.role,
                 historyAccess: params.historyAccess,
-                autoApproveSeats: team.autoApproveSeats || params.seatApprovedEarlier === true,
+                autoApproveSeats: team.autoApproveSeats, invitationSeatApproval: params.invitationSeatApproval,
                 context: params.seatRequestContext, seatApproved: params.seatApproved,
                 publishChange: params.publishSeatRequestChange,
             });

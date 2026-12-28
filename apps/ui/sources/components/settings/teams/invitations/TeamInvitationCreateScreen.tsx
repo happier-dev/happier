@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readTeamInvitationSeatPurchaseV1 } from '@happier-dev/protocol/teams';
 import type {
     SessionHistoryAccessV1,
     TeamInvitationAdmissibleRoleV1,
@@ -73,7 +74,8 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const ownsSeats = useTeamMemberSeatShown(context) && context.team.capabilities.manageOwners;
     const seatsRead = useTeamPlanRead(context, readTeamSeats, ownsSeats);
     const seatCost = seatsRead.value && seatsRead.value.paidSeats > 0 ? readTeamSeatCost(seatsRead.value, getPreferredLanguage()) : null;
-    const seatPrice = seatCost && !seatCost.renewsAgain ? seatCost.monthlyIncrease : null;
+    const purchaseShown = seatsRead.value ? readTeamInvitationSeatPurchaseV1(seatsRead.value) : undefined;
+    const seatPrice = seatCost && purchaseShown ? seatCost.monthlyIncrease : null;
     const approveSeat = role !== 'guest' && seatPrice !== null;
     const readingSeatPrice = ownsSeats && role !== 'guest' && seatsRead.loading && !seatsRead.value;
     const [submitting, setSubmitting] = React.useState(false);
@@ -176,7 +178,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     };
     React.useEffect(() => {
         requestKey.current = randomUUID();
-    }, [delivery, email, role, historyAccess, approveSeat]);
+    }, [delivery, email, role, historyAccess, approveSeat, purchaseShown]);
 
     const historyChoiceAvailable = context.team.admission.historyChoice[role] === 'choice';
     const trimmedEmail = email.trim();
@@ -199,6 +201,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                 historyAccess: historyChoiceAvailable ? historyAccess : 'from_membership',
                 recipientEmail: effectiveDelivery === 'email' ? trimmedEmail : null,
                 approveSeat,
+                purchaseShown,
                 requestKey: requestKey.current,
                 // An explicit UI approval keeps this exact call pending rather
                 // than handing custody to anything durable, so the button stays
@@ -224,7 +227,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         // never relabelled as a mail-delivery problem, and an answer that was
         // lost says so rather than claiming no invitation exists.
         setFailure(outcome.failure);
-    }, [context, role, historyAccess, historyChoiceAvailable, effectiveDelivery, trimmedEmail, approveSeat]);
+    }, [context, role, historyAccess, historyChoiceAvailable, effectiveDelivery, trimmedEmail, approveSeat, purchaseShown]);
 
     const reissueIssuedInvitation = React.useCallback(async () => {
         if (!issued || deliveryRetryInFlightRef.current) return;

@@ -414,11 +414,12 @@ A request to add or promote a paid member creates `TeamSeatRequest`. With
 the person pending until billing confirms the seat. A direct approval for an
 already-paid seat can only fill a paid place, including when billing continues
 the approval in the background. If the paid place is taken, the request goes
-back to the owner for a new price confirmation. A live purchase approval names
-the subscription shown in the seat price. If billing cannot check that plan
-and a seat purchase is needed, the owner confirms the price again. Pending
-confirmations created before the upgrade also need a new approval to buy a
-seat. Invitation approval and automatic approval can still buy a seat. In 0.3
+back to the owner for a new price confirmation. Billing keeps the approved
+subscription, currency, estimated immediate charge and monthly seat price for
+retries. A different subscription, a different currency or a higher price
+requires a new approval before buying. Invitation approval covers up to the
+monthly seat price shown for that subscription. A Team can opt into automatic
+seat purchases. In 0.3
 development, someone joining through a directory or first sign-in sees that
 they are waiting for a seat in the Team sign-in page during both stages. The page
 updates when the seat is confirmed and shows sign-in choices again if the request

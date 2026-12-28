@@ -295,7 +295,7 @@ export function registerTeamBillingRoutes(
         const [subscription] = readMonthlyTeamPlanSubscriptions(subscriptions ?? [], teamId, result.productId);
         const nextBillSeatCount = subscription?.pending_update?.units ?? subscription?.units ?? undefined;
         const nextSeatQuote = subscription && monthlyPrice ? readNextTeamSeatQuote(subscription, {
-            seated: activeMemberCount - activeGuestCount, seatAmountMinor: monthlyPrice.amountMinor, now: new Date(),
+            seated: activeMemberCount - activeGuestCount, price: monthlyPrice, now: new Date(),
         }) : undefined;
         // Every paid period runs out before the Team loses its plan.
         const periodEnds = (subscriptions ?? []).map(item => Date.parse(item.current_period_end ?? ""));

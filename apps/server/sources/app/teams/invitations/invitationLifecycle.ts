@@ -36,6 +36,7 @@ export type TeamInvitationRecord = Readonly<{
     historyAccess: SessionHistoryAccess;
     /** An owner who saw the seat's price agreed to its charge; accepting then buys the seat without asking again. */
     seatApproved: boolean;
+    seatPurchaseShown: string | null;
     createdByAccountId: string | null;
     acceptedAt: Date | null;
     acceptedByAccountId: string | null;
@@ -51,6 +52,7 @@ export type CreateTeamInvitationInput = Readonly<{
     role: TeamInvitationAdmissibleRoleV1;
     historyAccess: SessionHistoryAccess;
     seatApproved?: boolean;
+    seatPurchaseShown?: string | null;
     recipientEmailNormalized: string | null;
     createdByAccountId: string | null;
     tokenHash: Uint8Array;
@@ -74,6 +76,7 @@ export async function createTeamInvitationInTx(
             role: input.role,
             historyAccess: input.role === "guest" ? "from_membership" : input.historyAccess,
             seatApproved: input.seatApproved === true && input.role !== "guest",
+            seatPurchaseShown: input.seatApproved === true && input.role !== "guest" ? input.seatPurchaseShown : null,
             createdByAccountId: input.createdByAccountId,
             expiresAt: new Date(input.now.getTime() + TEAM_INVITATION_TTL_MS),
         },
@@ -281,6 +284,7 @@ export async function reissueTeamInvitationInTx(
         seatApproved: input.planActive && previous.seatApproved
             && (input.actorDecidesSeats === true || (input.recipientEmailNormalized !== null
                 && input.recipientEmailNormalized === previous.recipientEmailNormalized)),
+        seatPurchaseShown: previous.seatPurchaseShown,
         recipientEmailNormalized: input.recipientEmailNormalized,
         createdByAccountId: input.createdByAccountId,
         tokenHash: input.tokenHash,

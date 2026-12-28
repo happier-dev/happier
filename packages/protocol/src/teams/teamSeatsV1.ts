@@ -33,8 +33,36 @@ export const TeamBillingCancellationV1Schema = lazyZodSchema(() => z.strictObjec
   status: z.enum(['cancelled', 'scheduled', 'pending']),
 }));
 
-/** Identifies the plan shown for a seat purchase. */
+/** Carries the terms shown for a seat purchase. */
 export const TeamSeatPurchaseReferenceV1Schema = lazyZodSchema(() => z.string().check(z.minLength(1)));
+
+const TeamSeatPurchaseTermsV1Schema = lazyZodSchema(() => z.strictObject({
+  subscriptionId: z.string().check(z.minLength(1)),
+  currency: z.string().check(z.minLength(1)),
+  monthlyMinor: z.int().check(z.minimum(0)),
+  dueNowMinor: z.int().check(z.minimum(0)),
+}));
+type TeamSeatPurchaseTermsV1 = z.infer<typeof TeamSeatPurchaseTermsV1Schema>;
+
+export function writeTeamSeatPurchaseTermsV1(terms: TeamSeatPurchaseTermsV1): string {
+  return JSON.stringify(terms);
+}
+
+export function readTeamSeatPurchaseTermsV1(reference?: string | null): TeamSeatPurchaseTermsV1 | undefined {
+  if (!reference?.startsWith('{')) return undefined;
+  try {
+    return TeamSeatPurchaseTermsV1Schema.safeParse(JSON.parse(reference)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/** An invitation shows the monthly seat price. Proration is calculated when the person joins. */
+export function readTeamInvitationSeatPurchaseV1(seats: TeamSeatsV1): string | undefined {
+  const terms = readTeamSeatPurchaseTermsV1(seats.nextSeatPurchase);
+  if (!terms || seats.billingActions?.cancellationScheduled) return undefined;
+  return writeTeamSeatPurchaseTermsV1({ ...terms, dueNowMinor: terms.monthlyMinor });
+}
 
 export const TeamSeatRequestDecisionInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -43,7 +71,7 @@ export const TeamSeatRequestDecisionInputV1Schema = lazyZodSchema(() => z.strict
   decision: z.enum(['approve', 'reject']),
   /** Whether the price shown said the seat renews an ending plan. Without it the plan keeps ending and nobody is charged. */
   renewalShown: z.optional(z.boolean()),
-  /** The plan shown for this purchase. Omit for an already-paid seat. */
+  /** The terms shown for this purchase. Omit for an already-paid seat. */
   purchaseShown: z.optional(TeamSeatPurchaseReferenceV1Schema),
 }));
 
@@ -71,7 +99,7 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
   nextBillSeatCount: z.optional(z.int().check(z.minimum(1))),
   /** Whether one more person needs a new seat, even when the prorated charge rounds to zero. */
   nextSeatBuysSeat: z.optional(z.boolean()),
-  /** The plan the next seat would be bought on. */
+  /** The verified terms for adding a seat, also used to price invitations. */
   nextSeatPurchase: z.optional(TeamSeatPurchaseReferenceV1Schema),
   /** What adding one more seat charges today, before tax. Absent when unknown. */
   nextSeatDueNowMinor: z.optional(z.int().check(z.minimum(0))),

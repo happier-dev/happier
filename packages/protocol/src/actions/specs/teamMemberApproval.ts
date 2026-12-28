@@ -6,7 +6,7 @@ import { TeamMemberAddInputV1Schema, TeamMemberReactivateInputV1Schema, TeamMemb
 import { TEAM_SEATS_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamSummaryV1Schema } from '../../teams/projections.js';
 import type { TeamRefInputV1 } from '../../teams/team.js';
-import { readNextTeamSeatChargeV1, TeamSeatRequestDecisionInputV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
+import { readNextTeamSeatChargeV1, readTeamInvitationSeatPurchaseV1, TeamSeatRequestDecisionInputV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 
 /** Recipient-safe names captured by the exact Home's authorized Team/picker readers. */
@@ -62,8 +62,12 @@ export async function prepareTeamMemberSeatApproval(params: Readonly<{
     const { nextSeatDueNowMinor, monthlyPrice } = seats.data;
     const price = { teamId, monthlyMinor: monthlyPrice.amountMinor, currency: monthlyPrice.currency };
     // An invited person is charged for when they join, and joining never renews an ending plan.
-    if (invitation) return { ...price, renewsPlan: false,
-      onJoin: seats.data.billingActions?.cancellationScheduled ? 'asked' : 'charged' };
+    if (invitation) {
+      if (seats.data.billingActions?.cancellationScheduled) return { ...price, renewsPlan: false, onJoin: 'asked' };
+      const purchaseShown = readTeamInvitationSeatPurchaseV1(seats.data);
+      return purchaseShown ? { ...price, renewsPlan: false, onJoin: 'charged', purchaseShown }
+        : { teamId, priceUnknown: true };
+    }
     const { buysSeat, renewsPlan, purchaseShown } = readNextTeamSeatChargeV1(seats.data);
     // The approval's "nothing today" is for a seat already paid for.
     const dueNowMinor = buysSeat && nextSeatDueNowMinor === 0 ? undefined : nextSeatDueNowMinor;
@@ -78,6 +82,11 @@ export async function prepareTeamMemberSeatApproval(params: Readonly<{
 export function bindTeamSeatPriceShown(actionArgs: unknown, seat: TeamMemberSeatApproval | null): unknown {
   if (!approvesSeat(actionArgs)) return actionArgs;
   const { renewalShown: _claimedRenewal, purchaseShown: _claimedPurchase, ...asked } = readRecord(actionArgs);
+  const invitation = TeamInvitationCreateInputV1Schema.safeParse(asked).success;
+  if (invitation && (!seat || seat.priceUnknown || !seat.purchaseShown)) {
+    const { approveSeat: _unpricedApproval, ...unpriced } = asked;
+    return unpriced;
+  }
   if (!seat || seat.priceUnknown) return asked;
   return { ...asked, ...(seat.renewsPlan ? { renewalShown: true } : {}),
     ...(seat.purchaseShown ? { purchaseShown: seat.purchaseShown } : {}) };

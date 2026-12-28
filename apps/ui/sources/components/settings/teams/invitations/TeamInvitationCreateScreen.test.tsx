@@ -117,12 +117,14 @@ afterEach(() => {
 });
 
 describe('TeamInvitationCreateScreen', () => {
+    const terms = { subscriptionId: 'shown-plan', currency: 'usd', monthlyMinor: 2400, dueNowMinor: 1200 };
     it.each([
-        { name: 'shows an owner the seat’s price and takes their yes with the invitation', owner: true, team: {}, asks: { approveSeat: true }, priced: true },
+        { name: 'shows an owner the seat’s price and takes their yes with the invitation', owner: true, team: {}, asks: { approveSeat: true, purchaseShown: JSON.stringify({ ...terms, dueNowMinor: 2400 }) }, priced: true },
         { name: 'lets an admin’s invitation wait for an owner', owner: false, team: {}, asks: {}, priced: false },
         { name: 'takes no yes on a phone, where no price can be shown', owner: true, platform: 'ios' as const, team: {}, asks: {}, priced: false },
         { name: 'takes no yes while the plan is set to end', owner: true, team: { billingActions: {
             portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true } }, asks: {}, priced: false },
+        { name: 'takes no purchase approval on an older Home', owner: true, team: { nextSeatPurchase: 'shown-plan' }, asks: {}, priced: false },
         { name: 'takes no yes in a Team without a paid plan', owner: true, team: { paidSeats: 0 }, asks: {}, priced: false },
     ])('$name', async ({ owner, platform = 'web' as const, team, asks, priced }) => {
         const previousPlatform = Platform.OS;
@@ -131,7 +133,7 @@ describe('TeamInvitationCreateScreen', () => {
             const serverId = await addManagedHome('available', 'available', { manageMembers: true, manageOwners: owner });
             harness.answer(serverId, '/v1/teams/billing/seats', { body: {
                 freeSeats: 0, paidSeats: 2, activeMemberCount: 2, activeGuestCount: 0, nextSeatDueNowMinor: 1200,
-                monthlyPrice: { amountMinor: 2400, currency: 'usd' },
+                monthlyPrice: { amountMinor: 2400, currency: 'usd' }, nextSeatPurchase: JSON.stringify(terms),
                 checkoutAvailable: true, autoApproveSeats: false, pendingRequests: [], ...team,
             } });
             harness.answer(serverId, INVITATION_CREATE_PATH, { body: { invitation: teamInvitationRowFixture(), joinUrl: 'https://app.example/join#t' } });
@@ -143,8 +145,9 @@ describe('TeamInvitationCreateScreen', () => {
             expect(screen.getTextContent().includes('teams.billing.invitedSeat')).toBe(priced);
             await screen.pressByTestIdAsync('team-invite-submit');
             await vi.waitFor(() => expect(harness.requestsFor(INVITATION_CREATE_PATH)).toHaveLength(1));
-            const { approveSeat } = harness.requestsFor(INVITATION_CREATE_PATH)[0]!.input as { approveSeat?: true };
-            expect(approveSeat === undefined ? {} : { approveSeat }).toEqual(asks);
+            const { approveSeat, purchaseShown } = harness.requestsFor(INVITATION_CREATE_PATH)[0]!.input as
+                { approveSeat?: true; purchaseShown?: string };
+            expect({ approveSeat, purchaseShown }).toEqual(asks);
         } finally {
             Platform.OS = previousPlatform;
         }

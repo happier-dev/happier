@@ -617,6 +617,7 @@ model TeamSeatRequest {
     historyAccess            SessionHistoryAccess
     status                   TeamSeatRequestStatus @default(pending_approval)
     purchaseAgreed           Boolean               @default(false)
+    purchaseShown            String? @db.Text
     provisionedIdentityId    String?
     teamIdentityConnectionId String?
     createdAt                DateTime              @default(now())
@@ -1116,8 +1117,9 @@ model TeamInvitation {
     role                       TeamRole
     historyAccess              SessionHistoryAccess
     createdByAccountId         String?
-    /// An owner who saw the seat's price agreed to its charge; accepting then buys the seat without asking again.
+    /// An owner agreed to assign a seat when the invitation is accepted.
     seatApproved               Boolean  @default(false)
+    seatPurchaseShown          String? @db.Text
     acceptedAt                 DateTime?
     acceptedByAccountId        String?
     revokedAt                  DateTime?

@@ -1085,6 +1085,16 @@ named-only result with the new fields absent. A released 0.2 wall-only reply
 supplies those wall fields and is projected into the current named view as
 well. Both CLI and MCP settle through the same Action output schema.
 
+The unreleased Team Seats response carries the quoted subscription, currency
+and prices in its opaque `nextSeatPurchase` string. A matching client echoes it
+on a seat decision; the invitation create request can also carry `purchaseShown`
+for the monthly price displayed there. Older clients that pass the quote
+through unchanged can still confirm it. A raw subscription ID, an invitation
+Boolean or an approval saved without terms can assign available paid capacity,
+but a new purchase requires a current quote or the Team's automatic policy.
+New invitation clients omit advance approval when an older Home lacks quoted
+terms. Update Home, App and Action readers together for advance approval.
+
 The optional Team Seats `billingActions` projection is the source of truth for
 owner controls. A client connected to an older server hides those controls
 when the projection is absent. Older 0.3 development clients use a strict

@@ -1,4 +1,4 @@
-import { TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1 } from "@happier-dev/protocol/teams";
+import { readTeamSeatPurchaseTermsV1, TEAM_SEAT_PRICE_CONFIRMATION_DETAILS_V1, writeTeamSeatPurchaseTermsV1 } from "@happier-dev/protocol/teams";
 import { markAccountChangedForPlanInTx, writeTeamPlanStateInTx } from "@/app/plans/accountPlanState";
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readPlansConfig } from '@/app/plans/plansConfig';
@@ -27,7 +27,7 @@ import {
 } from './customerReferralRewards';
 import type { RevenueCatClient } from './revenueCatClient';
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
-import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleNextTeamSeatConfirmationInTx, scheduleReleasedTeamSeatInTx } from "./teamSeats";
+import { AUTOMATIC_TEAM_SEAT_PURCHASE, countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleNextTeamSeatConfirmationInTx, scheduleReleasedTeamSeatInTx } from "./teamSeats";
 import { recordVerifiedPolarTeamOrders } from './revenueLedger';
 import {
     endTeamPlanInTx, enqueueEndingTeamBillingInTx, enqueueTeamBillingCancellationInTx, isLivePolarTeamSubscription,
@@ -43,7 +43,7 @@ export function readMonthlyTeamPlanSubscriptions(
 }
 
 const TEAM_BILLING_LIFECYCLE_SELECT = {
-    archivedAt: true, paidSeats: true, planEndsAt: true,
+    archivedAt: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true,
     memberships: { where: { role: "owner" as const }, select: { id: true }, take: 1 },
 } as const;
 
@@ -82,14 +82,30 @@ export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResu
 
 /** Whether one more person needs a seat, and what it would cost for the rest of the paid period. */
 export function readNextTeamSeatQuote(
-    subscription: PolarUnitSubscription, input: Readonly<{ seated: number; seatAmountMinor: number; now: Date }>,
+    subscription: PolarUnitSubscription, input: Readonly<{ seated: number; price: { amountMinor: number; currency: string }; now: Date }>,
 ): Readonly<{ nextSeatBuysSeat: boolean; nextSeatDueNowMinor?: number; nextSeatPurchase?: string }> | undefined {
     if (!subscription.units || isPolarSubscriptionPastDue(subscription)) return undefined;
     const added = resolveTeamSubscriptionUnits(input.seated + 1) - subscription.units;
-    if (added <= 0) return { nextSeatBuysSeat: false, nextSeatDueNowMinor: 0 };
+    const buysSeat = added > 0;
     const remaining = readRemainingPolarPeriodShare(subscription, input.now);
-    return { nextSeatBuysSeat: true, nextSeatPurchase: subscription.id,
-        ...(remaining === null ? {} : { nextSeatDueNowMinor: Math.round(added * input.seatAmountMinor * remaining) }) };
+    const dueNowMinor = buysSeat ? (remaining === null ? undefined : Math.round(added * input.price.amountMinor * remaining)) : 0;
+    return {
+        nextSeatBuysSeat: buysSeat,
+        ...(dueNowMinor !== undefined && {
+            nextSeatDueNowMinor: dueNowMinor,
+            nextSeatPurchase: writeTeamSeatPurchaseTermsV1({
+                subscriptionId: subscription.id, currency: input.price.currency,
+                monthlyMinor: input.price.amountMinor, dueNowMinor,
+            }),
+        }),
+    };
+}
+
+function coversTeamSeatPurchase(shownReference: string | null | undefined, currentReference: string | undefined): boolean {
+    const shown = readTeamSeatPurchaseTermsV1(shownReference);
+    const current = readTeamSeatPurchaseTermsV1(currentReference);
+    return !!shown && !!current && shown.subscriptionId === current.subscriptionId && shown.currency === current.currency
+        && current.monthlyMinor <= shown.monthlyMinor && current.dueNowMinor <= shown.dueNowMinor;
 }
 
 const readAdmissionRefusalReason = (error: Error) =>
@@ -128,7 +144,7 @@ async function readChangedTeamSeatConfirmation(
 
 /** The person did not join, so the owner is asked again instead of the seat staying half added. */
 async function returnTeamSeatRequestToApproval(
-    request: Readonly<{ id: string; teamId: string; updatedAt: Date; purchaseAgreed: boolean }>,
+    request: Readonly<{ id: string; teamId: string; updatedAt: Date; purchaseAgreed: boolean; purchaseShown: string | null }>,
     reason: "payment_failed" | "purchase_not_agreed" | "renewal_not_agreed" | "approved_for_earlier_plan" | "member_limit_reached" | "admission_unavailable",
     /** The Team was set to end before this seat, and ends again. */
     ending?: Readonly<{ paidSeats: number; env: NodeJS.ProcessEnv }>,
@@ -136,8 +152,9 @@ async function returnTeamSeatRequestToApproval(
     const returned = await inTx(async tx => {
         if (ending) await enqueueEndingTeamBillingInTx(tx, { id: request.teamId, paidSeats: ending.paidSeats }, ending.env, false);
         const updated = await tx.teamSeatRequest.updateMany({
-            where: { id: request.id, status: "pending_confirmation", updatedAt: request.updatedAt, purchaseAgreed: request.purchaseAgreed },
-            data: { status: "pending_approval", purchaseAgreed: false },
+            where: { id: request.id, status: "pending_confirmation", updatedAt: request.updatedAt,
+                purchaseAgreed: request.purchaseAgreed, purchaseShown: request.purchaseShown },
+            data: { status: "pending_approval", purchaseAgreed: false, purchaseShown: null },
         });
         if (updated.count === 0) return false;
         await publishTeamChangedInTx(tx, { teamId: request.teamId, discussions: "unchanged" });
@@ -215,16 +232,21 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const planEndsAt = subscription.current_period_end ? new Date(subscription.current_period_end) : null;
     if (planEndsAt && Number.isNaN(planEndsAt.getTime())) return { ok: false, reason: "provider_unavailable" };
     // The same request can be confirmed twice at once; its person is one seat, whether or not they already joined.
-    const desired = resolveTeamSubscriptionUnits(await countActiveTeamSeats(db, input.teamId, request.accountId) + 1);
+    const seated = await countActiveTeamSeats(db, input.teamId, request.accountId);
+    const desired = resolveTeamSubscriptionUnits(seated + 1);
     const current = { ...subscription, units: subscription.units };
     const buysSeat = current.units < desired;
-    const shownPurchase = input.approval?.purchaseShown === subscription.id;
+    const purchaseShown = input.approval ? input.approval.purchaseShown : request.purchaseShown;
+    // Before the upgrade, automatic and manual approvals shared a Boolean. A
+    // retained Boolean alone can buy only under the Team's explicit policy.
+    const automatic = !input.approval && request.purchaseAgreed && (purchaseShown === AUTOMATIC_TEAM_SEAT_PURCHASE
+        || (purchaseShown === null && team.autoApproveSeats));
+    const price = (buysSeat || waitsForPrior) && !automatic ? selectTeamSeatPrice(offer) : null;
+    const currentPurchase = price ? readNextTeamSeatQuote(current, { seated, price, now: new Date() })?.nextSeatPurchase : undefined;
+    const shownPurchase = coversTeamSeatPurchase(purchaseShown, currentPurchase);
     if (buysSeat) {
-        if (input.approval ? !shownPurchase : !request.purchaseAgreed) {
-            return await returnTeamSeatRequestToApproval(request, "purchase_not_agreed");
-        }
-        // A stored yes from an earlier plan cannot buy a seat on its successor.
-        if (!input.approval && subscription.started_at && request.updatedAt < new Date(subscription.started_at)) {
+        if (!automatic && !shownPurchase) return await returnTeamSeatRequestToApproval(request, "purchase_not_agreed");
+        if (automatic && subscription.started_at && request.updatedAt < new Date(subscription.started_at)) {
             return await returnTeamSeatRequestToApproval(request, "approved_for_earlier_plan");
         }
     }
@@ -232,14 +254,15 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
     const keepsPlan = subscription.cancel_at_period_end === true && buysSeat;
     if (keepsPlan && !input.mayRenew) return await returnTeamSeatRequestToApproval(request, "renewal_not_agreed");
     // A prior request can still take a paid place. Verify the queued owner's price while the live answer is here.
-    if (shownPurchase && (buysSeat || waitsForPrior)) {
+    if (input.approval && purchaseShown && shownPurchase) {
         const agreed = await db.teamSeatRequest.updateMany({
             where: { id: request.id, status: "pending_confirmation", updatedAt: request.updatedAt },
             // Keep the approval time, even if a replacement subscription started during the lookup.
-            data: { purchaseAgreed: true, updatedAt: request.updatedAt },
+            data: { purchaseAgreed: true, purchaseShown, updatedAt: request.updatedAt },
         });
         if (agreed.count === 0) return await readChangedTeamSeatConfirmation(request.id);
         request.purchaseAgreed = true;
+        request.purchaseShown = purchaseShown;
     }
     if (waitsForPrior) return await waitForPrior();
     let confirmedUnits = current.units;
@@ -459,10 +482,6 @@ async function reconcileTeamSubscription(
     const applied = await applyProjection(async tx => {
         if (converting) {
             await fitTeamMembershipsToPurchasedSeatsInTx(tx, { teamId, purchasedSeats: purchasedUnits });
-            // An invitation from before this subscription carries a yes to the earlier plan's seat.
-            if (subscription.started_at) await tx.teamInvitation.updateMany({
-                where: { teamId, seatApproved: true, createdAt: { lt: new Date(subscription.started_at) } }, data: { seatApproved: false },
-            });
         }
         await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms, paid, new Date());
         await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from '../actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { NO_TEAM_CAPABILITIES_V1 } from '../../teams/capabilities.js';
+import { writeTeamSeatPurchaseTermsV1 } from '../../teams/teamSeatsV1.js';
 import { TeamSummaryV1Schema } from '../../teams/projections.js';
 
 const input = { v: 1, teamId: 'team-product', accountId: 'account-grace', role: 'member',
@@ -14,13 +15,18 @@ const team = TeamSummaryV1Schema.parse({ id: input.teamId, name: 'Product Team',
     defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null } });
 
 describe('Team member seat charge in the question', () => {
+  const terms = { subscriptionId: 'displayed-plan', currency: 'usd', monthlyMinor: 2400, dueNowMinor: 1200 };
+  const purchase = writeTeamSeatPurchaseTermsV1(terms);
   const seats = { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1, checkoutAvailable: false,
-    monthlyPrice: { amountMinor: 2400, currency: 'usd' }, nextSeatDueNowMinor: 1200, nextSeatPurchase: 'displayed-plan', autoApproveSeats: false, pendingRequests: [] };
+    monthlyPrice: { amountMinor: 2400, currency: 'usd' }, nextSeatDueNowMinor: 1200, nextSeatPurchase: purchase, autoApproveSeats: false, pendingRequests: [] };
   const billingActions = { portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true };
   const invitation = { v: 1, teamId: input.teamId, role: 'member', historyAccess: 'from_membership', recipientEmail: null, requestKey: 'invite' };
   it.each([
     { say: 'what an invited person will cost, not a charge today', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats, expected: ['$24 a month', 'charged when they join unless a paid seat is free'], never: ['today', 'renews', 'set to end'] },
     { say: 'that an invitation to an ending plan is asked about again', action: 'teams.invitations.create', input: { ...invitation, approveSeat: true }, seats: { ...seats, billingActions }, expected: ['$24 a month', 'set to end', 'asked again when they join'], never: ['charged when', 'today', 'renews'] },
+    { say: 'that a Home without quoted invitation terms cannot take a purchase approval', action: 'teams.invitations.create',
+      input: { ...invitation, approveSeat: true, purchaseShown: 'caller-plan' }, seats: { ...seats, nextSeatPurchase: 'displayed-plan' },
+      expected: ["price couldn't be read"], never: ['charged when'] },
     { say: 'no price for an invitation that waits for an owner', action: 'teams.invitations.create', input: invitation, seats, expected: [], never: ['$'] },
     { say: 'the price today and each month', input: { ...input, approveSeat: true, renewalShown: true, purchaseShown: 'caller-plan' }, seats, expected: ['$24 a month', 'about $12 today'], never: ['renews'] },
     { say: 'that an ending plan renews again', input: { ...input, approveSeat: true }, seats: { ...seats, billingActions }, expected: ['$24 a month', 'renews again'], never: [] },
@@ -63,8 +69,15 @@ describe('Team member seat charge in the question', () => {
     expect((args as { renewalShown?: boolean }).renewalShown).toBe((scenario.expected as string[]).includes('renews again') || undefined);
     expect((args as { purchaseShown?: string }).purchaseShown).toBe(
       (scenario.expected as string[]).some(part => part === 'about $12 today' || part === 'renews again')
-        ? 'displayed-plan' : undefined,
+        ? purchase
+        : (scenario.expected as string[]).includes('charged when they join unless a paid seat is free')
+          ? writeTeamSeatPurchaseTermsV1({ ...terms, dueNowMinor: terms.monthlyMinor }) : undefined,
     );
+    if (scenario.action === 'teams.invitations.create') {
+      expect((args as { approveSeat?: boolean }).approveSeat).toBe(
+        (scenario.expected as string[]).includes('charged when they join unless a paid seat is free') || undefined,
+      );
+    }
   });
 });
 

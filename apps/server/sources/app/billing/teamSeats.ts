@@ -4,6 +4,9 @@ import { SEATED_TEAM_ROLE_WHERE } from "@/app/teams/memberships/effectiveMembers
 
 import { schedulePolarQuantitySyncInTx } from "./polarSubscriptionQuantity";
 
+/** Stored with an approval admitted under the Team's automatic seat policy. */
+export const AUTOMATIC_TEAM_SEAT_PURCHASE = "automatic";
+
 export function countActiveTeamSeats(
     dbReader: Pick<Tx, "teamMembership">, teamId: string, exceptAccountId?: string,
 ): Promise<number> {

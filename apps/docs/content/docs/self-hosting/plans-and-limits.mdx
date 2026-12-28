@@ -140,9 +140,10 @@ admitting the member. Seat requests await billing-owner approval by default; a
 provider failure leaves the request pending. The billing owner can reopen the
 request to retry confirmation or reject it. If two approvals show zero due
 today and the first takes the last paid place, the second waits for the owner
-to confirm the current price. If billing cannot check the plan and a seat
-purchase is needed, the owner confirms the price again. An invitation with
-advance seat approval or a Team's automatic seat approval setting can still buy a seat.
+to confirm the current price. When a purchase needs approval, a higher price,
+changed currency, or replacement subscription sends it back to the owner.
+An invitation approval covers the monthly price shown for that subscription.
+A Team can enable automatic approval for seat purchases.
 Polar invoices an added seat for the rest of the current period immediately,
 whatever proration setting the organization uses. A refused payment returns the request to approval. When a Team is
 already set to end and the Home runs out of places during the charge, Polar credits the

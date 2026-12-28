@@ -1638,7 +1638,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     approvalPresentation: {
       summary: (_input, context) => context?.teamMemberSeat ? `Invite to Team. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null,
     },
-    description: 'Create a Team invitation. Accepting it admits a person to Team work. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge that comes when the person joins; without it, or from anyone else, a member or admin waits for an owner then.',
+    description: 'Create a Team invitation. Accepting it admits a person to Team work. On a Team that pays per seat, a Team owner can approve the seat price shown for joining. A purchase beyond those terms waits for the owner.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'invitations', 'create'],
