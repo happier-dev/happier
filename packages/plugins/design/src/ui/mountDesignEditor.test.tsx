@@ -15,6 +15,7 @@ import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { lintDesignGeometry } from '../artifacts/designLint.js';
 import { DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
+import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
@@ -40,6 +41,7 @@ import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { createDesignMixFixture, selection } from '../../testkit/designMixFixture.js';
 import { mountDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
+import { readDesignSocialDraft } from './designStudioRoutes.js';
 import type { OpenSideChatRequest } from '@happier-dev/plugin-sdk/ui';
 
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
@@ -915,8 +917,17 @@ describe('hosted Design editor mounted observation', () => {
         });
         const { manifest, plugin } = await import('../../../social/src/manifest.js');
         const { default: surface } = await import('../../../social/src/ui/SocialPostsSurface.js');
+        const { socialDraft, socialDrafts } = await import('../../../social/src/drafts.js');
+        const { collection } = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: manifest.id });
+        const account = { accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } };
+        const earlierImage = { path: 'earlier.png', altText: 'Earlier draft image' };
+        if (carousel) {
+            await collection.put({ id: 'draft-1', text: 'Before editing', accounts: [account], media: [earlierImage] },
+                { expectedRevision: 'absent' });
+        }
         const social = await createPluginTestkit({ manifest, module: plugin, services: {
             actions: { execute: artifactGet },
+            storage: { account: { collection: () => collection } },
         } as never });
         let composer: PluginUiTestkit | undefined;
         let latestReport: ReturnType<typeof DesignLintResultV1Schema.parse> | undefined;
@@ -963,33 +974,71 @@ describe('hosted Design editor mounted observation', () => {
             expect(value).toMatchObject({ ...exact, destination: 'artifact' });
             return runDesignRenderAction(id, value, effects);
         });
-        const openSurface = vi.fn(async (_surface: unknown, launchInput: JsonValue) => {
-            composer = await createPluginUiTestkit({
-                identity: { instanceId: 'social-design-journey', mountNonce: 'compose' },
-                authorPlugin: { id: 'happier.social', version: '0.0.0' },
-                surface, launchInput,
-                surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
-                adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-                handlers: {
-                    publishCurrentUiContext: ({ enrichment }) => publishContext(enrichment),
-                    executeAction: ({ action, input }) => {
-                        const id = typeof action === 'string' ? action : action.localId;
-                        if (id === SOCIAL_ACTIONS.mediaPrepare) return social.invokeAction(id, input, { surface: 'ui' });
-                        if (id === SOCIAL_ACTIONS.publish) return publishBoundary(input);
-                        if (id === 'scheduled-list') return { items: [], nextCursor: null };
-                        // Social saved the post under this id before Design opened.
-                        if (id === SOCIAL_ACTIONS.draftsList) return { items: [{ revision: 1, draft: { id: 'draft-1', text: 'Pricing is live.',
-                            accounts: [{ accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } }] } }] };
-                        if (id === SOCIAL_ACTIONS.draftsSave) return { id: 'draft-1', revision: 2 };
-                        if (id === 'connectedServices.accounts.list') return { accounts: [{
-                            account: { ref: { accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } },
-                                displayName: 'Designer', status: 'connected' },
-                        }] };
-                        return null;
-                    },
+        let designLaunch: JsonValue | undefined;
+        const openSocial = (launchInput?: JsonValue) => createPluginUiTestkit({
+            identity: { instanceId: 'social-design-journey', mountNonce: 'compose' },
+            authorPlugin: { id: 'happier.social', version: '0.0.0' },
+            surface, launchInput,
+            surfaceContext: createSurfaceContextFixture({ locale: 'en-US', platform: 'web' }),
+            adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+            handlers: {
+                publishCurrentUiContext: ({ enrichment }) => publishContext(enrichment),
+                openSurface: ({ view, input }) => {
+                    expect(view).toEqual({ pluginId: 'happier.design', localId: 'design-home' });
+                    designLaunch = input;
                 },
-            });
+                executeAction: ({ action, input }) => {
+                    const id = typeof action === 'string' ? action : action.localId;
+                    if (id === SOCIAL_ACTIONS.mediaPrepare) return social.invokeAction(id, input, { surface: 'ui' });
+                    if (id === SOCIAL_ACTIONS.publish) return publishBoundary(input);
+                    if (id === SOCIAL_ACTIONS.scheduledList) return { items: [], nextCursor: null };
+                    if (id === SOCIAL_ACTIONS.draftsList || id === SOCIAL_ACTIONS.draftsSave) {
+                        return social.invokeAction(id, input ?? {}, { surface: 'ui' });
+                    }
+                    if (id === 'action.spec.get') return {};
+                    if (id === 'connectedServices.accounts.list') return { accounts: [{
+                        account: { ref: account, displayName: 'Designer', status: 'connected' },
+                    }] };
+                    return null;
+                },
+            },
         });
+        const openSurface = vi.fn(async (_surface: unknown, launchInput: JsonValue) => {
+            composer = await openSocial(launchInput);
+        });
+        const postText = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Post text"]')!;
+        const enterPostText = (value: string) => act(async () => {
+            const field = postText();
+            expect(field).not.toBeNull();
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const openDraft = async (label: string) => {
+            const draft = await vi.waitFor(async () => {
+                const buttons = await composer!.getAllByRole('button');
+                const match = buttons.find(button => button.name?.startsWith(label));
+                if (!match) throw new Error(`Draft ${label} is not visible`);
+                return match;
+            });
+            await composer!.press(draft);
+        };
+        const imageDescriptions = () => [...document.querySelectorAll<HTMLInputElement>(
+            'input[data-testid^="social.compose.media."][data-testid$=".altText"]',
+        )].map(field => field.value);
+        const reopenDraft = async () => {
+            const text = postText().value;
+            const descriptions = imageDescriptions();
+            await composer!.press(await composer!.getByRole('button', { name: 'Back to posts' }));
+            await vi.waitFor(async () => {
+                const { rows } = await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' });
+                const draft = socialDraft.parse(rows[0]?.value);
+                expect(draft.text).toBe(text);
+                expect(draft.media?.map(image => image.altText ?? '')).toEqual(descriptions);
+            });
+            await composer!.dispose();
+            composer = await openSocial();
+            await openDraft(text);
+        };
         let detach: (() => void) | undefined;
         onTestFinished(async () => {
             await act(async () => detach?.());
@@ -999,10 +1048,21 @@ describe('hosted Design editor mounted observation', () => {
             host.remove();
             vi.unstubAllGlobals();
         });
+        if (carousel) {
+            composer = await openSocial();
+            await openDraft('Before editing');
+            await enterPostText('Pricing is live.');
+            await composer.press(await composer.getByRole('button', { name: 'Design visual' }));
+            await vi.waitFor(() => expect(designLaunch).toMatchObject({
+                socialDraft: { draftId: 'draft-1', text: 'Pricing is live.' },
+            }));
+            await composer.dispose();
+            composer = undefined;
+        }
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, sessionId: 'session', serverId: 'home', chrome: 'studio',
             hostApi: { openSurface, openSideChat: async () => {}, publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
-            socialDraft: { text: 'Pricing is live.', draftId: 'draft-1' }, onStatus() {}, presentFailure,
+            socialDraft: readDesignSocialDraft(designLaunch), onStatus() {}, presentFailure,
             opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
         }); });
         async function click(label: string) {
@@ -1089,21 +1149,35 @@ describe('hosted Design editor mounted observation', () => {
             expect(launch.compose.media.map(image => image.artifactId)).toEqual([
                 'png-pricing-page', 'png-checkout', 'png-welcome',
             ]);
-            for (const [index, alt] of [altText, 'Checkout slide. Pick a plan.', 'Welcome slide. Meet the team.'].entries()) {
-                const field = document.querySelector<HTMLInputElement>(`[data-testid="social.compose.media.${index}.altText"]`);
-                expect(field?.value).toBe(alt);
-            }
+            const descriptions = [earlierImage.altText, altText, 'Checkout slide. Pick a plan.', 'Welcome slide. Meet the team.'];
+            expect(postText().value).toBe('Pricing is live.');
+            expect(imageDescriptions()).toEqual(descriptions);
+            await reopenDraft();
+            expect(postText().value).toBe('Pricing is live.');
+            expect(imageDescriptions()).toEqual(descriptions);
+            const saved = socialDraft.parse((await collection.get('draft-1'))?.value);
+            expect(saved.media?.map(image => image.artifactId)).toEqual([
+                undefined, 'png-pricing-page', 'png-checkout', 'png-welcome',
+            ]);
+            expect(publishBoundary).not.toHaveBeenCalled();
             expect(effects.persist).toHaveBeenCalledTimes(3);
             expect(artifactGet).toHaveBeenCalledTimes(3);
             expect(open).not.toHaveBeenCalled();
             return;
         }
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
-            draftId: 'draft-1', text: 'Pricing is live.', media: [expect.objectContaining({
+            draftId: expect.any(String), media: [expect.objectContaining({
                 artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
                 mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}),
             })],
         } }, { signal: lifetime.signal });
+        if (!hasHeadline) {
+            await enterPostText('A post started in Design');
+            await reopenDraft();
+            expect(postText().value).toBe('A post started in Design');
+            expect(imageDescriptions()).toEqual(['']);
+            expect(publishBoundary).not.toHaveBeenCalled();
+        }
         const altField = document.querySelector<HTMLInputElement>('[data-testid="social.compose.media.0.altText"]')!;
         const submit = document.querySelector('[data-testid="social.compose.submit"]')!;
         const hint = document.querySelector('[data-testid="social.compose.hint"]')!;

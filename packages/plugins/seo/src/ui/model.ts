@@ -876,8 +876,9 @@ export function fixIssueIntent(
       ...issueAdvice(issue),
       `Pages: ${pages.join(', ')}.`,
       ...(issue.code === 'missing_og_card' ? [
-        "Discover the happier.design Actions and use the project's DESIGN.md with the shared 1200×630 Open Graph preset. Render a Happier Artifact for review, or use a project file or uploaded Artifact if Design is unavailable.",
-        "Stage the reviewed image using the project's existing asset workflow. Set og:image to the site's public asset URL.",
+        "Use the Design the person chose, or discover the happier.design Actions and create one using the project's DESIGN.md and the shared 1200×630 Open Graph preset. Render the selected frame to a Happier Artifact for review. A project file or uploaded image Artifact also works.",
+        "For a reviewed Artifact, use artifact.export with its artifactId and a workspace-relative path in the project's existing public assets. Confirm the exported image's SHA-256 matches the reviewed revision before updating the page.",
+        "Update the selected page's repository metadata so og:image points to the site's public asset URL. Use the local preview to verify the tag resolves to a decodable image.",
         'Use the existing deploy approval, then recrawl the selected pages to confirm the public image.',
       ] : []),
       'Open one draft pull request with the fix.',

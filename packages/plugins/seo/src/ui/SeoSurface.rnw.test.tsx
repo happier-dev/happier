@@ -1203,8 +1203,12 @@ describe('the site surface', () => {
     expect(prompt).not.toContain('https://fathom.dev/integrations/jira');
     expect(prompt).toMatch(/happier\.design/i);
     expect(prompt).toMatch(/Open Graph/i);
+    expect(sessions[0]).toMatchObject({ skills: ['seo-growth'] });
     expect(prompt).toContain('DESIGN.md');
+    expect(prompt).toContain('artifact.export');
+    expect(prompt).toMatch(/reviewed revision/i);
     expect(prompt).toContain('og:image');
+    expect(prompt).toMatch(/decodable image/i);
     expect(prompt).toMatch(/public asset URL/i);
   });
 
