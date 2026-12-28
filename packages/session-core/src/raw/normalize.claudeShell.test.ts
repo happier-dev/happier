@@ -20,12 +20,23 @@ describe('normalizeRawMessage (0.2 Claude shell rows)', () => {
         });
     });
 
+    it('formats large output with very many backtick runs', () => {
+        const output = '`a'.repeat(200_000);
+        expect(normalize(`<bash-stdout>${output}</bash-stdout>`)).toMatchObject({
+            role: 'agent', content: [{ type: 'text', text: `\`\`\`\n${output}\n\`\`\`` }],
+        });
+    });
+
     it('drops empty output', () => {
         expect(normalize('<bash-stdout></bash-stdout><bash-stderr></bash-stderr>')).toBeNull();
     });
 
-    it('leaves prose that mentions the markup untouched', () => {
-        const text = '<bash-stdout>pasted</bash-stdout> why does this fail?';
+    it.each([
+        '<bash-stdout>pasted</bash-stdout> why does this fail?',
+        '<bash-stdout>first</bash-stdout> or <bash-stdout>second</bash-stdout>',
+        '<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stderr> or <bash-stderr>c</bash-stderr>',
+        '<bash-input>ls</bash-input> or <bash-input>pwd</bash-input>',
+    ])('leaves prose that mentions the markup untouched: %s', (text) => {
         expect(normalize(text)).toMatchObject({ role: 'user', content: { type: 'text', text } });
     });
 

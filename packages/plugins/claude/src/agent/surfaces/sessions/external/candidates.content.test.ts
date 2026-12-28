@@ -278,6 +278,8 @@ describe('Claude candidate conversation search', () => {
             ['needle', 'assistant', [{ type: 'text', text: 'nee' }, { type: 'text', text: 'dle' }]],
             ['needle', 'user', '<local-command-stdout>nee\u001b[31mdle</local-command-stdout>'],
             ['a&b', 'user', '<local-command-stdout>a&amp;b</local-command-stdout>'],
+            ['a&b', 'user', '<bash-stdout>a&amp;b</bash-stdout><bash-stderr></bash-stderr>'],
+            ['a&b', 'user', '<bash-stderr>a&amp;b</bash-stderr>'],
             ['/review main', 'user', '<command-name>/review</command-name><command-args>main</command-args>'],
             ['needle', 'assistant', [{ text: 'n', type: 'text' }, { text: 'ee', type: 'text' }, { text: 'dle', type: 'text' }]],
             ['a'.repeat(2000), 'assistant', [{ type: 'text', text: 'a'.repeat(1000) }, { type: 'text', text: 'a'.repeat(1000) }]],

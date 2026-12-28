@@ -188,7 +188,7 @@ export function claudeContentSearchLinePatterns(query: string, matchText: (text:
     // conservative rows only for queries they can synthesize. Decoded matching
     // and the full branch/title/ordinal scan remain authoritative.
     return [coalesced,
-        ...(/[\s&<>"']/u.test(query) ? ['<(?:command-name|local-command-stdout)\\b', '"isCompactSummary"\\s*:'] : []),
+        ...(/[\s&<>"']/u.test(query) ? ['<(?:command-name|local-command-stdout|bash-stdout|bash-stderr)\\b', '"isCompactSummary"\\s*:'] : []),
         ...(/\s/u.test(query) || matchText('From Peer:\n\n') !== null
             ? ['<cross-session-message\\b', '"origin"\\s*:'] : []),
         ...(query.includes('!') ? ['<bash-input>'] : []),

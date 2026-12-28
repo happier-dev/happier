@@ -4,11 +4,18 @@ export type ClaudeShellRow =
 
 const STREAM_SEPARATOR = '</bash-stdout><bash-stderr>';
 
+/** One row has one block per tag, so a tag that closes and opens again is prose quoting the markup. */
+function reopens(body: string, tag: string): boolean {
+  const closed = body.indexOf(`</${tag}>`);
+  return closed >= 0 && body.lastIndexOf(`<${tag}>`) > closed;
+}
+
 function readTagBody(text: string, tag: string): string | null {
   const open = `<${tag}>`;
   const close = `</${tag}>`;
   if (text.length < open.length + close.length || !text.startsWith(open) || !text.endsWith(close)) return null;
-  return text.slice(open.length, -close.length);
+  const body = text.slice(open.length, -close.length);
+  return reopens(body, tag) ? null : body;
 }
 
 function readOutputStreams(text: string): Readonly<{ stdout: string; stderr: string }> | null {
@@ -18,10 +25,11 @@ function readOutputStreams(text: string): Readonly<{ stdout: string; stderr: str
   if (stderr !== null) return { stdout: '', stderr };
   const separator = text.lastIndexOf(STREAM_SEPARATOR);
   if (separator < 0 || !text.startsWith('<bash-stdout>') || !text.endsWith('</bash-stderr>')) return null;
-  return {
+  const streams = {
     stdout: text.slice('<bash-stdout>'.length, separator),
     stderr: text.slice(separator + STREAM_SEPARATOR.length, -'</bash-stderr>'.length),
   };
+  return reopens(streams.stdout, 'bash-stdout') || reopens(streams.stderr, 'bash-stderr') ? null : streams;
 }
 
 const UNESCAPED_MARKUP = /[<>]|&(?!(?:lt|gt|amp);)/u;
@@ -50,7 +58,8 @@ export function readClaudeShellRow(text: string): ClaudeShellRow | null {
 /** Terminal output is not Markdown, so messages carry it as a code block. Null when there is nothing to show. */
 export function formatClaudeShellOutputMarkdown(output: string): string | null {
   if (output.trim().length === 0) return null;
-  const longestRun = Math.max(0, ...Array.from(output.matchAll(/`+/gu), (match) => match[0].length));
+  let longestRun = 0;
+  for (const match of output.matchAll(/`+/gu)) longestRun = Math.max(longestRun, match[0].length);
   const fence = '`'.repeat(Math.max(3, longestRun + 1));
   return `${fence}\n${output.replace(/\n+$/u, '')}\n${fence}`;
 }
