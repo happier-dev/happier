@@ -524,10 +524,11 @@ describe('runWithRunnerHomeTransport', () => {
     try {
       const address = web.address();
       if (!address || typeof address === 'string') throw new Error('Expected HTTP test address');
-      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR,
-        endpoints: [...DESCRIPTOR.endpoints, { kind: 'https', url: `http://127.0.0.1:${address.port}` }] });
+      const homeUrl = `http://127.0.0.1:${address.port}`;
+      const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR, canonicalServerUrl: homeUrl,
+        endpoints: [...DESCRIPTOR.endpoints, { kind: 'https', url: homeUrl }] });
       await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [SERVER_ID]: {
-        ...settings.servers![SERVER_ID], homeConnectionDescriptor: descriptor,
+        ...settings.servers![SERVER_ID], serverUrl: homeUrl, homeConnectionDescriptor: descriptor,
       } } }));
       const probe = (serverUrl: string) => createLoopbackReadinessProbe({ serverUrl, token: 'fixture-session-token' });
       await runWithRunnerHomeTransport(async () => {

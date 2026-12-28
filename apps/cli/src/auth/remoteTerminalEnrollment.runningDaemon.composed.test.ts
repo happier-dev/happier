@@ -28,7 +28,8 @@ afterEach(() => { env.restore(); reloadConfiguration(); });
 it.each([true, false])('stops a running daemon before saving the new routes and always starts it again (routes saved: %s)', async routesSaved => {
   await withTempDir('happier-enrollment-running-daemon-', async homeDir => {
     const identity = 'srv_saved';
-    const savedUrl = 'https://saved-home.example.test';
+    // Both addresses are plain HTTP: a Home known by its HTTPS address keeps that one.
+    const savedUrl = 'http://10.12.34.56:3005';
     const makeToken = () => `header.${Buffer.from(JSON.stringify({ sub: 'made-up', session: 'made-up' })).toString('base64url')}.${randomUUID()}`;
     const newToken = makeToken();
     let response = '';
