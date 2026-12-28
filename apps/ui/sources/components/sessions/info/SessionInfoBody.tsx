@@ -1219,7 +1219,7 @@ function SessionInfoContent({
         <SessionHabitsSection sessionId={session.id} serverId={sessionServerId} onOpenEditor={openAllAutomations} />
       ) : null}
 
-      {/* Organize: where this session shows up in your lists, and what reaches you about it. */}
+      {/* Organize: where this session shows up in your lists. */}
       {!contentUnavailable ? (
         <ItemGroup title={t('sessionPages.info.organizeTitle')}>
           {showFolder && moveToFolderInfoItemProps ? (
@@ -1277,19 +1277,6 @@ function SessionInfoContent({
                 />
               }
             />
-          ) : null}
-          {followEditor.enabled ? (
-            <View ref={followEditor.anchorRef} collapsable={false}>
-              <Item
-                testID="session-info-follow"
-                title={t('sessionPages.info.follow')}
-                icon={<Icon name="bell" />}
-                pressableRef={followEditor.triggerRef}
-                detail={followLevelLabel ?? undefined}
-                onPress={openFollow}
-              />
-              {followEditor.editor}
-            </View>
           ) : null}
           {attentionStandingActionId ? (
             <Item
@@ -1378,7 +1365,7 @@ function SessionInfoContent({
       ) : null}
 
       {!contentUnavailable &&
-      (collaborationAdmitted || sessionActionTarget.isOwnedByCurrentUser) ? (
+      (collaborationAdmitted || followEditor.enabled || sessionActionTarget.isOwnedByCurrentUser) ? (
         <ItemGroup title={t('sessionPages.info.peopleTitle')}>
           {collaborationAdmitted ? (
             <Item
@@ -1395,6 +1382,19 @@ function SessionInfoContent({
               title={t('sessionPages.info.sharing')}
               onPress={() => openSessionSharing()}
             />
+          ) : null}
+          {followEditor.enabled ? (
+            <View ref={followEditor.anchorRef} collapsable={false}>
+              <Item
+                testID="session-info-follow"
+                title={t('sessionPages.info.follow')}
+                icon={<Icon name="bell" />}
+                pressableRef={followEditor.triggerRef}
+                detail={followLevelLabel ?? undefined}
+                onPress={openFollow}
+              />
+              {followEditor.editor}
+            </View>
           ) : null}
           {sessionActionTarget.isOwnedByCurrentUser ? (
             <Item
