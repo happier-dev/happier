@@ -4253,10 +4253,11 @@ and conflicting application connection keys require explicit per-key Replace
 choices before any secret creation.
 
 The private Environment content's optional strict `template` leaf records the
-exact registry pin, pristine selected `compose`, applied stored-definition
-revision/digest and selected service/health/data/export/login hints. The retained
-Compose precedes binding substitutions, companion and volume choices, and local
-edits; it is the next three-way merge's baseline, not the applied definition.
+exact registry pin, installed namespace and chosen volume names, applied
+stored-definition revision/digest, and selected service/health/data/export/login
+hints. The retained `compose` is the catalog baseline in its installed namespace
+with the selected companions and volume names. It precedes local edits and stays
+separate from the applied definition.
 Applied Compose stays in `definition`, credentials stay in `bindings`, and no
 template catalog or secret-reference map is copied into this metadata. P45 owns template semantics at the existing Environment CAS owner;
 the ordinary stored-content writer remains the sole Compose writer. Metadata,
@@ -4300,14 +4301,15 @@ template preview/apply flow. The review shows the proposed Compose and public-fi
 diff, preserves hand edits and Saved Secret refs through the pinned three-way
 merge, and saves without deploying. Removed or unchecked sources offer the
 existing source editor and an explicit retry; observing an update never changes
-the running app. New installations retain the selected pristine Compose in that
-existing private provenance, so replacing a mutable catalog entry does not remove
-the merge baseline. Earlier records without it still use their immutable registry
-pin when the original source remains available. If that original descriptor is
-unavailable, update returns `template_source_unavailable` without writes; edited
-Compose and retained applied Artifact revisions cannot reconstruct it. Restore
-the exact original source and retry when available, or install the current
-template as a new Environment and transfer desired edits explicitly. No baseline
+the running app. An update reuses the installed names and keeps installed
+companions that the new template still offers, unless the request explicitly
+deselects them. The retained catalog baseline survives replacement of a mutable
+catalog entry. Earlier records without it may still use the original immutable
+registry pin. An unavailable baseline returns `template_source_unavailable`.
+If the original service names cannot be matched to the recorded inventory, the
+update returns `template_needs_review`. Both refusals leave the Environment
+untouched. Restore the exact original source and retry when available. You can
+also install the current template in a new Environment and transfer your edits. No baseline
 is guessed for an existing installation. Matching unreleased 0.3 readers reload
 together; older strict development readers do not accept the added private field.
 

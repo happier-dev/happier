@@ -951,8 +951,9 @@ it('applies admitted Project defaults and preserves Team content audience throug
     if (incumbent.kind !== 'stored') throw new Error('Expected prepared stored definition');
     for (const changed of [false, true]) {
         phase = `existing_definition:${changed}`;
-        catalog.apps[0].app = DeploymentTemplateV1Schema.parse({ ...app, compose: {
-            document: changed ? 'services:\n  worker:\n    image: busybox:1\n' : 'services: {}\n', profiles: [], services: [] } });
+        // A new version with the same Compose changes metadata only.
+        catalog.apps[0].app = DeploymentTemplateV1Schema.parse({ ...app, title: 'App, next version', compose: changed
+            ? { document: 'services:\n  worker:\n    image: busybox:1\n', profiles: [], services: [] } : app.compose });
         const selectedAgain = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.read'].parse(await registry.execute('registries.items.read', {
             sourceId: 'apps', kind: 'app', itemId: 'app' })).item;
         if (selectedAgain.payload.kind !== 'app') throw new Error('Expected app producer output');

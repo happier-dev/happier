@@ -1,10 +1,16 @@
 import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import { DeploymentTemplateRefV1Schema, DeploymentEnvironmentContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
+import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
 import { type DeploymentTemplateV1 } from '@happier-dev/protocol';
 import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { prepareDeploymentTemplateInstantiationV1 } from './prepareDeploymentTemplateInstantiationV1.js';
+import {
+    prepareDeploymentTemplateInstantiationV1,
+    resolveDeploymentTemplateInstantiationBaselineRefV1,
+    type DeploymentTemplateInstantiationPreparationInputV1,
+    type PreparedDeploymentTemplateInstantiationV1,
+} from './prepareDeploymentTemplateInstantiationV1.js';
 
 const source = { services: { db: { image: 'postgres:17', environment: { POSTGRES_PASSWORD: '${DB_PASSWORD}' },
     volumes: ['data:/var/lib/postgresql/data'], healthcheck: { test: ['CMD', 'pg_isready'] } } }, volumes: { data: {} } };
@@ -525,6 +531,133 @@ function preparePostgres(app: DeploymentTemplateV1, options: Readonly<{ companio
         bindings: app.generatedSecrets.map(secret => ({ purpose: 'variable', name: secret.key, phase: 'runtime',
             source: { kind: 'generated', key: secret.key } })) });
 }
+
+function savePostgresPreparation(
+    prepared: PreparedDeploymentTemplateInstantiationV1,
+    previous = current().content,
+) {
+    const provenanceDefinition = { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` } as const;
+    const bindings = applyEnvironmentSecretBindingsPatchV1(previous.bindings, { set: prepared.bindings, remove: [] }, () => crypto.randomUUID());
+    const content = DeploymentEnvironmentContentV1Schema.parse({ ...previous, bindings,
+        definition: { ...provenanceDefinition, document: prepared.document, services: prepared.services,
+            profiles: prepared.profiles, primaryService: prepared.primaryService },
+        template: { ...prepared.template, definition: provenanceDefinition } });
+    return { content, source: JSON.parse(prepared.document) };
+}
+
+function preparePostgresUpdate(
+    input: DeploymentTemplateInstantiationPreparationInputV1,
+    existing: ReturnType<typeof savePostgresPreparation>,
+) {
+    const recorded = resolveDeploymentTemplateInstantiationBaselineRefV1({ ...input, current: existing });
+    const compose = existing.content.template!.compose!;
+    return prepareDeploymentTemplateInstantiationV1({ ...input,
+        current: { ...existing, ...(recorded ? { baseline: {
+            templateRef: recorded, source: JSON.parse(compose.document), publicFiles: compose.publicFiles,
+        } } : {}) },
+    });
+}
+
+describe('PostgreSQL catalog updates', () => {
+    it('previews and saves the next image on database-2, preserving the identical incumbent, local edits and saved bindings', async () => {
+        const app = await packagedPostgres();
+        const originalRef = { ...templateRef, itemId: 'postgresql' };
+        const input = { template: app, templateRef: originalRef, source: JSON.parse(app.compose.document), bindings: [binding] };
+        const first = savePostgresPreparation(prepareDeploymentTemplateInstantiationV1(input));
+        const secondBinding = createDeploymentSecretVariableBindingV1({ name: binding.name, phase: binding.phase,
+            resourceId: 'second-password', resourceRevision: 2 });
+        const added = savePostgresPreparation(prepareDeploymentTemplateInstantiationV1({ ...input, intent: 'add',
+            current: first, bindings: [secondBinding], volumeBindings: [{ templateVolumeId: app.volumes[0]!.id, source: 'second-data' }] }),
+        first.content);
+        const incumbent = first.source.services.database;
+        expect(added.source.services.database).toEqual(incumbent);
+        expect(added.source.services['database-2'].image).toBe(incumbent.image);
+        added.source.services['database-2'].environment.TZ = 'Europe/Amsterdam';
+        const expected = { ...added.source.services, 'database-2': { ...added.source.services['database-2'], image: 'postgres:18' } };
+        const nextSource = JSON.parse(app.compose.document);
+        nextSource.services.database.image = 'postgres:18';
+        const update = { ...input, bindings: [], source: nextSource,
+            templateRef: { ...originalRef, version: '2' } };
+        const preview = preparePostgresUpdate(update, added);
+        expect(JSON.parse(preview.document).services).toEqual(expected);
+        expect(preview.bindings).toEqual(added.content.bindings.filter(binding => binding.purpose === 'variable' && binding.name.endsWith('_2')));
+        expect(preview.bindings).toContainEqual(expect.objectContaining({ name: 'DB_PASSWORD_2', source: secondBinding.source }));
+        const saved = savePostgresPreparation(preparePostgresUpdate(update, added), added.content);
+        expect(saved.source.services).toEqual(expected);
+        expect(saved.source.volumes).toEqual(added.source.volumes);
+        expect(saved.content.bindings).toEqual(added.content.bindings);
+        expect(saved.content.template?.data?.map(data => data.service)).toEqual(['database', 'database-2']);
+
+        // A later update still finds the installation after the original service leaves Compose.
+        const { database: _removed, ...remainingServices } = saved.source.services;
+        const nextImage = 'postgres:19';
+        const later = preparePostgresUpdate({ ...update, templateRef: { ...originalRef, version: '3' },
+            source: { ...nextSource, services: { ...nextSource.services, database: { ...nextSource.services.database, image: nextImage } } } },
+        { ...saved, source: { ...saved.source, services: remainingServices } });
+        expect(JSON.parse(later.document).services).toEqual({
+            'database-2': { ...expected['database-2'], image: nextImage },
+        });
+
+        const ambiguous = { ...added, content: { ...added.content, template: {
+            templateRef: originalRef, compose: app.compose, services: added.content.template!.services,
+            definition: added.content.template!.definition,
+        } } };
+        expect(() => preparePostgresUpdate(update, ambiguous)).toThrowError(expect.objectContaining({ code: 'template_needs_review' }));
+    });
+
+    it('saves an installed PgBouncer and its selector, then removes both when explicitly deselected', async () => {
+        const app = await packagedPostgres();
+        const originalRef = { ...templateRef, itemId: 'postgresql' };
+        const input = { template: app, templateRef: originalRef, source: JSON.parse(app.compose.document), bindings: [binding] };
+        const installed = savePostgresPreparation(prepareDeploymentTemplateInstantiationV1({ ...input, companions: ['pgbouncer'] }));
+        const update = { ...input, bindings: [], templateRef: { ...originalRef, version: '2' } };
+        const kept = savePostgresPreparation(preparePostgresUpdate(update, installed), installed.content);
+        expect(kept.source.services).toEqual(installed.source.services);
+        expect(kept.content.definition).toMatchObject({ services: ['database', 'pgbouncer'] });
+        expect(kept.source.secrets).toEqual(installed.source.secrets);
+
+        const removed = savePostgresPreparation(preparePostgresUpdate({ ...update, companions: [] }, kept), kept.content);
+        expect(removed.source.services).toEqual({ database: kept.source.services.database });
+        expect(removed.content.definition).toMatchObject({ services: ['database'] });
+        expect(removed.source.secrets).toBeUndefined();
+
+        // A service the person adds separately must not become owned by a later catalog update.
+        const locallyRestored = { ...removed, source: { ...removed.source,
+            services: { ...removed.source.services, pgbouncer: installed.source.services.pgbouncer } } };
+        expect(() => preparePostgresUpdate({ ...update, companions: ['pgbouncer'] }, locallyRestored))
+            .toThrowError(expect.objectContaining({ code: 'template_service_conflict' }));
+    });
+
+    it('updates and removes only the suffixed PgBouncer while retaining the all-services selection', async () => {
+        const app = await packagedPostgres();
+        const originalRef = { ...templateRef, itemId: 'postgresql' };
+        const input = { template: app, templateRef: originalRef, source: JSON.parse(app.compose.document),
+            bindings: [binding], companions: ['pgbouncer'] };
+        const first = savePostgresPreparation(prepareDeploymentTemplateInstantiationV1(input));
+        if (first.content.definition.kind === 'stored') first.content.definition.services = [];
+        const secondBinding = createDeploymentSecretVariableBindingV1({ name: binding.name, phase: binding.phase,
+            resourceId: 'second-password', resourceRevision: 2 });
+        const added = savePostgresPreparation(prepareDeploymentTemplateInstantiationV1({
+            ...input, intent: 'add', current: first, bindings: [secondBinding],
+        }), first.content);
+        const { companions: _choice, ...implicitUpdate } = { ...input, bindings: [], templateRef: { ...originalRef, version: '2' } };
+        implicitUpdate.source = structuredClone(input.source);
+        implicitUpdate.source.services.pgbouncer.image = 'edoburu/pgbouncer:v1.26.0-p0';
+        const kept = savePostgresPreparation(preparePostgresUpdate(implicitUpdate, added), added.content);
+        expect(kept.source.services).toEqual({ ...added.source.services, 'pgbouncer-2': {
+            ...added.source.services['pgbouncer-2'], image: implicitUpdate.source.services.pgbouncer.image,
+        } });
+        expect(kept.source.secrets).toEqual(added.source.secrets);
+
+        const removed = savePostgresPreparation(preparePostgresUpdate({ ...implicitUpdate, companions: [] }, kept), kept.content);
+        expect(removed.source.services).toEqual({
+            database: kept.source.services.database, pgbouncer: kept.source.services.pgbouncer,
+            'database-2': kept.source.services['database-2'],
+        });
+        expect(removed.content.definition).toMatchObject({ services: [] });
+        expect(removed.source.secrets).toEqual({ pgbouncer_auth_file: kept.source.secrets.pgbouncer_auth_file });
+    });
+});
 
 describe('PostgreSQL PgBouncer companion (P45-R37)', () => {
     it('adds nothing unless selected: the app keeps its direct connection and no pooler service or auth secret exists', async () => {

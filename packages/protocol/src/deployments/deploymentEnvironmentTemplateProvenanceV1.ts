@@ -1,4 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DeploymentTemplateInstantiateInputV1Schema } from './deploymentTemplateInstantiationV1.js';
 import { DeploymentTemplateDataV1Schema, DeploymentTemplateV1Schema } from '../plugins/contributions/deploymentTemplates.js';
 import { DeploymentTemplateRefV1Schema, DeploymentDigestV1Schema, DeploymentRepositoryDefinitionV1Schema } from './storedAppInputV1.js';
 import { DeploymentEnvironmentContentCasV1Schema } from './deploymentArtifactContentReferenceV1.js';
@@ -11,8 +13,13 @@ const databaseInventory = z.union([z.array(DeploymentTemplateDataV1Schema), Depl
 /** Private provenance only. Definition owns applied Compose; bindings own all credential references. */
 export const DeploymentEnvironmentTemplateProvenanceV1Schema = z.strictObject({
     templateRef: DeploymentTemplateRefV1Schema,
-    /** Pristine selected source for the next three-way merge, before bindings and local edits. */
+    /** Selected catalog source for the next three-way merge, before bindings and local edits. */
     compose: z.optional(DeploymentTemplateV1Schema.shape.compose),
+    /** Names chosen at installation. When present, compose already uses this namespace. */
+    installation: z.optional(lazyZodSchema(() => z.strictObject({
+        ordinal: z.number().check(z.int(), z.minimum(1)),
+        volumeBindings: DeploymentTemplateInstantiateInputV1Schema.shape.volumeBindings,
+    }))),
     definition: z.union([
         z.strictObject({ kind: z.literal('stored'), contentRevision: DeploymentRevisionV1Schema, composeDigest: DeploymentDigestV1Schema }),
         DeploymentRepositoryDefinitionV1Schema,
