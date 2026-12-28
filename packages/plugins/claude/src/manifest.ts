@@ -6,7 +6,7 @@ import { CLAUDE_ACCOUNT_USAGE_PLAN_METADATA } from './connectedAccounts/planLabe
 import { CLAUDE_USAGE_MODEL_FAMILIES } from './connectedAccounts/usageModelFamilies.js';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { ANTHROPIC_NATIVE_CREDENTIAL_TRANSPORTS_V1 } from '@happier-dev/plugin-sdk/providers';
-import { buildQualifiedPluginContributionKey, definePlugin } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
@@ -91,6 +91,13 @@ function readActionString(input: unknown, key: string): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+function requireLaunchInvocationId(context: PluginInvocationContext): string {
+  if (!context.invocationId) {
+    throw new PluginError({ code: 'plugin_service_unavailable', message: 'Claude team launches require Action invocation identity.' });
+  }
+  return context.invocationId;
+}
+
 async function launchClaudeTeam(input: unknown, context: PluginInvocationContext) {
   const current = context.services.sessions.current;
   const teamId = readActionString(input, 'teamId');
@@ -102,7 +109,7 @@ async function launchClaudeTeam(input: unknown, context: PluginInvocationContext
       teamId,
       ...(readActionString(input, 'description') ? { description: readActionString(input, 'description') } : {}),
     },
-    idempotencyKey: `team:${teamId}`,
+    idempotencyKey: requireLaunchInvocationId(context),
   });
 }
 
@@ -123,7 +130,7 @@ async function launchClaudeTeammate(input: unknown, context: PluginInvocationCon
       instructions,
       runInBackground: true,
     },
-    idempotencyKey: `member:${teamId}:${memberLabel}`,
+    idempotencyKey: requireLaunchInvocationId(context),
   });
 }
 
