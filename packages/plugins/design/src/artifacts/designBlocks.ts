@@ -294,7 +294,8 @@ function nodePaths(tree: DesignLayerTreeV1) {
     return result;
 }
 
-function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1, editedVisibility: EditedVisibility) {
+function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: DesignLayerV1, editedVisibility: EditedVisibility,
+    nextPictureKeys: ReadonlySet<string>) {
     if (base.kind === 'text' && local.kind === 'text' && next.kind === 'text') {
         if (base.text === local.text) return 0;
         next.text = local.text;
@@ -303,9 +304,13 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
     if (base.kind !== 'element' || local.kind !== 'element' || next.kind !== 'element') return 0;
     let changes = 0;
     const binding = designBlockParameterKey(base);
+    // Picture values follow a moved binding when the new revision has a picture with that key.
+    const pictureBindingMoved = base.tag === 'img' && binding !== undefined
+        && binding !== designBlockParameterKey(next) && nextPictureKeys.has(binding);
     for (const field of ['attributes', 'styles'] as const) {
         for (const key of new Set([...Object.keys(base[field]), ...Object.keys(local[field])])) {
             if (field === 'attributes' && (designBlockProvenanceAttributes.has(key) || key === parameterAttribute)) continue;
+            if (pictureBindingMoved && (field === 'attributes' ? key === 'alt' : key === 'object-position')) continue;
             if (field === 'styles' && key === 'display' && binding !== undefined && editedVisibility.has(binding)
                 && (base.styles.display === 'none') !== (local.styles.display === 'none')) continue;
             if (base[field][key] === local[field][key]) continue;
@@ -314,7 +319,7 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
             if (key !== DESIGN_GRADIENT_VECTOR_ATTRIBUTE) changes++;
         }
     }
-    if (next.tag === 'img' && local.assetId !== base.assetId) {
+    if (!pictureBindingMoved && next.tag === 'img' && local.assetId !== base.assetId) {
         if (local.assetId === undefined) delete next.assetId;
         else next.assetId = local.assetId;
         changes++;
@@ -336,12 +341,83 @@ function slotTextNodes(tree: DesignLayerTreeV1, node: Element): string[] {
     return textIds;
 }
 
-function readSlots(tree: DesignLayerTreeV1, visibility: ReadonlySet<string> = new Set()): Map<string, SlotValue> {
+function matchReplacementBindingText(
+    base: DesignLayerTreeV1, original: { elementId: string; textIds: ReadonlySet<string>; sourceId: string; before: string },
+    next: DesignLayerTreeV1, replacement: { elementId: string; textIds: ReadonlySet<string> },
+    claimedNextIds: ReadonlySet<string | undefined>,
+): string | undefined {
+    const unclaimed = [...replacement.textIds].filter(id => !claimedNextIds.has(id));
+    // Republishing can replace the whole tree and change a default in the same edit.
+    if (original.textIds.size === 1 && replacement.textIds.size === 1) return unclaimed[0];
+    // Match direct text against the binding's direct text, independently of nested content like a badge.
+    const originalElement = base.nodes[original.elementId];
+    const nextElement = next.nodes[replacement.elementId];
+    const direct = originalElement?.kind === 'element' && originalElement.children.includes(original.sourceId)
+        && nextElement?.kind === 'element';
+    const oldIds = direct ? originalElement.children : original.textIds;
+    const nextIds = direct ? unclaimed.filter(id => nextElement.children.includes(id)) : unclaimed;
+    // Multiple leaves need a unique matching default on both sides.
+    const matchesDefault = (candidate: string, text: string) => candidate === text || (
+        text.trimEnd().length > 0 && candidate.startsWith(text) && /^\s/u.test(candidate.slice(text.trimEnd().length))
+    );
+    const candidates = nextIds.filter(id => {
+        const node = next.nodes[id];
+        return node?.kind === 'text' && matchesDefault(node.text, original.before);
+    });
+    if (candidates.length !== 1) return;
+    const candidate = next.nodes[candidates[0]!]!;
+    if (candidate.kind !== 'text') return;
+    const matchingDefaults = [...oldIds].filter(id => {
+        const node = base.nodes[id];
+        return node?.kind === 'text' && matchesDefault(candidate.text, node.text);
+    });
+    if (matchingDefaults.length === 1) return candidates[0];
+}
+
+function readTextBindings(tree: DesignLayerTreeV1, visibility: ReadonlySet<string>) {
+    const byKey = new Map<string, Map<string, Set<string>>>();
+    const boundTextIds = new Set<string>();
+    for (const [elementId, layer] of Object.entries(tree.nodes)) {
+        if (layer.kind !== 'element' || layer.tag === 'img') continue;
+        const key = designBlockParameterKey(layer);
+        if (key === undefined || visibility.has(key)) continue;
+        const textIds = new Set(slotTextNodes(tree, layer));
+        for (const id of textIds) boundTextIds.add(id);
+        const occurrences = byKey.get(key);
+        if (occurrences) occurrences.set(elementId, textIds);
+        else byKey.set(key, new Map([[elementId, textIds]]));
+    }
+    return { byKey, boundTextIds };
+}
+
+function readTextBindingEdits(base: DesignLayerTreeV1, baselineIds: ReadonlySet<string>,
+    local: DesignLayerTreeV1, localIds: ReadonlySet<string> | undefined) {
+    const edits: { sourceId: string | undefined; before: string; text: string }[] = [];
+    if (!localIds?.size) return { edits, unmatched: false };
+    const soleLocalId = localIds.size === 1 ? localIds.values().next().value : undefined;
+    // The field editor can create a text node in an empty field or after a reset.
+    const recreatedId = baselineIds.size <= 1 && soleLocalId !== undefined && !Object.hasOwn(base.nodes, soleLocalId)
+        ? soleLocalId : undefined;
+    const sourceIds = baselineIds.size > 0 ? baselineIds : [undefined];
+    for (const sourceId of sourceIds) {
+        const localId = sourceId !== undefined && localIds.has(sourceId) ? sourceId : recreatedId;
+        if (localId === undefined) continue;
+        const before = sourceId === undefined ? undefined : base.nodes[sourceId];
+        const node = local.nodes[localId];
+        const original = before?.kind === 'text' ? before.text : '';
+        if (node?.kind === 'text' && node.text !== original) edits.push({ sourceId, before: original, text: node.text });
+    }
+    const unmatched = [...localIds].some(id => id !== recreatedId && !baselineIds.has(id));
+    return { edits, unmatched };
+}
+
+function readSlots(tree: DesignLayerTreeV1, includeLegacyText: boolean, visibility: ReadonlySet<string> = new Set()): Map<string, SlotValue> {
     const slots = new Map<string, SlotValue>();
     for (const layer of Object.values(tree.nodes)) {
         if (layer.kind !== 'element') continue;
         const name = designBlockParameterKey(layer);
         if (name === undefined || slots.has(name)) continue;
+        if (!includeLegacyText && !visibility.has(name) && layer.tag !== 'img') continue;
         const value: SlotValue = visibility.has(name) ? { kind: 'boolean', visible: layer.styles.display !== 'none' }
             : layer.tag === 'img'
                 ? { kind: 'image', assetId: layer.assetId, alt: layer.attributes.alt, objectPosition: layer.styles['object-position'] }
@@ -360,7 +436,7 @@ function setOptionalValue(object: Record<string, string>, key: string, value: st
 }
 
 function applySlots(tree: DesignLayerTreeV1, slots: ReadonlyMap<string, SlotValue>, visibility: ReadonlySet<string>,
-    allocateId: () => string, baseValues?: ReadonlyMap<string, SlotValue>): Set<string> {
+    allocateId: () => string): Set<string> {
     const preserved = new Set<string>();
     for (const layer of Object.values(tree.nodes)) {
         if (layer.kind !== 'element') continue;
@@ -379,29 +455,15 @@ function applySlots(tree: DesignLayerTreeV1, slots: ReadonlyMap<string, SlotValu
             setOptionalValue(layer.styles, 'object-position', value.objectPosition);
         } else {
             const ids = slotTextNodes(tree, layer);
-            if (ids.length === 0 && baseValues?.get(name)?.kind !== 'text') {
+            if (ids.length === 0) {
                 const id = allocateId();
                 layer.children.push(id);
                 ids.push(id);
             }
-            const initial = baseValues?.get(name);
-            if (initial?.kind === 'text') {
-                value.texts.forEach((text, index) => {
-                    const before = initial.texts[index];
-                    if (text === before) return;
-                    const id = ids[index] ?? allocateId();
-                    if (ids[index] === undefined) layer.children.push(id);
-                    const next = tree.nodes[id];
-                    const suffix = before && next?.kind === 'text' && next.text.startsWith(before)
-                        ? next.text.slice(before.length) : '';
-                    tree.nodes[id] = { kind: 'text', text: text + suffix };
-                });
-            } else {
-                // Older placements have no baseline to identify which text was edited.
-                ids.forEach((id, index) => {
-                    tree.nodes[id] = { kind: 'text', text: index === 0 ? value.texts.join('') : '' };
-                });
-            }
+            // Older placements have no baseline to identify which text was edited.
+            ids.forEach((id, index) => {
+                tree.nodes[id] = { kind: 'text', text: index === 0 ? value.texts.join('') : '' };
+            });
         }
         preserved.add(name);
     }
@@ -435,12 +497,18 @@ export function refreshDesignBlockInstance(
     const base = readDesignBlockBaseline(oldRoot);
     const visibility = new Set(parameters.filter(parameter => parameter.kind === 'boolean').map(parameter => parameter.key));
     let localChangesKept = 0;
+    const keptTextSlots = new Set<string>();
+    const droppedTextSlots = new Set<string>();
     if (base && preserveParameters) {
-        const boundText = new Set(Object.values(base.tree.nodes).flatMap(layer => {
+        const { byKey: textBindings, boundTextIds } = readTextBindings(base.tree, visibility);
+        const { byKey: localTextBindings, boundTextIds: localBoundTextIds } = readTextBindings(oldTree, visibility);
+        const { byKey: nextTextBindings, boundTextIds: nextBoundTextIds } = readTextBindings(replacement, visibility);
+        const nextPictureKeys = new Set<string>();
+        for (const layer of Object.values(replacement.nodes)) {
+            if (layer.kind !== 'element' || layer.tag !== 'img') continue;
             const key = designBlockParameterKey(layer);
-            return layer.kind === 'element' && layer.tag !== 'img' && key !== undefined && !visibility.has(key)
-                ? slotTextNodes(base.tree, layer) : [];
-        }));
+            if (key !== undefined && !visibility.has(key)) nextPictureKeys.add(key);
+        }
         const basePaths = nodePaths(base.tree);
         const localPaths = nodePaths(oldTree);
         const nextBySource = new Map(Object.entries(sourceIds).map(([id, sourceId]) => [sourceId, id]));
@@ -465,7 +533,7 @@ export function refreshDesignBlockInstance(
             if (!local) {
                 const positionalLocalId = localPaths.get(path);
                 // Never attribute a surviving sibling from base.tree to a deleted base node.
-                if (positionalLocalId && !Object.hasOwn(base.tree.nodes, positionalLocalId)) {
+                if (positionalLocalId && !localBoundTextIds.has(positionalLocalId) && !Object.hasOwn(base.tree.nodes, positionalLocalId)) {
                     const candidate = oldTree.nodes[positionalLocalId];
                     if (!baseParentId || Object.hasOwn(oldTree.nodes, baseParentId)) {
                         local = candidate;
@@ -474,23 +542,104 @@ export function refreshDesignBlockInstance(
             }
             const own = base.tree.nodes[baseId]!;
             const next = replacement.nodes[nextId];
-            if (boundText.has(baseId) || !local || !next || (path !== '0' && own.kind === 'element' && next.kind === 'element'
+            if (boundTextIds.has(baseId) || localBoundTextIds.has(baseId) || nextBoundTextIds.has(nextId) || !local || !next
+                || (path !== '0' && own.kind === 'element' && next.kind === 'element'
                 && own.tag !== next.tag && own.attributes[parameterAttribute] !== next.attributes[parameterAttribute])) continue;
-            localChangesKept += keepLocalProperties(own, local, next, editedVisibility);
+            localChangesKept += keepLocalProperties(own, local, next, editedVisibility, nextPictureKeys);
         }
+        const textChanges = new Map<string, string>();
+        function keepText(key: string, elementId: string, id: string | undefined, text: string) {
+            if (id === undefined) {
+                const element = replacement.nodes[elementId];
+                if (element?.kind !== 'element') return;
+                id = allocateId();
+                element.children.unshift(id);
+            }
+            textChanges.set(id, text);
+            localChangesKept++;
+            keptTextSlots.add(key);
+        }
+        for (const [key, occurrences] of textBindings) {
+            const nextOccurrences = nextTextBindings.get(key);
+            const localOccurrences = localTextBindings.get(key);
+            const newLocal = [...(localOccurrences ?? [])].filter(([id]) => !occurrences.has(id));
+            const missingLocal = newLocal.length > 0 ? [...occurrences.keys()].filter(id => !localOccurrences?.has(id)) : [];
+            // An Agent can replace the bound element while retaining its parameter key.
+            const recreated = missingLocal.length === 1 && newLocal.length === 1 ? newLocal[0] : undefined;
+            if (newLocal.length > 0 && recreated === undefined) droppedTextSlots.add(key);
+            const changes = [...occurrences].map(([baseElementId, baselineIds]) => {
+                const nextElementId = nextBySource.get(base.sourceIds[baseElementId] ?? '');
+                const stable = nextElementId !== undefined && nextOccurrences?.has(nextElementId) ? nextElementId : undefined;
+                const localIds = localOccurrences?.get(baseElementId) ?? (baseElementId === missingLocal[0] ? recreated?.[1] : undefined);
+                const { edits, unmatched } = readTextBindingEdits(base.tree, baselineIds, oldTree, localIds);
+                return { baseElementId, stable, baselineIds, edits, unmatched };
+            });
+            const shared = changes[0]?.edits[0]?.text;
+            // A fresh tree can carry a shared edit only if every old occurrence had that edit.
+            if (nextOccurrences && changes.length > 1 && shared !== undefined
+                && changes.every(({ stable, baselineIds, edits, unmatched }) => stable === undefined && baselineIds.size <= 1
+                    && !unmatched && edits.length === 1 && edits[0]!.text === shared
+                    && !nextBySource.has(base.sourceIds[edits[0]!.sourceId ?? ''] ?? ''))) {
+                for (const [elementId, textIds] of nextOccurrences) {
+                    const id = textIds.values().next().value;
+                    if (textIds.size > 1 || (id !== undefined && claimedNextIds.has(id))) droppedTextSlots.add(key);
+                    else keepText(key, elementId, id, shared);
+                }
+                continue;
+            }
+
+            // A unique explicit binding can identify a moved or replaced element.
+            const moved = occurrences.size === 1 && nextOccurrences?.size === 1 ? nextOccurrences.entries().next().value : undefined;
+            for (const { baseElementId, stable, baselineIds, edits, unmatched } of changes) {
+                if (unmatched) droppedTextSlots.add(key);
+                const elementId = stable ?? moved?.[0];
+                const target = stable === undefined ? moved?.[1] : nextOccurrences?.get(stable);
+                for (const { sourceId, before, text } of edits) {
+                    if (elementId === undefined || target === undefined) {
+                        droppedTextSlots.add(key);
+                        continue;
+                    }
+                    const nextTextId = nextBySource.get(base.sourceIds[sourceId ?? ''] ?? '');
+                    if (nextTextId === undefined && target.size === 0 && baselineIds.size <= 1) {
+                        keepText(key, elementId, undefined, text);
+                        continue;
+                    }
+                    let targetId: string | undefined;
+                    if (nextTextId !== undefined) {
+                        if (target.has(nextTextId)) targetId = nextTextId;
+                    } else if (sourceId === undefined && target.size === 1) {
+                        const id = target.values().next().value;
+                        if (!claimedNextIds.has(id)) targetId = id;
+                    } else if (sourceId !== undefined) {
+                        targetId = matchReplacementBindingText(base.tree,
+                            { elementId: baseElementId, textIds: baselineIds, sourceId, before },
+                            replacement, { elementId, textIds: target }, claimedNextIds);
+                    }
+                    const next = targetId === undefined ? undefined : replacement.nodes[targetId];
+                    if (targetId === undefined || next?.kind !== 'text') {
+                        droppedTextSlots.add(key);
+                        continue;
+                    }
+                    const suffix = before && next.text.length > before.length && next.text.startsWith(before)
+                        ? next.text.slice(before.trimEnd().length) : '';
+                    keepText(key, elementId, targetId, text + (/\s$/u.test(text) ? suffix.trimStart() : suffix));
+                }
+            }
+        }
+        for (const [id, text] of textChanges) replacement.nodes[id] = { kind: 'text', text };
     }
     if (!base && oldRoot.kind === 'element' && newRoot.kind === 'element') {
         for (const key of Object.keys(newRoot.styles).filter(placement)) delete newRoot.styles[key];
         for (const [key, value] of Object.entries(oldRoot.styles)) if (placement(key)) newRoot.styles[key] = value;
     }
-    const oldValues = readSlots(oldTree);
-    const baseValues = base && readSlots(base.tree);
+    const oldValues = readSlots(oldTree, !base);
+    const baseValues = base && readSlots(base.tree, false);
     const slots = preserveParameters ? new Map([...oldValues].filter(([key, value]) => {
         const initial = baseValues?.get(key);
         return !initial || !sameSlotValue(initial, value);
     })) : new Map<string, SlotValue>();
     for (const [key, { visible }] of editedVisibility) slots.set(key, { kind: 'boolean', visible });
-    const alreadyMerged = base ? readSlots(replacement, visibility) : undefined;
+    const alreadyMerged = base ? readSlots(replacement, false, visibility) : undefined;
     const merged = new Set<string>();
     for (const [key, value] of slots) {
         const initial = baseValues?.get(key);
@@ -506,8 +655,13 @@ export function refreshDesignBlockInstance(
         }
         if (value.kind !== 'boolean' && sameSlotValue(next, slots.get(key))) merged.add(key);
     }
-    const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), visibility, allocateId, baseValues);
+    const preserved = applySlots(replacement, new Map([...slots].filter(([key]) => !merged.has(key))), visibility, allocateId);
     for (const key of merged) preserved.add(key);
+    const carriedSlotCount = preserved.size - merged.size;
+    const labels = new Map(parameters.map(parameter => [parameter.key, parameter.label]));
+    const droppedSlots = new Set([...droppedTextSlots].map(key => labels.get(key) ?? key));
+    for (const key of slots.keys()) if (!preserved.has(key)) droppedSlots.add(editedVisibility.get(key)?.label ?? key);
+    for (const key of keptTextSlots) preserved.add(key);
     let replacementTree = replacement;
     let nextParameters = parameters;
     let parameterCopies: Record<string, string> | undefined;
@@ -530,8 +684,8 @@ export function refreshDesignBlockInstance(
     ];
     return {
         operations, parameters: nextParameters, parameterCopies, refreshedRootIds: replacementTree.roots,
-        localChangesKept: base ? localChangesKept + preserved.size - merged.size : preserved.size,
+        localChangesKept: localChangesKept + carriedSlotCount,
         preservedSlots: [...preserved].sort(),
-        droppedSlots: [...slots.keys()].filter(name => !preserved.has(name)).map(name => editedVisibility.get(name)?.label ?? name).sort(),
+        droppedSlots: [...droppedSlots].sort(),
     };
 }
