@@ -356,10 +356,12 @@ export function enableAuthentication(app: Fastify) {
                     && isMachineCliSignIn({ authTokenKind: requesterVerification.principal.kind,
                         authMachineId: requesterVerification.principal.signIn?.machineId }))) ? requesterVerification.principal : undefined;
             const makesOtherComputerSignIn = request.routeOptions?.url === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
-            const controllerSignIn = makesOtherComputerSignIn && requesterVerification?.status === 'verified'
-                && requesterVerification.principal.otherComputer ? requesterVerification.principal : undefined;
+            const publisherSignIn = makesOtherComputerSignIn && requesterVerification?.status === 'verified'
+                ? requesterVerification.principal : undefined;
+            const otherComputerSignIn = publisherSignIn?.otherComputer
+                ? { accountId: publisherSignIn.accountId, machineId: publisherSignIn.otherComputer.machineId } : undefined;
             if (
-                (makesOtherComputerSignIn ? !controllerSignIn : authHeader !== undefined && !installedPrincipal)
+                (makesOtherComputerSignIn ? !otherComputerSignIn : authHeader !== undefined && !installedPrincipal)
                 || !executionAuthorization
                 || !machineSignature
                 || !effectActionId
@@ -398,6 +400,7 @@ export function enableAuthentication(app: Fastify) {
                 effectActionId,
                 encodedTarget,
                 ...signed,
+                ...(otherComputerSignIn ? { otherComputerSignIn } : {}),
                 deploymentPreviewArtifactAdmission: readScalarHeader(request.headers[DEPLOYMENT_PREVIEW_ARTIFACT_READ_HEADER_V1]) ?? undefined,
                 ...(readScalarHeader(request.headers[APPROVED_ASK_REPLAY_VERIFY_HEADER_V1]) === '1' ? { approvedAskReplay: true as const } : {}),
                 workflowRunId: readScalarHeader(request.headers[EXTERNAL_ACTION_WORKFLOW_RUN_HEADER_V1]) ?? undefined,
@@ -431,12 +434,6 @@ export function enableAuthentication(app: Fastify) {
                 })
                 : await verifyExternalActionDomainExecutionRequest({ ...proof, resolveCurrentSessionMachine: app.resolveCurrentSessionMachine });
             if (!verified) return refuseExecution();
-            if (controllerSignIn && (proof.path !== ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1
-                || !verified.deploymentChildAdmission || verified.binding.accountId !== controllerSignIn.accountId
-                || verified.deploymentChildSigner?.machineId !== verified.binding.machineId
-                || verified.deploymentChildSigner?.machineId !== controllerSignIn.otherComputer?.machineId)) {
-                return refuseExecution('verification_purpose');
-            }
             const restrictedAdmission = await admitRestrictedMachineActionRoute(
                 installedPrincipal, verified, request, restrictedMachineSessionRoute,
             );
@@ -468,18 +465,18 @@ export function enableAuthentication(app: Fastify) {
                 stampApiTokenPrincipal(request, verified.principal);
             }
             request.authRestrictedMachine = installedPrincipal?.restrictedMachine;
-            if (controllerSignIn) {
-                request.authOtherComputer = controllerSignIn.otherComputer;
-                request.authTokenAuthenticationEvidence = controllerSignIn.authenticationEvidence;
+            if (otherComputerSignIn && publisherSignIn) {
+                request.authOtherComputer = publisherSignIn.otherComputer;
+                request.authTokenAuthenticationEvidence = publisherSignIn.authenticationEvidence;
             }
             request.authAuthority = narrowCredentialAuthority(verified.effectiveAuthority,
-                installedPrincipal || controllerSignIn ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
+                installedPrincipal || otherComputerSignIn ? "account_automation" : request.headers[AUTHORITY_CEILING_HEADER_V1]);
             if (await isApiTokenRequestOriginDenied(request)) {
                 return sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }
             request.externalActionExecutionAuthorized = true;
             // A step on another person's computer reaches no more than the sign-in that computer holds for the Run.
-            if (proof.workflowRunId !== undefined && verified.binding.accountId !== verified.binding.custodianAccountId) {
+            if (!otherComputerSignIn && proof.workflowRunId !== undefined && verified.binding.accountId !== verified.binding.custodianAccountId) {
                 request.authOtherComputer = { v: 1, machineId: verified.binding.machineId };
             }
             request.externalActionCurrentnessResponse = verified.currentnessResponse;

@@ -241,15 +241,16 @@ async function readInstalledSessionRequestPrincipal(
 /** FIN provenance is signed by its assigned executor, then read from Home's Run. */
 async function readInstalledWorkflowRequestPrincipal(actionId: string,
     body: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>,
-    principal: ExternalActionServerPrincipalV1): Promise<Readonly<{ principal: ExternalActionServerPrincipalV1;
-        workflowAdmission?: WorkflowExternalActionAdmission }> | null> {
+    principal: ExternalActionServerPrincipalV1, signInMachineId: string | undefined,
+): Promise<Readonly<{ principal: ExternalActionServerPrincipalV1; workflowAdmission?: WorkflowExternalActionAdmission }> | null> {
     const origin = body.workflowActionOrigin;
     if (!origin || !body.installationProof || !('authentication' in principal)) return null;
     const homeId = await getOrCreateServerIdentityId();
     const source = await db.machine.findFirst({ where: { id: body.machineId,
         revokedAt: null, replacedByMachineId: null }, select: { accountId: true, installationId: true, installationPublicKey: true } });
+    const foreignPublisher = !body.executionAuthorization && source?.accountId !== principal.accountId;
     if (!source?.installationId || !source.installationPublicKey
-        || !body.executionAuthorization && source.accountId !== principal.accountId
+        || foreignPublisher && (signInMachineId !== body.machineId || body.envelope.target?.kind !== 'machine')
         || !verifyMachineInstallationProof({ publicKey: source.installationPublicKey, proof: body.installationProof,
             payload: { version: 1, accountId: principal.accountId, machineId: body.machineId, installationId: source.installationId,
                 externalActionOrigin: { homeId, actionId, requestId: body.envelope.requestId!,
@@ -274,7 +275,9 @@ async function readInstalledWorkflowRequestPrincipal(actionId: string,
             ...(actionId === 'deployments.targets.link' ? { deploymentLinkAdmission: {
                 environmentId: projectExternalActionDeploymentLinkEnvelopeEnvironmentIdV1({ actionId, envelope: body.envelope }) ?? '',
                 replacement: projectExternalActionDeploymentLinkEnvelopeReplacementV1({ actionId, envelope: body.envelope }) } } : {}),
-            publisherMachineId: body.machineId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
+            publisherMachineId: body.machineId,
+            ...(foreignPublisher ? { publisherInstallationId: source.installationId } : {}),
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
             ...(body.envelope.idempotencyKey === undefined ? {} : { idempotencyKey: body.envelope.idempotencyKey }),
             actionId, requestId: body.envelope.requestId!, workflowActionOrigin: origin,
             target: body.envelope.target ?? { kind: 'machine', machineId: body.machineId } })) return null;
@@ -1054,7 +1057,7 @@ export function registerExternalActionRoutes(
             }
             let workflowAdmission: WorkflowExternalActionAdmission | undefined;
             if (body.data.workflowActionOrigin) {
-                const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, body.data, principal);
+                const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, body.data, principal, request.authOtherComputer?.machineId);
                 if (!installedWorkflow) return sendExternalActionCredentialScopeRefusal(reply, request,
                     'workflow_run_purpose', body.data.envelope.requestId, 'mint');
                 principal = installedWorkflow.principal;
@@ -1751,7 +1754,7 @@ export function registerExternalActionRoutes(
                 admittedRoot = relay;
                 principal = relay.principal;
             } else if (principal && wrapped.success && wrapped.data.workflowActionOrigin) {
-                const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, wrapped.data, principal);
+                const installedWorkflow = await readInstalledWorkflowRequestPrincipal(actionId.data, wrapped.data, principal, request.authOtherComputer?.machineId);
                 principal = installedWorkflow?.principal ?? null;
                 workflowAdmission = installedWorkflow?.workflowAdmission;
             } else if (wrapped.success && wrapped.data.managedContinuation) {

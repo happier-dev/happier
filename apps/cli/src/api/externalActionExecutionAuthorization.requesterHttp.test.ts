@@ -1,5 +1,6 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { answerOtherComputerSignIn, createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -1276,12 +1277,13 @@ describe('requester HTTP authority on the existing external Action carrier', () 
 
   // Owner ruling 2026-11-23 "tell once, never block": a Workflow leaf on a Machine
   // another person holds seals to Home's verified destination like any other use.
-  it.each(['sealed', 'installation', 'custodian', 'account_automation', 'api_token'] as const)(
+  it.each(['sealed', 'shared_publisher', 'installation', 'custodian', 'account_automation', 'api_token'] as const)(
     'seals a Workflow leaf on another person\'s Machine to the Home-verified installation only (%s)', async variant => {
     // Both CLI sign-ins carry the requester's identity; the automation authority travels with them.
     const authentication = variant === 'account_automation' || variant === 'api_token' ? { kind: 'account' as const, tokenEpoch: 7 }
-      : { kind: 'terminal' as const, tokenEpoch: 9 };
+      : { kind: 'terminal' as const, tokenEpoch: variant === 'shared_publisher' ? 0 : 9 };
     const token = variant === 'account_automation' || variant === 'api_token' ? accountToken
+      : variant === 'shared_publisher' ? createOtherComputerSignInToken('bob', 'publisher')
       : `${encodeTokenPart({ alg: 'none' })}.${encodeTokenPart({ sub: 'bob', tokenEpoch: 9,
         provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })}.signature`;
     const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
@@ -1310,8 +1312,21 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     let minted = 0;
     let delivered: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse> | undefined;
     vi.spyOn(axios, 'post').mockImplementation(async (url, raw, config) => {
-      const otherComputerSignIn = answerOtherComputerSignIn(String(url), raw, config);
-      if (otherComputerSignIn) return otherComputerSignIn;
+      const headers = Object.fromEntries(Object.entries(config?.headers ?? {}));
+      const otherComputerSignIn = answerOtherComputerSignIn(String(url), raw, { headers });
+      if (otherComputerSignIn) {
+        if (variant !== 'shared_publisher') return otherComputerSignIn;
+        const path = ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
+        const signature = config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER];
+        const authorized = config?.headers?.Authorization === `Bearer ${token}`
+          && config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'foreign-leaf-root'
+          && typeof signature === 'string' && verifyExternalActionMachineRequestV1({
+            authorizationToken: 'foreign-leaf-root', effectActionId: actionId, target: controller,
+            installationId: 'publisher-installation', requestId, method: 'POST', path, body: raw,
+            publicKey: keys.publicKey, signature,
+          });
+        return authorized ? otherComputerSignIn : { status: 403, data: { error: 'present_user_required' } };
+      }
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(raw)));
       if (String(url).endsWith('/execution-authorization')) {
         minted += 1;

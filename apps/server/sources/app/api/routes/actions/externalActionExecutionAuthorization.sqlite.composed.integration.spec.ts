@@ -236,6 +236,7 @@ import { db, getActivePrismaRuntime, initDbSqlite, shutdownDbClient } from "@/st
 import { inTx } from "@/storage/inTx";
 import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { registerAccountSignInRoutes } from '@/app/api/routes/auth/registerAccountSignInRoutes';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { registerAccountApiTokenManagementRoutes } from '@/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -17427,6 +17428,37 @@ describe("external Action execution authorization", () => {
                     expect(await readCurrentWorkspaceSyncProjectSourceAuthorization({ ...root,
                         binding: { ...root.binding, workspaceSyncAdmission } }, workspaceSyncSourceRouting, child.id)).toBeNull();
                 }
+            }
+            if (version === 2 && boundary === 'Home') {
+                const path = ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
+                const post = (body: { machineId: string }, bearer: string, privateKey?: Uint8Array) =>
+                    app.inject({ method: 'POST', url: path, payload: body, headers: {
+                        ...(privateKey ? createExternalActionAuthorizedRequestHeaders({
+                            authorization: root, effectActionId: 'projects.open', target: root.binding.target,
+                            installationId: target.installationId!, privateKey, method: 'POST', path, body,
+                        }) : {}),
+                        authorization: `Bearer ${bearer}`,
+                    } });
+                const publisher = await post({ machineId: target.id }, token);
+                expect(publisher.statusCode, publisher.body).toBe(200);
+                const publisherToken = publisher.json().token;
+                const forwarded = await post({ machineId: child.id }, publisherToken, targetKey.secretKey);
+                expect(forwarded.statusCode, forwarded.body).toBe(200);
+                expect(await auth.verifyToken(forwarded.json().token)).toMatchObject({ userId: fixture.account.id,
+                    authority: 'account_automation', otherComputer: { machineId: child.id } });
+
+                const foreignOwnToken = await auth.createToken(targetCustodian.id, undefined,
+                    { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+                const foreign = await post({ machineId: target.id }, foreignOwnToken);
+                expect(foreign.statusCode, foreign.body).toBe(200);
+                for (const refusal of [
+                    await post({ machineId: child.id }, foreign.json().token, targetKey.secretKey),
+                    await post({ machineId: writer.id }, publisherToken, targetKey.secretKey),
+                    await post({ machineId: child.id }, publisherToken, childKey.secretKey),
+                    await post({ machineId: child.id }, forwarded.json().token, targetKey.secretKey),
+                ]) expect(refusal.statusCode, refusal.body).toBe(403);
+                const bare = await post({ machineId: child.id }, publisherToken);
+                expect(bare.json()).toEqual({ error: 'present_user_required' });
             }
             const originalTransportRequestId = crypto.randomUUID();
             const signedRequest = { authorizationToken: root.token, effectActionId: 'projects.open', target: root.binding.target,

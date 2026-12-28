@@ -22,7 +22,7 @@ export type MachineWorkflowOriginPhase = 'admission' | 'execution';
 
 export type DeploymentWorkflowOriginInput = Readonly<{
     accountId: string; machineId: string; actionId: string; requestId: string; target: ExternalActionTargetV1;
-    requestEnvelopeDigest?: string; idempotencyKey?: string; publisherMachineId?: string;
+    requestEnvelopeDigest?: string; idempotencyKey?: string; publisherMachineId?: string; publisherInstallationId?: string;
     serverIdentityId?: string; installationId?: string; custodianAccountId?: string; environmentId?: string;
     admittedMachineRole?: ExternalActionExecutionAuthorizationBindingV1['admittedMachineRole'];
     authentication?: Readonly<{ evidence?: readonly AuthTokenAuthenticationEvidenceV1[] }>;
@@ -39,7 +39,7 @@ export type DeploymentWorkflowOriginInput = Readonly<{
 /** Home proves accepted Run placement; the receiving daemon opens and matches its exact child. */
 export async function readCurrentMachineWorkflowOriginInTx(reader: Tx, input: Readonly<{
     accountId: string; machineId: string; requestId: string; target: ExternalActionTargetV1;
-    requestEnvelopeDigest?: string; publisherMachineId?: string;
+    requestEnvelopeDigest?: string; publisherMachineId?: string; publisherInstallationId?: string;
     installationId?: string; custodianAccountId?: string;
     workflowActionOrigin?: ExternalActionExecutionAuthorizationBindingV1['workflowActionOrigin'];
 }>, phase: MachineWorkflowOriginPhase = 'admission'): Promise<Readonly<{
@@ -48,7 +48,10 @@ export async function readCurrentMachineWorkflowOriginInTx(reader: Tx, input: Re
     const origin = input.workflowActionOrigin;
     if (!origin || origin.requestId !== input.requestId || !input.requestEnvelopeDigest || input.target.kind !== 'machine') return null;
     const run = await reader.automationRun.findFirst({ where: { id: origin.runId,
-        workflowAcceptedSnapshotEnvelope: { not: null } }, select: {
+        workflowAcceptedSnapshotEnvelope: { not: null },
+        ...(input.publisherInstallationId ? { assignments: { some: { machineId: input.publisherMachineId,
+            admittedMachineInstallationId: input.publisherInstallationId } } } : {}),
+    }, select: {
         accountId: true, state: true, claimedByMachineId: true, workflowCustodyState: true,
     } });
     if (!run || run.accountId !== input.accountId || !run.claimedByMachineId
@@ -61,7 +64,8 @@ export async function readCurrentMachineWorkflowOriginInTx(reader: Tx, input: Re
     // receiver. Both retain the same claimed publisher above.
     if (input.machineId !== run.claimedByMachineId && input.machineId !== input.target.machineId) return null;
     const [source, target] = await Promise.all([
-        reader.machine.findFirst({ where: { id: run.claimedByMachineId, accountId: input.accountId,
+        reader.machine.findFirst({ where: { id: run.claimedByMachineId,
+            ...(input.publisherInstallationId ? { installationId: input.publisherInstallationId } : { accountId: input.accountId }),
             revokedAt: null, replacedByMachineId: null }, select: { installationId: true } }),
         reader.machine.findFirst({ where: { id: input.target.machineId,
             revokedAt: null, replacedByMachineId: null }, select: { installationId: true, accountId: true } }),

@@ -178,7 +178,7 @@ import { isV2ChangesSyncEnabled } from '@/api/session/sessionChangesSyncOnConnec
 import { createMachineSkillHostService, resolveMachineSkillInstallTarget } from '@/prompts/skills/machineInstall/machineSkillHost';
 import { createMachineSkillActionExecutor } from '@/prompts/skills/machineInstall/machineSkillActionExecutor';
 import { readPublishedMachineRow } from './machine/readPublishedMachineRow';
-import { createExternalActionMachineRpcExecution, readOwnContentRoot, readRecipientMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
+import { createExternalActionMachineRpcExecution, createOtherComputerSignInSigner, readOwnContentRoot, readRecipientMachineExecutorKeyPin, verifyExternalActionExecutionAuthorizationCurrent } from './externalActionExecutionAuthorization';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, externalActionTargetsEqualV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readEffectiveSystemJournalAccess, readRefreshedUserServiceGroups } from '@/daemon/service/userManagerGroups';
 import { PendingActivationRequestedEphemeralV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -6023,6 +6023,9 @@ export class ApiMachineClient {
                     purpose: { kind: 'workspace_sync_prepare', controller: { machineId: destination.machineId,
                         installationId: destination.installationId }, request: preparationRequest },
                     destinationCustodianAccountId: verified?.receivingMachineAdmission?.custodianAccountId,
+                    signOtherComputerSignIn: createOtherComputerSignInSigner({ authorization: signedAuthorization,
+                        effectActionId: signedAuthorization.binding.actionId, target: signedAuthorization.binding.target,
+                        installationId: installation.installationId, privateKey: installation.privateKey }),
                     ...recipient })
                 : signedAuthorization;
             if (!forwardedAuthorization || !await input.context.verifyMachineAdmissionCurrent?.()) throw unavailable();

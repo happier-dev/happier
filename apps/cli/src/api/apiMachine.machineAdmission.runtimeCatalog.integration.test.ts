@@ -455,6 +455,7 @@ describe('ApiMachineClient machine admission transport', () => {
   });
 
   it.each(['folder', 'git worktree', 'source admission refused', 'encrypted requester with Can use',
+    'encrypted requester with a Home sign-in refusal',
     'owned source without device confirmation', 'owned source with device confirmation',
     'owned source with a changed folder', 'owned source with a changed receiving computer',
     'owned source with changed link rows', 'owned source with a link and no requester context',
@@ -511,7 +512,8 @@ describe('ApiMachineClient machine admission transport', () => {
     const copyExpected = cliOpen || tokenOpen && !tokenMetadataOnly || targetKind === 'owned source with device confirmation'
       || oneTimeCopy && !withoutContext && !withoutConfirmation;
     const sourceCustodian = ownSource ? 'project-owner' : 'owner';
-    const encryptedGuest = ownSource || targetKind === 'encrypted requester with Can use' || copyToOwnComputer;
+    const refuseSignIn = targetKind === 'encrypted requester with a Home sign-in refusal';
+    const encryptedGuest = ownSource || targetKind === 'encrypted requester with Can use' || refuseSignIn || copyToOwnComputer;
     const targetCustodian = encryptedGuest && !copyToOwnComputer ? 'target-owner' : 'project-owner';
     const actorSecret = tweetnacl.randomBytes(32);
     const { createMachineContentCodec } = await import('@/api/machine/machineStoredContent');
@@ -617,8 +619,26 @@ describe('ApiMachineClient machine admission transport', () => {
       },
       readAdditionalHttpPostResponse: async (url, body, config) => {
         if (preparingChosenRequester) requesterAdmissionReads.push({ method: 'POST', path: new URL(url).pathname });
-        if (url.endsWith('/v1/account/sign-ins/other-computer')) {
-          expect(readHttpHeaders(config?.headers).get('Authorization')).toBe(`Bearer ${actorCredentials.token}`);
+        if (url.endsWith(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1)) {
+          const http = readHttpHeaders(config?.headers);
+          if (http.get('Authorization') === `Bearer ${guestCredentials.token}` && guestCredentials !== actorCredentials) {
+            if (!http.has(headers.EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) {
+              return { status: 403, data: { error: 'present_user_required' } };
+            }
+            const admitted = root.binding.workspaceSyncAdmission?.source;
+            const signed = http.get(headers.EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER) === root.token
+              && http.get(headers.EXTERNAL_ACTION_EFFECT_ACTION_HEADER) === root.binding.actionId
+              && http.get(headers.EXTERNAL_ACTION_RESOLVED_TARGET_HEADER) === signing.encodeExternalActionResolvedTargetV1(root.binding.target)
+              && signing.verifyExternalActionMachineRequestV1({ authorizationToken: root.token,
+                effectActionId: root.binding.actionId, target: root.binding.target, installationId: targetIdentity.installationId,
+                requestId: root.binding.requestId, method: 'POST', path: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1,
+                body, publicKey: targetKey.publicKey, signature: String(http.get(headers.EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER)) });
+            if (!signed || !admitted || (body as { machineId?: string }).machineId !== admitted.machineId || refuseSignIn) {
+              return { status: 403, data: { error: 'credential_scope_denied' } };
+            }
+          } else if (http.get('Authorization') !== `Bearer ${actorCredentials.token}`) {
+            return { status: 403, data: { error: 'credential_scope_denied' } };
+          }
           expect(body).toEqual({ machineId: 'source-parent' });
           return { status: 200, data: { token: sourceGuestCredentials.token } };
         }
@@ -731,7 +751,7 @@ describe('ApiMachineClient machine admission transport', () => {
         sourcePacketReceived = true;
         if (!sourceReceiver || !routing.sourceContext) throw new Error('The actual physical SOURCE receiver is not ready');
         targetTransport = await composeInstalledBindTargetTransport(fixture, { operationId: routing.operationId,
-          originalRoot: root, sourceRouting: routing, releaseReason: copyExpected && !oneTimeCopy ? 'relationship_committed' : 'copy_committed',
+          originalRoot: root, sourceRouting: routing, releaseReason: (copyExpected || encryptedGuest) && !oneTimeCopy ? 'relationship_committed' : 'copy_committed',
           bootstrapOperationId: encryptedGuest && !oneTimeCopy ? root.binding.workspaceSyncAdmission?.relationshipId : undefined,
           ...(encryptedGuest ? { sourceExecution: packet } : {}),
           installedIdentities: new Map([['source-parent', parentIdentity], ['target-child', targetIdentity]]) });
@@ -990,6 +1010,12 @@ describe('ApiMachineClient machine admission transport', () => {
       await expect(readFile(join(fixture.targetPath, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
       return;
     }
+    if (refuseSignIn) {
+      expect(response).toMatchObject({ kind: 'refused', code: 'credential_scope_denied', effectAttempted: false });
+      expect(sourcePacketReceived).toBe(false);
+      await expect(readFile(join(fixture.targetPath, 'payload.txt'))).rejects.toMatchObject({ code: 'ENOENT' });
+      return;
+    }
     if (refusedDestination) {
       expect(response).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
       expect(chosenRequesterPrepared).toBe(false);
@@ -1034,7 +1060,10 @@ describe('ApiMachineClient machine admission transport', () => {
       // This installed fixture has no native member on the chosen computer.
       // Its target authority can refuse the folder after SOURCE admits the
       // request, and the requester's staged link must stay disabled.
-      expect(materialization).toMatchObject({ kind: 'refused', code: 'workspace_sync_child_unavailable' });
+      expect(materialization, JSON.stringify({ response, sourceDiagnostics, target: targetTransport?.observed.rpcDiagnostics,
+        phaseOutcomes: targetTransport?.observed.phaseOutcomes,
+        settlementDiagnostics: settlementLog.mock.calls.filter(([message]) => message === '[Project Open] Source Sync settlement failed') }))
+        .toMatchObject({ kind: 'refused', code: 'workspace_sync_child_unavailable' });
       expect(response).toMatchObject({ kind: 'refused', code: 'workspace_sync_child_unavailable' });
       expect(targetTransport?.observed.phaseOutcomes).toEqual([
         expect.objectContaining({ phase: 'prepare', error: 'The qualified Project target Workspace is unavailable' }),

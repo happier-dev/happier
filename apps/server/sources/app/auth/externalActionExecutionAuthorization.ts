@@ -372,7 +372,7 @@ import { readDeploymentChildAdmissionInTx, readDeploymentChildMachineReadInTx, i
     type DeploymentChildAdmission, type DeploymentChildMachineRead } from '@/app/deployments/deploymentChildAuthorization';
 import { projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx } from '@/app/deployments/deploymentDomainService';
 import { readDeploymentChildHttpPurposeInTx, readDeploymentChildPeerGrantTarget } from './deploymentChildHttpPurpose';
-import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerInputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { isExternalActionManagedResourceAction, readExternalActionManagedAcquireResourceInTx, resolveManagedActionMachineAdmissionInTx, resolveSessionPresetActionMachineAdmissionInTx } from './externalActionManagedAdmission';
 import { resolveManagedNativeCredentialActionMachineAdmissionInTx, type ExternalActionManagedAdmissionContext } from './externalActionManagedNativeAdmission';
 import type { Machine, Prisma } from '@prisma/client';
@@ -1494,6 +1494,8 @@ export async function hasCurrentExternalActionWorkflowOriginInTx(reader: Tx, inp
         // The exact leaf already passed admission. Later effects only read Run liveness.
         return await reader.automationRun.findFirst({ where: { id: origin.runId, accountId: input.accountId,
             claimedByMachineId: input.publisherMachineId ?? (origin.sessionLeaf || selectedDatabaseRead ? input.machineId : { not: null }),
+            ...(input.publisherInstallationId ? { assignments: { some: { machineId: input.publisherMachineId,
+                admittedMachineInstallationId: input.publisherInstallationId } } } : {}),
             workflowAcceptedSnapshotEnvelope: { not: null }, workflowCustodyState: 'pending',
             state: { in: [...activeWorkflowRunStates] } }, select: { id: true } }) !== null;
     }
@@ -1858,6 +1860,7 @@ type ExternalActionExecutionRequestProof = Readonly<{
     path: string;
     body: unknown;
     deploymentChildExecution?: DeploymentChildExecutionProofV1;
+    otherComputerSignIn?: Readonly<{ accountId: string; machineId: string }>;
     reviewedChild?: ReviewedActionChildHttpProofV1;
     deploymentPreviewArtifactAdmission?: string;
     idempotencyKey?: string;
@@ -6786,9 +6789,100 @@ async function isSessionSectionHttpPurpose(verified: VerifiedSignedChildRequest,
         || proof.path === `/v1/machines/${encodeURIComponent(verified.binding.machineId)}`;
 }
 
+async function verifyWorkflowOtherComputerSignIn(
+    proof: ExternalActionExecutionRequestProof,
+    publisherMachineId: string,
+    target: ReturnType<typeof decodeExternalActionResolvedTargetV1>,
+): Promise<VerifiedExternalActionExecutionRequest | null> {
+    const binding = await auth.verifyExternalActionExecutionAuthorization(proof.authorizationToken);
+    if (!binding?.workflowActionOrigin || binding.admittedMachineRole === undefined || !('authentication' in binding)
+        || proof.effectActionId !== binding.actionId || binding.target.kind !== 'machine' || target?.kind !== 'machine'
+        || binding.target.machineId !== binding.machineId
+        || !isExternalActionResolvedTargetAllowedV1({ authorizedTarget: binding.target, resolvedTarget: target,
+            selectedMachineId: binding.machineId })) return null;
+    if (binding.serverIdentityId !== await initializeServerIdentityCache()) return null;
+    const source = await db.machine.findFirst({ where: { id: publisherMachineId, revokedAt: null, replacedByMachineId: null },
+        select: { installationId: true, installationPublicKey: true } });
+    if (!source?.installationId || !source.installationPublicKey || !verifyExternalActionMachineRequestV1({
+        authorizationToken: proof.authorizationToken, effectActionId: binding.actionId, target,
+        installationId: source.installationId, requestId: binding.requestId, method: proof.method, path: proof.path,
+        body: proof.body, idempotencyKey: proof.idempotencyKey, publicKey: source.installationPublicKey, signature: proof.machineSignature,
+    })) return null;
+    if (!await hasCurrentExternalActionWorkflowOriginInTx(db, { ...binding, publisherMachineId,
+        publisherInstallationId: source.installationId }, undefined, 'execution')
+        || !await hasCurrentExecutionMachineAdmission(binding)) return null;
+    const principal = projectAcceptedDeploymentPrincipal(binding);
+    return principal ? { binding, target, principal, effectActionId: binding.actionId, effectiveAuthority: 'account_automation' } : null;
+}
+
+/** One sign-in scope check, using the existing admission and signer for each retained hop. */
+async function verifyOtherComputerSignIn(
+    proof: ExternalActionExecutionRequestProof,
+): Promise<VerifiedExternalActionExecutionRequest | null> {
+    const publisher = proof.otherComputerSignIn;
+    const input = AccountSignInForOtherComputerInputSchema.safeParse(proof.body);
+    if (!publisher || !input.success || proof.method.toUpperCase() !== 'POST' || proof.reviewedChild) {
+        return refuseExternalActionExecutionRequest('verification_purpose', proof);
+    }
+    const requestedMachineId = input.data.machineId;
+    const refuse = () => proof.deploymentChildExecution
+        ? refuseExternalActionExecutionRequest('deployment_child_http', proof, undefined, undefined, 'child_purpose')
+        : refuseExternalActionExecutionRequest('verification_purpose', proof);
+
+    let verified: VerifiedExternalActionExecutionRequest;
+    let signerMachineId: string;
+    let destinationMachineId: string;
+    const packet = proof.deploymentChildExecution;
+    if (packet) {
+        if (packet.archiveOrigin || packet.nativeIncumbentSource) return refuse();
+        const child = await verifyCommon(proof);
+        if (!child) return null;
+        const routing = child.deploymentChildRouting;
+        const signer = child.deploymentChildSigner;
+        if (!routing || !child.deploymentChildAdmission || child.effectActionId !== routing.actionId
+            || signer?.machineId !== child.binding.machineId) return refuse();
+        verified = child;
+        signerMachineId = signer.machineId;
+        destinationMachineId = routing.machineId;
+    } else {
+        const target = decodeExternalActionResolvedTargetV1(proof.encodedTarget);
+        if (target?.kind !== 'machine') return refuse();
+        if (requestedMachineId !== target.machineId && (isProjectWorkspaceSyncOpenActionV1(proof.effectActionId)
+            || isProjectWorkspaceSyncPreparationActionV1(proof.effectActionId))) {
+            // The Project receiver is the bound signer. Only the SOURCE retained in its root can receive this sign-in.
+            const project = await verifyCommon(proof);
+            if (!project) return null;
+            const { binding } = project;
+            if (!project.boundMachineSigned || project.effectActionId !== binding.actionId || binding.handoffAdmission
+                || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return refuse();
+            const source = binding.workspaceSyncAdmission?.source;
+            if (!source) return refuse();
+            verified = project;
+            signerMachineId = binding.machineId;
+            destinationMachineId = source.machineId;
+        } else {
+            // A Workflow leaf binds the receiver. Its current Run names the publisher allowed to sign for it.
+            const leaf = await verifyWorkflowOtherComputerSignIn(proof, publisher.machineId, target);
+            if (!leaf) return refuse();
+            verified = leaf;
+            signerMachineId = publisher.machineId;
+            destinationMachineId = leaf.binding.machineId;
+        }
+    }
+
+    return verified.binding.accountId === publisher.accountId && signerMachineId === publisher.machineId
+        && destinationMachineId === requestedMachineId
+        ? { ...verified, effectiveAuthority: narrowCredentialAuthority(verified.effectiveAuthority, 'account_automation') }
+        : refuse();
+}
+
 export async function verifyExternalActionDomainExecutionRequest(
     proof: ExternalActionExecutionRequestProof,
 ): Promise<VerifiedExternalActionExecutionRequest | null> {
+    if (proof.otherComputerSignIn && proof.path !== ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) {
+        return refuseExternalActionExecutionRequest('verification_purpose', proof);
+    }
+    if (proof.path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) return verifyOtherComputerSignIn(proof);
     if (proof.deploymentChildExecution && !proof.deploymentChildExecution.externalActionExecution.deploymentChildRouting) {
         const target = decodeExternalActionResolvedTargetV1(proof.encodedTarget);
         const verified = target && await verifyBackupReceiverSetupRunHttp(proof, proof.effectActionId, target);
@@ -6798,15 +6892,6 @@ export async function verifyExternalActionDomainExecutionRequest(
     if (!verified) return null;
     const refuse = (phase: ExternalActionAuthorizationRefusalPhase, failure?: ActionExecuteFailure, reason?: DeploymentChildHttpRefusalReason) =>
         refuseExternalActionExecutionRequest(phase, proof, failure, { rootActionId: verified.binding.actionId, effectActionId: verified.effectActionId }, reason);
-    if (proof.path === ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1) {
-        const packet = proof.deploymentChildExecution;
-        const routing = verified.deploymentChildRouting;
-        return packet && !packet.archiveOrigin && routing && verified.effectActionId === routing.actionId
-            && await readDeploymentChildHttpPurposeInTx(db, routing, {
-                ...proof, nativeIncumbentSource: packet.nativeIncumbentSource,
-            }, verified.deploymentChildAdmission) === true
-            ? verified : refuse('deployment_child_http', undefined, 'child_purpose');
-    }
     const snapshotBatch = readSessionSnapshotBatchHttpDemand(proof);
     if (proof.path === '/v2/sessions/read-batch' && !snapshotBatch) return refuse('verification_purpose');
     // All reachable roots spend the same resolved private phase, including

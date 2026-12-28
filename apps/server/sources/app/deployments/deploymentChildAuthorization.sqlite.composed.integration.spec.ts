@@ -1,4 +1,4 @@
-import { installationRecipientFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientFixture, installationXWingFixture, installationXWingPublicKeyFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { acquireWorkflowRequesterCredentials, createWorkflowRequesterCustody } from '../../../../cli/src/daemon/workflows/requesterCustody';
 import { createRequesterBoundDeploymentActionDeps } from '../../../../cli/src/daemon/externalActions/deploymentActionDeps';
 import { startAutomationWorker } from '../../../../cli/src/daemon/automation/automationWorker';
@@ -194,7 +194,7 @@ import { buildDeploymentBackupActionInputV1 } from '@happier-dev/protocol/deploy
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { sealExternalActionOwnInstallationInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionRequesterAccountContextV1, sealExternalActionOwnInstallationInvocationV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantV2';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -293,6 +293,8 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protoco
 import { readProjectDeploymentDefaultsInTx } from '@/app/projects/projectDeploymentDefaultsService';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity, xWingPublicKeyFromSeed } from '@/testkit/machineSecretGrantKeys.testkit';
 import { makeOtherComputerSignIn } from '@/testkit/otherComputerSignIn.testkit';
+import { requestOtherComputerSignIn } from '../../../../cli/src/api/accountSignInForOtherComputer';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, AccountSignInForOtherComputerOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { createMachineTerminalTokenForTests } from '@/testkit/machineTerminal.testkit';
 
@@ -15444,6 +15446,122 @@ describe('deployment children retain their controller Action authority', () => {
                 expect(wire).toHaveLength(4);
                 for (const message of wire) for (const secret of ['image.tar', 'taken']) expect(message).not.toContain(secret);
             } finally { installation.mockRestore(); await requester?.dispose(); await channel.close(); }
+        }, { authentication: 'real' });
+    });
+
+    it.each(['own to own', 'own to shared', 'shared'] as const)('admits a claimed Workflow leaf from a %s publisher', async publisher => {
+        const f = await fixture('team', 'account', { separateControllerCustodian: publisher === 'shared',
+            separateMemberCustodian: publisher !== 'own to own' });
+        if (f.team) await db.machineGrant.updateMany({ where: { machineId: f.member.id, teamId: f.team.id },
+            data: { accessLevel: 'admin' } });
+        const runId = crypto.randomUUID();
+        const requestId = crypto.randomUUID();
+        const workflowActionOrigin = { runId, requestId };
+        const target = { kind: 'machine' as const, machineId: f.member.id };
+        const actionId = 'deployments.environments.create' as const;
+        const input = { serverId, projectSourceId: f.environment.projectSourceId, requestKey: crypto.randomUUID(),
+            ...await f.content('deployment-environment.v1'), controllerMachineId: f.member.id, purpose: 'standard',
+            protection: 'nonProduction', deployerMode: 'managers', deployerPrincipals: [] };
+        const envelope = { v: 1 as const, requestId, target, input };
+        const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+                document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId: f.controller.id, executionTarget: { kind: 'session' },
+                workspaceTarget: { project: { machineId: f.controller.id, directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+        });
+        const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
+            where: { id: f.account.id }, select: automationAccountCurrentnessSelect }));
+        if (!accountCurrentness) throw new Error('Expected current Workflow Account');
+        await admitWorkflowRun({ accountId: f.account.id, machineId: f.controller.id, runId, accountCurrentness,
+            origin: { kind: 'direct' },
+            ...(publisher === 'shared' ? { requesterConfirmation: { installationId: f.controller.installationId,
+                accountId: f.account.id, machineId: f.controller.id, workflowRequesterConfirmation: {
+                    runId, inputDigest: 'a'.repeat(43), requesterDisclosure: {
+                        custodianAccountId: f.controller.accountId, effectiveAccessClass: 'full' as const },
+                } } } : {}),
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: f.account.id, runId }, acceptedSnapshot: snapshot,
+            })),
+        });
+        const claimed = await claimAutomationRun({ accountId: f.account.id, machineId: f.controller.id,
+            leaseDurationMs: 30_000, scope: 'workflow', claimRequest: { machineInstallationId: f.controller.installationId,
+                nonce: crypto.randomUUID(), expiresAt: new Date(Date.now() + 60_000) } });
+        expect(claimed.run?.id).toBe(runId);
+
+        const authenticationEvidence = [{ kind: 'home_method', methodId: 'workflow-sign-in' }] as const;
+        const signIn = (accountId: string) => auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user', authenticationEvidence });
+        const received = vi.fn<ExternalActionDaemonDispatcher>(async request => {
+            const authorization = request.executionAuthorization;
+            if (!authorization) throw new Error('Expected the admitted leaf on B');
+            const credentials = openExternalActionRequesterAccountContextV1({
+                authorization, purpose: { kind: 'external_action' }, machineId: f.member.id,
+                installationId: f.member.installationId, serverIdentityId: serverId,
+                installationXWing: installationXWingFixture(f.member.keys.secretKey),
+            });
+            expect(await auth.verifyToken(credentials?.token ?? '')).toMatchObject({
+                userId: f.account.id, otherComputer: { machineId: f.member.id }, authenticationEvidence,
+            });
+            return { kind: 'response', prepared: prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId, requestId, execution: { ok: true, result: { ok: true, environmentId: f.environment.id, revision: 1 } },
+            }) };
+        });
+        await withAuthenticatedTestApp(app => {
+            registerExternalActionRoutes(app, { dispatch: received });
+            registerAccountSignInRoutes(app);
+        }, async app => {
+            const ownToken = await signIn(f.account.id);
+            const publisherToken = publisher === 'shared' ? await makeOtherComputerSignIn(app, ownToken, f.controller.id) : ownToken;
+            const installationProof = signMachineInstallationProof({ privateKey: f.controller.keys.secretKey, payload: {
+                version: 1, accountId: f.account.id, machineId: f.controller.id, installationId: f.controller.installationId,
+                externalActionOrigin: { homeId: serverId, actionId, requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin: workflowActionOrigin },
+            } });
+            const minted = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                headers: { authorization: `Bearer ${publisherToken}` }, payload: { v: 1, machineId: f.controller.id,
+                    envelope, workflowActionOrigin, installationProof } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: f.account.id, machineId: f.member.id,
+                installationId: f.member.installationId, workflowActionOrigin });
+
+            if (publisher === 'own to own') return;
+            const path = ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1;
+            const issue = (machineId: string, token = publisherToken, proof = publisher === 'shared') => {
+                const body = { machineId };
+                const headers = proof ? createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: actionId, target,
+                    installationId: f.controller.installationId, privateKey: f.controller.keys.secretKey, method: 'POST', path, body }) : {};
+                return app.inject({ method: 'POST', url: path, payload: body, headers: { ...headers, authorization: `Bearer ${token}` } });
+            };
+            const serverHttpBaseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+            const token = await requestOtherComputerSignIn(publisherToken, { machineId: f.member.id, serverHttpBaseUrl,
+                signOtherComputerSignIn: body => createExternalActionAuthorizedRequestHeaders({
+                    authorization, effectActionId: actionId, target, installationId: f.controller.installationId,
+                    privateKey: f.controller.keys.secretKey, method: 'POST', path, body,
+                }),
+            });
+            expect(await auth.verifyToken(token)).toMatchObject({ userId: f.account.id, authority: 'account_automation',
+                otherComputer: { machineId: f.member.id }, authenticationEvidence });
+            const sealed = sealExternalActionRequesterAccountContextV1({ authorization, credentials: { token },
+                purpose: { kind: 'external_action' }, randomBytes: nacl.randomBytes,
+                ...installationRecipientFixture(f.member.keys, f.member.installationId) });
+            const delivered = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`,
+                headers: { authorization: `Bearer ${publisherToken}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
+                payload: { v: 1, machineId: f.member.id, envelope, executionAuthorization: sealed } });
+            expect(delivered.statusCode, delivered.body).toBe(200);
+            expect(delivered.json().execution).toMatchObject({ ok: true, result: { environmentId: f.environment.id } });
+            expect(received).toHaveBeenCalledOnce();
+            if (publisher !== 'shared') return;
+
+            expect((await issue(f.member.id, publisherToken, false)).json()).toEqual({ error: 'present_user_required' });
+            const wrongAccount = await makeOtherComputerSignIn(app, await signIn(f.controller.accountId), f.controller.id);
+            const wrongPublisher = await makeOtherComputerSignIn(app, ownToken, f.builder.id);
+            expect((await issue(f.member.id, wrongAccount)).statusCode).toBe(403);
+            expect((await issue(f.member.id, wrongPublisher)).statusCode).toBe(403);
+            expect((await issue(f.builder.id)).statusCode).toBe(403);
+            await db.automationRun.update({ where: { id: runId }, data: { state: 'succeeded' } });
+            expect((await issue(f.member.id)).statusCode).toBe(403);
         }, { authentication: 'real' });
     });
 

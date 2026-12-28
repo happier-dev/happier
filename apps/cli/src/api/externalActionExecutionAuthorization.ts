@@ -179,6 +179,7 @@ import { readWorkspaceSyncProjectOpenV1, readsWorkspaceSyncRequestRowsV1, WORKSP
 import { attachSavedProviderDescribeV1, projectExternalActionRequesterInvocationV1, readManagedFiniteWakeControllerOwnerAccountIdV1, projectExternalActionRequesterInvocationContextV1, savedProviderDescribeTargetV1, openExternalActionInvocationTransportKeyV1, readManagedCreationControllerV1, ReviewRunKeyV1Schema, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { prepareRequesterCredentials } from '@/api/accountSignInForOtherComputer';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ACCOUNT_KEY_NOT_HERE, hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, createPairedTerminalSessionStartFailure, createPqAccountForeignMachineFailure, hasSessionMachineAccountEnrollment, readSessionMachineEncryptionRefusal } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -2328,7 +2329,13 @@ async function prepareOriginalAccountAction(
           authorization = sealed;
         } else {
           const credentials = controllerMaterial ? undefined : await prepareRequesterCredentials(input.credentials, {
-            machineId: root.machineId, ownMachine: !foreignLeaf, serverHttpBaseUrl: homeUrl, signal: input.signal });
+            machineId: root.machineId, ownMachine: !foreignLeaf, serverHttpBaseUrl: homeUrl, signal: input.signal,
+            ...(foreignLeaf
+              ? { signOtherComputerSignIn: createOtherComputerSignInSigner({
+                authorization: minted.authorization, effectActionId: actionId, target: input.target,
+                installationId: workflow.installationId, privateKey: workflow.privateKey,
+              }) } : {}),
+          });
           const executorKeyPin = foreignLeaf ? undefined : await readOwnSignInPin(root.machineId, installed);
           authorization = credentials
             ? sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin, credentials,
@@ -3311,6 +3318,13 @@ export function createExternalActionAuthorizedRequestHeaders(input: Readonly<{
       privateKey: input.privateKey,
     }),
   };
+}
+
+export function createOtherComputerSignInSigner(input: Omit<Parameters<typeof createExternalActionAuthorizedRequestHeaders>[0],
+  'method' | 'path' | 'body'>) {
+  return (body: Readonly<{ machineId: string }>) => createExternalActionAuthorizedRequestHeaders({
+    ...input, method: 'POST', path: ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, body,
+  });
 }
 
 /** Contributed handlers spend their admitted Account custody, never the daemon's Account. */

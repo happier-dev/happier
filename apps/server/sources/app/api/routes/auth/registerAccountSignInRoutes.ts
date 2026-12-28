@@ -54,7 +54,7 @@ export function registerAccountSignInRoutes(app: Fastify): void {
     // is decided where the work is admitted; this answer says nothing about it.
     app.post(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1, {
         preHandler: [app.authenticate, async (request, reply) => {
-            if (request.authOtherComputer && request.externalActionDeploymentChildAdmission) return;
+            if (request.authOtherComputer && request.externalActionExecutionAuthorized) return;
             return requireOwnSignIn(request, reply);
         }],
         schema: {
