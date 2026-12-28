@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ComponentProps } from 'react';
+import { createElement, type ComponentProps } from 'react';
 import { AccountSettingsV2GetResponseSchema} from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -8,7 +8,8 @@ import type { TransferFinalizeRecoveryAction } from '@/sync/domains/transfers/ru
 import { createDirectTransferFinalizeRecovery } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/directTransferFinalizeRecovery';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createRootLayoutFeaturesResponse, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit';
+import { captureFilesystemTransferAccountScope } from '@/sync/domains/transfers/runtime/transferRuntime/plumbing/filesystemTransferAccountScope';
+import { createRootLayoutFeaturesResponse, createPlainAccountEncryptionCurrentnessFixture, renderScreen } from '@/dev/testkit';
 import { installTransferProjection, transferFeatures, transferMachine } from '@/components/sessions/files/sessionFileTransferTestkit';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { runTransferFinalizeRecovery } from './runTransferFinalizeRecovery';
@@ -179,18 +180,41 @@ describe('runTransferFinalizeRecovery', () => {
         expect(abortRpc).not.toHaveBeenCalled();
     });
 
-    it('retains invocation-local custody by disabling shared modal dismissal', async () => {
-        modalShowMock.mockImplementationOnce(config => {
-            expect(config.closeOnBackdrop).toBe(false);
-            expect(config.dismissible).toBe(false);
-            expect(config.onRequestClose).toBeUndefined();
-            choose(config, 'discard_staged');
-            return 'recovery-modal';
+    it('closes after failed retry and discard, leaving the staging actionable and releasing the local Account scope', async () => {
+        finalizeHttp.mockRejectedValueOnce(new Error('Machine unreachable'));
+        abortRpc.mockRejectedValueOnce(new Error('Machine unreachable'));
+        const account = await captureFilesystemTransferAccountScope(connection.home.id);
+        const release = vi.fn(account.dispose);
+        const recovery = createDirectTransferFinalizeRecovery({
+            machineId: 'machine-1', serverId: account.serverId, accountId: account.accountId,
+            accountLifetime: account.accountLifetime, onSettled: release,
+            uploadId: 'upload-1', baseUrl: `${machineOrigin}/direct/imports/upload-1`,
+            expiresAt: Date.now() + 60_000, parseFinalizeResponse: response => response.finalized.path,
         });
-        await expect(run()).resolves.toEqual({ status: 'discarded' });
-        expect(abortRpc).toHaveBeenCalledWith({ method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_ABORT, payload: { uploadId: 'upload-1' } });
-        expect(abortRpc).toHaveBeenCalledTimes(1);
-        expect(finalizeHttp).not.toHaveBeenCalled();
+        modalShowMock
+            .mockImplementationOnce(config => { choose(config, 'retry_finalize'); return 'first-modal'; })
+            .mockImplementationOnce(config => { choose(config, 'discard_staged'); return 'second-modal'; })
+            .mockReturnValueOnce('third-modal');
+        const pending = run(recovery);
+        await vi.waitFor(() => expect(modalShowMock).toHaveBeenCalledTimes(3));
+        expect(release).not.toHaveBeenCalled();
+
+        const { CustomModal } = await import('@/modal/components/CustomModal');
+        const [config] = modalShowMock.mock.calls[2]!;
+        expect(config.closeOnBackdrop).toBe(false);
+        const card = await renderScreen(createElement(CustomModal, {
+            config: { ...config, type: 'custom', id: 'third-modal' }, visible: true, onClose: () => {},
+        }));
+        try {
+            await card.pressByTestIdAsync('transfer-finalize-recovery-close');
+            await expect(pending).resolves.toBeNull();
+            expect(recovery.isActionable()).toBe(true);
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(finalizeHttp).toHaveBeenCalledTimes(1);
+            expect(abortRpc).toHaveBeenCalledTimes(1);
+        } finally {
+            await card.unmount();
+        }
     });
 
     it('keeps the same continuation actionable after another recovery-required result', async () => {

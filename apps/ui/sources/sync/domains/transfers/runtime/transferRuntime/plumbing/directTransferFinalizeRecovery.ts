@@ -35,6 +35,7 @@ export type TransferFinalizeRecoveryContinuation<TResponse> = Readonly<{
     expiresAt: number;
     actions: readonly ['retry_finalize', 'discard_staged'];
     isActionable: () => boolean;
+    releaseLocalScope?: () => void;
     invoke: (
         action: TransferFinalizeRecoveryAction,
         signal?: AbortSignal | null,
@@ -133,6 +134,7 @@ export function createTransferFinalizeRecovery<TResponse>(params: Readonly<{
         expiresAt: params.expiresAt,
         actions: Object.freeze(['retry_finalize', 'discard_staged'] as const),
         isActionable: () => settled === null,
+        releaseLocalScope: params.onSettled,
         invoke,
     });
 }

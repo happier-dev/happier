@@ -13,6 +13,7 @@ async function chooseTransferFinalizeRecoveryAction(params: Readonly<{
     title: string;
     message: string;
     signal?: AbortSignal | null;
+    releaseLocalScope?: () => void;
 }>): Promise<
     TransferFinalizeRecoveryAction
     | typeof MODAL_HOST_UNMOUNTED
@@ -36,7 +37,11 @@ async function chooseTransferFinalizeRecoveryAction(params: Readonly<{
         modalId = Modal.show({
             component: TransferFinalizeRecoveryModal,
             closeOnBackdrop: false,
-            dismissible: false,
+            onRequestClose: () => {
+                if (settled) return;
+                finish(null);
+                params.releaseLocalScope?.();
+            },
             onHostUnmount: () => finish(MODAL_HOST_UNMOUNTED),
             props: {
                 title: params.title,
@@ -58,7 +63,10 @@ export async function runTransferFinalizeRecovery<TResponse>(params: Readonly<{
     signal?: AbortSignal | null;
 }>): Promise<TransferFinalizeRecoveryActionResult<TResponse> | null> {
     while (!params.signal?.aborted) {
-        const action = await chooseTransferFinalizeRecoveryAction(params);
+        const action = await chooseTransferFinalizeRecoveryAction({
+            ...params,
+            releaseLocalScope: params.recovery.releaseLocalScope,
+        });
         if (!action) return null;
         if (action === MODAL_HOST_UNMOUNTED) continue;
         if (params.signal?.aborted) return null;
