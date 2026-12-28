@@ -149,6 +149,28 @@ describe('HappierSelectionActionBar', () => {
     } finally { mounted.unmount(); }
   });
 
+  it('activates a phone-width inline decision exactly once for a Space press', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
+    const decide = vi.fn();
+    const mounted = mountThroughReactNativeWeb(<div style={{ width: 390 }}>
+      <HappierSelectionActionBar visible label="Review decision" colors={COLORS} host={host} reducedMotion
+        actions={[
+          { id: 'keep', label: 'Keep', selected: false, renderIcon: glyph('keep'), onPress: () => decide('keep') },
+          { id: 'drop', label: 'Drop', selected: true, renderIcon: glyph('drop'), onPress: () => decide('drop') },
+        ]} />
+    </div>);
+    try {
+      const radio = mounted.container.querySelector<HTMLElement>('[role="radio"][aria-label="Keep"]')!;
+      await act(async () => {
+        radio.focus();
+        for (const type of ['keydown', 'keyup']) {
+          radio.dispatchEvent(new KeyboardEvent(type, { key: ' ', bubbles: true, cancelable: true }));
+        }
+      });
+      expect(decide.mock.calls).toEqual([['keep']]);
+    } finally { mounted.unmount(); vi.unstubAllGlobals(); }
+  });
+
   it('keeps the keyboard focus ring rounded and inside each bar control', async () => {
     const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={2} label="2 selected"
       selectAll={{ label: 'Select all', onPress: () => {} }}

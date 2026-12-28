@@ -63,6 +63,7 @@ export type HappierSelectionActionBarAction = Readonly<{
 export type HappierSelectionActionBarOverflowItem = Readonly<{
   id: string;
   label: string;
+  accessibilityLabel?: string;
   disabled?: boolean;
   destructive?: boolean;
   testID?: string;
@@ -595,6 +596,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
               items={layout.overflow.map((action) => ({
                 id: action.id,
                 label: action.label,
+                ...(action.accessibilityLabel === undefined ? {} : { accessibilityLabel: action.accessibilityLabel }),
                 disabled: action.disabled || action.busy,
                 destructive: action.emphasis === 'destructive',
                 testID: action.testID,

@@ -22,6 +22,7 @@ export function CoreSelectionBarOverflowMenu(props: React.ComponentProps<Happier
                 return {
                     id: item.id,
                     title: item.label,
+                    ...(item.accessibilityLabel === undefined ? {} : { accessibilityLabel: item.accessibilityLabel }),
                     category: item.separated ? 'setting' : 'verb',
                     ...(item.renderIcon ? { icon: item.renderIcon(item.destructive ? theme.colors.state.danger.foreground : theme.colors.text.secondary, ICON_SIZE.sm) } : {}),
                     ...(shortcut ? { shortcut } : {}),
