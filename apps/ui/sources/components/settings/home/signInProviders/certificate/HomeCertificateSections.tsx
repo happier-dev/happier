@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HomeGovernanceProjectionV1, HomeSettingEntryV1 } from '@happier-dev/protocol/home/governance';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
@@ -109,20 +110,32 @@ export function HomeCertificateLink(props: Readonly<{ label: string; href: strin
     );
 }
 
-/**
- * A saved list edited one entry per field: the draft holds only real entries, so a just-added or emptied field lives
- * here until it has text (it never reaches Save as an empty value).
- */
-function DraftListField(props: Readonly<Omit<React.ComponentProps<typeof StringListField>, 'onChange'> & { onChange: (values: readonly string[]) => void }>) {
-    const { values, onChange, ...rest } = props;
-    const [blank, setBlank] = React.useState(0);
-    const shown = React.useMemo(() => (blank > 0 ? [...values, ...Array.from({ length: blank }, () => '')] : values), [blank, values]);
-    const change = React.useCallback((next: string[]) => {
-        const filled = next.filter((value) => value.trim() !== '');
-        setBlank(next.length - filled.length);
-        onChange(filled);
-    }, [onChange]);
-    return <StringListField {...rest} values={shown} onChange={change} />;
+/** Keep the raw rows while the editor still holds the draft and saved value they were based on. */
+function DraftListField(props: Readonly<Omit<React.ComponentProps<typeof StringListField>, 'onChange'> & {
+    entry: HomeSettingEntryV1;
+    editor: HomeCertificateEditor;
+    stageValues: (entry: HomeSettingEntryV1, rows: readonly string[]) => HomeSettingDraftValue | null;
+    onEdit?: (rows: readonly string[]) => void;
+}>) {
+    const { entry, editor, values, stageValues, onEdit, ...rest } = props;
+    const [edit, setEdit] = React.useState<{
+        rows: string[];
+        savedValue: unknown;
+        draft: HomeSettingDraftValue | null;
+    } | null>(null);
+    const matches = edit !== null
+        && sameStrictJsonValue(edit.savedValue, entry.value)
+        && sameStrictJsonValue(edit.draft, editor.values[entry.key] ?? null);
+    if (edit && !matches) setEdit(null);
+
+    return (
+        <StringListField {...rest} values={matches ? edit.rows : values} onChange={(rows) => {
+            const draft = stageValues(entry, rows);
+            setEdit({ rows, savedValue: entry.value, draft });
+            editor.stage(entry.key, draft);
+            onEdit?.(rows);
+        }} />
+    );
 }
 
 function FieldErrors(props: Readonly<{ editor: HomeCertificateEditor; keys: readonly (string | undefined)[]; testID: string }>) {
@@ -209,8 +222,10 @@ function GatewayTrustPart(props: SectionProps) {
                         monospace
                         values={proxyList}
                         disabled={!canWrite(editor, proxiesEntry)}
-                        onChange={(next) => {
-                            editor.stage(proxiesEntry.key, stageTrustedProxies(proxiesEntry, next));
+                        editor={editor}
+                        entry={proxiesEntry}
+                        stageValues={stageTrustedProxies}
+                        onEdit={(next) => {
                             // Naming the first gateway is the yes to its certificates, unless the owner already saved an answer.
                             if (trust?.source === 'default' && canWrite(editor, trust) && !proxyList.some((address) => address.trim()) && next.some((address) => address.trim())) {
                                 editor.stage(trust.key, stagedBoolean(trust, true));
@@ -261,7 +276,9 @@ function GatewayTrustPart(props: SectionProps) {
                         testID={`${testID}.issuers`}
                         values={issuers}
                         disabled={!canWrite(editor, issuersEntry)}
-                        onChange={(next) => editor.stage(issuersEntry.key, stageIssuers(issuersEntry, next))}
+                        editor={editor}
+                        entry={issuersEntry}
+                        stageValues={stageIssuers}
                         itemLabel={() => t('homeGovernance.certificate.issuer')}
                         removeLabel={() => t('homeGovernance.certificate.removeIssuer')}
                         addLabel={t('homeGovernance.certificate.addIssuer')}
@@ -339,7 +356,9 @@ function RecogniseSection(props: SectionProps) {
                         testID={`${testID}.domains`}
                         values={domains}
                         disabled={!canWrite(editor, domainsEntry)}
-                        onChange={(next) => editor.stage(domainsEntry.key, stageEmailDomains(domainsEntry, next))}
+                        editor={editor}
+                        entry={domainsEntry}
+                        stageValues={stageEmailDomains}
                         itemLabel={() => t('homeGovernance.certificate.domain')}
                         removeLabel={() => t('homeGovernance.certificate.removeDomain')}
                         addLabel={t('homeGovernance.certificate.addDomain')}

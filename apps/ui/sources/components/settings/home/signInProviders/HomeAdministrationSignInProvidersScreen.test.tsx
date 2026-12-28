@@ -1127,6 +1127,77 @@ describe('Certificate on Sign-in platforms', () => {
         expect(screen.getTextContent()).not.toContain('homeGovernance.certificate.notSavedFooter');
     });
 
+    it.each(['typing', 'paste'] as const)('saves whole issuer names after %s and restores saved rows on Cancel', async (method) => {
+        const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-issuers.example', accountId: 'owner-1' });
+        const key = `${MTLS}ALLOWED_ISSUERS`;
+        const saved = 'Original Issuer';
+        const issuer = 'Studio Issuing CA';
+        const dn = 'CN=Studio Issuing CA, O=Studio, C=DE';
+        const persisted = `${issuer}; ${dn}`;
+        const settings = (revision: number, value: string) => homeSettingsProjectionFixture({
+            revision,
+            entries: [...certificateEntries(), homeSettingEntryFixture(key, {
+                value, source: 'home', declaration: { type: 'string', section: 'features', group: 'mtls' },
+            })],
+        });
+        const settingsPath = '/v1/home/settings/get';
+        const writePath = '/v1/home/settings/set';
+        harness.answer(serverId, '/v1/home/governance/get', { body: governanceWithCertificate() });
+        harness.answer(serverId, settingsPath, { body: settings(7, saved) });
+        harness.answer(serverId, writePath, { body: settings(8, persisted) });
+        const screen = await renderScreen(<HomeAdministrationSignInProvidersScreen serverId={serverId} />);
+        const gateway = `${ROW}.section:gateway`;
+        const issuers = `${gateway}.body.issuers`;
+        const row = (index: number) => `${issuers}.item.${index}`;
+        const type = async (index: number, value: string) => {
+            await act(async () => { screen.changeTextByTestId(row(index), value); });
+            expect(screen.findByTestId(row(index))?.props.value).toBe(value);
+        };
+
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`${ROW}.header`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${ROW}.header`);
+        await screen.pressByTestIdAsync(`${gateway}.header`);
+        expect(screen.findByTestId(row(0))?.props.value).toBe(saved);
+        if (method === 'typing') {
+            await type(0, '');
+            for (let length = 1; length <= issuer.length; length += 1) {
+                const visible = screen.findByTestId(row(0))!.props.value;
+                await act(async () => { screen.changeTextByTestId(row(0), visible + issuer[length - 1]); });
+                expect(screen.findByTestId(row(0))?.props.value).toBe(issuer.slice(0, length));
+            }
+        } else {
+            await type(0, issuer);
+        }
+        await screen.pressByTestIdAsync(`${issuers}.add`);
+        await type(1, dn);
+
+        await screen.pressByTestIdAsync(`${ROW}.save`);
+        await waitForHomeGovernance(() => {
+            expect(harness.requestsFor(writePath).map(({ input }) => input)).toEqual([
+                { expectedRevision: 7, values: { [key]: persisted } },
+            ]);
+            expect(screen.findByTestId(`${ROW}.save`)).toBeNull();
+        });
+        await screen.pressByTestIdAsync(`${gateway}.header`);
+        await screen.pressByTestIdAsync(`${gateway}.header`);
+        expect(screen.findByTestId(row(0))?.props.value).toBe(issuer);
+        expect(screen.findByTestId(row(1))?.props.value).toBe(dn);
+
+        await type(0, 'Discard this ');
+        await screen.pressByTestIdAsync(`${ROW}.cancel`);
+        expect(screen.findByTestId(row(0))?.props.value).toBe(issuer);
+        expect(screen.findByTestId(row(1))?.props.value).toBe(dn);
+
+        await type(0, issuer + ' ');
+        harness.answer(serverId, settingsPath, { body: settings(9, 'Issuer from reload') });
+        const { refreshHomeSettings } = await import('@/sync/engine/home/governance/homeSettingsEngine');
+        await act(async () => { await refreshHomeSettings({ serverId, accountId: 'owner-1' }); });
+        await waitForHomeGovernance(() => {
+            expect(screen.findByTestId(row(0))?.props.value).toBe('Issuer from reload');
+            expect(screen.findByTestId(row(1))).toBeNull();
+        });
+    });
+
     it('keeps a saved Off for forwarded certificates when the gateway address is cleared and entered again', async () => {
         const serverId = await harness.addHome({ name: 'Harbor', serverUrl: 'https://harbor-certificate-off.example', accountId: 'owner-1' });
         const TRUST = `${MTLS}TRUST_FORWARDED_HEADERS`;
