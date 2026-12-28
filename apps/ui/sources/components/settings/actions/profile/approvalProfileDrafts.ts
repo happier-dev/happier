@@ -9,7 +9,7 @@ import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structura
  * so Save can tell whether someone else changed it meanwhile. Memory only: the page and an Action's own page share one
  * draft while the app is open, and nothing is written before Save.
  */
-export type ApprovalProfileDraft = Readonly<{ base: ApprovalProfileV1; profile: ApprovalProfileV1 }>;
+export type ApprovalProfileDraft = Readonly<{ base: ApprovalProfileV1; profile: ApprovalProfileV1; saving: boolean }>;
 
 const drafts = new Map<string, ApprovalProfileDraft>();
 const listeners = new Set<() => void>();
@@ -42,10 +42,12 @@ export function readApprovalProfileDraft(scope: ServerAccountScope | null, profi
 /** Hold an edited profile. An edit that ends where it started leaves nothing to save. */
 export function holdApprovalProfileDraft(scope: ServerAccountScope, saved: ApprovalProfileV1, edited: ApprovalProfileV1): void {
     const key = draftKey(scope, saved.id);
-    const base = drafts.get(key)?.base ?? saved;
-    if (haveSameApprovalProfileRules(base, edited)) {
+    const current = drafts.get(key);
+    const base = current?.base ?? saved;
+    const saving = current?.saving ?? false;
+    if (!saving && haveSameApprovalProfileRules(base, edited)) {
         if (!drafts.delete(key)) return;
-    } else drafts.set(key, { base, profile: edited });
+    } else drafts.set(key, { base, profile: edited, saving });
     for (const listener of [...listeners]) listener();
 }
 
@@ -55,13 +57,22 @@ export function discardApprovalProfileDraft(scope: ServerAccountScope, profileId
     if (drafts.delete(key)) for (const listener of [...listeners]) listener();
 }
 
-/** A successful Save consumed one draft. Edits made during the write now start from the saved rules. */
-export function acknowledgeSavedApprovalProfileDraft(scope: ServerAccountScope, saved: ApprovalProfileDraft): void {
-    const key = draftKey(scope, saved.profile.id);
+export function beginApprovalProfileDraftSave(scope: ServerAccountScope, draft: ApprovalProfileDraft): boolean {
+    const key = draftKey(scope, draft.profile.id);
+    if (draft.saving || drafts.get(key) !== draft) return false;
+    drafts.set(key, { ...draft, saving: true });
+    for (const listener of [...listeners]) listener();
+    return true;
+}
+
+/** Later edits are clean only if they match the baseline that actually survived the Save. */
+export function finishApprovalProfileDraftSave(scope: ServerAccountScope, submitted: ApprovalProfileDraft, saved: boolean): void {
+    const key = draftKey(scope, submitted.profile.id);
     const current = drafts.get(key);
-    if (!current || !haveSameApprovalProfileRules(current.base, saved.base)) return;
-    if (haveSameApprovalProfileRules(current.profile, saved.profile)) drafts.delete(key);
-    else drafts.set(key, { base: saved.profile, profile: current.profile });
+    if (!current?.saving) return;
+    const base = saved ? submitted.profile : submitted.base;
+    if (haveSameApprovalProfileRules(current.profile, base)) drafts.delete(key);
+    else drafts.set(key, { base, profile: current.profile, saving: false });
     for (const listener of [...listeners]) listener();
 }
 
