@@ -8,6 +8,7 @@ import type { WidgetLayoutFragmentOriginV1, WidgetLayoutGroupV1, WidgetProjectAr
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { buildProjectGroupDisplayIndex } from '@/sync/domains/workspaces/projectGroupDisplay';
 import type { ProjectOrganizationRow } from '@/sync/domains/workspaces/projectAccountRows';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -21,12 +22,13 @@ export type WidgetGroupCopyDestination = Readonly<{ key: string; label: string; 
 
 export function resolveWidgetGroupCopyDestinations(input: Readonly<{
     current: WidgetSurfaceRefV1;
+    admittedViewer?: ServerAccountScope;
     projects: readonly Readonly<{ projectId: string; label: string }>[];
     /** A single widget can also be placed on a WorkBoard; a group's copy cannot. */
     boards?: readonly Readonly<{ boardId: string; label: string }>[];
     publicProfileEnabled?: boolean;
 }>): WidgetGroupCopyDestination[] {
-    const account = { serverId: input.current.serverId, accountId: input.current.accountId };
+    const account = input.admittedViewer ?? { serverId: input.current.serverId, accountId: input.current.accountId };
     const owner = input.current.owner;
     return [
         ...(owner.kind === 'home' ? [] : [{ key: 'home', label: t('common.home'), surface: { ...account, owner: { kind: 'home' as const } } }]),

@@ -90,10 +90,11 @@ describe('widget definition flows', () => {
     });
 
     it.each([
-        { destinationKind: 'home', approval: true },
-        { destinationKind: 'project', approval: true },
-        { destinationKind: 'project', approval: false },
-    ] as const)('copies resolved page inputs to $destinationKind through the shared menu and Add Action (approval=$approval)', async ({ destinationKind, approval }) => {
+        { destinationKind: 'home', approval: true, shared: false },
+        { destinationKind: 'project', approval: true, shared: false },
+        { destinationKind: 'project', approval: false, shared: false },
+        { destinationKind: 'home', approval: false, shared: true },
+    ] as const)('copies resolved page inputs to $destinationKind through the shared menu and Add Action (approval=$approval, shared=$shared)', async ({ destinationKind, approval, shared }) => {
         const serverId = await addDefinitionHome();
         if (approval) await harness.requireUiApproval(serverId, 'widgets.item.add');
         const disconnect = await applyDefinitionHomeConnection();
@@ -122,8 +123,11 @@ describe('widget definition flows', () => {
             agents: ['agent'], machines: [], projects: ['source-project'], sources: [], session: null,
             costBasis: 'reported', metric: 'cost', breakdown: ['agent'] };
         function Card() {
-            const flows = useWidgetDefinitionFlows({ instance: source, size: 'tall', scope: { serverId, accountId: ACCOUNT_ID,
-                owner: { kind: 'corePage', pageId: 'usage', area: 'main' } }, anchorRef: React.useRef(null),
+            const flows = useWidgetDefinitionFlows({ instance: source, size: 'tall',
+                scope: shared ? { serverId, accountId: 'dashboard-owner', owner: { kind: 'project', projectId: 'source-project' } }
+                    : { serverId, accountId: ACCOUNT_ID, owner: { kind: 'corePage', pageId: 'usage', area: 'main' } },
+                ...(shared ? { admittedViewer: { serverId, accountId: ACCOUNT_ID }, othersCanWrite: true } : {}),
+                anchorRef: React.useRef(null),
                 providedContext: Object.fromEntries(Object.entries(pageInput).map(([path, value]) => [path, [value]])), testID: 'copy' });
             const actions = buildWidgetDefinitionActions({ onAbout: flows.about, onAddTo: flows.addTo });
             return React.createElement(View, null,
