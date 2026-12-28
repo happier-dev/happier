@@ -163,6 +163,17 @@ describe('projectMarkdownFindText', () => {
             { type: 'Text', content: ' & ' },
             { type: 'LatexMathInline', children: [{ type: 'Text', content: 'z&amp;w' }] },
         ] }] });
+        const definition = '\n\n[A &amp; B]: https://example.test/ab';
+        for (const [source, label] of [
+            ['[A &amp; B]', 'A & B'], ['[A &amp; B][]', 'A & B'], ['[a &#38; b][A &amp; B]', 'a & b'], ['[*A* &amp; B] [A &amp; B]', 'A & B'],
+        ] as const) {
+            const reference: unknown = await runtime.parseMarkdown(prepareEnrichedMarkdownEntities(source + definition, false));
+            expect(JSON.stringify(reference), source).toContain('"url":"https://example.test/ab"');
+            expect(readText(reference), source).toContain(label);
+            expect(projectMarkdownFindText(source + definition).text, source).toBe(readText(reference));
+        }
+        const undefinedLabel: unknown = await runtime.parseMarkdown(prepareEnrichedMarkdownEntities('[C &amp; D]' + definition, false));
+        expect(readText(undefinedLabel)).toBe('[C & D]');
         const lineSource = 'a&#10;# b';
         const lineBreak: unknown = await runtime.parseMarkdown(prepareEnrichedMarkdownEntities(lineSource, false));
         expect(projectMarkdownFindText(lineSource).text).toBe('a\n# b');

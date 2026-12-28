@@ -28,7 +28,7 @@ export function* scanMarkdownTextEntities(source: string): Iterable<MarkdownEnti
     }
 }
 
-const literalNodes = new Set(['FencedCode', 'CodeBlock', 'InlineCode', 'LinkReference', 'Autolink', 'LinkTitle', 'EntityMath']);
+const literalNodes = new Set(['FencedCode', 'CodeBlock', 'InlineCode', 'LinkReference', 'LinkLabel', 'Autolink', 'LinkTitle', 'EntityMath']);
 
 export function readMarkdownEntityEdits(
     source: string,

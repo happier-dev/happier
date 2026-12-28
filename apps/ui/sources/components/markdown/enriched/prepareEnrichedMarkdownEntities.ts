@@ -1,6 +1,7 @@
 import type { MarkdownExtension } from '@lezer/markdown';
 import { applyMarkdownEntityEdits, readMarkdownEntityEdits } from '../markdownEntities';
 import { createMarkdownSyntax, parseMarkdownSyntax } from '../markdownSyntax';
+import { readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '../streaming/splitMarkdownIntoBlockSources';
 
 // In math spans md4c already treats the payload literally. Recognize those spans
 // before looking for text edits, including the opt-in backslash delimiters.
@@ -40,8 +41,23 @@ const asciiPunctuation = /[!-/:-@[-\u0060{-~]/g;
 
 export function prepareEnrichedMarkdownEntities(markdown: string, agentTexMath: boolean): string {
     const syntax = parseMarkdownSyntax(markdown, agentTexMath ? agentMathSyntax : dollarMathSyntax);
-    const edits = readMarkdownEntityEdits(markdown, syntax);
+    const edits = [...readMarkdownEntityEdits(markdown, syntax)];
+    // `[A &amp; B]` finds its definition by that spelling. Name it beside the label whose text changes.
+    const labels = new Map<number, string>();
+    const destinations = readMarkdownReferenceDestinations(markdown, syntax);
+    if (destinations.size > 0) syntax.iterate({ enter({ name, node }) {
+        const [open, close] = node.getChildren('LinkMark');
+        const reference = node.getChild('LinkLabel');
+        if ((name !== 'Link' && name !== 'Image') || !open || !close || node.getChild('URL')
+            || (reference && reference.to - reference.from > 2)
+            || !edits.some(edit => edit.start >= open.to && edit.end <= close.from)
+            || readMarkdownReferenceDestination(markdown, node, open.to, close.from, destinations) === undefined) return;
+        labels.set(close.to, `[${markdown.slice(open.to, close.from)}]`);
+        edits.push({ start: close.to, end: node.to, text: '' });
+    } });
+    if (labels.size > 0) edits.sort((a, b) => a.start - b.start);
     return applyMarkdownEntityEdits(markdown, edits, ({ start, end, text }) => {
+        if (!text) return labels.get(start) ?? '';
         if (text === markdown.slice(start, end)) return '\\' + text;
         // A physical Markdown newline can start a new block. Use a text line
         // separator for display while Find keeps the original decoded value.
