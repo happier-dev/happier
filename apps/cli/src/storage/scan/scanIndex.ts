@@ -91,12 +91,12 @@ function prepareIngestStatements(db: SqliteDatabaseSync) {
         deleteFacts: db.prepare('DELETE FROM observations WHERE owner=?'),
         deleteDirectory: db.prepare('DELETE FROM dirs WHERE id=?'),
         deleteCoverage: db.prepare('DELETE FROM coverage WHERE path=?'),
-        resetVisibleSeen: db.prepare('UPDATE nodes SET visible=0,seen=0 WHERE parent=?'),
+        resetVisibleSeen: db.prepare("UPDATE nodes SET visible=0,seen=0 WHERE parent=? AND kind NOT IN ('hidden-space','reserved')"),
         deleteSmallItems: db.prepare("DELETE FROM nodes WHERE parent=? AND kind='small-items'"),
         markRetained: db.prepare('UPDATE nodes SET visible=?,seen=1,retained=1 WHERE id=?'),
         hasUnseenChild: db.prepare("SELECT 1 FROM nodes WHERE parent=? AND kind NOT IN ('small-items','hidden-space','reserved') AND seen=0 LIMIT 1"),
         selectDirStarted: db.prepare('SELECT started FROM dirs WHERE id=?'),
-        resetVisible: db.prepare('UPDATE nodes SET visible=0 WHERE parent=?'),
+        resetVisible: db.prepare("UPDATE nodes SET visible=0 WHERE parent=? AND kind NOT IN ('hidden-space','reserved')"),
         selectNodeVisible: db.prepare('SELECT visible FROM nodes WHERE id=?'),
         markChildSeen: db.prepare('UPDATE nodes SET seen=1 WHERE id=? AND parent=?'),
         markChildRetained: db.prepare('UPDATE nodes SET retained=1 WHERE id=? AND parent=?'),
@@ -382,7 +382,9 @@ async function prepareScanAdmission(db: SqliteDatabaseSync, input: ScanAdmission
         const rootRef = rootRow ? referenceRow.parse(rootRow).ref : undefined;
         if (rootRef !== undefined) stage.run(rootRef);
         const next = db.prepare('SELECT position,ref FROM replacing WHERE position>? ORDER BY position LIMIT 1');
-        const children = db.prepare('SELECT ref FROM entries WHERE parent=?');
+        const children = db.prepare('folderPath' in input.target
+            ? "SELECT ref FROM entries WHERE parent=? AND kind NOT IN ('hidden-space','reserved')"
+            : 'SELECT ref FROM entries WHERE parent=?');
         let position = 0;
         for (let raw = next.get(position); raw; raw = next.get(position)) {
             const row = positionedReferenceRow.parse(raw);
@@ -756,9 +758,9 @@ export function createStorageScanIndex(deps: Readonly<{ activeServerDir: string;
                 logger.infoFile('[storage-scan] index-finish-end', { scanId: state.scanId, atMs: Date.now(), elapsedMs: performance.now() - finishStarted });
                 return;
             }
-            if ('volumeId' in state.target) saveMetadata(db, 'wholeDiskRoot', metadata(db, 'root')!);
-            const wholeRoot = metadata(db, 'wholeDiskRoot');
-            if (wholeRoot) {
+            if ('volumeId' in state.target) {
+                const wholeRoot = metadata(db, 'root')!;
+                saveMetadata(db, 'wholeDiskRoot', wholeRoot);
                 const rootNode = db.prepare('SELECT id,parent,data FROM nodes WHERE id=?').get(wholeRoot);
                 if (rootNode) {
                     const node = StoredDiskNodeV1Schema.parse(JSON.parse(nodeRow.parse(rootNode).data) as unknown);
