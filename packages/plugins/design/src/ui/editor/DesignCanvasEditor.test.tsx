@@ -2315,6 +2315,36 @@ it('toggles a shared Canvas/Layers selection and marquee-selects only the frame 
   } finally { await editor.unmount(); }
 });
 
+it('shows selection handles on a layer promoted above its former parent', async () => {
+  const work = createPricingWork();
+  const frameId = 'pricing-page';
+  const frame = work.frames[frameId]!;
+  frame.layerTree = importDesignHtml('<div data-name="Parent"><div data-name="Promoted"></div></div>');
+  const child = layerIdByName(work, frameId, 'Promoted');
+  const parent = layerIdByName(work, frameId, 'Parent');
+  const editor = await mount({ work, chrome: 'studio', canEdit: true });
+  try {
+    const changed = editDesignWorkLayers(work, frameId, [
+      { op: 'move', nodeId: child, parentId: null },
+      { op: 'move', nodeId: parent, parentId: child },
+    ], frame.frameRevision + 1).work;
+    await act(async () => editor.root.render(
+      <Profiler id="Design canvas" onRender={editor.commits}><DesignCanvasEditor title="Pricing" chrome="studio"
+        canEdit work={changed} onEdit={editor.onEdit} readCode={async () => ''} /></Profiler>,
+    ));
+    const host = editor.container.querySelector('[data-dce-placement]')!;
+    host.getBoundingClientRect = () => new DOMRect(0, 0, 600, 500);
+    const promoted = host.shadowRoot!
+      .querySelector(`[data-sc-layer="${child}"]`)!;
+    promoted.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
+    const row = [...editor.container.querySelectorAll<HTMLElement>('[role=treeitem]')]
+      .find(item => item.querySelector('.t')?.textContent === 'Promoted')!;
+    await act(async () => row.click());
+    expect(editor.container.querySelector<HTMLElement>('.dce-selbox:not(.twin)')?.style.display).toBe('block');
+    expect(editor.container.querySelector<HTMLElement>('.dce-selbox:not(.twin) [data-design-handle=nw]')).not.toBeNull();
+  } finally { await editor.unmount(); }
+});
+
 it.each([true, false])('accumulates authored position and anchors NW/SE releases (editable %s)', async (canEdit) => {
   const element = document.createElement('div');
   document.body.append(element);

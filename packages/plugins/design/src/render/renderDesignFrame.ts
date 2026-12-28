@@ -283,12 +283,12 @@ export function attachDesignFrameRenderer(
     return entry;
   }
 
-  function forget(id: string) {
+  function forget(id: string, parent?: Node) {
     const entry = drawn.get(id);
-    if (!entry) return;
+    if (!entry || (parent && entry.parent !== parent)) return;
     drawn.delete(id);
     if (entry.kind === 'element')
-      for (const child of entry.layer.children) forget(child);
+      for (const child of entry.layer.children) forget(child, entry.node);
   }
 
   /** Patch one drawn layer to `next`; returns false when the node cannot be reused (another kind, tag or namespace). */
@@ -347,7 +347,7 @@ export function attachDesignFrameRenderer(
         entry = undefined;
       } else if (entry?.kind === 'element' && id === skippedLast) {
         // The inline edit ended: the browser rewrote this element's content, so its children are drawn again.
-        for (const child of entry.layer.children) forget(child);
+        for (const child of entry.layer.children) forget(child, entry.node);
         entry.node.replaceChildren();
       }
       if (!entry) entry = create(id, next, parent);

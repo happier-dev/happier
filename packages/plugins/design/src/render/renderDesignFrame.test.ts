@@ -635,6 +635,29 @@ describe('attachDesignFrameRenderer', () => {
     expect(headline.style.fontSize).toBe('30px');
   });
 
+  it('keeps a promoted layer indexed when its former parent moves beneath it', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = DesignLayerTreeV1Schema.parse({ roots: ['parent'], nodes: {
+      parent: el('div', ['child']), child: el('div', []),
+    } });
+    const scene = frame(tree);
+    renderer.render(input(scene), { skipLayerId: 'parent' });
+    const moved = editLayers(scene, [
+      { op: 'move', nodeId: 'child', parentId: null },
+      { op: 'move', nodeId: 'parent', parentId: 'child' },
+    ], scene.frameRevision + 1).frame;
+    renderer.render(input(moved));
+
+    const promoted = layer(host, 'child');
+    expect(layer(host, 'parent').parentElement).toBe(promoted);
+    expect(renderer.layerElement('child')).toBe(promoted);
+    let hit: string | null = null;
+    host.addEventListener('pointerdown', event => { hit = renderer.layerIdAt(event); });
+    promoted.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    expect(hit).toBe('child');
+  });
+
   it('finds the innermost drawn layer on an event path through the shadow root', () => {
     const host = mountHost();
     const renderer = attachDesignFrameRenderer(host);
