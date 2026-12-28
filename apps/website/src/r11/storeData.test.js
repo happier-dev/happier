@@ -6,6 +6,21 @@ import { createStoreData } from './storeData.js';
 const CATALOG_URL = 'https://api.happier.dev/v1/community-index/catalog.json';
 
 describe('Store listing navigation', () => {
+  it('keeps what Happier Community last listed when it stops answering', async () => {
+    let answer = () => new Response('', { status: 503 });
+    const store = createStoreData(async url => url === CATALOG_URL ? answer()
+      : Response.json({ kinds: {}, sources: {}, items: [], total: 0, pageSize: 24 }));
+    await expect(store.index()).resolves.toMatchObject({ communityUnavailable: true, total: 0 });
+
+    answer = () => Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: {
+      sourceId: 'builtin:happier-community', kind: 'theme', itemId: 'starlight', title: 'Starlight', version: '2' } }] });
+    expect((await store.index()).communityUnavailable).toBeUndefined();
+
+    answer = () => { throw new TypeError('Failed to fetch'); };
+    await expect(store.index()).resolves.toMatchObject({ communityUnavailable: true, total: 1, items: [{ title: 'Starlight' }] });
+    await expect(store.search('theme')).resolves.toMatchObject({ items: [{ title: 'Starlight' }] });
+  });
+
   it('revalidates each Community visit and retains static catalog reads', async () => {
     const calls = [];
     const listing = new URL(communityIndexListingUrlV1(CATALOG_URL, 'starlight'));

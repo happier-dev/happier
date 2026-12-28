@@ -37,6 +37,8 @@ function projectCommunitySummary(summary, extra = {}) {
 export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.meta.env?.HAPPIER_COMMUNITY_CATALOG_URL) {
   const files = new Map();
   let pendingCommunityCatalog = null;
+  // What Happier Community last answered: an outage keeps it and says so.
+  let communityItems = [], communityUnavailable = false;
 
   function read(path) {
     if (!files.has(path)) {
@@ -56,11 +58,16 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
     return Promise.resolve()
       .then(() => fetchFile(communityCatalogUrl, { cache: 'no-cache', credentials: 'omit', signal }))
       .then(async response => {
-        if (!response.ok) return [];
+        if (!response.ok) throw new Error(`Community catalog ${response.status}`);
         const parsed = parseHappierCatalogV1(await response.json());
-        return parsed.items.map(({ summary }) => projectCommunitySummary(summary));
+        communityItems = parsed.items.map(({ summary }) => projectCommunitySummary(summary));
+        communityUnavailable = false;
+        return communityItems;
       })
-      .catch(() => []);
+      .catch(() => {
+        if (!signal?.aborted) communityUnavailable = true;
+        return communityItems;
+      });
   }
 
   function readCommunityCatalog(signal) {
@@ -113,7 +120,8 @@ export function createStoreData(fetchFile = fetch, communityCatalogUrl = import.
 
   return {
     async index(signal) {
-      const [staticIndex, liveItems] = await Promise.all([read('index'), readCommunityCatalog(signal)]);
+      const [listed, liveItems] = await Promise.all([read('index'), readCommunityCatalog(signal)]);
+      const staticIndex = communityUnavailable ? { ...listed, communityUnavailable } : listed;
       if (!liveItems.length) return staticIndex;
       const kinds = { ...staticIndex.kinds };
       const communityKinds = {};

@@ -319,7 +319,7 @@ function jobCardHTML(j) {
 function emptyKindHTML(k) {
   return `<section class="sec">${secHead(k.label, { desc: esc(k.desc) })}
     <div class="sec__body quiet"><span class="quiet__word">In the app</span>
-    <div><p>${esc(k.inApp || k.desc)} This page lists public catalogs only, so there is nothing to add here yet.</p>
+    <div><p>${esc(k.inApp || k.desc)}${DATA.communityUnavailable ? '' : ' This page lists public catalogs only, so there is nothing to add here yet.'}</p>
     <p class="quiet__act"><button class="btn btn--ghost" type="button" data-open-waitlist="store-${esc(k.id)}">Join 0.3 Alpha</button></p></div></div></section>`;
 }
 
@@ -388,9 +388,16 @@ const searchBox = $('[data-search]');
 const kindsEl = $('[data-kinds]');
 let firstPaint = true;
 
+// An outage of the community index keeps what was loaded; the person sees it and can ask again.
+function communityOutageHTML() {
+  if (!DATA.communityUnavailable) return '';
+  const kept = DATA.sources[HAPPIER_COMMUNITY_SOURCE_ID] ? 'listings may be out of date' : 'listings are missing here';
+  return `<p class="src" role="status">Happier Community can’t be reached right now, so its ${kept}. <button class="linkbtn" type="button" data-retry-community>Try again</button></p>`;
+}
+
 function render() {
   const q = state.q.trim();
-  view.innerHTML = q ? resultsHTML(q, state.kind) : state.kind === 'all' ? discoverHTML() : kindHTML(state.kind);
+  view.innerHTML = communityOutageHTML() + (q ? resultsHTML(q, state.kind) : state.kind === 'all' ? discoverHTML() : kindHTML(state.kind));
   view.setAttribute('aria-busy', 'false');
   view.setAttribute('role', q ? 'listbox' : 'region');
   view.setAttribute('aria-label', q ? 'Results' : 'Store');
@@ -979,13 +986,24 @@ function isBrowseRoute(hash) {
 async function refreshCommunityBrowse(hash) {
   const data = await storeData.index();
   if (location.hash !== hash) return;
-  applyStoreData(data);
-  searchRows.clear();
-  updateKindCounts();
+  if (DATA && data.communityUnavailable) DATA = { ...DATA, communityUnavailable: true };
+  else {
+    applyStoreData(data);
+    searchRows.clear();
+    updateKindCounts();
+  }
   input.placeholder = innerWidth < 560 ? `Search ${fmtN(DATA.total)} listings` : `Search ${fmtN(DATA.total)} apps, MCP servers, skills, agents…`;
   render();
   refreshRows();
 }
+
+view.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-retry-community]');
+  if (!button || button.getAttribute('aria-busy')) return;
+  button.setAttribute('aria-busy', 'true'); button.textContent = 'Trying…';
+  await refreshCommunityBrowse(location.hash).catch(render);
+  (view.querySelector('[data-retry-community]') ?? kindsEl.querySelector('[aria-pressed="true"]')).focus({ preventScroll: true });
+});
 
 addEventListener('hashchange', (e) => {
   const to = new URL(e.newURL).hash;
