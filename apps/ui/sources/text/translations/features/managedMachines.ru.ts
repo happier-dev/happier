@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "Если компьютер уже создан, дальше вы решите, оставить ли его.",
             intentUnsupported: "Happier не может сделать это на этом компьютере. Сделайте это у его провайдера.",
             signInEnded: "Срок входа в аккаунт провайдера истёк, поэтому Happier не может создать, включить, выключить или удалить этот компьютер. Снова войдите в этот аккаунт в разделе «Учётные данные».",
+            devcontainerBuildFailed: ({ command, exitCode }: { command: string; exitCode: string }) => `Не удалось собрать образ Docker: ${command} (код выхода: ${exitCode}).`,
             devcontainerConfigUnreadable: ({ location }: { location?: string }) => `Не удалось прочитать devcontainer.json${location ? ` (${location})` : ''}.`,
             computerUnreadable: "Happier не смог открыть сохранённые сведения об этом компьютере и не может его включить или выключить. Сделайте это у его провайдера.",
             computerKeyUnavailable: "У Happier больше нет ключа, с которым был создан этот компьютер, поэтому его нельзя включить, выключить или удалить отсюда. Удалите его у провайдера.",

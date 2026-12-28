@@ -80,6 +80,7 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedLifecycleState, describeManagedNativePower, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
+import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineNotFound, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
@@ -831,8 +832,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         return stopDeletion && parking === 'stop' && retention.kind !== 'until-delete' && retention.effect === 'stop'
             ? `${description} ${stopDeletion}` : description;
     };
+    const enrollmentMissing = controllerMachines !== null && reachabilityScope?.accountId === machine.custodianAccountId && (!enrolledMachine || !isMachineVisibleForSelection(enrolledMachine));
     const creationContext: ManagedCreationContext = { provider: providerName, operation, guestPayloadStale,
-        ...(reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
+        ...(enrollmentMissing ? { enrolledMachine: null } : reachabilityScope && enrolledMachine?.installationId ? { enrolledMachine: {
             machineId: enrolledMachine.id, installationId: enrolledMachine.installationId,
             online: enrolledPresence?.online ?? false,
             serviceManaged: enrolledDaemonState.success && enrolledDaemonState.data.serviceManaged === true,

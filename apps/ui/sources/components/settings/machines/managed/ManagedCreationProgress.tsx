@@ -165,7 +165,8 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const staleRead = props.staleRead;
     // A failure that can't be retried yet carries Check now itself; the freshness row must not offer it twice.
     const failureChecks = Boolean(failure && !stateRowChecks && !(canRetryInstallation && props.handlers?.reinstall) && checkNow);
-    const observationChecks = !(stateRowChecks || failureChecks || !checkNow || machine.enrolledMachineId && !failure);
+    const observationChecks = !(stateRowChecks || failureChecks || !checkNow
+        || machine.enrolledMachineId && props.enrolledMachine !== null && !failure);
     // "Deleted at" is that same observation, so its time isn't said twice.
     const saysWhen = state.kind === 'absent' && state.deletedAt !== undefined && !staleRead;
     const observationRow = !saysWhen && (machine.observation || staleRead) ? <Item testID="managed-machine.observation" mode="info" showChevron={false}

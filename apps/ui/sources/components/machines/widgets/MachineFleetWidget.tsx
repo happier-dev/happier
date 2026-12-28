@@ -1,4 +1,3 @@
-import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import React from 'react';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { View, type LayoutChangeEvent } from 'react-native';
@@ -213,7 +212,7 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
   const managedMachines = managed.machinesByServerId[serverId];
   const membership = React.useMemo(() => managed.firstAnswerPending ? null
     : selectMachineCollectionMembership(allMachines, managedMachines), [allMachines, managedMachines, managed.firstAnswerPending]);
-  const enrolled = React.useMemo(() => membership ? selectMachineFleet(membership.currentEnrolled) : EMPTY_FLEET, [membership]);
+  const enrolled = membership?.currentEnrolled ?? EMPTY_FLEET;
   const settled = machineListSettled && !managed.firstAnswerPending;
   const status = managed.firstAnswerPending && machineListStatus === 'idle' ? 'loading' : machineListStatus;
   const refresh = React.useCallback(() => {

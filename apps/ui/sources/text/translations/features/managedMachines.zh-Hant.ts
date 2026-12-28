@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "如果電腦已經存在，接下來由你決定是否保留。",
             intentUnsupported: "Happier 無法在這台電腦上執行此操作。請在其供應商處操作。",
             signInEnded: "供應商帳號的登入已過期，因此 Happier 無法建立、開啟、關閉或刪除這台電腦。請在「憑證」中重新登入該帳號。",
+            devcontainerBuildFailed: ({ command, exitCode }: { command: string; exitCode: string }) => `Docker 建置失敗：${command}（結束代碼：${exitCode}）。`,
             devcontainerConfigUnreadable: ({ location }: { location?: string }) => `無法讀取 devcontainer.json${location ? `（${location}）` : ''}。`,
             computerUnreadable: "Happier 無法開啟它為這台電腦儲存的資訊，因此不能開啟或關閉它。請在其供應商處操作。",
             computerKeyUnavailable: "Happier 不再持有建立這台電腦時使用的金鑰，因此無法開啟、關閉或刪除它。請在其供應商處刪除。",

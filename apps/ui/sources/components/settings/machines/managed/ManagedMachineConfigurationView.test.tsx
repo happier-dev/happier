@@ -4327,6 +4327,7 @@ describe('mounted managed configurator', () => {
     choose = true,
     imageChoice = false,
     presets?: readonly Parameters<typeof createPlainManagedMachinePresetFixture>[0][],
+    billing = provisioner.descriptor.billing,
   ) {
     const serverId = await addPresetHome({
       name: 'Compute',
@@ -4357,7 +4358,7 @@ describe('mounted managed configurator', () => {
           provisioners: [
             {
               ...provisioner,
-              descriptor: { ...provisioner.descriptor, enrollmentRole },
+              descriptor: { ...provisioner.descriptor, enrollmentRole, billing },
             },
           ],
         },
@@ -4575,8 +4576,10 @@ describe('mounted managed configurator', () => {
       expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1);
     } finally { await screen.unmount(); }
   });
-  it.each(['created', 'unknown'] as const)('reports the cloud machine outcome in Connect a machine (%s)', async outcome => {
-    const initial = await mountAddRoute('create-over-page');
+  it.each(['created', 'unknown', 'local-build-failure'] as const)('reports the machine outcome in Connect a machine (%s)', async outcome => {
+    const localFailure = outcome === 'local-build-failure';
+    const initial = await mountAddRoute('create-over-page', 'server', 'linux', undefined, true, false, undefined,
+      localFailure ? { location: 'local', stoppedBilling: 'not-billed' } : undefined);
     const serverId = route.params.serverId!;
     await initial.unmount();
     harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', { select: value => {
@@ -4584,7 +4587,12 @@ describe('mounted managed configurator', () => {
       const request = readProvisionerRequest(authorization.envelope);
       return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: request.requestId,
         execution: outcome === 'created' ? { ok: true, result: { managedId: 'made-over-page' } }
-          : { ok: false, errorCode: 'plugin_action_outcome_unknown', error: 'Outcome unknown' } } };
+          : localFailure ? { ok: false, errorCode: 'native_setup_failed', error: 'native_setup_failed', details: {
+            kind: 'managedNative', nativeCause: {
+              localCause: 'native_command_failed', command: 'up', exitCode: 1,
+              stderr: '#5 0.750 BOX_EXPECTED_BUILD_FAIL\n[2026-12-27T17:35:38.247Z] #5 ERROR: process "/bin/sh -c echo BOX_EXPECTED_BUILD_FAIL && exit 37" did not complete successfully: exit code: 37\n[2026-09-10T00:00:00.000Z] Exit code 1',
+            },
+          } } : { ok: false, errorCode: 'plugin_action_outcome_unknown', error: 'Outcome unknown' } } };
     } });
     harness.answer(serverId, '/v1/actions/machines.managed.get', { status: 403, body: { code: 'permission_denied' } });
     const { MachineAddSheetContent } = await import('@/components/machines/add/MachineAddSheetContent');
@@ -4594,8 +4602,12 @@ describe('mounted managed configurator', () => {
     const { t } = await import('@/text');
     const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
     const onClose = vi.fn();
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
     let heading: unknown;
-    const screen = await renderScreen(<ModalChromeHost onChrome={chrome => { if (chrome?.kind === 'card') heading = chrome.title; }}>
+    let subtitle: unknown;
+    const screen = await renderScreen(<ModalChromeHost onChrome={chrome => {
+      if (chrome?.kind === 'card') ({ title: heading, subtitle } = chrome);
+    }}>
       {setChrome => <MachineAddSheetContent purpose="machine" serverId={serverId} setChrome={setChrome} onClose={onClose}
         onUseMachine={vi.fn()} createConfiguration={{ serverId, accountId: 'owner', preset: null, startsSession: false,
           initialConfiguration: { serverId, controller: defaultController,
@@ -4612,7 +4624,13 @@ describe('mounted managed configurator', () => {
       expect(onClose).not.toHaveBeenCalled();
       await screen.pressByTestIdAsync('managed-config.create');
       if (outcome === 'created') await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
-      else {
+      else if (localFailure) {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
+        const errorCard = screen.tree.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'managed-config.error');
+        expect.soft(errorCard?.props.title).toMatch(/echo BOX_EXPECTED_BUILD_FAIL && exit 37.*exit code: 37/u);
+        expect.soft(subtitle).toBe(t('managedOneOff.nothingCreatedYet'));
+        expect(onClose).not.toHaveBeenCalled();
+      } else {
         await waitForHomeGovernance(() => expect(heading, screen.getTextContent()).toBe(t('managedMachines.inspect.checkFailed')));
         expect(screen.getTextContent()).not.toContain(t('managedOneOff.nothingCreatedOrBilled'));
         expect(onClose).not.toHaveBeenCalled();

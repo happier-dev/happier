@@ -1,3 +1,4 @@
+import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveSessionCliVersionNotice } from '@/components/sessions/sessionRunner/sessionCliVersionNotice';
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
 import { describeMachineRuntimePresence, projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
@@ -194,7 +195,8 @@ export function selectMachineCollectionMembership(
         }
     }
     for (const id of endedIds) managedByMachineId.delete(id);
-    const enrolled = sandboxIds.size > 0 ? machines.filter(machine => !sandboxIds.has(machine.id)) : machines;
+    const fleet = selectMachineFleet(machines);
+    const enrolled = sandboxIds.size > 0 ? fleet.filter(machine => !sandboxIds.has(machine.id)) : fleet;
     const enrolledIds = new Set(enrolled.map(machine => machine.id));
     // An ended Machine keeps its recovery receipt in Archive.
     const currentEnrolled = endedIds.size > 0 ? enrolled.filter(machine => !endedIds.has(machine.id)) : enrolled;
@@ -375,7 +377,10 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                     .map((machine): MachineCollectionRow => {
                         const awaitingConsent = input.awaitingConsent?.has(managedMachineConsentKey(group.serverId, machine.id)) === true;
                         const operation = input.creationOperations?.get(managedMachineConsentKey(group.serverId, machine.id)) ?? null;
-                        const creation = describeManagedCreation(machine, { operation });
+                        // Somebody else's computer isn't in this person's machines, which says nothing about it; a replaced one still is.
+                        const enrollmentMissing = (!group.accountScope || group.accountScope.accountId === machine.custodianAccountId)
+                            && !group.machines.some(candidate => candidate.id === machine.enrolledMachineId);
+                        const creation = describeManagedCreation(machine, { operation, ...(enrollmentMissing ? { enrolledMachine: null } : {}) });
                         const enrolledMachineId = managedMachineEnrolledDetailId(machine, enrolledIds.has(machine.enrolledMachineId ?? ''));
                         const titleParts = names.get(machine.id)!;
                         const cloud = ownershipGroup.key === 'managedCloud'

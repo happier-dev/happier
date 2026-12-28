@@ -41,6 +41,14 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         case 'intent_changed': return t('session.startFailure.cause.intent_changed');
         case 'native_intent_unsupported': return t('managedMachines.creation.intentUnsupported');
         case 'connected_service_credential_reconnect_required': return t('managedMachines.creation.signInEnded');
+        case 'native_setup_failed': {
+            const parsed = ManagedNativeFailureDetailsV1Schema.safeParse(details);
+            const cause = parsed.success ? parsed.data.nativeCause : undefined;
+            if (!cause || !('localCause' in cause) || cause.localCause !== 'native_command_failed' || cause.command !== 'up') return null;
+            // The devcontainer CLI exits with 1 on a failed build; BuildKit includes the Dockerfile step's own exit code.
+            const step = cause.stderr?.match(/^(?:\[[^\r\n\]]+\] )?(?:#\d+ )?ERROR: (?:failed to solve: )?process "(.+)" did not complete successfully: exit code: (\d+)$/mu);
+            return step?.[1] && step[2] ? t('managedMachines.creation.devcontainerBuildFailed', { command: step[1], exitCode: step[2] }) : null;
+        }
         case 'devcontainer_config_unreadable': {
             const parsed = ManagedNativeFailureDetailsV1Schema.safeParse(details);
             const cause = parsed.success ? parsed.data.nativeCause : undefined;

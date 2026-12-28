@@ -11,7 +11,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { formatRetentionDuration } from '../managed/managedRetentionPresentation';
-import { isManagedCreationInterrupted } from '../managed/managedCreationPresentation';
+import { describeManagedCreation, isManagedCreationInterrupted } from '../managed/managedCreationPresentation';
 import * as sandboxInventory from '../managed/hostMachineSandboxes';
 
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
@@ -215,7 +215,7 @@ describe('machine collection rail partition', () => {
         expect(rows.map(row => row.machineId).sort()).toEqual(['guest', 'offline', 'shared']);
         expect(collection.machineCount).toBe(rows.length);
     });
-    it('keeps history and session runners outside the current fleet offline fold', () => {
+    it('excludes a linked predecessor from the Machines list and its offline fold', () => {
         const collection = buildMachineCollection({ groups: [group('a', [
             machine('current', { active: false }),
             machine('previous-install', { active: false, replacedByMachineId: 'current' }),
@@ -223,8 +223,44 @@ describe('machine collection rail partition', () => {
             machine('session-runner', { active: false, kind: 'ephemeral_session_runner' }),
         ])], groupedByHome: false });
         const rows = collection.sections.flatMap(section => section.rows);
-        expect(rows).toHaveLength(4);
+        expect(rows.map(row => row.machineId)).toEqual(['current']);
+        expect(collection.machineCount).toBe(1);
         expect(partitionMachineCollectionRailRows(rows, true).offline.map(row => row.machineId)).toEqual(['current']);
+    });
+    it('shows a removed container enrollment as offline before Check now and ended after provider absence', () => {
+        const container = managed('container', { enrolledMachineId: 'removed-enrollment', custodianAccountId: 'collection-account' });
+        const record = managed('container', { ...container, reviewedFacts: {
+            launch: container.launch, optionStatus: 'current', billing: { location: 'local', stoppedBilling: 'not-billed' },
+            prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        } });
+        const sections = (creation: ManagedMachinePublicFullV1) => buildMachineCollection({
+            groups: [group('a', [])], groupedByHome: false, managedByServerId: { a: [creation] },
+        }).sections;
+
+        const unchecked = sections(record);
+        expect.soft(unchecked.find(section => section.title === t('machines.destinations.created'))?.rows)
+            .toEqual([expect.objectContaining({
+                managedId: record.id, presence: t('status.offline'), presenceWord: t('status.offline'),
+            })]);
+        expect(machineCollectionHref(unchecked[0]!.rows[0]!)).toContain(record.id);
+
+        // A member's computer isn't in a Team admin's own machines: that says nothing about it.
+        const elsewhere = buildMachineCollection({ groups: [{ ...group('a', []), accountScope: { serverId: 'a', accountId: 'team-admin' } }],
+            groupedByHome: false, managedByServerId: { a: [record] } }).sections.flatMap(section => section.rows);
+        expect(elsewhere).toEqual([expect.objectContaining({ managedId: record.id, presence: t('managedMachines.creation.resourceReady') })]);
+
+        // A replaced registration left the list but still exists, as its own page says.
+        const replaced = buildMachineCollection({ groups: [group('a', [machine('removed-enrollment', { active: true, replacedByMachineId: 'successor' })])],
+            groupedByHome: false, managedByServerId: { a: [record] } }).sections.flatMap(section => section.rows);
+        expect(replaced).toEqual([expect.objectContaining({ managedId: record.id, presence: t('managedMachines.creation.resourceReady') })]);
+
+        const absent = managed(record.id, { ...record, observation: { observedAt: 1, availability: 'absent' } });
+        expect(sections(absent).find(section => section.archived)?.rows)
+            .toEqual([expect.objectContaining({ managedId: record.id, presence: t('managedPower.ended') })]);
+        expect(describeManagedCreation(absent)).toMatchObject({
+            line: t('managedPower.resourceAbsent'), actions: expect.arrayContaining(['remove']),
+        });
     });
     it('keeps a shared managed guest with its custodian alongside shared ordinary Machines', () => {
         const access = { custodian: { accountId: 'alice', displayName: 'Alice' },

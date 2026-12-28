@@ -137,7 +137,8 @@ export function resolveManagedSetupMainStep(setup: ReturnType<typeof managedCrea
 /** What the page knows beside the row: the controller's name and presence, and the provider's display name. */
 export type ManagedCreationContext = Readonly<{
     controller?: Readonly<{ name: string; online: boolean }>;
-    enrolledMachine?: Readonly<{ machineId: string; installationId: string; online: boolean; serviceManaged: boolean; activeAt?: number }>;
+    /** Null when it is missing from its own person's machines. */
+    enrolledMachine?: Readonly<{ machineId: string; installationId: string; online: boolean; serviceManaged: boolean; activeAt?: number }> | null;
     provider?: string;
     providerAvailable?: boolean;
     operation?: ActionOperationProjection | null;
@@ -352,7 +353,9 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
                 ...(diskDeletionAt === undefined ? {} : { diskDeletionAt }),
                 ...(deleteAt === undefined ? {} : { deleteAt }) } : { kind: 'storageUnknown' };
     }
-    if (machine.allocation !== 'unsubmitted') return { kind: 'resourceReady', ...(managedMachineSandboxController(machine) ? { sandbox: true as const } : {}) };
+    if (machine.allocation !== 'unsubmitted') return { kind: 'resourceReady',
+        ...(managedMachineSandboxController(machine) ? { sandbox: true as const } : {}),
+        ...(machine.enrolledMachineId && context.enrolledMachine === null ? { enrollmentMissing: true as const } : {}) };
     // Provider calls run where the account lives: an offline controller is what nothing waits on but the user.
     return context.controller && !context.controller.online && context.provider
         ? { kind: 'controllerWaiting', name, controller: context.controller.name, provider: context.provider }
@@ -412,6 +415,7 @@ export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineRea
     // A Start already waiting for the person is said here with its Review: it is what will wake the machine.
     if (state.kind === 'stoppedStorage' && (state.refusal !== undefined || state.diskDeletionAt !== undefined || state.deleteAt !== undefined || options?.offersStart === true || state.startWaiting === true
         || state.wake?.kind === 'waitsForController' || !canStartAsleepManagedMachine(state.wake))) return true;
+    if (state.kind === 'resourceReady' && state.enrollmentMissing) return true;
     return !machine.enrolledMachineId || state.kind !== 'resourceReady' && state.kind !== 'stoppedStorage'
         && state.kind !== 'powerPending' && state.kind !== 'stopPending';
 }

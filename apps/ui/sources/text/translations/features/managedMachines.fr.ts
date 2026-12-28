@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "Si l’ordinateur existe déjà, tu décideras ensuite de le garder ou non.",
             intentUnsupported: "Happier ne peut pas faire cela sur cet ordinateur. Fais-le chez son fournisseur.",
             signInEnded: "La connexion au compte du fournisseur a expiré, donc Happier ne peut ni créer, ni allumer, ni éteindre, ni supprimer cet ordinateur. Reconnectez-vous à ce compte dans « Identifiants ».",
+            devcontainerBuildFailed: ({ command, exitCode }: { command: string; exitCode: string }) => `Échec de la construction Docker : ${command} (code de sortie : ${exitCode}).`,
             devcontainerConfigUnreadable: ({ location }: { location?: string }) => `Impossible de lire devcontainer.json${location ? ` (${location})` : ''}.`,
             computerUnreadable: "Happier n’a pas pu ouvrir ce qu’il avait enregistré sur cet ordinateur et ne peut ni l’allumer ni l’éteindre. Fais-le chez son fournisseur.",
             computerKeyUnavailable: "Happier n’a plus la clé avec laquelle cet ordinateur a été créé et ne peut ni l’allumer, ni l’éteindre, ni le supprimer. Supprime-le chez son fournisseur.",

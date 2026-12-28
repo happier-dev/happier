@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "コンピューターがすでにある場合は、次に残すかどうかを選べます。",
             intentUnsupported: "Happier はこのコンピューターではこの操作を行えません。プロバイダー側で行ってください。",
             signInEnded: "プロバイダーアカウントのサインインの有効期限が切れたため、Happier はこのコンピューターを作成、起動、停止、削除できません。「認証情報」でそのアカウントにもう一度サインインしてください。",
+            devcontainerBuildFailed: ({ command, exitCode }: { command: string; exitCode: string }) => `Docker のビルドに失敗しました: ${command}（終了コード: ${exitCode}）。`,
             devcontainerConfigUnreadable: ({ location }: { location?: string }) => `devcontainer.json を読み込めませんでした${location ? `（${location}）` : ''}。`,
             computerUnreadable: "Happier はこのコンピューターについて保存した情報を開けなかったため、起動も停止もできません。プロバイダー側で行ってください。",
             computerKeyUnavailable: "このコンピューターの作成に使ったキーが Happier にもうないため、起動も停止も削除もできません。プロバイダー側で削除してください。",

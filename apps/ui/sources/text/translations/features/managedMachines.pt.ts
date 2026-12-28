@@ -441,6 +441,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "Se o computador já existir, você decide a seguir se quer mantê-lo.",
             intentUnsupported: "O Happier não pode fazer isto neste computador. Faça no provedor dele.",
             signInEnded: "O início de sessão na conta do provedor expirou, por isso o Happier não pode criar, ligar, desligar nem eliminar este computador. Inicie sessão novamente nessa conta em “Credenciais”.",
+            devcontainerBuildFailed: ({ command, exitCode }: { command: string; exitCode: string }) => `Falha ao criar a imagem Docker: ${command} (código de saída: ${exitCode}).`,
             devcontainerConfigUnreadable: ({ location }: { location?: string }) => `Não foi possível ler devcontainer.json${location ? ` (${location})` : ''}.`,
             computerUnreadable: "O Happier não conseguiu abrir o que guardou sobre este computador e não pode ligá-lo nem desligá-lo. Faça no provedor dele.",
             computerKeyUnavailable: "O Happier já não tem a chave com que este computador foi criado e não pode ligá-lo, desligá-lo nem eliminá-lo. Elimine-o no provedor dele.",

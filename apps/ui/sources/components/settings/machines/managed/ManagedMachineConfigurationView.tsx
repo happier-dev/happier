@@ -586,14 +586,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         ? t('managedOneOff.failedTitle', { provider: title, kind: presentation.kindTitle ?? '' })
         : flowFailure.during === 'save' ? t('managedMachines.options.saveFailed') : t('managedOneOff.readFailedTitle', { provider: title });
     const failureUrl = flowFailure?.openUrl;
-    const flowFailureSubtitle = !flowFailure || creationOutcomeUnknown ? undefined
-        : t(flowFailure.during === 'create' ? 'managedOneOff.nothingCreatedOrBilled' : 'managedOneOff.nothingCreatedYet');
     // A read retries its read and a stale preset is reviewed; a refused Create or Save is retried by its own action.
     const errorRecovery = !error ? undefined : error.code === 'conflict' ? { label: t('managedMachines.actions.review'), onPress: () => presetQuery.refresh() }
         : error.during === 'read' ? { label: t('managedMachines.actions.tryAgain'), onPress: retry } : undefined;
-    React.useLayoutEffect(() => {
-        if (flowHeading && title) flowHeading(flowFailureTitle ?? flowTitle, flowFailureSubtitle);
-    }, [flowHeading, flowTitle, flowFailureTitle, flowFailureSubtitle, title]);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const hostedAccountMode = usePluginSurfaceAccountEncryptionMode({
         accountLifetime: props.presetOnly || flowSavesPreset ? catalog.binding : null,
@@ -1338,6 +1333,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A preset describes every machine made from it, not one about to exist.
     const receiptCaption = props.presetOnly ? t('machinePresets.receiptCaption') : undefined;
     const draftCost = resolveManagedConfigurationCost({ billing: readDeclaredManagedBilling(presentation.descriptor, fieldInput, billing), provider: title });
+    const flowFailureSubtitle = !flowFailure || creationOutcomeUnknown ? undefined
+        : t(flowFailure.during === 'create' && draftCost.kind !== 'local' ? 'managedOneOff.nothingCreatedOrBilled' : 'managedOneOff.nothingCreatedYet');
+    React.useLayoutEffect(() => {
+        if (flowHeading && title) flowHeading(flowFailureTitle ?? flowTitle, flowFailureSubtitle);
+    }, [flowHeading, flowTitle, flowFailureTitle, flowFailureSubtitle, title]);
     // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
     const leftToItsPerson = isLeftToItsPerson({ managed: !accountAcquire, homeLooksAfter: homeCreates || createsFromSavedPreset, finiteOnly });
     const flowPrimaryLabel = !managedFlowIsForSession(props)

@@ -442,6 +442,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             stopping: "Jeśli komputer już istnieje, zaraz zdecydujesz, czy go zachować.",
             intentUnsupported: "Happier nie może tego zrobić na tym komputerze. Zrób to u jego dostawcy.",
             signInEnded: "Logowanie do konta dostawcy wygasło, więc Happier nie może utworzyć, włączyć, wyłączyć ani usunąć tego komputera. Zaloguj się ponownie na to konto w sekcji „Dane logowania”.",
+            devcontainerBuildFailed: ({ command, exitCode }: { command: string; exitCode: string }) => `Budowanie obrazu Docker nie powiodło się: ${command} (kod wyjścia: ${exitCode}).`,
             devcontainerConfigUnreadable: ({ location }: { location?: string }) => `Nie udało się odczytać devcontainer.json${location ? ` (${location})` : ''}.`,
             computerUnreadable: "Happier nie mógł otworzyć zapisanych informacji o tym komputerze, więc nie może go włączyć ani wyłączyć. Zrób to u jego dostawcy.",
             computerKeyUnavailable: "Happier nie ma już klucza, którym utworzono ten komputer, więc nie może go włączyć, wyłączyć ani usunąć. Usuń go u jego dostawcy.",

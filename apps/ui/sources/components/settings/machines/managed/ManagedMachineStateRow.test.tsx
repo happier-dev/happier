@@ -427,6 +427,19 @@ describe('created machine resource rows (UIR5)', () => {
     expect(checkNow).toHaveBeenCalledOnce();
   });
 
+  it('offers Check now when a previously enrolled container is missing from the machine roster', async () => {
+    const { ManagedCreationProgress } = await import('./ManagedCreationProgress');
+    const { t } = await import('@/text');
+    const machine = await boundMachine({ desired: 'start', observation: undefined });
+    const checkNow = vi.fn();
+    const screen = await renderScreen(<ManagedCreationProgress machine={machine} enrolledMachine={null} handlers={{ checkNow }} />);
+    try {
+      expect.soft(screen.getTextContent()).toContain(t('status.offline'));
+      await screen.pressByTestIdAsync('managed-machine.progress:checkNow');
+      expect(checkNow).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
+  });
+
   it('adds no freshness card when a healthy joined machine has nothing to date or check', async () => {
     const { ManagedCreationProgress } = await import('./ManagedCreationProgress');
     const machine = await boundMachine({ desired: 'start',

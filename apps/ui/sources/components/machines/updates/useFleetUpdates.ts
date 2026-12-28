@@ -2,7 +2,6 @@ import * as React from 'react';
 
 import { selectMachineCollectionMembership } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
-import { selectMachineFleet } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { useMachinePresenceSummaries, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -35,7 +34,7 @@ function useFleetUpdateFacts(serverId: string) {
   const managedMachines = managed.firstAnswerPending ? null : managed.machinesByServerId[serverId];
   const members = React.useMemo(() => managedMachines === null
     ? visible
-    : selectMachineFleet(selectMachineCollectionMembership(visible, managedMachines).currentEnrolled), [managedMachines, visible]);
+    : selectMachineCollectionMembership(visible, managedMachines).currentEnrolled, [managedMachines, visible]);
   const previousMachineIds = React.useRef<readonly string[] | undefined>(undefined);
   const machineIds = React.useMemo(() => {
     return previousMachineIds.current = retainShallow(previousMachineIds.current, members.map(machine => machine.id));

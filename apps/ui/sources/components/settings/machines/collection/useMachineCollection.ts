@@ -6,7 +6,7 @@ import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { captureServerProfileScopeResolver, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { describeMachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
-import { selectMachineFleet, selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { resolveMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
@@ -107,7 +107,7 @@ function useMachineCollectionPresence(
                 const machines = source.readMachines();
                 if (previous?.machines === machines && previous.managed === managed.machines) return [previous];
                 const selected = selectMachineCollectionMembership(machines, managed.machines);
-                previous = { machines, managed: managed.machines, enrolled: selectMachineFleet(selected.currentEnrolled),
+                previous = { machines, managed: managed.machines, enrolled: selected.currentEnrolled,
                     accountScope: source.accountScope, count: selected.count };
                 return [previous];
             };

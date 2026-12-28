@@ -28,7 +28,7 @@ export type ManagedLifecycleState =
     }>
   | Readonly<{ kind: 'creationDisabled' }>
   /** `sandbox`: its computer runs it, so Happier never connects from inside it and there is nothing to wait for. */
-  | Readonly<{ kind: 'resourceReady'; sandbox?: true; observedPower?: NonNullable<ProviderObservationV1['power']> }>
+  | Readonly<{ kind: 'resourceReady'; sandbox?: true; enrollmentMissing?: true; observedPower?: NonNullable<ProviderObservationV1['power']> }>
   /** Nobody uses it, but the Home can't turn it off: it is still on. */
   | Readonly<{ kind: 'stopRefused'; cause: string }>
   | Readonly<{ kind: 'observationUnavailable' }>
@@ -209,6 +209,10 @@ export function describeManagedLifecycleState(
         },
       );
     case 'resourceReady':
+      if (state.enrollmentMissing && !state.sandbox) {
+        const offline = t('status.offline');
+        return { ...present('neutral', { detail: offline }, ['checkNow']), word: offline };
+      }
       return present(
         'neutral',
         { detail: state.observedPower ? describeManagedNativePower(state.observedPower) : state.sandbox ? t('status.ready') : t('managedMachines.creation.resourceReady') },
