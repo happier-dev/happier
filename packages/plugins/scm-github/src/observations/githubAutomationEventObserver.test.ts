@@ -1172,29 +1172,33 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       eventRef: fresh.eventRef, sourceSelectorId: fresh.sourceSelectorId }))).toMatchObject({ value: { payload: { cursor: { pending: [newPending] } } } });
   });
 
-  it('does not resolve a still-pending run outside the waiting list when another candidate arrives', async () => {
+  it('keeps checking a pending deployment after its run leaves the waiting list', async () => {
     const base = definition({ automationId: 'deployment-lingering', sourceSelectorId: sourceSelectorA,
       eventLocalId: 'automation/deployment-review-v1' });
     const source = parseGithubDeploymentMonitoringSourceConfig({ ...base.sourceConfig as Readonly<Record<string, JsonValue>>,
       deploymentReview: { monitoringMachineId: 'machine-1' } });
-    let phase: 'waiting' | 'absent' | 'other' = 'waiting';
+    let waiting = true;
+    let pending = true;
     const transport = createStubGithubTransport({ nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
       respond: request => {
-        if (request.url.includes('?')) return { status: 200, headers: { etag: phase },
-          body: { total_count: phase === 'absent' ? 0 : 1, workflow_runs: phase === 'absent' ? [] : [{ id: phase === 'waiting' ? 81 : 82, run_attempt: 2 }] } };
-        if (request.url.endsWith('/pending_deployments')) return { status: 200, body: request.url.includes('/runs/81/')
+        if (request.url.includes('?')) return { status: 200, headers: { etag: waiting ? 'waiting' : 'absent' },
+          body: { total_count: waiting ? 1 : 0, workflow_runs: waiting ? [{ id: 81, run_attempt: 2 }] : [] } };
+        if (request.url.endsWith('/pending_deployments')) return { status: 200, body: pending && request.url.includes('/runs/81/')
           ? [{ environment: { id: 42, name: 'production' }, current_user_can_approve: true }] : [] };
         return { status: 200, body: { id: Number(request.url.split('/').at(-1)), run_attempt: 2, repository: { id: 77 } } };
       } });
     const first = await observeGithubDeploymentReviewsV1({ source, previous: null }, transport.context);
-    phase = 'absent';
+    waiting = false;
     const absent = await observeGithubDeploymentReviewsV1({ source, previous: first.cursor }, transport.context);
     expect(absent.cursor.pending).toHaveLength(1);
-    phase = 'other';
+    pending = false;
+    const resolved = await observeGithubDeploymentReviewsV1({ source, previous: absent.cursor }, transport.context);
+    expect(resolved.cursor.pending).toEqual([]);
+
     const requestCount = transport.requests.length;
-    const other = await observeGithubDeploymentReviewsV1({ source, previous: absent.cursor }, transport.context);
-    expect(other.cursor.pending).toEqual(absent.cursor.pending);
-    expect(transport.requests.slice(requestCount).some(request => request.url.endsWith('/runs/81/pending_deployments'))).toBe(true);
+    const settled = await observeGithubDeploymentReviewsV1({ source, previous: resolved.cursor }, transport.context);
+    expect(settled.cursor.pending).toEqual([]);
+    expect(transport.requests.slice(requestCount).some(request => request.url.includes('/runs/81'))).toBe(false);
   });
   it.each([{ unchangedResponse: '304', pageCount: 1, etags: true }, { unchangedResponse: 'identical200', pageCount: 1, etags: true },
     { unchangedResponse: 'identical200', pageCount: 1, etags: false },

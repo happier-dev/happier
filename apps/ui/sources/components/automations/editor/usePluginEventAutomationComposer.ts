@@ -380,8 +380,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const [setupSheetOpen, setSetupSheetOpen] = React.useState(false);
     const [sourceFailure, setSourceFailure] = React.useState<PluginEventAutomationSetupFailure | null>(null);
     const [observationTransport, setObservationTransportState] = React.useState<
-        PluginEventAutomationObservationDraft['kind']
-    >('checkpointedPull');
+        PluginEventAutomationObservationDraft['kind'] | null
+    >(null);
     const [homeAppChosen, setHomeAppChosen] = React.useState<boolean | null>(null);
     const [webhookEndpoint, setWebhookEndpoint] = React.useState<PluginEventAutomationWebhookEndpoint | null>(null);
     const [webhookEndpointRefreshing, setWebhookEndpointRefreshing] = React.useState(false);
@@ -703,8 +703,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     // A retired or replaced Event declaration must never leave the composer
     // holding a transport its source contract no longer serves; the first
     // declared transport is the typed fallback.
-    const effectiveObservationTransport = availableObservationTransports.includes(observationTransport)
-        ? observationTransport
+    const preferredObservationTransport = observationTransport ?? configuredSetup?.draft.observation.kind ?? 'checkpointedPull';
+    const effectiveObservationTransport = availableObservationTransports.includes(preferredObservationTransport)
+        ? preferredObservationTransport
         : availableObservationTransports[0] ?? 'checkpointedPull';
     // The endpoint was ensured against the setup result's source instance, or
     // the source names the endpoint it reuses. The writer persists that same
@@ -722,7 +723,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     const usesHomeApp = githubHomeApp.offered && effectiveObservationTransport === 'durablePush'
         && (homeAppChosen ?? disclosedWebhookEndpoint?.viaHomeApp === true);
     const chooseDelivery = React.useCallback((kind: PluginEventAutomationObservationDraft['kind'], viaHomeApp: boolean) => {
-        if (kind === effectiveObservationTransport && viaHomeApp === usesHomeApp) return;
+        if (kind === effectiveObservationTransport && viaHomeApp === usesHomeApp
+            && (observationTransport !== null || configuredSetup !== null)) return;
         setObservationTransportState(kind);
         setHomeAppChosen(viaHomeApp);
         setConfiguredSetup(null);
@@ -730,7 +732,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         setSourceFailure(null);
         setWebhookEndpoint(null);
         advanceRevision();
-    }, [effectiveObservationTransport, usesHomeApp]);
+    }, [configuredSetup, effectiveObservationTransport, observationTransport, usesHomeApp]);
     const setObservationTransport = React.useCallback((kind: PluginEventAutomationObservationDraft['kind']) => {
         chooseDelivery(kind, false);
     }, [chooseDelivery]);
@@ -752,7 +754,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             setSelectedWatcherOrigin(null);
         }
         setFilterClauses(filterClauses);
-        setObservationTransportState('checkpointedPull');
+        setObservationTransportState(null);
         setHomeAppChosen(null);
         setWebhookEndpoint(null);
         advanceRevision();
@@ -1170,7 +1172,9 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                                 .some(choice => choice.machineId === machineId && !choice.selected),
                         },
                     } : {}),
-                    observationTransport: effectiveObservationTransport,
+                    ...(observationTransport === null && effectiveObservationTransport === 'checkpointedPull'
+                        && availableObservationTransports.includes('durablePush') ? {}
+                        : { observationTransport: effectiveObservationTransport }),
                     filter: filter.value,
                     maximumObservationAgeMs: maximumObservationAgeMs.value,
                     defaultApprovalProfileId: configuredSetup || approvalProfileOverride

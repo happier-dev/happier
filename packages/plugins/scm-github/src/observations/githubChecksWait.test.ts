@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happier-dev/plugin-sdk/events';
@@ -18,6 +19,7 @@ function harness(
   state: GithubChecksConditionSnapshotV1['state'] = 'pending',
   failure?: GithubChecksConditionSnapshotV1['failure'],
   sourceSelectorId = identity.sourceSelectorId,
+  requesterStorage = false,
 ) {
   const rowIdentity = { ...identity, sourceSelectorId };
   const rowId = createGithubAutomationEventCheckpointRowId(rowIdentity);
@@ -40,7 +42,11 @@ function harness(
         lastEvaluatedTriggerRevision: 1, continuity: { v: 1, endpointKind: 'pullRequestChecks', repositoryId: '77' },
       }) };
     },
-    watch: (_query: unknown, callback: () => void) => { listener = callback; onWatch?.();
+    watch: (query: { kind: string; rowId?: string }, callback: () => void) => {
+      if (requesterStorage && (query.kind !== 'row' || query.rowId !== rowId)) {
+        throw new PluginError({ code: 'plugin_account_storage_unavailable' });
+      }
+      listener = callback; onWatch?.();
       return { dispose: () => { listener = null; disposals += 1; } }; },
   };
   // The host Action and persisted Collection are boundary fixtures.
@@ -131,9 +137,11 @@ describe('GitHub admitted checks source wait', () => {
       }]),
     );
     expect(fixture.disposals()).toBe(1);
-    const race = harness();
+  });
+  it('matches a change during watch registration with requester-bound row storage', async () => {
+    const race = harness('pending', undefined, identity.sourceSelectorId, true);
     race.duringWatch(() => race.change('passed'));
-    expect(await waitGithubChecksSource({ sourceId, condition: 'checks_passed' }, race.context)).toMatchObject({ disposition: 'matched' });
+    expect(await genericWait(race)).toMatchObject({ ok: true, result: { disposition: 'matched', snapshot: { state: 'passed' } } });
   });
   it('does not accept failed or no checks as passed and cancels only the observer', async () => {
     for (const state of ['failed', 'none'] as const) {

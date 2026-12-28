@@ -42,8 +42,11 @@ export async function listGithubCreationPlaces(raw: unknown, context: GithubTria
   if (!opened.ok) return { kind: 'failed', failure: opened.failure };
   const repository = await createGithubRepositoryReader({ client: opened.client, now: () => context.invokedAtMs }).read(route);
   if (repository.kind === 'unreadable') return { kind: 'failed', failure: toTriageFailure(repository.failure) };
+  if (repository.repositoryKey === null) {
+    return { kind: 'failed', failure: { class: 'unsupportedContract', code: 'github_repository_mismatch' } };
+  }
   return TriageTaskCreationPlacesResultV1Schema.parse({ kind: 'page', status: 'complete', places: [{
-    id: scopeId, label: repository.repositoryKey ?? scopeId, kindId: 'issue', fields: { scopeId },
+    id: scopeId, label: repository.repositoryKey, kindId: 'issue', fields: { scopeId },
     ...creationRefusal(repository),
   }] });
 }

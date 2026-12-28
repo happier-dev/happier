@@ -63,7 +63,6 @@ async function prepareWorkflowNativeTrigger(
     const setup = await configurePluginEventAutomationSetup({
         eligibleEvent: eligible,
         initialSetupSeed: { ...eventSeed, monitoringMachineId: machineId },
-        observationTransport: 'checkpointedPull',
         filter: source.deploymentEvent?.filter ?? null,
         maximumObservationAgeMs: null,
         accountLifetime,

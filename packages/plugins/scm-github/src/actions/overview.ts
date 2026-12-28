@@ -53,7 +53,8 @@ export async function readGithubOverviewTargetV1(client: GithubApiMediaClientV1,
   const owner = raw.owner;
   const ids = GithubOverviewRepositoryIdsV1Schema.safeParse({ repositoryId: raw.id,
     ownerId: owner && typeof owner === 'object' && 'id' in owner ? owner.id : undefined });
-  const target = { repository, branch, ...(ids.success ? { repositoryIds: ids.data } : {}) };
+  const target = { repository, branch, ...(canonicalRepository === repository ? {} : { canonicalRepository }),
+    ...(ids.success ? { repositoryIds: ids.data } : {}) };
   if (branch.startsWith('refs/heads/')) {
     const name = branch.slice('refs/heads/'.length);
     if (!name) throw new RangeError('Branch name is unavailable');

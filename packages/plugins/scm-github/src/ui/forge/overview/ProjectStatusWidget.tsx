@@ -72,7 +72,7 @@ export function GithubProjectStatusWidget({
   const workflowsLease = useForgeCiQueryV1(
     ci.reads,
     'listWorkflows',
-    repository ? { repository } : null,
+    ready ? { repository: ready.input.repository } : null,
   );
   const runs = useForgeCiQueryValueV1(runsLease);
   const workflows = useForgeCiQueryValueV1(workflowsLease);

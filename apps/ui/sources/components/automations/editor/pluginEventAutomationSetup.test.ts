@@ -1119,10 +1119,28 @@ describe('Plugin Event Automation setup orchestration', () => {
         expect(result).toMatchObject({ kind: 'unavailable', code: 'webhook_endpoint_unavailable' });
         expect(executeAction).not.toHaveBeenCalled();
     });
+    it('keeps explicitly selected polling on a webhook-capable Home', async () => {
+        const event = durablePushEligibleEvent();
+        const executeAction = vi.fn(async () => ({
+            webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: 1, publicUrl: 'https://home.example/webhook',
+            readiness: 'ready',
+        }));
+        const result = await configurePluginEventAutomationSetup({
+            ...durablePushSetupParams(event),
+            observationTransport: 'checkpointedPull',
+            dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: 'repository:42',
+                sourceContractVersion: 3, sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/widgets',
+                observationOnly: { kind: 'observationOnly' }, webhookDelivery: 'automatic' } }),
+            ensureWebhookEndpoint: input => ensurePluginEventAutomationWebhookEndpoint({ ...input, executeAction }),
+        });
+        expect(result).toMatchObject({ kind: 'configured', draft: { draft: { observation: { kind: 'checkpointedPull' } } } });
+        expect(executeAction).not.toHaveBeenCalled();
+    });
+
     it.each(['automatic', 'required'] as const)('persists the ensured endpoint through the existing durable-push arm for %s delivery', async (webhookDelivery) => {
         const event = durablePushEligibleEvent();
         const params = durablePushSetupParams(event);
-        const result = await configurePluginEventAutomationSetup({ ...params, observationTransport: 'checkpointedPull',
+        const result = await configurePluginEventAutomationSetup({ ...params,
             dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: 'repository:42',
                 sourceContractVersion: 3, sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/widgets',
                 observationOnly: { kind: 'observationOnly' }, webhookDelivery } }),
@@ -1148,7 +1166,7 @@ describe('Plugin Event Automation setup orchestration', () => {
         const failureCause = { phase: 'plugin.webhook.endpoint.ensure', errorClass: 'AxiosError' as const, errorCode: 'not_found', httpStatus: 404 };
         const event = durablePushEligibleEvent();
         const params = durablePushSetupParams(event);
-        const result = await configurePluginEventAutomationSetup({ ...params, observationTransport: 'checkpointedPull',
+        const result = await configurePluginEventAutomationSetup({ ...params,
             dispatch: async () => ({ ok: true, result: { v: 1, sourceInstanceId: 'repository:42',
                 sourceContractVersion: 3, sourceConfig: { repositoryId: '42' }, displayLabel: 'acme/widgets',
                 observationOnly: { kind: 'observationOnly' }, webhookDelivery } }),

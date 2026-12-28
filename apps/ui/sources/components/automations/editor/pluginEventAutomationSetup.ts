@@ -287,7 +287,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
      * Account webhook endpoint, because the routing source instance it is keyed
      * on only exists once the Event setup Action has returned its source.
      */
-    observationTransport: PluginEventAutomationObservationDraft['kind'];
+    /** Omitted when setup may choose delivery. */
+    observationTransport?: PluginEventAutomationObservationDraft['kind'];
     filter: AutomationEventFilterV1 | null;
     maximumObservationAgeMs: number | null;
     defaultApprovalProfileId?: string | null;
@@ -624,7 +625,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         if (source.result.webhookDelivery === 'disabled' && params.observationTransport === 'durablePush') {
             return { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: 'webhook_endpoint_unavailable' };
         }
-        const sourceUsesWebhook = source.result.webhookDelivery === 'automatic' || source.result.webhookDelivery === 'required';
+        const sourceUsesWebhook = source.result.webhookDelivery === 'required'
+            || (source.result.webhookDelivery === 'automatic' && params.observationTransport === undefined);
         const webhookEndpointResult = params.observationTransport === 'durablePush' || sourceUsesWebhook
             ? await (params.ensureWebhookEndpoint ?? ensurePluginEventAutomationWebhookEndpoint)({
                 eligibleEvent: current.event,

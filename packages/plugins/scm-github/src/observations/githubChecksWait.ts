@@ -95,9 +95,7 @@ export async function waitGithubChecksSource(input: unknown, context: PluginInvo
       if (raw.condition === 'checks_complete' ? snapshot.complete : snapshot.passed) return result('matched');
       if (deadline !== null && Date.now() >= deadline) return result('observation_timeout');
       if (!subscription) {
-        subscription = collection.watch({ index: 'by-automation-event-source', order: 'asc',
-          prefix: [row.value['trigger-id'], row.value['event-plugin-id'], row.value['event-local-id'], row.value['source-selector-id']],
-        }, wake);
+        subscription = collection.watch({ kind: 'row', rowId: raw.sourceId }, wake);
         continue; // Arm, then re-read to close the initial registration race.
       }
       if (generation !== beforeRead) continue;
