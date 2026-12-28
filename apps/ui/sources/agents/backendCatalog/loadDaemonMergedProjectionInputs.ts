@@ -566,9 +566,13 @@ export async function loadDaemonMergedProjectionCacheEntry(params: Readonly<{
                 && inputs === previousInputs && sameScopeAndLocale && sameAuthority
                 && current.questionKey === published.questionKey && current.projectionDigest === published.projectionDigest
                 && current.deferredHydrationRejection === published.deferredHydrationRejection && sameCoverage;
-            // Freshness and held bytes renew above; unchanged published facts
-            // do not wake every passive reader of this Machine.
-            if (!sameReadyFacts) notifyDaemonMergedProjectionPublication(cacheKey);
+            if (!sameReadyFacts) {
+                notifyDaemonMergedProjectionPublication(cacheKey);
+            } else if (current.projectionRevision !== published.projectionRevision
+                && published.projectionRevision === getMachineContributionRegistryProjectionRevision(projectionScope)) {
+                // An unchanged answer can make this Machine's stale readers current again.
+                PROJECTION_SUMMARY_SUBSCRIPTIONS.get(cacheKey)?.notify();
+            }
         }
         return published;
     };

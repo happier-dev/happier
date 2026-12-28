@@ -354,6 +354,37 @@ describe('useDaemonMergedProjectionInputs', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('restores both mounted passive readers when an unchanged answer renews the revision', async () => {
+        const target = { serverId, machineId: 'machine-1' };
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const projectionDigest = 'b'.repeat(64);
+        daemonDescribe.mockResolvedValueOnce({ ...readyResponse(7), projectionDigest });
+        const initial = await loadDaemonMergedProjectionCacheEntry({ ...target, accountLifetime, sections: 'complete' });
+        const hook = await renderHook(() => ({
+            summary: useDaemonMergedProjectionSummary(target),
+            passive: useDaemonMergedProjectionInputs({ ...target, accountLifetime, sections: 'complete', load: false }),
+        }));
+        try {
+            const before = hook.getCurrent();
+            expect(before.summary).toMatchObject({ current: true, inputs: expect.any(Object) });
+            expect(before.passive).toMatchObject({ phase: 'ready', inputs: expect.any(Object) });
+
+            await act(async () => publishMachineContributionRegistryProjectionInvalidation(target, 'refresh'));
+            expect(hook.getCurrent().summary.current).toBe(false);
+            expect(hook.getCurrent().passive).toMatchObject({ phase: 'idle' });
+
+            daemonDescribe.mockResolvedValueOnce({ protocolVersion: 1, unchanged: true, projectionDigest });
+            await act(async () => {
+                const renewed = await loadDaemonMergedProjectionCacheEntry({ ...target, accountLifetime, sections: 'complete' });
+                expect(renewed).toMatchObject({ kind: 'ready', projectionDigest });
+                expect(renewed?.projectionRevision).not.toBe(initial?.projectionRevision);
+            });
+            expect(hook.getCurrent()).toMatchObject({ summary: { current: true }, passive: { phase: 'ready' } });
+            expect(hook.getCurrent().summary.inputs).toBe(before.summary.inputs);
+            expect(hook.getCurrent().passive.inputs).toBe(before.passive.inputs);
+        } finally { await hook.unmount(); }
+    });
+
     it('uses the controller answer already published for the pushed revision', async () => {
         await primeCache(7);
         const accountLifetime = captureActiveServerAccountScopeLifetime();
