@@ -57,6 +57,38 @@ describe("publicServerUrlInference", () => {
             }
         });
 
+        it("reads and refreshes the alpha Home address independently of stable", async () => {
+            const { mkdtemp, writeFile, rm, mkdir, utimes } = await import("node:fs/promises");
+            const { tmpdir } = await import("node:os");
+            const { join } = await import("node:path");
+            const home = await mkdtemp(join(tmpdir(), "happier-alpha-public-url-"));
+            const { readServerGuestCliChannel } = await import("@/app/runtime/serverRelease");
+            const { setHappyHomeReleaseRing } = await import("@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel");
+            vi.stubGlobal("__HAPPIER_GUEST_CLI_CHANNEL__", "alpha");
+            const previous = setHappyHomeReleaseRing(readServerGuestCliChannel());
+            const env = { HOME: home, USERPROFILE: home, HAPPIER_TAILSCALE_INFER_PUBLIC_URL: "0" };
+            const writeAddress = async (directory: string, url: string) => {
+                const dir = join(home, directory, "relay", "access");
+                await mkdir(dir, { recursive: true });
+                const path = join(dir, "local.json");
+                await writeFile(path, JSON.stringify(relaySelection("lan", { url })));
+                return path;
+            };
+            try {
+                await writeAddress(".happier", "https://stable.example.test");
+                await writeAddress(".happier-alpha", "https://alpha.example.test");
+                expect.soft(await resolveCachedPublicServerUrl(env)).toBe("https://alpha.example.test");
+                const changed = await writeAddress(".happier-alpha", "https://changed.example.test");
+                const later = new Date(Date.now() + 2_000);
+                await utimes(changed, later, later);
+                expect(await resolveCachedPublicServerUrl(env)).toBe("https://changed.example.test");
+            } finally {
+                setHappyHomeReleaseRing(previous);
+                vi.unstubAllGlobals();
+                await rm(home, { recursive: true, force: true });
+            }
+        });
+
         it("does not infer from relay access config when HAPPIER_RELAY_ACCESS_INFER_PUBLIC_URL=0", async () => {
             const { mkdtemp, writeFile, rm, mkdir } = await import("node:fs/promises");
             const { tmpdir } = await import("node:os");

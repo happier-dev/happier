@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { resolveInstalledFirstPartyComponentPaths, resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime';
 import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
-import { configuration } from '@/configuration';
+import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import { resolveBackgroundServiceRepairPlanForCurrentRuntime } from '@/diagnostics/backgroundServiceRepair/resolveBackgroundServiceRepairPlanForCurrentRuntime';
 import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
 import { readDoctorRelays } from '@/doctor/inv/relays';
@@ -42,7 +42,7 @@ export async function maybeRunDoctorRepair(params: Readonly<{
     stdio: 'inherit', windowsHide: true,
     env: {
       ...process.env,
-      HAPPIER_HOME_DIR: configuration.happyHomeDir,
+      HAPPIER_HOME_DIR: resolveCliHappyHomeDir(process.env, params.channel),
       HAPPIER_PUBLIC_RELEASE_CHANNEL: getReleaseRingPublicLabel(params.channel),
       HAPPIER_DAEMON_SERVICE_CHANNEL: params.channel,
       HAPPIER_DAEMON_SERVICE_NODE_PATH: binaryPath,

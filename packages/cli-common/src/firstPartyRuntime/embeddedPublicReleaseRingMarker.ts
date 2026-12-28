@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { lstatSync, readFileSync } from 'node:fs';
 import { chmod, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -7,11 +7,17 @@ import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier
 import { EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE } from './installLayoutContract.js';
 
 function readOptionalTrimmedFileSync(path: string): string | null {
+  let markerExists = false;
   try {
-    const value = readFileSync(path, 'utf8').trim();
-    return value.length > 0 ? value : null;
-  } catch {
-    return null;
+    markerExists = lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+    if (!markerExists) return null;
+    return readFileSync(path, 'utf8').trim();
+  } catch (error) {
+    if (error && typeof error === 'object' && 'code' in error) {
+      if (!markerExists && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
+      throw new Error(`Cannot read release ring marker at ${path} (${error.code}).`, { cause: error });
+    }
+    throw new Error(`Cannot read release ring marker at ${path}.`, { cause: error });
   }
 }
 
@@ -31,11 +37,12 @@ function resolveEmbeddedMarkerSearchDirectories(rawPath: string | null | undefin
 
 export function readEmbeddedPublicReleaseRingFromPath(rawPath: string | null | undefined): PublicReleaseRingId | '' {
   for (const directory of resolveEmbeddedMarkerSearchDirectories(rawPath)) {
-    const markerValue = readOptionalTrimmedFileSync(join(directory, EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE));
+    const markerPath = join(directory, EMBEDDED_PUBLIC_RELEASE_RING_MARKER_FILE);
+    const markerValue = readOptionalTrimmedFileSync(markerPath);
+    if (markerValue === null) continue;
     const releaseRing = normalizePublicReleaseRingId(markerValue);
-    if (releaseRing) {
-      return releaseRing;
-    }
+    if (!releaseRing) throw new Error(`Invalid release ring marker at ${markerPath}.`);
+    return releaseRing;
   }
   return '';
 }

@@ -246,6 +246,43 @@ describe('happier relay access --json', () => {
         process.exitCode = undefined;
     });
 
+    it('reads and removes only alpha relay access beside a stable installation', async () => {
+        const scope = createEnvKeyScope(['HOME', 'USERPROFILE', 'HAPPIER_HOME_DIR', 'HAPPIER_STACK_CLI_HOME_DIR', 'HAPPIER_PUBLIC_RELEASE_CHANNEL']);
+        const { setHappyHomeReleaseRing } = await import('@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel');
+        const previous = setHappyHomeReleaseRing('alpha');
+        const stablePath = join(home, '.happier', 'relay', 'access', 'local.json');
+        const alphaPath = join(home, '.happier-alpha', 'relay', 'access', 'local.json');
+        const stableRecord = JSON.stringify(selection('lan', { url: 'https://stable.example.test' }));
+        const output = captureConsoleLogAndMuteStdout();
+        try {
+            scope.patch({
+                HOME: home, USERPROFILE: home, HAPPIER_HOME_DIR: undefined, HAPPIER_STACK_CLI_HOME_DIR: undefined,
+                HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha',
+            });
+            reloadConfiguration();
+            mkdirSync(join(stablePath, '..'), { recursive: true });
+            mkdirSync(join(alphaPath, '..'), { recursive: true });
+            writeFileSync(stablePath, stableRecord, 'utf8');
+            writeFileSync(alphaPath, JSON.stringify(selection('localOnly')), 'utf8');
+
+            const status = ['relay', 'access', 'status', '--json'];
+            await commandRegistry.relay({ args: status, rawArgv: ['node', 'happier', ...status], terminalRuntime: null });
+            expect.soft(JSON.parse(output.logs.join('\n').trim())).toMatchObject({
+                ok: true, data: { configured: true, providerId: 'localOnly' },
+            });
+
+            const disable = ['relay', 'access', 'disable', '--json'];
+            await commandRegistry.relay({ args: disable, rawArgv: ['node', 'happier', ...disable], terminalRuntime: null });
+            expect.soft(existsSync(alphaPath)).toBe(false);
+            expect(existsSync(stablePath) && readFileSync(stablePath, 'utf8')).toBe(stableRecord);
+        } finally {
+            setHappyHomeReleaseRing(previous);
+            output.restore();
+            scope.restore();
+            reloadConfiguration();
+        }
+    });
+
     it('reports disabled status when no relay access config is present', async () => {
         const output = captureConsoleLogAndMuteStdout();
         const prevExitCode = process.exitCode;

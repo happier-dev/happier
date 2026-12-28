@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { resolveCliHomeStoragePaths } from './configuration/homeStoragePaths'
 import { readCliProcessArgs } from './cli/processArgs'
 import { applyRuntimeContextPrefixEnv, parseRuntimeContextPrefixArgs } from './utils/env/runtimeContextArgv'
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel'
+import { readCliProcessReleaseRing } from './cli/runtime/publicReleaseChannel'
 import { resolveBuildDefaultProfile, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud'
 import { applyPersistedManagedToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime/managedToolsLayout'
 import { CANONICAL_DAEMON_STATE_BASENAME } from './daemon/ownership/daemonOwnershipPaths'
@@ -132,7 +132,7 @@ class Configuration extends SessionRuntimeConfiguration {
       env: process.env,
       isDaemonProcess: this.isDaemonProcess,
     })
-    this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId
+    this.publicReleaseRing = readCliProcessReleaseRing()
     this.buildDefaultProfile = resolveBuildDefaultProfile(undefined, this.publicReleaseRing)
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir

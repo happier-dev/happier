@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { discoverHappierServices } from '../../happierRuntime/services/discoverHappierServices.js';
 import type { HappierService } from '../../happierRuntime/types.js';
@@ -68,6 +68,34 @@ function serverList(activeServerId: string, profiles: readonly Record<string, un
 const noServices = { readServices: async () => [], happierHomeDir: HOME_DIR };
 
 describe('server scope for an explicit Home', () => {
+  it('binds the alpha Home to its alpha service beside a stable installation', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-alpha-server-scope-'));
+    const stable = join(home, '.happier');
+    const alpha = join(home, '.happier-alpha');
+    try {
+      await Promise.all([mkdir(stable), mkdir(alpha)]);
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      vi.stubEnv('HAPPIER_HOME_DIR', undefined);
+      vi.stubEnv('HAPPIER_STACK_CLI_HOME_DIR', undefined);
+      const target = { serverUrl: 'https://home.example.test' };
+      const { executor, calls } = createRecordingExecutor(serverList('home', [{ id: 'home', ...target }]));
+      const readServices = async () => [
+        daemonService({ id: 'stable-service', instanceId: 'home', happierHomeDir: stable }),
+        ...calls.some(({ args }) => args.includes('uninstall')) ? [] : [
+          daemonService({ id: 'alpha-service', instanceId: 'home', happierHomeDir: alpha, ring: 'alpha', managedBy: 'desktop' }),
+        ],
+      ];
+      await expect.soft(readLocalServerProfileScope(executor, target, { releaseRing: 'alpha', readServices }))
+        .resolves.toMatchObject({ selectedService: { id: 'alpha-service' } });
+      await expect(disconnectHappierHomeService({ executor, target, releaseRing: 'alpha', readServices }))
+        .resolves.toMatchObject({ outcome: 'removed' });
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('does not bind a malformed target to an equally malformed saved profile', async () => {
     const { executor } = createRecordingExecutor(serverList('broken', [{ id: 'broken', serverUrl: 'not a relay' }]));
     await expect(readLocalServerProfileScope(executor, { serverUrl: 'not a relay' }, noServices))

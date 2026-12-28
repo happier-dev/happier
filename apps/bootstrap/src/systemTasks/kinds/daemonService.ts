@@ -37,7 +37,7 @@ const daemonServiceServersDeps: DaemonServiceServersKindDeps = {
   hasLocalCli: (releaseRing) => resolveExplicitOrInstalledLocalFirstPartyCommand({
     componentId: 'happier-cli', processEnv: process.env, envVarNames: DEFAULT_HAPPIER_CLI_ENV_VAR_NAMES, releaseRing,
   }) !== null,
-  happierHomeDir: () => resolveHappyHomeDirFromEnvironment(process.env),
+  happierHomeDir: (releaseRing) => resolveHappyHomeDirFromEnvironment(process.env, releaseRing),
   readServices: readCurrentHappierServices,
   readStatus: async (target, context) => await readInstalledDaemonStatus({
     releaseRing: target.releaseRing, service: target.service, signal: context?.signal,
@@ -119,8 +119,9 @@ function createManagedServiceHandler(action: ServiceAction | 'autostart', makeKi
         services = [await resolveAppManagedRelayService({ ...target, relayUrl: target.relayUrl, signal: ctx.signal })];
       } else {
         try {
+          const releaseRing = target.releaseRing ?? 'stable';
           services = await readAppManagedDaemonServices({
-            happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env), releaseRing: target.releaseRing ?? 'stable',
+            happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env, releaseRing), releaseRing,
           });
         } catch (error) {
           if (isCancellation(error, ctx)) throw error;

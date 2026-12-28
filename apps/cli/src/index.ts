@@ -6,13 +6,29 @@
  * Simple argument parsing without any CLI framework dependencies
  */
 
+import { setHappyHomeReleaseRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing } from './cli/runtime/publicReleaseChannel';
 import { isFamilyHelpRequest, isTopLevelHelpRequest, readCliProcessArgs } from './cli/processArgs';
 import { isTopLevelVersionRequest, mayHaveUpdatedCli, printCliVersion } from './cli/version';
 import type { MachineEffectInternalRecord } from './machines/setup/effectInternalProtocol';
 
 const isCliDistIntegrityProbe = process.env.HAPPIER_CLI_DIST_INTEGRITY_PROBE === '1';
 
-if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs()) && !mayHaveUpdatedCli()) {
+function initializeCliHomeReleaseRing(): boolean {
+  try {
+    setHappyHomeReleaseRing(readCliProcessReleaseRing());
+    return true;
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+    return false;
+  }
+}
+
+// Private native commands can resolve member tools without importing Configuration.
+if (!initializeCliHomeReleaseRing()) {
+  // The program's release marker could not be read.
+} else if (!isCliDistIntegrityProbe && isTopLevelVersionRequest(readCliProcessArgs()) && !mayHaveUpdatedCli()) {
   printCliVersion();
 } else if (!isCliDistIntegrityProbe && readCliProcessArgs()[0] === 'machine' && readCliProcessArgs()[1] === 'installation-public-key') {
   // The hosted bootstrap reads the same installation identity the daemon uses.

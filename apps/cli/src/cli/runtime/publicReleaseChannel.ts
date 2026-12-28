@@ -1,3 +1,4 @@
+import packageJson from '../../../package.json' with { type: 'json' };
 import {
   resolveManagedCliReleaseChannelSync,
 } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
@@ -6,6 +7,15 @@ import {
   type PublicReleaseRingId,
   type PublicReleaseRingLabel,
 } from '@happier-dev/release-runtime/releaseRings';
+
+/** Startup identity comes from the program, separate from a command's target channel. */
+export function readCliProcessReleaseRing(env = process.env, argv: readonly string[] = process.argv): PublicReleaseRingId {
+  return resolveManagedCliReleaseChannelSync({
+    processEnv: env,
+    argv: argv.slice(0, 2),
+    packageVersion: packageJson.version,
+  }).ringId;
+}
 
 export function inferPublicReleaseRingIdFromEnvAndArgv(params: Readonly<{
   env: NodeJS.ProcessEnv;

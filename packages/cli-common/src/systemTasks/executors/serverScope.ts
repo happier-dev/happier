@@ -65,7 +65,7 @@ export async function readLocalServerProfileScope(
   }
   const services = await (deps.readServices ?? readCurrentHappierServices)();
   const happierHomeDir = deps.happierHomeDir === undefined
-    ? resolveHappyHomeDirFromEnvironment(process.env)
+    ? resolveHappyHomeDirFromEnvironment(process.env, deps.releaseRing)
     : deps.happierHomeDir;
   const selectedService = selectServerScopeService({ serverId, activeServerId, services, happierHomeDir, releaseRing: deps.releaseRing });
   const targetMode = selectedService?.targetMode ?? 'pinned';
@@ -237,7 +237,7 @@ export async function disconnectHappierHomeService(params: Readonly<{
 }>): Promise<HappierHomeServiceDisconnect> {
   const readServices = params.readServices ?? readCurrentHappierServices;
   const happierHomeDir = params.happierHomeDir === undefined
-    ? resolveHappyHomeDirFromEnvironment(process.env)
+    ? resolveHappyHomeDirFromEnvironment(process.env, params.releaseRing)
     : params.happierHomeDir;
   const findOwnPinned = (services: readonly HappierService[], serverId: string) => services.find((service) =>
     isInstalledDaemonServiceOfHappierHomeAndRing(service, { happierHomeDir, releaseRing: params.releaseRing })

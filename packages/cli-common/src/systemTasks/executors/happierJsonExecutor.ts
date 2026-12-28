@@ -354,7 +354,7 @@ async function recordResolvedDesktopCommand(params: Readonly<{
   componentId: FirstPartyComponentId; processEnv: NodeJS.ProcessEnv; releaseRing?: PublicReleaseRingId;
 }>, resolved: ResolvedLocalFirstPartyCommand): Promise<void> {
   if (params.componentId !== 'happier-cli') return;
-  const desktop = await recordDesktopInstallation(params.processEnv, resolved.command);
+  const desktop = await recordDesktopInstallation(params.processEnv, resolved.command, params.releaseRing);
   if (desktop && resolved.provenance === 'managed') {
     await recordDesktopResourceUse({ resourcePath: resolveFirstPartyInstallLayout(params).installRoot, bundleId: desktop.bundleId, created: false });
   }
@@ -376,7 +376,7 @@ export async function ensureLocalFirstPartyComponentCommand(params: LocalFirstPa
     return resolved.command;
   }
   const { command } = await acquireLocalFirstPartyComponentCommand(params, overrides);
-  if (params.componentId === 'happier-cli') await recordDesktopInstallation(params.processEnv, command);
+  if (params.componentId === 'happier-cli') await recordDesktopInstallation(params.processEnv, command, params.releaseRing);
   return command;
 }
 
@@ -548,7 +548,7 @@ async function acquireFirstPartyComponentRelease(
       onProgress,
     });
 
-    const desktop = params.componentId === 'happier-cli' ? await recordDesktopInstallation(params.processEnv) : null;
+    const desktop = params.componentId === 'happier-cli' ? await recordDesktopInstallation(params.processEnv, undefined, releaseRing) : null;
     await deps.installPayload({
       ...(desktop ? { desktopBundleId: desktop.bundleId } : {}),
       componentId: params.componentId,

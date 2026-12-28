@@ -1,3 +1,8 @@
+import { setHappyHomeReleaseRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+
 import { describe, expect, it, vi } from 'vitest';
 
 import { createSystemTaskRegistry, executeSystemTask } from '@happier-dev/cli-common/systemTasks';
@@ -49,6 +54,38 @@ describe('ensureTailscaleInstalled', () => {
       installerLaunched: false,
       tailscaleBin: 'tailscale',
     });
+  });
+
+  it('caches an alpha Desktop installer beside the stable cache', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-alpha-tailscale-'));
+    const installer = 'tailscale-1.2.3-macos.pkg';
+    const cachePath = (dir: string) => join(home, dir, 'cache', 'tailscale', 'installers', installer);
+    const stable = cachePath('.happier');
+    const alpha = cachePath('.happier-alpha');
+    const previous = setHappyHomeReleaseRing('alpha');
+    try {
+      await mkdir(dirname(stable), { recursive: true });
+      await writeFile(stable, 'stable-installer');
+      await ensureTailscaleInstalled({}, {
+        platform: 'darwin',
+        env: { HOME: home, USERPROFILE: home, HAPPIER_DESKTOP_BUNDLE_ID: 'dev.happier.app.alpha' },
+        fetch: async input => input.endsWith(installer)
+          ? createBinaryResponse(Buffer.from('alpha-installer'))
+          : createTextResponse(`<a href="${installer}">download</a>`),
+        runCommand: async () => ({ status: 0, stdout: '', stderr: '' }),
+        resolveTailscaleBin: vi.fn().mockRejectedValueOnce(new Error('missing')).mockResolvedValue('tailscale'),
+        resolveInstallStrategy: () => ({
+          kind: 'downloadAndLaunch', platform: 'darwin', docsUrl: 'https://example.test/download',
+          manifestUrl: 'https://example.test/stable/', waitForCliTimeoutMs: 5000,
+          pollIntervalMs: 1000, postInstallAppLaunch: null,
+        }),
+      });
+      expect(await readFile(stable, 'utf8')).toBe('stable-installer');
+      expect(await readFile(alpha, 'utf8')).toBe('alpha-installer');
+    } finally {
+      setHappyHomeReleaseRing(previous);
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it('returns a manual-install prompt on Linux', async () => {

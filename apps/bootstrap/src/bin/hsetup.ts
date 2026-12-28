@@ -1,3 +1,5 @@
+import { setHappyHomeReleaseRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import { readDesktopInstallationContext } from '@happier-dev/cli-common/firstPartyRuntime';
 import { uninstallDesktopComponents } from '../systemTasks/desktopUninstall.js';
 import { systemTasks } from '@happier-dev/cli-common';
@@ -52,7 +54,25 @@ type SignalProcessLike = Readonly<{
   off(eventName: NodeJS.Signals, listener: () => void): void;
 }>;
 
+const desktopBundleRings = [
+  ['dev.happier.app', 'stable'],
+  ['dev.happier.app.preview', 'preview'],
+  ['dev.happier.app.publicdev', 'publicdev'],
+  [getReleaseRingCatalogEntry('alpha').appBundleId, 'alpha'],
+] as const;
+
 export async function runHsetupCli(argv: readonly string[], io: HsetupIo = createDefaultIo()): Promise<number> {
+  const bundleId = process.env.HAPPIER_DESKTOP_BUNDLE_ID;
+  if (bundleId !== undefined) {
+    const ring = desktopBundleRings.find(([id]) => id === bundleId.trim())?.[1];
+    if (!ring) {
+      io.stderr.write('Invalid Desktop bundle identity.\n');
+      io.stdin.close?.();
+      return 1;
+    }
+    setHappyHomeReleaseRing(ring);
+  }
+
   if (argv[0] === 'desktop' && argv[1] === 'uninstall') {
     try {
       if (argv.length !== 6 || argv[2] !== '--bundle-id' || argv[4] !== '--state-dir') {

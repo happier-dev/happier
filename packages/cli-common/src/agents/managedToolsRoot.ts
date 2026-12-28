@@ -8,7 +8,7 @@ import { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
 /** Install-layout input shared by installation, detection and Agent launch. */
 export function resolveManagedToolsRoot(env: Readonly<Record<string, string | undefined>> = process.env): string {
   const override = env[MANAGED_TOOLS_ROOT_ENV_KEY]?.trim();
-  if (override) return resolveHappyHomeDirFromEnvironment({ ...env, HAPPIER_HOME_DIR: override });
+  if (override) return resolveHappyHomeDirFromEnvironment({ ...env, HAPPIER_HOME_DIR: override }, 'stable');
   return joinPathForPathShape(resolveFirstPartyInstallHomeDir(env), FIRST_PARTY_MANAGED_TOOLS_DIR_NAME);
 }
 

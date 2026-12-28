@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve as resolvePath } from 'node:path';
 
 import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing } from '../cli/runtime/publicReleaseChannel';
 import { expandHomeDirPath, readHappierHomeDirOverride } from '@happier-dev/cli-common/path/homeDirPath';
 
 function isWindowsShapedAbsolutePath(pathLike: string): boolean {
@@ -19,7 +19,7 @@ export function resolveCliHappyHomeDir(
   env: NodeJS.ProcessEnv,
   ring?: PublicReleaseRingId,
 ): string {
-  const releaseRing = ring ?? resolveManagedCliReleaseChannelSync({ processEnv: env, argv: process.argv }).ringId;
+  const releaseRing = ring ?? readCliProcessReleaseRing(env);
   const override = readHappierHomeDirOverride(env, releaseRing);
   if (!override) {
     const sudoInvokerHomeDir = resolveSudoInvokerHomeDir(env);

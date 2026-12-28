@@ -30,6 +30,8 @@ import { initializeSessionSystemRecordsProtocolV1Activation } from '@/app/sessio
 import type { startSqliteWalCheckpointWorker } from '@/storage/sqliteWalCheckpoint';
 import { initializeServerLogging, log } from '@/utils/logging/log';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
+import { setHappyHomeReleaseRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readServerGuestCliChannel } from '@/app/runtime/serverRelease';
 import { isPersonalHomeRuntimePurpose } from '@/app/runtime/personalHomeRuntimePurpose';
 import {
     applyLightDefaultEnv,
@@ -182,6 +184,7 @@ export async function loadAllInOneServerModules(flavor: ServerFlavor): Promise<v
 }
 
 export async function startServer(flavor: ServerFlavor, options?: StartServerOptions): Promise<void> {
+    setHappyHomeReleaseRing(readServerGuestCliChannel());
     // The environment the deployment gave this process, before startup composition writes resolved
     // defaults or applied Home settings into `process.env`: explicit values here are the lock (D-1).
     const deploymentEnv: Readonly<NodeJS.ProcessEnv> = Object.freeze({ ...process.env });

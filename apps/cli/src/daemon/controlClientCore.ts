@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing } from '@/cli/runtime/publicReleaseChannel';
 import { resolveCliHappyHomeDirForLightweightRead } from '@/configuration/resolveCliHappyHomeDir';
 import { CANONICAL_DAEMON_STATE_BASENAME, resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import {
@@ -91,7 +91,7 @@ export function hasAnyDaemonLifecycleArtifactSync(
   argv: readonly string[] = process.argv,
 ): boolean {
   try {
-    const publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: env, argv }).ringId;
+    const publicReleaseRing = readCliProcessReleaseRing(env, argv);
     const happyHomeDir = resolveCliHappyHomeDirForLightweightRead(env, publicReleaseRing);
     if (happyHomeDir === null) return true;
     const serversDir = join(happyHomeDir, 'servers');

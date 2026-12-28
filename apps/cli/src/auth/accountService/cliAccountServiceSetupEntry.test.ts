@@ -1103,6 +1103,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-self-carrier-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const descriptor = {
       v: 1 as const,
       homeServerIdentityId: accountService.serverIdentityId,
@@ -1188,6 +1189,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-private-home-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const homeUrl = 'http://10.200.95.2:3005';
     const snapshot = readyAccountServiceFeatures({ ...accountService, canonicalServerUrl: homeUrl });
     fetchServerFeaturesSnapshotMock.mockResolvedValue({
@@ -1212,6 +1214,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-target-choice-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({ service: accountService, credential: { token: 'stored-service-token' } });
@@ -1288,6 +1291,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-home-policy-selection-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({ service: accountService, credential: { token: 'device-service-token' } });
@@ -2018,6 +2022,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-method-selection-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     fetchServerFeaturesSnapshotMock.mockResolvedValue({
       status: 'ready',
       provenance: 'authenticated',
@@ -2062,6 +2067,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-method-presentation-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     fetchServerFeaturesSnapshotMock.mockResolvedValue({
       status: 'ready',
       provenance: 'authenticated',
@@ -2133,6 +2139,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-key-provision-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     fetchServerFeaturesSnapshotMock.mockResolvedValue(
       readyAccountServiceFeatures(accountService, accountService.serverIdentityId, 'provision'),
     );
@@ -2161,6 +2168,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-persisted-selection-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     const previouslyAdvertisedService = {
       ...accountService,
@@ -2209,6 +2217,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-session-reuse-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({
@@ -2248,6 +2257,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-refresh-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     const issuedToken = createJwtWithSub('account-1', 'legacy-account-service-sign-in');
     const renewedToken = createJwtWithSub('account-1', 'renewed');
@@ -2287,6 +2297,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-renew-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     const expiringToken = [
@@ -2323,6 +2334,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-offline-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     const expiredToken = [
@@ -2345,6 +2357,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-oauth-abort-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     const credential = {
@@ -2371,6 +2384,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-explicit-missing-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({ service: accountService, credential: { token: 'account-service-token' } });
@@ -2398,6 +2412,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-session-replacement-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({
@@ -2483,6 +2498,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-session-unavailable-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
     await session.replaceCredential({
@@ -2510,6 +2526,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-persisted-unavailable-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
 
@@ -2532,6 +2549,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-default-selection-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
 
     const observedEndpoints: string[] = [];
     fetchServerFeaturesSnapshotMock.mockImplementation(async (input: Readonly<{ serverUrl: string }>) => {
@@ -2552,6 +2570,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-policy-cancel-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const controller = new AbortController();
     fetchServerFeaturesSnapshotMock.mockImplementation(async () => {
       controller.abort();
@@ -2569,6 +2588,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-persisted-identity-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService(accountService);
 
@@ -2588,6 +2608,7 @@ describe('production CLI Account Service approval continuation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-auth-entry-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     fetchServerFeaturesSnapshotMock.mockResolvedValue(readyAccountServiceFeatures(accountService, undefined, 'provision'));
     fetchCliHomeAuthEntryMock.mockResolvedValue({
       kind: 'ready',

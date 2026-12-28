@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 
 import { happierHomeDirsMatch } from '@/daemon/ownership/happierHomeDirComparableKey';
 import { configuration } from '@/configuration';
+import { resolveCliHappyHomeDir } from '@/configuration/resolveCliHappyHomeDir';
 import { readSettings, readStoredCredentials } from '@/persistence';
 import { getActiveServerProfile, previewServerProfileUpsertByUrl, upsertServerProfileByUrl } from '@/server/serverProfiles';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
@@ -1076,14 +1077,17 @@ export function resolveDaemonServiceCliRuntimeFromEnv(options: Readonly<{
       ],
     }).ringId;
   const homeDirOverride = readHappierHomeDirOverride(processEnv, channel);
+  const defaultTargetHome = join(userHomeDir, getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier');
   const happierHomeDir = channel === 'alpha'
     ? explicitHappierHomeDir || (homeDirOverride
       ? expandHomeDirPath(homeDirOverride, processEnv)
-      : join(userHomeDir, getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier'))
+      : defaultTargetHome)
     : systemUserPaths?.happierHomeDir
       || explicitHappierHomeDir
       || (shouldPreferSudoInvokerHappierHomeDir ? sudoInvokerUserPaths?.happierHomeDir : null)
-      || configuration.happyHomeDir;
+      || (channel === configuration.publicReleaseRing
+        ? configuration.happyHomeDir
+        : homeDirOverride ? resolveCliHappyHomeDir(processEnv, channel) : defaultTargetHome);
 
   return {
     platform,

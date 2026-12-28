@@ -2,7 +2,7 @@ import { dirname } from 'node:path';
 import * as tls from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import packageJson from '../../package.json' with { type: 'json' };
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing } from './runtime/publicReleaseChannel';
 import { resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
 import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiTokenEnvironmentCore';
 import { readCliProcessArgs } from '@/cli/processArgs';
@@ -120,10 +120,7 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
     const cliRootDir = dirname(dirname(fileURLToPath(entrypointUrl)));
     const normalizedArgv = readCliProcessArgs();
     applyRuntimeContextPrefixEnv(normalizedArgv, process.env);
-    const publicReleaseRing = resolveManagedCliReleaseChannelSync({
-      processEnv: process.env,
-      argv: process.argv,
-    }).ringId;
+    const publicReleaseRing = readCliProcessReleaseRing();
     const happyHomeDir = resolveCliHappyHomeDir(process.env, publicReleaseRing);
     const updatePackageName = resolveNpmPackageNameOverride({
       envValue: process.env.HAPPIER_CLI_UPDATE_PACKAGE_NAME,

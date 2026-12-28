@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { reloadConfiguration } from '@/configuration';
+
 import { resolveCliSelectedAccountServicePresentation } from './cliAccountServicePresentation';
 import { createCliAccountServiceSessionOwner } from './cliAccountServiceSession';
 
@@ -18,6 +20,7 @@ afterEach(async () => {
   fetchServerFeaturesSnapshotMock.mockReset();
   if (originalHome === undefined) delete process.env.HAPPIER_HOME_DIR;
   else process.env.HAPPIER_HOME_DIR = originalHome;
+  reloadConfiguration();
   await Promise.all(roots.splice(0).map(async (root) => await rm(root, { recursive: true, force: true })));
 });
 
@@ -26,6 +29,7 @@ describe('resolveCliSelectedAccountServicePresentation', () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-service-presentation-'));
     roots.push(happyHomeDir);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    reloadConfiguration();
     const session = createCliAccountServiceSessionOwner({ happyHomeDir });
     await session.selectService({
       endpoint: 'https://accounts.example.test',

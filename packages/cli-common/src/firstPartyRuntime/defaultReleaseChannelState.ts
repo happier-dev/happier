@@ -16,7 +16,7 @@ export { shouldPersistDefaultManagedReleaseChannel } from './installLayoutContra
 export function resolveDefaultManagedReleaseChannelStatePath(params: Readonly<{
     processEnv?: Readonly<Record<string, string | undefined>>;
 }> = {}): string {
-    const happyHomeDir = resolveFirstPartyInstallHomeDir(params.processEnv ?? process.env);
+    const happyHomeDir = resolveFirstPartyInstallHomeDir(params.processEnv ?? process.env, 'stable');
     return joinPathForPathShape(happyHomeDir, DEFAULT_MANAGED_RELEASE_CHANNEL_FILE);
 }
 

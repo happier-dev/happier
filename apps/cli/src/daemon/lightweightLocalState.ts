@@ -11,7 +11,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing } from '@/cli/runtime/publicReleaseChannel';
 import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { resolveCliHappyHomeDirForLightweightRead } from '@/configuration/resolveCliHappyHomeDir';
@@ -95,7 +95,7 @@ export function resolveLightweightActiveServerContext(
       return null;
     }
 
-    const publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: env, argv }).ringId;
+    const publicReleaseRing = readCliProcessReleaseRing(env, argv);
     const happyHomeDir = resolveCliHappyHomeDirForLightweightRead(env, publicReleaseRing);
     if (happyHomeDir === null) return null;
     const homeStoragePaths = resolveCliHomeStoragePaths(happyHomeDir);
