@@ -179,6 +179,18 @@ export function useActiveHomeSettling(homeServerId?: string): boolean {
         || areServerProfileIdentifiersEquivalent(homeServerId, settlingServerId));
 }
 
+function useReportedReadHomeServerId(homeServerIds: readonly string[]): string | null {
+    const serverId = useReportedHomeServerId(homeServerIds.length > 0);
+    return serverId !== null && homeServerIds.every((id) => areServerProfileIdentifiersEquivalent(id, serverId))
+        ? serverId : null;
+}
+
+export function useReportedReadHomeEndpoint(homeServerIds: readonly string[]) {
+    const serverId = useReportedReadHomeServerId(homeServerIds);
+    const status = React.useSyncExternalStore(subscribeAppliedHomeEndpoint, readAppliedHomeEndpointStatus, readAppliedHomeEndpointStatus);
+    return { serverId, status: serverId === null ? null : status };
+}
+
 /**
  * Whether a failed read that needed only these Homes is explained by the Home this device uses being
  * unreachable: every one of them is that Home, and its connection's verdict is that it doesn't
@@ -192,11 +204,8 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
     const readUnavailable = React.useCallback(() => enabled && readAppliedHomeUnavailable(), [enabled]);
     const subscribeUnavailable = React.useCallback((listener: () => void) => enabled ? subscribeAppliedHomeEndpoint(listener) : () => {}, [enabled]);
     const unavailable = React.useSyncExternalStore(subscribeUnavailable, readUnavailable, readUnavailable);
-    const reportedServerId = useReportedHomeServerId(enabled);
-    return unavailable
-        && reportedServerId !== null
-        && homeServerIds.length > 0
-        && homeServerIds.every((id) => areServerProfileIdentifiersEquivalent(id, reportedServerId));
+    const reportedServerId = useReportedReadHomeServerId(homeServerIds);
+    return unavailable && reportedServerId !== null;
 }
 
 /**

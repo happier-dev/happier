@@ -63,8 +63,28 @@ describe('ItemLoadStateRows: a read from the Home this device uses', () => {
         const screen = await renderScreen(failedOnStudio(onRetry));
         expect(onRetry).not.toHaveBeenCalled();
 
+        await act(async () => { storage.setState({ endpointStatus: 'connecting' }); });
+        expect(hostTexts(screen)).toContain('sidebarFooter.availableWhenHomeAnswers');
+        expect(onRetry).not.toHaveBeenCalled();
+
         await act(async () => { storage.setState({ endpointStatus: 'online' }); });
         expect(onRetry).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry the old read when the section changes Homes while reconnecting', async () => {
+        storage.setState({ endpointStatus: 'offline' });
+        const retryStudio = vi.fn();
+        const retryLab = vi.fn();
+        const screen = await renderScreen(failedOnStudio(retryStudio));
+        await act(async () => { storage.setState({ endpointStatus: 'connecting' }); });
+        await screen.update(failedOnStudio(retryLab, ['srv_lab']));
+        await act(async () => {
+            publishAppliedActiveServerSnapshot({ serverId: 'srv_lab', serverUrl: 'https://lab.example.test', generation: 2 });
+            storage.setState({ endpointStatus: 'online' });
+        });
+        expect(retryStudio).not.toHaveBeenCalled();
+        expect(retryLab).not.toHaveBeenCalled();
+        expect(screen.findHostByTestId('retention-retry')).not.toBeNull();
     });
 
     it('keeps its own failure and Retry when the Home answers but this read failed, or the read needs another Home', async () => {
