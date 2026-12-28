@@ -54,7 +54,7 @@ function useUpdateChecks(query: StoreInstalledInput, presented: boolean, externa
         kind: projectKeys ? 'mcpServer' : undefined, keys: projectKeys?.mcpServer });
     const skills = useRegistryUpdateCheck({ ...checkOptions, enabled: presented && hasSkills, retry: hasOrdinary ? NO_REFRESH : retry,
         kind: 'skill', keys: projectKeys?.skill });
-    const apps = useRegistryUpdateCheck({ ...checkOptions, enabled: presented && hasApps, retry: NO_REFRESH, kind: 'app', environments });
+    const apps = useRegistryUpdateCheck({ ...checkOptions, enabled: presented && hasApps, retry: NO_REFRESH, kind: 'app', scope, environments });
     const check = React.useMemo<RegistryUpdateCheckState>(() => {
         const checks = [hasOrdinary ? ordinary.check : null, hasSkills ? skills.check : null, hasApps ? apps.check : null]
             .filter(check => check !== null);

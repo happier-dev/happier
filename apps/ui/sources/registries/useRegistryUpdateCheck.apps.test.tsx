@@ -1,5 +1,5 @@
 import { afterEach, expect, it, onTestFinished } from 'vitest';
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import type { MountedAuthoringActionExecute } from '@/sync/ops/actions/sessionAuthoringActions';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -12,7 +12,7 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { BUILT_IN_REGISTRY_SOURCES_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
-import { createUiRegistryHostV1 } from './registryHostDeps';
+import { createUiRegistryActionExecuteV1, createUiRegistryHostV1 } from './registryHostDeps';
 import { useRegistryAppUpdate, useRegistryUpdateCheck } from './useRegistryUpdateCheck';
 
 installDisconnectedServerSocketBoundary();
@@ -40,6 +40,39 @@ it('checks exact installed Environment revisions through the existing registry A
     expect(requests).toHaveLength(1);
 });
 
+it.each([false, true])('settles a hidden check and allows retry (failed: %s)', async (failed) => {
+    type Reply = Awaited<ReturnType<MountedAuthoringActionExecute>>;
+    const pending = createDeferred<Reply>();
+    const environments = [{ environmentId: 'environment-a', expectedRevision: 3 }];
+    const complete: Reply = { ok: true, result: { checkedAt: 10, results: [] } };
+    let calls = 0;
+    let retries = 0;
+    let enabled = true;
+    const execute: MountedAuthoringActionExecute = async () => ++calls === 1 ? pending.promise : complete;
+    const hook = await renderHook(() => useRegistryUpdateCheck({ scopeKey: 'home:account', kind: 'app',
+        environments: enabled ? environments : [], execute, isCurrent: () => true, retry: () => { retries += 1; }, enabled }));
+    let check: Promise<void> | undefined;
+    await act(async () => { check = hook.getCurrent().checkNow(); });
+    expect(hook.getCurrent().check.checking).toBe(true);
+    enabled = false;
+    await hook.rerender();
+    await act(async () => {
+        if (failed) pending.reject(new Error('offline'));
+        else pending.resolve(complete);
+        await check;
+        await hook.getCurrent().checkNow();
+    });
+    expect(calls).toBe(1);
+    expect(retries).toBe(0);
+    enabled = true;
+    await hook.rerender();
+    expect(hook.getCurrent().check).toMatchObject({ checking: false, failed, checkedAt: failed ? null : 10 });
+    await act(async () => { await hook.getCurrent().checkNow(); });
+    expect(hook.getCurrent().check).toMatchObject({ checking: false, failed: false, checkedAt: 10 });
+    expect(calls).toBe(2);
+    expect(retries).toBe(1);
+});
+
 it('checks the open Environment’s Home from a different active Home without a Machine or an extra fetch on unrelated revisions', async () => {
     const source = {
         id: 'public-app-catalog',
@@ -59,6 +92,7 @@ it('checks the open Environment’s Home from a different active Home without a 
         services: ['app'],
     };
     let catalogFetches = 0;
+    let upstreamImage = 'nginx:2';
     const base = createDeploymentEnvironmentDetailV1();
     const baseDetail = createDeploymentEnvironmentDetailV1({
         content: {
@@ -118,7 +152,7 @@ it('checks the open Environment’s Home from a different active Home without a 
                     app: {
                         schemaVersion: 1,
                         title: 'Demo App',
-                        compose: { document: 'services:\n  app:\n    image: nginx:2\n', profiles: [], services: ['app'] },
+                        compose: { document: `services:\n  app:\n    image: ${upstreamImage}\n`, profiles: [], services: ['app'] },
                         variables: [],
                         generatedSecrets: [],
                         domains: [],
@@ -176,4 +210,28 @@ it('checks the open Environment’s Home from a different active Home without a 
     expect(hook.getCurrent().upstream?.state).toBe('update_available');
     expect(catalogFetches).toBe(fetchesAfterFirst);
     expect(homes.httpRequests.filter(request => request.home === 'active' && request.path === environmentPath)).toEqual([]);
+
+    const scope = account.accountLifetime.scope;
+    const executeRegistry = createUiRegistryActionExecuteV1(account, port);
+    const execute: MountedAuthoringActionExecute = async (_actionId, input) => ({
+        ok: true, result: await executeRegistry({ actionId: 'registries.updates.check', input, context: {} }),
+    });
+    const environments = [{ environmentId: baseDetail.environment.id, expectedRevision: baseDetail.environment.revision }];
+    const explicit = await renderHook(() => useRegistryUpdateCheck({ scopeKey: JSON.stringify(scope), scope,
+        kind: 'app', environments, execute, isCurrent: () => true, retry: () => {} }));
+    onTestFinished(() => explicit.unmount());
+    await act(async () => { await explicit.getCurrent().checkNow(); });
+    const earlier = explicit.getCurrent().check.results[0]?.upstream;
+    expect(earlier?.state).toBe('update_available');
+    const beforeRefresh = catalogFetches;
+
+    upstreamImage = 'nginx:3';
+    const passive = await host.execute('registries.updates.check', { kind: 'app', environments });
+    expect(passive).toMatchObject({ results: [{ upstream: earlier }] });
+    expect(catalogFetches).toBe(beforeRefresh);
+
+    await act(async () => { await explicit.getCurrent().checkNow(); });
+    expect(explicit.getCurrent().check.results[0]?.upstream.state).toBe('update_available');
+    expect(explicit.getCurrent().check.results[0]?.upstream).not.toEqual(earlier);
+    expect(catalogFetches).toBe(beforeRefresh + 1);
 });
