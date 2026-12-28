@@ -108,15 +108,13 @@ export function createOpenCodeManagedServerTurnInterruptionSupervisor(
   const observeManagedServiceSnapshot: OpenCodeManagedServerTurnInterruptionSupervisor['observeManagedServiceSnapshot'] = (input) => {
     const current = input?.snapshot ?? deps.readManagedServiceSnapshot();
     if (current) {
-      // The managed process owner publishes a confirmed exit as unhealthy.
-      // Settle from this proof even if the provider can no longer answer.
       const terminal = current.state === 'failed' || current.state === 'stopped';
-      const processExited = hasOpenCodeManagedProcessExited(current);
-      if (processExited || (terminal && input?.statusRequestFailed)) {
-        // Readbacks can settle the turn. Cleanup snapshots retain the exit diagnostic.
-        // The process owner's unhealthy push ends the occurrence.
-        return deps.failTurnForTerminalService(current, processExited ? 'agent_process_exit' : 'agent_session_error',
-          processExited && input?.snapshot?.state === 'unhealthy')
+      const processUnavailable = hasOpenCodeManagedProcessExited(current);
+      if (processUnavailable || (terminal && input?.statusRequestFailed)) {
+        // A failed observation ends the local turn without proving the process exited.
+        const confirmedExit = processUnavailable && current.diagnostics.some(({ code }) => code === 'plugin_managed_server_process_exited');
+        return deps.failTurnForTerminalService(current, confirmedExit ? 'agent_process_exit' : 'agent_session_error',
+          processUnavailable && input?.snapshot?.state === 'unhealthy')
           .catch(error => {
             deps.logger.debug('[OpenCodeServer] managed-service terminal publication failed', { error });
           });

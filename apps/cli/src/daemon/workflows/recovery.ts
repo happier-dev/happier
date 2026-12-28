@@ -78,7 +78,8 @@ export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
   /** `unrequested`: nobody stopped it, but its own computer proves that nothing of it can still work. */
   | Readonly<{ kind: 'stopped'; code: string; unrequested?: true }>
-  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1; usage?: WorkflowUsageV1;
+      uncertainPriorEffects?: WorkflowProgressEnvelopeV1['uncertainPriorEffects'] }>
 ) & Readonly<{ execution?: WorkflowProgressEnvelopeV1['execution']; replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
 type ReconciledInvocationTransition = Readonly<{
@@ -498,10 +499,14 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
     // This retires custody only. It cannot resolve an interrupted Run's input
     // outcome or make a new attempt eligible from unknown historical effects,
     // except where nothing of the input can still work and nobody can stop it.
-    if (observed.kind === 'stopped' && !isTerminalAutomationRunStateV3(params.run.state)
-      && !(observed.unrequested && params.run.state === 'interrupted')) return null;
-    if (observed.kind === 'stopped' && observed.unrequested && currentLifecycle === 'needs_attention'
-      && progress.uncertainPriorEffects) return null;
+    const exactInputExited = observed.kind === 'outcome_uncertain' && observed.uncertainPriorEffects?.activity === 'stopped';
+    const exactExitSettlesCancel = exactInputExited && currentLifecycle === 'cancel_requested';
+    const stopped = observed.kind === 'stopped' || exactInputExited;
+    const unrequestedStop = exactInputExited || (observed.kind === 'stopped' && observed.unrequested);
+    if (stopped && !isTerminalAutomationRunStateV3(params.run.state)
+      && !(unrequestedStop && params.run.state === 'interrupted')
+      && !exactExitSettlesCancel) return null;
+    if (unrequestedStop && currentLifecycle === 'needs_attention' && progress.uncertainPriorEffects) return null;
     const prior = progress.previousAttemptRecordId ? await readInvocation(progress.previousAttemptRecordId) : undefined;
     const generation = prior?.progress.review?.decision?.kind === 'generate';
     let resolvedLeafEntry = options?.preResolvedLeaf;
@@ -513,8 +518,8 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       }
     }
     const step = resolvedLeafEntry?.ok ? resolvedLeafEntry.value?.leaf : undefined;
-    const observation = observed.kind === 'stopped'
-      ? { kind: 'cancelled' as const, code: observed.code }
+    const observation = stopped
+      ? { ...observed, kind: 'cancelled' as const }
       : observed.kind === 'completed' ? await adaptCompletion(invocation, observed, resolvedLeafEntry) : observed;
     const lostActionOperation = observation.kind === 'outcome_uncertain'
       && observation.code === LOST_ACTION_OPERATION_CODE && hasRetainedWorkflowActionOperation(progress);
@@ -537,7 +542,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         expectedContentRevision: exactIndex.contentRevision };
     }
     const resolvingUncertain = currentLifecycle === 'outcome_uncertain';
-    const stoppedWithUncertainEffects = observed.kind === 'stopped' || (resolvingUncertain
+    const stoppedWithUncertainEffects = stopped || (resolvingUncertain
       && (observation.kind === 'failed' || observation.kind === 'cancelled'));
     const reviewRequired = classifyWorkflowReviewEntryV1({
       mayEnterReview: !isTerminalAutomationRunStateV3(params.run.state) && currentLifecycle !== 'cancel_requested',
@@ -546,9 +551,9 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
       inputCompleted: observed.kind === 'completed',
       observation,
     }) === 'waiting_for_review';
-    const lifecycle: WorkflowInvocationLifecycleV1 = setupConsent ? 'needs_attention' : reviewRequired ? 'waiting_for_review' : stoppedWithUncertainEffects && !isTerminalAutomationRunStateV3(params.run.state)
-      ? 'needs_attention'
-      : observation.kind === 'unresolved' ? 'needs_attention' : observation.kind;
+    const offerRecovery = stoppedWithUncertainEffects && !exactExitSettlesCancel && !isTerminalAutomationRunStateV3(params.run.state);
+    const lifecycle: WorkflowInvocationLifecycleV1 = setupConsent ? 'needs_attention' : reviewRequired ? 'waiting_for_review'
+      : offerRecovery || observation.kind === 'unresolved' ? 'needs_attention' : observation.kind;
     const nextProgress: WorkflowProgressEnvelopeV1 = {
       ...applyWorkflowInvocationFactV1(progress, {
         ...(observed.execution ? { execution: observed.execution } : {}),

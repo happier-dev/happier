@@ -3,6 +3,7 @@ import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import {
     createActionExecutor, createWorkflowAccountRunActionOwner, deriveWorkflowSessionInputLocalIdV2,
+    sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1,
     sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
 } from '@happier-dev/protocol';
 import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
@@ -79,7 +80,9 @@ import { projectExecutionRunSessionUpdateState } from './publicState';
 import { createOpenCodeManagedCustodyFixture } from './testkit/openCodeManagedCustody';
 import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 import { observeWorkflowDetachedRunRecovery } from '@/daemon/workflows/detachedRunRecovery';
-import { createWorkflowInvocationRecoveryFactWriter } from '@/daemon/workflows/recovery';
+import { createWorkflowInvocationRecoveryFactWriter, createWorkflowRunRecoveryReader } from '@/daemon/workflows/recovery';
+import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence } from '@/daemon/workflows/invocationRecoveryObserver';
+import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
@@ -759,7 +762,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it('keeps a Run input uncertain when the managed process exits before OpenCode answers its prompt', async () => {
+    it.each(['confirmed exit', 'failed observation'] as const)(
+      'keeps a Run input uncertain after %s before OpenCode answers its prompt', async (processOutcome) => {
         const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
         const provider = await createOpenCodeManagedCustodyFixture(requester, { holdPromptResponse: true });
         const runId = 'open-code-exit-awaiting-response';
@@ -777,19 +781,34 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             await Promise.race([provider.promptReceived, sent.then(result => {
                 throw new Error(`OpenCode Send settled before the prompt arrived (${result.ok ? 'accepted' : result.errorCode})`);
             })]);
-            await provider.exitProcess();
+            if (processOutcome === 'confirmed exit') await provider.exitProcess();
+            else await provider.failProcessObservation();
             await expect(sent).resolves.toMatchObject({ ok: false, errorCode: 'execution_run_send_outcome_unknown' });
             expect(events.filter(event => event.kind === 'input-custody-unknown'))
                 .toEqual([expect.objectContaining({ inputIds: ['held-input'] })]);
             await manager.waitForTerminal(runId);
             expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last).toMatchObject({
-                state: 'failed', inputIds: ['held-input'], error: { code: 'execution_run_send_outcome_unknown' },
+                state: 'failed', inputIds: ['held-input'], error: { code: 'execution_run_send_outcome_unknown',
+                    runtimeIssueV1: { source: processOutcome === 'confirmed exit' ? 'agent_process_exit' : 'agent_session_error' } },
             });
+            const observation = await observeWorkflowDetachedExecutionRunInput({ runId, localInputId: 'held-input', get: read });
+            if (processOutcome === 'confirmed exit') expect(observation?.kind === 'outcome_uncertain'
+                && observation.uncertainPriorEffects).toEqual({ activity: 'stopped' });
+            else expect(observation).not.toHaveProperty('uncertainPriorEffects');
             expect(provider.submissions).toHaveLength(1);
             expect(provider.requestsAfterExit).toEqual([]);
         } finally {
             unsubscribe?.();
-            try { await backend.dispose(); } finally { await provider.dispose(); }
+            try { await backend.dispose(); } finally {
+                const disposal = provider.dispose();
+                // The failed OS observation also prevents the managed owner from proving teardown.
+                if (processOutcome === 'failed observation') await expect(disposal).rejects.toMatchObject({
+                    errors: [expect.objectContaining({ code: 'plugin_managed_service_establishment_failed',
+                        data: expect.objectContaining({ failureCause: expect.objectContaining({ phase: 'managed_service.stop' }) }),
+                    })],
+                });
+                else await disposal;
+            }
         }
     });
 
@@ -819,6 +838,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last).toMatchObject({
                 state: 'failed', inputIds: ['reset-input'], error: { code: 'execution_run_send_outcome_unknown' },
             });
+            const observed = await observeWorkflowDetachedExecutionRunInput({ runId, localInputId: 'reset-input', get: read });
+            expect(observed).toMatchObject({ kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown' });
+            expect(observed).not.toHaveProperty('uncertainPriorEffects');
             expect(provider.submissions).toHaveLength(1);
         } finally {
             unsubscribe?.();
@@ -826,10 +848,11 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         }
     });
 
-    it('records an uncertain OpenCode Send in Workflow History exactly once on managed exit', async () => {
+    it.each(['before', 'after'] as const)(
+      'settles the exact Workflow input when its process exits %s Send acknowledgement', async (when) => {
         const requester = { accountId: 'original-requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
         const { accountId, machineId } = requester;
-        const provider = await createOpenCodeManagedCustodyFixture(requester);
+        const provider = await createOpenCodeManagedCustodyFixture(requester, { giveNativeInputId: when === 'after' });
         const runId = 'retained-open-code-conversation';
         const workflowRunId = 'workflow-open-code-exit';
         const rootRecordId = 'workflow-open-code-root';
@@ -840,8 +863,29 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         const blockId = 'send';
         const witness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
         const workspace = { machineId, directory: provider.cwd, checkoutRootPath: provider.cwd };
-        const storage = createWorkflowRunStorageTestkit({ runId: workflowRunId, accountId, machineId,
-            origin: { kind: 'direct' }, acceptedEnvelope: 'fixture-admitted-workflow' });
+        const origin = { kind: 'direct' } as const;
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({
+            definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only',
+                conversation: { kind: 'shared_run' } }, blocks: [{ kind: 'step', id: blockId,
+                document: { text: 'Send from Workflow', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+            context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'detached_run' },
+                workspaceTarget: { project: workspace }, origin,
+                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
+            admission: { kind: 'user' },
+            effects: { resolveTargetAvailability: async () => true,
+                readActionContract: async () => { throw new Error('there is no Action block'); } },
+        });
+        if (!accepted.ok) throw new Error(accepted.error.code);
+        const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: workflowRunId },
+            acceptedSnapshot: accepted.snapshot,
+        }));
+        const storage = createWorkflowRunStorageTestkit({ runId: workflowRunId, accountId, machineId, origin, acceptedEnvelope });
+        const sealCheckpoint = (checkpoint: Parameters<typeof sealWorkflowCheckpointStoredEnvelopeV1>[0]['checkpoint']) =>
+            serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId: workflowRunId }, checkpoint,
+            }));
+        const inputAcknowledged = createDeferred();
         const start = async () => {
             const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
                 mode: 'plain',
@@ -850,20 +894,23 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
                     blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId },
             }));
+            const checkpoint = { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+                frontier: { nextBlockOrdinal: 0, paused: false } } as const;
             await storage.execute({ operation: 'initialize', runId: workflowRunId, expectedRevision: 0,
-                checkpointEnvelope: 'fixture-checkpoint', rootInvocation: { id: rootRecordId, contentEnvelope } });
+                checkpointEnvelope: sealCheckpoint(checkpoint), rootInvocation: { id: rootRecordId, contentEnvelope } });
             const store = await DurableWorkflowCoordinatorStore.load({
                 accountId, runId: workflowRunId, parentAttempt: 0, rootRecordId, revision: storage.run().revision,
-                encryption: { witness, runCrypto: { mode: 'plain' } },
-                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
-                    frontier: { nextBlockOrdinal: 0, paused: false } },
-                storage,
+                encryption: { witness, runCrypto: { mode: 'plain' } }, checkpoint, storage,
             });
             const coordinator = createTestWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
                 requesterWorkAttributionV1: requester,
                 resolveWorkspace: async () => ({ ok: true, workspace }),
                 executeStep: createWorkflowDetachedExecutionRunStepExecutor({
-                    actionExecutor: createActionExecutor(rpc), workDepth: 0,
+                    actionExecutor: createActionExecutor({ ...rpc, detachedExecutionRunSend: async (...args) => {
+                        const reply = await rpc.detachedExecutionRunSend!(...args);
+                        if (reply.ok) inputAcknowledged.resolve();
+                        return reply;
+                    } }), workDepth: 0,
                     buildActionContext: () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
                         requesterWorkAttributionV1: requester }),
                     // The preceding occurrence is loaded from its retained facts above.
@@ -872,18 +919,29 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                     resolveProducerConversation: async () => null,
                 }),
             });
-            return await coordinator.run({ runId: workflowRunId, inputs: {}, executionTarget: { kind: 'detached_run' },
-                authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-                definition: { version: 1, inputs: [], defaults: { agentTarget, permissionMode: 'read-only',
-                    conversation: { kind: 'shared_run' } }, blocks: [{ kind: 'step', id: blockId,
-                    document: { text: 'Send from Workflow', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
-            });
+            const result = await coordinator.run({ ...accepted.snapshot, runId: workflowRunId });
+            return { result, interruptParent: () => storage.execute({ operation: 'transition', runId: workflowRunId,
+                state: result.state, expectedRevision: store.revision, checkpointEnvelope: sealCheckpoint(store.checkpoint) }) };
         };
+        const credentials = { token: 'fixture', encryption: null };
+        const createRecoveryReader = () => createWorkflowRunRecoveryReader({ accountId, machineId,
+            storage: { execute: async (operation, options) => operation.operation === 'recovery.list'
+                ? { candidates: [{ run: storage.run(), parentAttempt: 0 }] } : storage.execute(operation, options) },
+            resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+            reconcileInvocation: createWorkflowInvocationRecoveryObserver({ credentials, machineId,
+                actionExecutor: createActionExecutor(rpc),
+                nativeActionRuns: { get: read, wait: read,
+                    stop: async () => { throw new Error('an exited input must not be stopped again'); } },
+            }),
+        });
         const history = createWorkflowAccountRunActionOwner({ storage, resolveAccountId: async () => accountId,
             definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
             resolveEncryption: async () => ({ kind: 'available', witness }),
             normalizeAbsolutePath: path => path,
             randomBytes: () => { throw new Error('plain_history_uses_no_keys'); },
+            observeRecovery: ({ run, progress }) => observeWorkflowInvocationRecoveryEvidence({
+                runId: run.id, credentials, machineId: run.machineId, progress, getRun: read,
+            }),
         });
         const readStep = async () => WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(
             await history.execute({ actionId: 'workflow.run.invocations.list', input: { runId: workflowRunId, includeContent: true },
@@ -893,22 +951,51 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         try {
             await expect(resume(() => backend)).resolves.toMatchObject({ ok: true });
             work = start();
-            await Promise.race([provider.inventoryRequested, work.then(result => {
-                throw new Error(`Workflow settled before the native Send acknowledgement: ${JSON.stringify(result)}`);
-            })]);
+            await Promise.race([when === 'before' ? provider.inventoryRequested : inputAcknowledged.promise,
+                work.then(({ result }) => {
+                    throw new Error(`Workflow settled before the observed boundary: ${JSON.stringify(result)}`);
+                })]);
             expect(provider.submissions).toEqual([[{ type: 'text', text: 'Send from Workflow' }]]);
             await provider.exitProcess();
-            await expect(work).resolves.toMatchObject({ reason: 'execution_run_send_outcome_unknown' });
+            const { result, interruptParent } = await work;
+            const code = when === 'before' ? 'execution_run_send_outcome_unknown' : 'opencode_managed_server_unhealthy';
+            expect(result).toMatchObject({ state: 'interrupted', reason: code });
             await manager.waitForTerminal(runId);
             const first = await readStep();
-            expect(first).toMatchObject([{ index: { lifecycle: 'outcome_uncertain' },
-                progress: { reason: { code: 'execution_run_send_outcome_unknown' } } }]);
+            expect(first).toMatchObject([{ index: { lifecycle: when === 'before' ? 'outcome_uncertain' : 'failed' },
+                progress: { reason: { code } } }]);
             const recordId = first![0]!.index.id;
             const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: workflowRunId,
                 invocationRecordId: recordId });
             expect(ExecutionRunGetResponseSchema.parse(await read()).run.inputTurns?.last)
-                .toMatchObject({ state: 'failed', inputIds: [localInputId] });
+                .toMatchObject({ state: 'failed', inputIds: [localInputId],
+                    error: { runtimeIssueV1: { source: 'agent_process_exit' } } });
+            if (when === 'after') {
+                expect(first![0]!.progress).not.toHaveProperty('uncertainPriorEffects');
+                return;
+            }
+            await expect(observeWorkflowDetachedExecutionRunInput({ runId, localInputId: 'unrelated-workflow-input', get: read }))
+                .resolves.toEqual({ kind: 'outcome_uncertain', code: 'execution_run_input_not_observed' });
+            expect(storage.run().state).toBe('running');
+            await createRecoveryReader()('control', undefined, workflowRunId);
             expect(await readStep()).toEqual(first);
+            await interruptParent();
+            // The new recovery reader uses the durable progress and the surviving Run record after restart.
+            const recover = createRecoveryReader();
+            await recover('startup', undefined, workflowRunId);
+            expect(await readStep()).toMatchObject([{ index: { id: recordId, lifecycle: 'needs_attention' },
+                progress: { uncertainPriorEffects: { activity: 'stopped' } } }]);
+            const context = { surface: 'ui', authority: 'present_user' } as const;
+            await expect(history.execute({ actionId: 'workflow.run.invocations.get',
+                input: { runId: workflowRunId, invocationId: recordId }, context }))
+                .resolves.toMatchObject({ invocation: { recoveryAvailability: { retry: { kind: 'available' } } } });
+            await expect(history.execute({ actionId: 'workflow.run.cancel',
+                input: { runId: workflowRunId, expectedRevision: storage.run().revision }, context }))
+                .resolves.toMatchObject({ intent: 'cancel_requested' });
+            await recover('control', undefined, workflowRunId);
+            expect(await readStep()).toMatchObject([{ index: { id: recordId, lifecycle: 'cancelled' },
+                progress: { uncertainPriorEffects: { activity: 'stopped' } } }]);
+            expect(storage.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
             expect(provider.submissions).toHaveLength(1);
             expect(provider.requestsAfterExit).toEqual([]);
         } finally {
@@ -1000,7 +1087,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
             expect(last).toMatchObject({ state: 'failed', inputIds: [localInputId], error: {
                 code: 'execution_run_send_outcome_unknown', failureCause: { requestId: actionRequestId },
             } });
-            expect(observed).toEqual({ kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown', failureCause });
+            expect(observed).toEqual({ kind: 'outcome_uncertain', code: 'execution_run_send_outcome_unknown', failureCause,
+                uncertainPriorEffects: { activity: 'stopped' } });
             await writer.commitObservation(invocation, observed, { deferRootRefresh: true });
             const history = createWorkflowAccountRunActionOwner({ storage, resolveAccountId: async () => accountId,
                 definitions: { get: async () => { throw new Error('unexpected_definition_read'); } },
@@ -1010,8 +1098,9 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                 input: { runId: workflowRunId, includeContent: true }, context: { surface: 'ui', authority: 'present_user' } });
             const step = WorkflowActionOutputSchemasV1['workflow.run.invocations.list'].parse(result).invocationDetails
                 ?.filter(row => row.index.id === invocationId);
-            expect(step).toMatchObject([{ index: { lifecycle: 'outcome_uncertain' },
-                progress: { reason: { code: 'execution_run_send_outcome_unknown', failureCause } } }]);
+            expect(step).toMatchObject([{ index: { lifecycle: 'cancelled' },
+                progress: { reason: { code: 'execution_run_send_outcome_unknown', failureCause },
+                    uncertainPriorEffects: { activity: 'stopped' } } }]);
             expect(provider.submissions).toEqual([[{ type: 'text', text: 'Send from Workflow' }]]);
             expect(provider.requestsAfterExit).toEqual([]);
         } finally {

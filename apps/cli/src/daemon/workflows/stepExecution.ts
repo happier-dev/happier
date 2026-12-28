@@ -22,6 +22,7 @@ import {
 import type { SessionMessageModelSelectionInput } from '@/session/services/resolveSessionMessageModel';
 import { containsTranscriptSecretMask } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SessionMessageReplyOutcomeV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
@@ -139,7 +140,8 @@ export type WorkflowDetachedExecutionRunObservation =
   | Readonly<{ kind: 'failed'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: SessionRuntimeIssueV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string }>
-  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1 }>;
+  | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: ActionFailureCauseV1;
+      uncertainPriorEffects?: WorkflowProgressEnvelopeV1['uncertainPriorEffects'] }>;
 
 export type WorkflowPendingExecutionRunStopObservation = Readonly<{
   kind: 'unresolved';
@@ -257,7 +259,10 @@ export async function observeWorkflowDetachedExecutionRunInput(params: Readonly<
     const error = turn.error ?? response.run.error;
     const failureCause = error?.failureCause ?? error?.providerError?.failureCause;
     if (turn.error && isActionOutcomeUnknownErrorCodeV1(turn.error.code)) {
-      return { kind: 'outcome_uncertain', code: turn.error.code, ...(failureCause ? { failureCause } : {}) };
+      return { kind: 'outcome_uncertain', code: turn.error.code, ...(failureCause ? { failureCause } : {}),
+        // The exact input's history may be unknown even though its process has ended.
+        ...(turn.error.runtimeIssueV1?.source === 'agent_process_exit'
+          ? { uncertainPriorEffects: { activity: 'stopped' } } : {}) };
     }
     const teamRefusal = error?.details && SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
       code: error.code, reason: error.details.reason,

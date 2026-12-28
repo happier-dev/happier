@@ -866,7 +866,27 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
         acceptedProviderResumeIdentity = retainedConversation.providerResumeIdentity;
       } else {
         if (sent.errorCode !== 'execution_run_not_found') {
-          return classifyActionFailure(sent, { kind: 'send', id: sendContext.actionRequestId, signal: params.signal });
+          const failure = classifyActionFailure(sent, { kind: 'send', id: sendContext.actionRequestId, signal: params.signal });
+          if (sent.errorCode === 'execution_run_send_outcome_unknown' && !params.signal?.aborted) {
+            const observed = await observeWorkflowDetachedExecutionRunInput({
+              runId: retainedConversation.runId,
+              localInputId,
+              get: async request => {
+                const result = await deps.actionExecutor.execute('execution.run.get', { sessionId: null, ...request }, context);
+                return result.ok ? result.result : null;
+              },
+            }).catch(() => null);
+            // The lost acknowledgement did not save correspondence. Rejoin it only
+            // when the Run owner proves this exact input is no longer executing.
+            if (observed?.kind === 'outcome_uncertain' && observed.uncertainPriorEffects?.activity === 'stopped') {
+              await params.onInputAccepted({
+                kind: 'detached_run', runId: retainedConversation.runId, localInputId, runtimeSelection,
+                ...(retainedConversation.providerResumeIdentity
+                  ? { providerResumeIdentity: retainedConversation.providerResumeIdentity } : {}),
+              });
+            }
+          }
+          return failure;
         }
         const lent = readStepAccounts(deps, runtimeSelection, params.workspace.machineId);
         if (!lent.ok) return { kind: 'failed', code: lent.code, message: lent.message };

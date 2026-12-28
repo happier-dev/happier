@@ -719,6 +719,28 @@ describe('Workflow detached Execution Run step execution', () => {
     })).resolves.toEqual({ kind: 'failed', ...error });
   });
 
+  it('keeps an acknowledged Claude input failed when its process exits', async () => {
+    const error = {
+      code: 'claude_sdk_no_result',
+      message: 'Claude process exited during the turn',
+      runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'claude_sdk_no_result',
+        source: 'agent_process_exit', occurredAt: 2 },
+    } as const;
+    const get = async () => ({ run: {
+      runId: 'run-1', callId: 'call-1', sidechainId: 'sidechain-1', intent: 'agent',
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived',
+      ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2,
+      inputTurns: { occurrenceId: 'occurrence-1', last: {
+        turnId: 'turn-1', inputIds: ['workflow-input-1'], state: 'failed', error,
+      } },
+    } });
+
+    await expect(observeWorkflowDetachedExecutionRunInput({
+      runId: 'run-1', localInputId: 'workflow-input-1', get,
+    })).resolves.toEqual({ kind: 'failed', ...error });
+  });
+
   it.each(['running', 'succeeded', 'failed'] as const)('does not treat another turn or %s Run status as exact input proof', async status => {
     const get = vi.fn(async () => ({
       run: {
