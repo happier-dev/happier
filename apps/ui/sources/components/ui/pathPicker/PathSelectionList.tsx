@@ -611,7 +611,9 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             }],
         }] : [];
         const sections: ReadonlyArray<SelectionListSectionDescriptor> = [
-            ...(leadingSections ?? []),
+            ...(leadingSections ?? []).map(section => section.kind === 'dynamic' && !section.seedFromInput
+                ? { ...section, seedFromInput: inputBehavior.getFilterQueryFromInput }
+                : section),
             ...noFolderSection,
             {
                 kind: 'dynamic',

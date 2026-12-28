@@ -3,8 +3,9 @@ import type { ReactTestInstance } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { renderScreen } from '@/dev/testkit';
+import { createCapturingLegendListMock, renderScreen } from '@/dev/testkit';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
+import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { installNewSessionComponentsCommonModuleMocks } from './newSessionComponentsTestHelpers';
 import type { AppTextProps, AppTextInputProps } from '@/components/ui/text/Text';
 import { ModalPortalTargetProvider } from '@/modal/portal/ModalPortalTarget';
@@ -21,6 +22,8 @@ import { DaemonWorkspaceFileListRequestSchema, type DaemonWorkspaceFileListReque
     type DaemonWorkspaceFileListResponse } from '@happier-dev/protocol/machines/workspaceFiles';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { t } from '@/text';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { SELECTION_LIST_VIRTUALIZATION_THRESHOLD } from '@/components/ui/selectionList/_constants';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -33,6 +36,13 @@ installNewSessionComponentsCommonModuleMocks({
 // The Account Action HTTP reply is the network boundary; sorting, caching,
 // Home/Account admission and the picker lifecycle remain real.
 const openMachinePathBrowserModalMock = vi.hoisted(() => vi.fn());
+
+const { module: projectPageRecycler } = createCapturingLegendListMock({ renderItems: true });
+vi.mock('@legendapp/list/react-native', async importOriginal => ({
+    ...await importOriginal<Record<string, unknown>>(),
+    LegendList: React.forwardRef<unknown, Record<string, unknown>>((props, ref) =>
+        React.createElement(projectPageRecycler.LegendList, { ...props, ref })),
+}));
 type DirectoryReply = (Pick<Extract<DaemonFilesystemListDirectoryResponse, { ok: true }>, 'ok' | 'entries'>
     & Partial<Pick<Extract<DaemonFilesystemListDirectoryResponse, { ok: true }>, 'truncated'>>)
     | Extract<DaemonFilesystemListDirectoryResponse, { ok: false }>;
@@ -963,6 +973,49 @@ describe('PathSelectionList', () => {
         const prefixSlot = screen.findByTestId('path-selection-list:header:input-prefix');
         expect(prefixSlot).toBeNull();
         act(() => screen.tree.unmount());
+    });
+
+    it('finds saved Projects by name and carries that search into More while browsing the held folder', async ({ onTestFinished }) => {
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { createSavedProjectPlacementSection } = await import('../newSessionPlacementSelectionStep');
+        const { PathSelectionList } = await import('./PathSelectionList');
+        const scope = getStorage().getState().profileScope!;
+        const initialValue = '/home/maya/current';
+        const names = ['Archive', ...Array.from({ length: SELECTION_LIST_VIRTUALIZATION_THRESHOLD + 1 },
+            (_, index) => `Maple ${String(index).padStart(2, '0')}`)];
+        applyProjectAccountRowsFixture(getStorage(), { workspaceRefs: names.map((label, index) => ({
+            id: `project-${index}`, serverId: scope.serverId, machineId: 'm-1',
+            rootPath: `/srv/projects/${String(index).padStart(3, '0')}`, label, createdAtMs: index,
+        })) });
+        const onSelect = vi.fn();
+        const screen = await renderScreen(<PathSelectionList initialValue={initialValue} initialSuggestionMode="history"
+            favorites={[]} recents={[]} machineHomeDir="/home/maya" machineId="m-1" serverId={scope.serverId} machinePlatform="unix"
+            onCommit={() => {}} onRequestClose={() => {}}
+            leadingSections={[createSavedProjectPlacementSection({ query: { kind: 'saved' }, scope, onSelect })]} />);
+        onTestFinished(() => screen.unmount());
+        const lastProject = `Maple ${SELECTION_LIST_VIRTUALIZATION_THRESHOLD}`;
+        await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', lastProject); });
+        await vi.waitFor(async () => {
+            await flushPathSelectionDynamicResolver();
+            await measureMountedCollections(screen);
+            expect(screen.getTextContent()).toContain(lastProject);
+            expect(listMachineFileBrowserDirectoryEntriesMock).toHaveBeenCalledWith(
+                expect.objectContaining({ payload: expect.objectContaining({ path: initialValue }) }));
+        });
+        expect(screen.getTextContent()).not.toContain('Archive');
+        await act(async () => { screen.changeTextByTestId('path-selection-list:header:input', 'Maple'); });
+        const more = `path-selection-list:path-root:option:new-session-saved-projects-more:${SELECTION_LIST_VIRTUALIZATION_THRESHOLD}`;
+        await vi.waitFor(async () => {
+            await flushPathSelectionDynamicResolver();
+            await measureMountedCollections(screen, { width: 1200, height: 3200 });
+            expect(screen.findByTestId(more)).not.toBeNull();
+        });
+        await screen.pressByTestIdAsync(more);
+        await vi.waitFor(() => {
+            expect(screen.findByTestId(`path-selection-list:new-session-saved-projects:${SELECTION_LIST_VIRTUALIZATION_THRESHOLD}:option:new-session-seeded-placement:0`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(lastProject);
+        });
+        expect(screen.getTextContent()).not.toContain('Archive');
     });
 
     it('renders the header path value with start ellipsis', async () => {
