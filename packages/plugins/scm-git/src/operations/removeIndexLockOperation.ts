@@ -8,6 +8,7 @@ import {
   type ScmWorkingSnapshot,
 } from '@happier-dev/plugin-sdk/scm';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import { resolveGitIndexPath } from '@happier-dev/plugin-sdk/scm/git';
 
 import { runScmCommand } from '../runtime.js';
 import type { ScmBackendContext } from '../types.js';
@@ -25,7 +26,6 @@ type LockPathResolution =
         lockPath: string;
         absoluteGitDir: string;
         commonDir: string | null;
-        rawGitPath: string;
     }
     | {
         ok: false;
@@ -114,25 +114,30 @@ async function runGitRevParse(input: {
 }
 
 async function resolveGitIndexLockPath(context: ScmBackendContext): Promise<LockPathResolution> {
-    const gitPath = await runGitRevParse({
-        cwd: context.cwd,
-        args: ['rev-parse', '--git-path', INDEX_LOCK_BASENAME],
+    // Git reports command-side paths. Filesystem calls map them into the workspace once.
+    const commandCwd = readRepositoryFileSystem().commandPaths?.toCommandPath(context.cwd) ?? context.cwd;
+    const index = await resolveGitIndexPath({
+        cwd: commandCwd,
+        runGit: command => runScmCommand({
+            bin: 'git',
+            cwd: context.cwd,
+            args: [...command.args],
+            timeoutMs: GIT_INDEX_LOCK_TIMEOUT_MS,
+            env: buildScmNonInteractiveEnv(),
+        }),
     });
-    if (!gitPath.ok) return gitPath;
+    if (!index.success) {
+        return {
+            ok: false,
+            response: commandFailureResponse(index.error, index.commandResult?.stdout, index.commandResult?.stderr),
+        };
+    }
 
     const absoluteGitDir = await runGitRevParse({
         cwd: context.cwd,
         args: ['rev-parse', '--absolute-git-dir'],
     });
     if (!absoluteGitDir.ok) return absoluteGitDir;
-
-    const rawGitPath = gitPath.stdout;
-    if (!rawGitPath || containsTraversalSegment(rawGitPath)) {
-        return {
-            ok: false,
-            response: invalidRequestResponse('Resolved Git index lock path is invalid.'),
-        };
-    }
 
     const absoluteGitDirPath = await realpathIfExists(absoluteGitDir.stdout);
     if (!absoluteGitDirPath) {
@@ -148,19 +153,15 @@ async function resolveGitIndexLockPath(context: ScmBackendContext): Promise<Lock
     });
     const commonDir = commonDirResult.ok
         ? await resolveCommonDir({
-            cwd: context.cwd,
-            absoluteGitDir: absoluteGitDirPath,
+            cwd: commandCwd,
+            absoluteGitDir: absoluteGitDir.stdout,
             rawCommonDir: commonDirResult.stdout,
         })
         : null;
 
     return {
         ok: true,
-        rawGitPath,
-        lockPath: (() => {
-            const files = readRepositoryFileSystem();
-            return isAbsolute(rawGitPath) ? (files.commandPaths?.fromCommandPath(resolve(rawGitPath)) ?? resolve(rawGitPath)) : resolve(context.cwd, rawGitPath);
-        })(),
+        lockPath: `${index.indexPath}.lock`,
         absoluteGitDir: absoluteGitDirPath,
         commonDir,
     };
@@ -178,15 +179,11 @@ async function pathExists(path: string): Promise<boolean> {
 
 async function validateResolvedIndexLockPath(input: {
     lockPath: string;
-    rawGitPath: string;
     absoluteGitDir: string;
     commonDir: string | null;
 }): Promise<ScmRepositoryRemoveIndexLockResponse | null> {
     if (basename(input.lockPath) !== INDEX_LOCK_BASENAME) {
         return invalidRequestResponse('Resolved Git lock path must be index.lock.');
-    }
-    if (containsTraversalSegment(input.rawGitPath)) {
-        return invalidRequestResponse('Resolved Git index lock path contains traversal segments.');
     }
 
     const parentRealPath = await realpathIfExists(resolve(input.lockPath, '..'));
@@ -232,7 +229,6 @@ export async function gitRemoveIndexLock(input: {
 
     const validationError = await validateResolvedIndexLockPath({
         lockPath: resolved.lockPath,
-        rawGitPath: resolved.rawGitPath,
         absoluteGitDir: resolved.absoluteGitDir,
         commonDir: resolved.commonDir,
     });
