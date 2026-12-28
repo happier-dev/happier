@@ -7,6 +7,8 @@ export type FileLineAttributionTurn = Readonly<{
     /** Position after sorting with compareTurnChangeSetChronology. */
     order: number;
     evidence: FileChangeEvidence | null;
+    /** A shared or unknown checkpoint can place edits without identifying their writer. */
+    checkpointEvidence?: FileChangeEvidence;
 }>;
 
 type WrittenEntry = Readonly<{ line: number; turnId: string; text: string }>;
@@ -62,6 +64,7 @@ function applyEditsToSortedWrittenLines(
     written: readonly WrittenEntry[],
     edits: readonly LineEdit[],
     turnId: string,
+    creditedLines?: ReadonlyMap<number, string>,
 ): WrittenEntry[] {
     if (edits.length === 0) return written as WrittenEntry[];
 
@@ -91,6 +94,7 @@ function applyEditsToSortedWrittenLines(
         const additions = edits[e]!.additions;
         for (let a = 0; a < additions.length; a += 1) {
             const addition = additions[a]!;
+            if (creditedLines && creditedLines.get(addition.line) !== addition.text) continue;
             if (addition.line <= prevAddedLine) addedStrictlyIncreasing = false;
             prevAddedLine = addition.line;
             added.push({ line: addition.line, turnId, text: addition.text });
@@ -137,6 +141,11 @@ function applyEditsToSortedWrittenLines(
     return next;
 }
 
+function readLineEdits(evidence: FileChangeEvidence | null | undefined): LineEdit[] {
+    if (!evidence || evidence.truncated || evidence.binary || !evidence.unifiedDiff) return [];
+    return lineEdits(parseUnifiedDiffHunks(evidence.unifiedDiff));
+}
+
 export function attributeUncommittedLines(params: Readonly<{
     uncommittedLines: readonly number[];
     currentLines: readonly string[];
@@ -153,10 +162,19 @@ export function attributeUncommittedLines(params: Readonly<{
 
     let written: WrittenEntry[] = [];
     for (const turn of orderedTurns) {
-        const evidence = turn.evidence;
-        if (!evidence || evidence.truncated || evidence.binary || !evidence.unifiedDiff) continue;
-        const edits = lineEdits(parseUnifiedDiffHunks(evidence.unifiedDiff));
-        written = applyEditsToSortedWrittenLines(written, edits, turn.turnId);
+        const edits = readLineEdits(turn.evidence);
+        const checkpointEdits = readLineEdits(turn.checkpointEvidence);
+        if (checkpointEdits.length === 0) {
+            written = applyEditsToSortedWrittenLines(written, edits, turn.turnId);
+            continue;
+        }
+        // Move prior ownership by the full checkpoint delta. Only corroborated additions
+        // receive this turn's label, at the coordinates where the two observations agree.
+        const creditedLines = new Map<number, string>();
+        for (const edit of edits) {
+            for (const addition of edit.additions) creditedLines.set(addition.line, addition.text);
+        }
+        written = applyEditsToSortedWrittenLines(written, checkpointEdits, turn.turnId, creditedLines);
     }
 
     const writtenByLine = new Map<number, WrittenEntry>();
