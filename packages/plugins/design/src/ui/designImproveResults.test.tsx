@@ -109,6 +109,7 @@ const drawnImages = (element: HTMLElement) => [...element.querySelectorAll('*')]
     .flatMap(node => node.shadowRoot ? [...node.shadowRoot.querySelectorAll('img')].map(img => img.getAttribute('src') ?? '') : []);
 
 async function mountImprovement(listed: readonly Readonly<{ value: string; label: string }>[], options: Readonly<{
+    home?: Awaited<ReturnType<typeof createDesignMixFixture>>;
     rounds?: number;
     presentFailure?: (error: unknown) => Promise<string | undefined>;
     /** Round 1 is rejected with a photo on the as-drawn revision, which opens with its media and a Personal width; round 2 is saved as a later best. */
@@ -128,8 +129,8 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     /** The person stopped the Run. */
     cancelled?: boolean;
 }> = {}) {
-    const home = await createDesignMixFixture({ targetSession: session });
-    onTestFinished(home.dispose);
+    const home = options.home ?? await createDesignMixFixture({ targetSession: session });
+    if (!options.home) onTestFinished(home.dispose);
     const { ref, revision } = pinned('destination');
     const improve = { ref, revision, frameId, rounds: 3 };
     const scene = home.rows.get(ref.artifactId)!;
@@ -384,6 +385,28 @@ it('saves a second rejected round on the revision the first save returned', asyn
     expect(second.bodyVersion).toBe(first.bodyVersion + 1);
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, plainly the better plan' });
     expect(onRefine.mock.calls[1]![0].ref).toEqual({ ...ref, revision: second });
+});
+
+it('saves the selected rejected round after reopening a card with an earlier promotion', async () => {
+    const { displayedRound } = improvementDeviceState();
+    const options: Parameters<typeof mountImprovement>[1] = {
+        rounds: 2, displayedRound,
+        readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
+    };
+    const first = await mountImprovement([], options);
+    await act(async () => first.tabs()[1]!.click());
+    await act(async () => first.button('Refine')!.click());
+    expect(first.onRefine).toHaveBeenCalledOnce();
+    const firstRevision = first.home.revisions.get(first.ref.artifactId)!;
+    await act(async () => first.close());
+
+    const reopened = await mountImprovement([], { ...options, home: first.home });
+    await act(async () => reopened.tabs()[2]!.click());
+    await act(async () => reopened.button('Refine')!.click());
+    expect(reopened.saves).toEqual([expect.objectContaining({ expectedRevision: firstRevision })]);
+    expect(reopened.onRefine).toHaveBeenCalledOnce();
+    expect(reopened.home.rows.get(reopened.ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy)
+        .toMatchObject({ text: 'Team, plainly the better plan' });
 });
 
 it('shows a rejected round in the media and widths of the revision it was drawn from, inline and in Details, after a later best, saving nothing', async () => {

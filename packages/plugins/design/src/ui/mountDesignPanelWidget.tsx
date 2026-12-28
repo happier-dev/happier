@@ -853,8 +853,23 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             const round = projected?.rounds.find(row => row.round === candidate.index);
             if (!improvement || !projected || round?.status !== 'rejected') throw new Error(say('plugins.design.ui.thisRoundHasNoDraft', 'This round has no draft to save.'));
             const after = lastRoundSave;
-            const saving = after.then(basis => saveDesignImprovementRound(
-                input.executeAction, improvement, round, basis ?? projected.bestRevision, fresh.opened.title, lifetime.signal));
+            const saving = after.then(previouslySaved => {
+                let basis = projected.bestRevision;
+                const includePromotion = (revision: ArtifactRevisionV1 | undefined) => {
+                    if (revision && (revision.bodyVersion > basis.bodyVersion
+                        || (revision.bodyVersion === basis.bodyVersion && revision.headerVersion > basis.headerVersion))) {
+                        basis = revision;
+                    }
+                };
+                // A rejected round's saved original records its promotion. A newer manual edit still conflicts.
+                includePromotion(previouslySaved);
+                for (const prior of projected.rounds) {
+                    if (prior.status === 'rejected') {
+                        includePromotion(initialRoundState?.displayed(prior.round, prior.baseRevision).original);
+                    }
+                }
+                return saveDesignImprovementRound(input.executeAction, improvement, round, basis, fresh.opened.title, lifetime.signal);
+            });
             lastRoundSave = saving.catch(() => after);
             const settling = saving.then(async revision => {
                 await input.displayedRound?.write(fresh.ref, revision, { ...options, round: fresh.round }, 'drawn', revision);
