@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, encodeAnalyticsViewArtifact, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
@@ -791,6 +791,68 @@ describe('saved queries in the Console', () => {
       queryId: draft.queryId, revision: 3, status: 'draft', sql: newerSql,
       parameters: [{ name: 'period', defaultValue: { type: 'text', value: 'quarterly' } }],
     });
+  });
+
+  it('saves edited SQL from the older Verified tab as the next draft', async () => {
+    const sql = 'SELECT ?1 AS original_period';
+    const newerSql = 'SELECT ?1 AS newer_period';
+    const editedSql = 'SELECT ?1 AS edited_period';
+    const parameters = [{ name: 'period', defaultValue: { type: 'text', value: 'monthly' } }];
+    const audience = { kind: 'team', teamId: 'analytics' };
+    const read = SavedDatabaseQueryReadResultV1Schema;
+    const ref = ({ ownerAccountId, rowId, revision }: ReturnType<typeof read.parse>) => ({ ownerAccountId, rowId, revision });
+    let history: { verified: ReturnType<typeof ref>; draft: ReturnType<typeof ref> } | undefined;
+    const { page, control, remote, instance, targetKey } = await mountConsole({
+      sql: '', showRail: true, holdSqliteConnection: true,
+      async seedSavedQueries(remote) {
+        const input = { label: 'Report period', connectionRef, sql, parameters };
+        const verified = ref(read.parse(await remote.invoke('queries/save', input)));
+        await remote.invoke('queries/share', { query: verified, audience });
+        await remote.invoke('queries/verify', verified);
+        const draft = ref(read.parse(await remote.invoke('queries/save', {
+          ...input, previous: verified, sql: newerSql,
+          parameters: [{ name: 'newer_period', defaultValue: { type: 'text', value: 'weekly' } }],
+        })));
+        expect(draft.revision).toBe(2);
+
+        await expect(remote.invoke('queries/save', { ...input, previous: verified, label: 'Renamed report' }))
+          .resolves.toMatchObject({ ...verified, label: 'Renamed report', status: 'verified', visibility: 'shared' });
+        const member = { accountId: 'analytics-member', access: 'view' } as const;
+        await expect(remote.invoke('queries/read', verified, member)).resolves.toMatchObject({ access: 'view' });
+        await expect(remote.invoke('queries/save', { ...input, previous: verified, sql: editedSql }, member))
+          .rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
+        history = { verified, draft };
+      },
+    });
+    if (!history) throw new Error('Expected both earlier revisions');
+    const { verified, draft } = history;
+    const verifiedBefore = await remote.queryRows.get(verified.rowId);
+    const draftBefore = await remote.queryRows.get(draft.rowId);
+    expect(draftBefore?.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]).toBeUndefined();
+
+    const console = instance.console(targetKey);
+    await page.press(await page.getByRole('button', { name: 'Renamed reportVerified · revision 1' }));
+    await settle();
+    expect(console.saved.get('saved')).toMatchObject({ ...verified, sql, status: 'verified' });
+    await act(async () => console.setText(editedSql));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+
+    expect(console.saved.get('saved')).toMatchObject({ revision: 3, sql: editedSql, status: 'draft', parameters, visibility: 'private' });
+    expect(await page.queryByText('Save this query')).toBeUndefined();
+    expect(document.querySelector('[data-testid="saved-query-console"]')?.textContent).toContain('Draft · revision 3');
+    const saved = read.parse(console.saved.get('saved'));
+    expect(await remote.invoke('queries/read', ref(saved))).toMatchObject({
+      queryId: verifiedBefore?.value.body.queryId, revision: 3, sql: editedSql, parameters, visibility: 'private',
+    });
+    expect(await remote.queryRows.get(verified.rowId)).toEqual(verifiedBefore);
+    expect((await remote.queryRows.get(draft.rowId))?.value).toEqual({
+      ...draftBefore?.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true,
+    });
+    expect(remote.grants.map(({ rowId }) => rowId)).toEqual([verified.rowId]);
   });
 
   it.each([1, 2])('uses the saved default for untouched Console parameters when changing slot %s', async slot => {

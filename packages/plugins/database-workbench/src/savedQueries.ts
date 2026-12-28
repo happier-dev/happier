@@ -228,13 +228,13 @@ function queryRevisionRange(queryId: string) {
 }
 
 async function latestQueryRevision(
-    { collection, accountId, revision: pinned }: Awaited<ReturnType<typeof readRevisionForRequester>>,
+    { collection, accountId, row, revision }: Awaited<ReturnType<typeof readRevisionForRequester>>,
     signal: AbortSignal,
     status?: 'verified',
-): Promise<AssembledRevision> {
-    const { ownerAccountId, queryId } = pinned.value;
+): Promise<{ row: QueryRow; revision: AssembledRevision }> {
+    const { ownerAccountId, queryId } = revision.value;
     const shared = ownerAccountId !== accountId;
-    let selected = pinned;
+    let selected = { row, revision };
     let cursor: string | undefined;
     do {
         const query = { ...queryRevisionRange(queryId), cursor };
@@ -243,12 +243,12 @@ async function latestQueryRevision(
             ? await collection.sharing.sharedWithMe({ query }, options)
             : await collection.query(query, options);
         for (const row of page.rows) {
-            if (row.value.body.queryId !== queryId || row.value.body.revision <= selected.value.revision) continue;
+            if (row.value.body.queryId !== queryId || row.value.body.revision <= selected.revision.value.revision) continue;
             const candidate = 'ownerAccountId' in row
                 ? assembleRevision(row, row.ownerAccountId, sharedQueryAccess(row))
                 : assembleRevision(row, accountId, 'owner');
             if (candidate?.value.ownerAccountId === ownerAccountId && (status === undefined || candidate.status === status)) {
-                selected = candidate;
+                selected = { row, revision: candidate };
             }
         }
         cursor = page.nextCursor;
@@ -269,12 +269,14 @@ export const readSavedDatabaseQueryAction = {
         const read = input as ReadQueryInput;
         if (isChartRevisionRead(read)) {
             const admitted = await readRevisionForRequester(read.preferLatestVerifiedFor, context);
-            return projectSavedDatabaseQuery(await latestQueryRevision(admitted, context.signal, 'verified'));
+            const { revision } = await latestQueryRevision(admitted, context.signal, 'verified');
+            return projectSavedDatabaseQuery(revision);
         }
         if (isEditRevisionRead(read)) {
             const { collection, accountId } = queryAccount(context);
             const admitted = await ownedRevision(collection, accountId, read.preferLatestForEditing, context.signal);
-            return projectSavedDatabaseQuery(await latestQueryRevision({ collection, accountId, ...admitted }, context.signal), { includeSql: true });
+            const { revision } = await latestQueryRevision({ collection, accountId, ...admitted }, context.signal);
+            return projectSavedDatabaseQuery(revision, { includeSql: true });
         }
         const { collection, accountId, row, revision } = await readRevisionForRequester(read, context);
         const visibility = accountId === read.ownerAccountId
@@ -339,43 +341,48 @@ export const saveSavedDatabaseQueryAction = {
         }
         const { collection, accountId: ownerAccountId } = queryAccount(context);
         const earlier = previous ? await ownedRevision(collection, ownerAccountId, previous, context.signal) : undefined;
-        // An App has no Node crypto; this save, at this moment, is what makes the id its own.
-        const queryId = earlier?.revision.value.queryId
-            ?? computeSha256HexDigest(createCanonicalJsonSigningInput({ ownerAccountId, invokedAtMs: context.invokedAtMs, ...editable }));
-        const revision = (earlier?.revision.value.revision ?? 0) + 1;
-        const rowId = `${queryId}:${revision}`;
-        const value: AssembledRevision['value'] = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
-        const contentDigest = computeSavedDatabaseQueryContentDigestV1(value);
-        const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
-        let saved: AssembledRevision = { value, contentDigest, status: 'draft', access: 'owner' };
+        const definition = { ...editable, parameters: [...editable.parameters] };
+        const contentDigest = computeSavedDatabaseQueryContentDigestV1(definition);
+        let saved: AssembledRevision;
         let savedRow: Pick<QueryRow, 'rowId' | 'revision'> | undefined;
         if (earlier && earlier.revision.contentDigest === contentDigest) {
-            const renamed = { ...earlier.revision.value, label: value.label };
+            const renamed = { ...earlier.revision.value, label: definition.label };
             savedRow = renamed.label === earlier.revision.value.label ? earlier.row
                 : await collection.put({ ...earlier.row.value, body: renamed }, {
                     expectedRevision: earlier.row.revision, signal: context.signal,
                 });
             saved = { ...earlier.revision, value: renamed };
-        } else if (earlier) {
-            // Schedules can still pin the executable under any of its earlier labels.
-            const replaced = [earlier.row];
-            for (let revision = earlier.revision.value.revision - 1; revision > 0; revision--) {
-                const predecessor = await collection.get(`${queryId}:${revision}`, { signal: context.signal });
-                if (!predecessor || computeSavedDatabaseQueryContentDigestV1(predecessor.value.body) !== earlier.revision.contentDigest) break;
-                if (!predecessor.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]) replaced.push(predecessor);
-            }
-            const operations: PluginCollectionMutation<QueryRow['value']>[] = replaced.map(previousRow => ({
-                kind: 'put', expectedRevision: previousRow.revision,
-                value: { ...previousRow.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
-            }));
-            operations.push({ kind: 'put', expectedRevision: 'absent', value: row });
-            const result = await collection.batch(operations, { signal: context.signal });
-            if (result.status === 'conflict') {
-                throw new PluginError({ code: 'plugin_collection_conflict', details: result });
-            }
-            savedRow = result.results.find(entry => entry.rowId === rowId && !entry.deleted);
         } else {
-            savedRow = await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
+            const latest = earlier && await latestQueryRevision({ collection, accountId: ownerAccountId, ...earlier }, context.signal);
+            // An App has no Node crypto; this save, at this moment, is what makes the id its own.
+            const queryId = latest?.revision.value.queryId
+                ?? computeSha256HexDigest(createCanonicalJsonSigningInput({ ownerAccountId, invokedAtMs: context.invokedAtMs, ...definition }));
+            const revision = (latest?.revision.value.revision ?? 0) + 1;
+            const rowId = `${queryId}:${revision}`;
+            const value: AssembledRevision['value'] = { ...definition, rowId, ownerAccountId, queryId, revision, visibility: 'private' };
+            const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
+            saved = { value, contentDigest, status: 'draft', access: 'owner' };
+            if (latest) {
+                // Schedules can still pin the executable under any of its earlier labels.
+                const replaced = [latest.row];
+                for (let revision = latest.revision.value.revision - 1; revision > 0; revision--) {
+                    const predecessor = await collection.get(`${queryId}:${revision}`, { signal: context.signal });
+                    if (!predecessor || computeSavedDatabaseQueryContentDigestV1(predecessor.value.body) !== latest.revision.contentDigest) break;
+                    if (!predecessor.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]) replaced.push(predecessor);
+                }
+                const operations: PluginCollectionMutation<QueryRow['value']>[] = replaced.map(previousRow => ({
+                    kind: 'put', expectedRevision: previousRow.revision,
+                    value: { ...previousRow.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
+                }));
+                operations.push({ kind: 'put', expectedRevision: 'absent', value: row });
+                const result = await collection.batch(operations, { signal: context.signal });
+                if (result.status === 'conflict') {
+                    throw new PluginError({ code: 'plugin_collection_conflict', details: result });
+                }
+                savedRow = result.results.find(entry => entry.rowId === rowId && !entry.deleted);
+            } else {
+                savedRow = await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
+            }
         }
         let shareApplied = false;
         if (audience && savedRow) {
