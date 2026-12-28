@@ -77,12 +77,14 @@ export function createRequesterAccountSettingsPublication(input: Readonly<{
     const readerSignal = signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal;
     try {
       if (!ready && !pending) observe({ kind: 'hint', version: highestVersion }, true);
+      let captured: typeof publication;
       let observed: typeof pending;
       let outcome: Awaited<NonNullable<typeof pending>> | undefined;
       do {
+        captured = publication;
         observed = pending;
         outcome = observed ? await waitForObservation(observed, readerSignal) : undefined;
-      } while (observed !== pending);
+      } while (captured !== publication);
       if (outcome && typeof outcome === 'object') {
         if (pending === observed) pending = null;
         throw outcome.error;
