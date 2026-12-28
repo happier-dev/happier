@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog } from './ReviewNewRoundDialog';
-import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { priceWorkflowReviewers } from './ReviewNewRoundDialogs';
 import { projectReviewNewRoundWorkflowResult } from './useReviewNewRound';
 import { ReviewEngineInventorySchema } from '@happier-dev/protocol/reviews/reviewEngines';
@@ -146,7 +145,7 @@ it('names a stopped preparation that carries only its code', () => {
     invocationPath: { blockId: 'prepare', scope: [] }, reason: { code: 'workspace_unavailable' },
   } });
   expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: null,
-    failure: describeKnownWorkflowRunFailure('workspace_unavailable')?.message });
+    failure: t('errors.workspaceUnavailableOnMachine') });
 });
 
 function Harness(props: Readonly<{ paid?: boolean; onStart: (accepted: boolean) => Promise<{ ok: true } | { ok: false; message: string }> }>) {
