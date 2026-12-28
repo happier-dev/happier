@@ -11,7 +11,6 @@ import { useUnistyles } from 'react-native-unistyles';
 import { buildTranscriptFoldBodyRowIds, buildTranscriptRunRowTrailingGaps } from '@/components/sessions/transcript/rowHost/transcriptRowRhythm';
 import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { useQuietWorkflowTurnIds } from './useQuietWorkflowTurnIds';
-import { useTranscriptFindActive } from '../find/TranscriptFindContext';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { shouldAutoExpandToolCallsGroupForShortTranscript } from '@/components/sessions/transcript/toolCalls/resolveToolCallsGroupAutoExpandPolicy';
 import {
@@ -116,6 +115,7 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     groupThinking?: boolean;
+    findActive?: boolean;
     rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
     /** An inline thought folded to its one line joins its run (`transcriptRowRhythm.ts`). */
     resolveThinkingFolded?: (messageId: string) => boolean;
@@ -212,7 +212,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         sessionId,
     });
     const { isSeqRangeLoaded } = jumpWindowFacts;
-    const findActive = useTranscriptFindActive();
+    const findActive = deps.findActive === true;
     const quietWorkflowTurnIds = useQuietWorkflowTurnIds(items, getTurnMessageById, { findActive, jumpToSeq });
     const hasPendingToolApproval = React.useMemo(() => {
         const matches = deps.hasPendingToolApproval;

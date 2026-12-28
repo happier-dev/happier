@@ -1044,7 +1044,28 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         });
     }, [approvalRequests, props.forkMessageMetadataById, props.sessionId, props.toolChromeCommon.toolCalls, reducerState]);
     const rowFontScaleKey = resolveFontScaleKey(useLocalSetting('uiFontScale'));
+    const findCorpusRef = React.useRef<TranscriptFindCorpus>({ messages: EMPTY_FIND_LOADED_MESSAGES,
+        history: { isLoaded: props.isLoaded, hasOlder: true, isLoadingOlder: false } });
+    const publishFindCorpus = React.useCallback((corpus: TranscriptFindCorpus) => { findCorpusRef.current = corpus; }, []);
+    const findClearanceRef = React.useRef(0);
+    const handleFindClearanceChange = React.useCallback((clearancePx: number) => { findClearanceRef.current = clearancePx; }, []);
+    const transcriptFind = useTranscriptFind({
+        readCorpus: () => findCorpusRef.current,
+        loadPage: transcriptSource.history.loadFindPage
+            ? (direction) => transcriptSource.history.loadFindPage!(direction)
+            : transcriptSource.history.loadOlder ? () => transcriptSource.history.loadOlder!() : null,
+        afterLoad: waitForNextTranscriptVisualUpdate,
+        jumpToTarget: (target, context) => jumpToTranscriptTarget(target, { preferTargetWindow: true, signal: context.signal }),
+        reveal: (match, context) => revealTranscriptFindMatch(match, {
+            items: props.items, setToolCallsGroupExpanded, setThinkingExpanded, setPlanStepExpanded,
+            waitForVisualUpdate: waitForNextTranscriptVisualUpdate, jumpToTarget: jumpToTranscriptTarget,
+            readClearancePx: () => findClearanceRef.current, placeAgainOnceDrawn: Platform.OS !== 'web',
+        }, context),
+    });
+    const readFindOpen = React.useCallback(() => transcriptFind.getSnapshot().open, [transcriptFind]);
+    const findActive = React.useSyncExternalStore(transcriptFind.subscribe, readFindOpen, () => false);
     const itemsPipeline = useTranscriptItemsPipeline({
+        findActive,
         groupThinking: props.messageDisplayCommon?.sessionThinkingDisplayMode === 'inline',
         rollbackActionsByMessageId: props.rollbackActionsByMessageId,
         showToolCalls: props.toolChromeCommon.showToolCalls,
@@ -1978,9 +1999,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         }
         return messages;
     }, [props.items, props.messagesById]);
-    const findCorpusRef = React.useRef<TranscriptFindCorpus>({ messages: EMPTY_FIND_LOADED_MESSAGES,
-        history: { isLoaded: props.isLoaded, hasOlder: true, isLoadingOlder: false } });
-    const publishFindCorpus = React.useCallback((corpus: TranscriptFindCorpus) => { findCorpusRef.current = corpus; }, []);
     // Find's overview ruler reads where a matched message's row sits from the list's own layout. The
     // message → row index is built lazily (only while the ruler asks) and reused until the data changes.
     const findRowIndexRef = React.useRef<Readonly<{ data: readonly ChatTranscriptListItem[]; byMessageId: ReadonlyMap<string, number> }> | null>(null);
@@ -1997,21 +2015,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         const layout = index === undefined ? undefined : listRef.current?.getLayout?.(index);
         return layout ? { y: layout.y, height: layout.height } : null;
     }, []);
-    const findClearanceRef = React.useRef(0);
-    const handleFindClearanceChange = React.useCallback((clearancePx: number) => { findClearanceRef.current = clearancePx; }, []);
-    const transcriptFind = useTranscriptFind({
-        readCorpus: () => findCorpusRef.current,
-        loadPage: transcriptSource.history.loadFindPage
-            ? (direction) => transcriptSource.history.loadFindPage!(direction)
-            : transcriptSource.history.loadOlder ? () => transcriptSource.history.loadOlder!() : null,
-        afterLoad: waitForNextTranscriptVisualUpdate,
-        jumpToTarget: (target, context) => jumpToTranscriptTarget(target, { preferTargetWindow: true, signal: context.signal }),
-        reveal: (match, context) => revealTranscriptFindMatch(match, {
-            items: props.items, setToolCallsGroupExpanded, setThinkingExpanded, setPlanStepExpanded,
-            waitForVisualUpdate: waitForNextTranscriptVisualUpdate, jumpToTarget: jumpToTranscriptTarget,
-            readClearancePx: () => findClearanceRef.current, placeAgainOnceDrawn: Platform.OS !== 'web',
-        }, context),
-    });
     React.useEffect(() => {
         // Opening Find hands its ruler the current content height; while it stays open the
         // commit policy commits every measured height.
