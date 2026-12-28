@@ -15,6 +15,7 @@ import {
   isStaticCommandSurfaceProviderPlaceholder,
   isTmuxAllowedCommand,
 } from '@/cli/commandSurfaceManifest';
+import { staticCommandDescriptors } from '@/cli/commandDescriptors';
 import { readStartedByArg } from '@/cli/readStartedByArg';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
@@ -258,12 +259,16 @@ async function refuseImplicitAgentLaunch(args: readonly string[], command: strin
   const message = word
     ? `${buildUnknownCommandMessage(word, suggestedCommand)} To start a Session from a script, name the Agent (for example \`happier claude\`) or pass \`--started-by terminal\`.`
     : 'No command was given. Put options after the command, for example `happier auth status --json`.';
+  await reportUnavailableCommand(args, { code: 'unknown_command', command: command ?? null, ...(suggestedCommand ? { suggestedCommand } : {}) }, message);
+}
+
+async function reportUnavailableCommand(
+  args: readonly string[],
+  error: Readonly<{ code: string; command: string | null; suggestedCommand?: string }>,
+  message: string,
+): Promise<void> {
   if (wantsJson(args)) {
-    await printJsonEnvelope({
-      ok: false,
-      kind: 'cli_dispatch',
-      error: { code: 'unknown_command', command: command ?? null, message, ...(suggestedCommand ? { suggestedCommand } : {}) },
-    }, { exitCode: 1 });
+    await printJsonEnvelope({ ok: false, kind: 'cli_dispatch', error: { ...error, message } }, { exitCode: 1 });
     return;
   }
   console.error(errorFrame(message));
@@ -364,6 +369,15 @@ export async function dispatchCli(params: Readonly<{
   if (isPrimaryRunner && !isCredentialFreeInvocation(params.args)) {
     const { runWithRunnerHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
     return await runWithRunnerHomeTransport(() => dispatchSelectedCli(params), params.signal);
+  }
+  const ownsHomeConnection = params.args[0] ? staticCommandDescriptors[params.args[0]]?.ownsHomeConnection : undefined;
+  if (!isPrimaryRunner && !isCredentialFreeInvocation(params.args) && !isTopLevelHelpRequest(params.args)
+    && ownsHomeConnection !== true && !ownsHomeConnection?.includes(params.args[1] ?? '')) {
+    const { configuration } = await import('@/configuration');
+    if (configuration.apiServerUrl.startsWith('http://')) {
+      const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
+      return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params), params.signal);
+    }
   }
   return await dispatchSelectedCli(params);
 }
@@ -620,6 +634,14 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     const interactiveTerminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
     const isSingleUnknownWord = args.length === 1 && subcommand !== undefined
       && !subcommand.startsWith('-') && /^\S+$/u.test(subcommand.trim());
+    // An installed Agent can be withheld, for example while the Home can't be reached. That isn't an unknown command.
+    const withheldAgent = subcommand ? standaloneAgentCatalog?.unavailableAgentPluginsByBackendId?.[subcommand] : undefined;
+    if (withheldAgent && !isHelpOrVersionRequest) {
+      const { describeUnavailableAgentPlugin } = await import('@/plugins/projection/registry/builtIn/enablement');
+      await reportUnavailableCommand(globalOptionArgs, { code: withheldAgent.code, command: subcommand! },
+        describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
+      return;
+    }
     if (!isHelpOrVersionRequest && (wantsJson(globalOptionArgs)
       || ((isSingleUnknownWord || !interactiveTerminal) && !readStartedByArg(globalOptionArgs).present && !sessionStart))) {
       await refuseImplicitAgentLaunch(globalOptionArgs, subcommand);

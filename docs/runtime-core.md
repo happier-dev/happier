@@ -2289,6 +2289,11 @@ process-local listener. Carrier acquisition failures retain their typed cause.
 Existing runners launched with an older daemon-local route need replacement
 through their normal lifecycle before they consume this correction.
 
+A command typed in a terminal uses the same connection when the saved Home has a
+private endpoint and its saved plain HTTP address doesn't answer as that Home, as on
+a second computer. Commands marked `ownsHomeConnection` in `commandDescriptors.ts`
+manage this computer or open their own connection and are left out.
+
 Native Home and Machine tunnel listeners share authenticated connection custody.
 After QUIC closes, the next local TCP connection reacquires the same descriptor
 EndpointId through that owner and retains the published listener origin. Healthy

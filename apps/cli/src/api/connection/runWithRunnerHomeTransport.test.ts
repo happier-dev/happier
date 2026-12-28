@@ -20,7 +20,7 @@ import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 
-import { runWithRunnerHomeTransport } from './runWithRunnerHomeTransport';
+import { runWithRunnerHomeTransport, runWithTypedCommandHomeTransport } from './runWithRunnerHomeTransport';
 import { createLoopbackReadinessProbe } from './createLoopbackReadinessProbe';
 
 type NativeModule = NonNullable<Parameters<typeof createNodeIrohHomeTunnelSession>[0]['native']>;
@@ -174,6 +174,117 @@ describe('runWithRunnerHomeTransport', () => {
     reloadConfiguration();
     await removeTempDir(homeDir);
     vi.unstubAllGlobals();
+  });
+
+  describe('a command typed on a computer', () => {
+    async function saveHomeAt(canonicalServerUrl: string) {
+      await seedTestServerProfile({ id: SERVER_ID, homeId: DESCRIPTOR.homeServerIdentityId, serverUrl: canonicalServerUrl });
+      await updateSettings(settings => ({ ...settings, activeServerId: SERVER_ID, servers: { ...settings.servers,
+        [SERVER_ID]: { ...settings.servers![SERVER_ID], homeConnectionDescriptor: { ...DESCRIPTOR, canonicalServerUrl } } } }));
+      reloadConfiguration();
+    }
+    async function listenAsHome(identity: string) {
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(String(request.url));
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ features: {}, capabilities: {
+          ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identity } } }));
+      });
+      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+      return { requests, origin: `http://127.0.0.1:${address.port}`,
+        close: () => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }) };
+    }
+
+    it.each(['nothing', 'another Home'] as const)('uses the private connection where %s answers at the Home’s own address', async (there) => {
+      const listener = await listenAsHome('srv_other_home');
+      if (there === 'nothing') await listener.close();
+      await saveHomeAt(listener.origin);
+      try {
+        const answered = await runWithTypedCommandHomeTransport(async () => {
+          expect(resolveServerHttpBaseUrl()).not.toBe(listener.origin);
+          const features = await (await fetchWithConfiguredHomeTransport(`${resolveServerHttpBaseUrl()}/v1/features`)).json() as {
+            capabilities: { serverIdentity: { serverIdentityId: string } } };
+          return features.capabilities.serverIdentity.serverIdentityId;
+        });
+        expect(answered).toBe(DESCRIPTOR.homeServerIdentityId);
+        expect(boundary.endpoints.size).toBe(0);
+        expect(resolveServerHttpBaseUrl()).toBe(listener.origin);
+      } finally {
+        if (there !== 'nothing') await listener.close();
+      }
+    });
+
+    it('carries a typed command that reads the Account, and leaves one that only manages this computer alone', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      const read: string[] = [];
+      boundary.serveAccountRoutes((request, response) => {
+        if (request.headers.authorization === 'Bearer fixture-typed-command') read.push(String(request.url).split('?')[0]!);
+        response.writeHead(request.url === '/v1/auth/ping' ? 200 : 404, { 'content-type': 'application/json' }).end('{}');
+      });
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const type = async (...args: string[]) => {
+        const output = captureStdoutJsonOutput();
+        const exitCode = process.exitCode;
+        try {
+          await dispatchCli({ args, rawArgv: ['happier', ...args], terminalRuntime: null });
+        } finally {
+          process.exitCode = exitCode;
+          output.restore();
+        }
+      };
+
+      await type('server', 'list', '--json');
+      // It selects its own Home, so the Home named by this environment must never carry its sign-in.
+      await type('mcp', 'serve', '--json');
+      expect(boundary.openedTunnels()).toBe(0);
+      await type('machines', 'list', '--json');
+      expect(read.filter(path => path.startsWith('/v1/machines'))).not.toEqual([]);
+      expect(boundary.endpoints.size).toBe(0);
+    }, 60_000);
+
+    it('says that the Home did not answer when an installed Agent can’t be started because of it', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const output = captureStdoutJsonOutput<{ ok: boolean; error: { code: string } }>();
+      const exitCode = process.exitCode;
+      try {
+        await dispatchCli({ args: ['claude', '--json'], rawArgv: ['happier', 'claude', '--json'], terminalRuntime: null });
+        expect(output.json()).toMatchObject({ ok: false, error: { code: 'plugin_account_census_failed', command: 'claude' } });
+      } finally {
+        process.exitCode = exitCode;
+        output.restore();
+      }
+    }, 60_000);
+
+    it('stays at the Home’s own address on the Home’s own computer', async () => {
+      const listener = await listenAsHome(DESCRIPTOR.homeServerIdentityId);
+      await saveHomeAt(listener.origin);
+      try {
+        expect(await runWithTypedCommandHomeTransport(async () => resolveServerHttpBaseUrl())).toBe(listener.origin);
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        await listener.close();
+      }
+    });
+
+    it('still runs, and reports the outage itself, when the private connection fails too', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      boundary.failWith(new IrohError('home_unreachable', 'Home is off'));
+
+      expect(await runWithTypedCommandHomeTransport(async () => resolveServerHttpBaseUrl())).toBe(listener.origin);
+      expect(boundary.endpoints.size).toBe(0);
+    });
   });
 
   it.each(['private connection', 'private connection beside an unreachable address', 'saved local address', 'native cleanup failure'] as const)(

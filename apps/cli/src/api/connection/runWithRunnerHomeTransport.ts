@@ -1,6 +1,7 @@
 import { createNodeIrohHomeTunnelSession, readIrohRelayConfigFromEnv, type NodeIrohHomeTunnelSession } from '@happier-dev/iroh-native/node';
 import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { readServerHttpRuntimeHomeRecovery, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import { logger } from '@/ui/logger';
@@ -17,12 +18,57 @@ export async function runWithRunnerHomeTransport<T>(run: () => Promise<T>, signa
     }
     return await run();
   }
+  const connection = await openRunnerHomeConnection(signal);
+  if (!connection) return await run();
+  try {
+    return await run();
+  } finally {
+    await connection.close();
+  }
+}
+
+/**
+ * A command a person typed. A plain http address names the Home only near it: on a second computer nothing, or another
+ * Home, answers there. Such a command holds the same connection as a runner until it ends. Where that fails as well,
+ * the command runs as before and reports the outage in its own words.
+ */
+export async function runWithTypedCommandHomeTransport<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  const connection = await openTypedCommandHomeConnection(signal).catch((error: unknown) => {
+    logger.warnLocalFile('[CLI] No private connection to the Home for this command', {
+      message: error instanceof Error ? error.message : 'unavailable' });
+    return null;
+  });
+  try {
+    return await run();
+  } finally {
+    await connection?.close();
+  }
+}
+
+async function openTypedCommandHomeConnection(signal?: AbortSignal): Promise<RunnerHomeConnection | null> {
+  // An added Session inherits the connection of its Session Host.
+  if (!configuration.serverUrl || readHostedSessionScope()?.end) return null;
+  const { profile } = await resolveCurrentCliHomeTargetWithProfile();
+  const descriptor = profile?.homeConnectionDescriptor;
+  if (!descriptor?.endpoints.some(endpoint => endpoint.kind === 'iroh')) return null;
+  const { createLoopbackHomeIdentityProbe } = await import('./createLoopbackReadinessProbe');
+  const nearby = await createLoopbackHomeIdentityProbe({ serverUrl: resolveServerHttpBaseUrl(),
+    expectedServerIdentityId: descriptor.homeServerIdentityId, ...(signal ? { signal } : {}) })();
+  return nearby.status === 'ready' ? null : await openRunnerHomeConnection(signal);
+}
+
+type RunnerHomeConnection = Readonly<{ close(): Promise<void> }>;
+
+async function openRunnerHomeConnection(signal?: AbortSignal): Promise<RunnerHomeConnection | null> {
   const { target, profile } = await resolveCurrentCliHomeTargetWithProfile();
   // Released URL-only Homes retain the configured invocation route.
-  if (!profile || !target.descriptor) return await run();
+  if (!profile || !target.descriptor) return null;
   const { prepareDaemonHomeIrohTransport } = await import('@/daemon/peer/iroh/daemonHomeIrohTransport');
   let session: NodeIrohHomeTunnelSession | undefined;
   let relayUrls: string[] | undefined;
+  const closeSession = async () => {
+    await session?.shutdown().catch(() => logger.warnLocalFile('[Session] Failed to close the Iroh Account endpoint'));
+  };
   try {
     const transport = await prepareDaemonHomeIrohTransport({
       profile,
@@ -46,12 +92,12 @@ export async function runWithRunnerHomeTransport<T>(run: () => Promise<T>, signa
         },
       },
     });
-    try {
-      return await run();
-    } finally {
+    return { async close() {
       await transport.release().catch(() => logger.warnLocalFile('[Session] Failed to release Home transport'));
-    }
-  } finally {
-    await session?.shutdown().catch(() => logger.warnLocalFile('[Session] Failed to close the Iroh Account endpoint'));
+      await closeSession();
+    } };
+  } catch (error) {
+    await closeSession();
+    throw error;
   }
 }

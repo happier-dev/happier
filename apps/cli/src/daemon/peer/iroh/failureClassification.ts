@@ -35,7 +35,7 @@ export function classifyDaemonHomeCarrierFailure(error: unknown): HomeCarrierPol
     const reason = error instanceof IrohError
       && error.code !== 'transport_closed' && error.code !== 'transport' && error.code !== 'unknown'
       ? error.code : 'transport_closed_unknown';
-    logger.warn('[DAEMON RUN] Iroh Home acquisition unavailable; evaluating declared HTTPS', { reason });
+    logger.warnLocalFile('[DAEMON RUN] Iroh Home acquisition unavailable; evaluating declared HTTPS', { reason });
   }
   return classification;
 }
