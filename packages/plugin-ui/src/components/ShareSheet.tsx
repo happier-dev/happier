@@ -44,8 +44,12 @@ async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetMo
     const present = new Set(model.grants.map(row => row.principal.key));
     if (model.owner) present.add(model.owner.principal.key);
     const needle = query.toLocaleLowerCase();
-    const names = (row: ShareCandidateRowModel) => [row.principal.displayName, row.principal.secondaryLabel, row.principal.handle]
-        .flatMap(name => name ? [name.toLocaleLowerCase()] : []);
+    const names = ({ principal }: ShareCandidateRowModel) => [
+        principal.displayName,
+        principal.handle,
+        // A Group's secondary label is its Team, so it cannot identify the Group as a recipient.
+        principal.ref.kind === 'group' ? undefined : principal.secondaryLabel,
+    ].flatMap(name => name ? [name.toLocaleLowerCase()] : []);
     const found = new Map<string, ShareCandidateRowModel>();
     let incomplete = false;
     const reportIncomplete = () => { incomplete = true; };

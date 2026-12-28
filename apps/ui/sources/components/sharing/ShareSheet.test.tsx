@@ -774,6 +774,24 @@ describe('ShareSheet full presentation', () => {
             expect(added).toHaveLength(1);
         });
 
+        it('invites the named Team when a Group displays that Team as context', async () => {
+            const reviewers = presentSharePrincipal({ ref: { kind: 'group', teamId: 'acme', groupId: 'reviewers' },
+                name: 'Release Reviewers', teamName: 'Acme Design' });
+            const candidates = directory(() => []);
+            const added: unknown[] = [];
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, directory: { query: 'Acme Design', sections: [...candidates.sections, {
+                    kind: 'group', title: 'Groups', status: 'idle', cursor: null, hasMore: false, loadingMore: false,
+                    candidates: [{ principal: reviewers, addition: { kind: 'allowed' }, operation: { kind: 'idle' } }],
+                }] } }}
+                actions={{ ...actions, addPrincipal: ref => { added.push(ref); } }}
+                adapter={peopleAdapter} onRequestClose={noop} presentation="full" testID="document-share-editor" />);
+
+            await screen.pressByTestIdAsync('document-share-invite');
+
+            await vi.waitFor(() => expect(added).toEqual([{ kind: 'team', teamId: 'acme' }]));
+        });
+
         it('keeps a typed Group and its refusal in view when Invite could not share with it', async () => {
             const reviewers = presentSharePrincipal({ ref: { kind: 'group', teamId: 'acme', groupId: 'reviewers' }, name: 'Release Reviewers' });
             function Sheet() {
