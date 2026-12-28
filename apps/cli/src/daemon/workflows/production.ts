@@ -2552,9 +2552,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const matchedOccurrence = occurrence?.success && matchesCauseEvidence(claim.automationCause, occurrence.data)
         ? occurrence.data : undefined;
       const cause = claim.automationCause;
+      const isHomeMonitor = cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
+        && isHomeMonitorEventV1(cause.evidence.eventRef);
       // A Home check starts with the saved approvals, so nothing but the Home's own status may carry its name.
-      if (!matchedOccurrence && cause.kind === 'trigger' && cause.triggerKind === 'pluginEvent'
-        && isHomeMonitorEventV1(cause.evidence.eventRef)) return refuse('trigger_evidence', 'content_unavailable');
+      if (isHomeMonitor && !matchedOccurrence) return refuse('trigger_evidence', 'content_unavailable');
       let approvedRunCrypto: WorkflowRunEncryptionV1['runCrypto'] | undefined;
       let expectedHeadSha: string | undefined;
       let admissionRevision = claim.expectedRevision;
@@ -2894,9 +2895,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       let triggerDefaultApprovalProfileId: string | null | undefined;
       let triggerDefContent = openedContent.triggerDefinition;
       const approvalCause = claim.automationCause;
-      // An encrypted Account saves every event definition, so a missing one is refused like one that doesn't open.
+      // The Home keeps its check definition. Other encrypted events need the saved private definition.
       if (accountWitness.mode === 'e2ee' && triggerDefContent === null && !claim.inlineAutomationAction
-        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent') {
+        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeMonitor) {
         return refuse('trigger_definition', 'content_unavailable');
       }
       if (approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent'
@@ -2943,7 +2944,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // A trigger sealed before it was saved, or saved while its plugin wasn't there to say, holds no choice.
         strangersCanWrite: triggerDefaultApprovalProfileId === undefined
           && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent'
-          && !isHomeMonitorEventV1(approvalCause.evidence.eventRef)
+          && !isHomeMonitor
           && (await params.mayStrangersWriteEvent?.(approvalCause.evidence.eventRef) ?? true),
       });
       try {
