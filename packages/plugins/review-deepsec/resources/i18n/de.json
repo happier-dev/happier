@@ -5,5 +5,7 @@
   "deepSec.options.concurrency.description": "Lege fest, wie viele Stapel DeepSec gleichzeitig untersuchen kann.",
   "deepSec.options.concurrency.unset": "5 Stapel",
   "deepSec.options.thinkingLevel.description": "Lege fest, wie viel Aufwand das Modell bei der Prüfung für Schlussfolgerungen einsetzt.",
-  "deepSec.options.thinkingLevel.unset": "xhigh (DeepSec-Standard)"
+  "deepSec.options.thinkingLevel.unset": "xhigh (DeepSec-Standard)",
+  "deepSec.options.count.title": "Dateien zählen",
+  "deepSec.options.count.description": "Zählt die Dateien, bevor das Dateilimit angewendet oder eine kostenpflichtige Untersuchung gestartet wird."
 }

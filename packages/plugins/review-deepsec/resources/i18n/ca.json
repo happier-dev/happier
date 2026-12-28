@@ -5,5 +5,7 @@
   "deepSec.options.concurrency.description": "Defineix quants lots pot investigar DeepSec alhora.",
   "deepSec.options.concurrency.unset": "5 lots",
   "deepSec.options.thinkingLevel.description": "Defineix quant raonament fa servir el model durant la revisió.",
-  "deepSec.options.thinkingLevel.unset": "xhigh (per defecte de DeepSec)"
+  "deepSec.options.thinkingLevel.unset": "xhigh (per defecte de DeepSec)",
+  "deepSec.options.count.title": "Compta els fitxers",
+  "deepSec.options.count.description": "Compta els fitxers abans d’aplicar el límit o iniciar una investigació de pagament."
 }

@@ -1,4 +1,5 @@
 import { DEEPSEC_REVIEW_MODES, DEEPSEC_THINKING_LEVELS } from './command.js';
+import { DEEPSEC_COUNT_ACTION } from './countAction.js';
 import { DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID } from './profileMode.js';
 
 export const DEEPSEC_DEFAULT_CONCURRENCY = 5;
@@ -30,6 +31,10 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       ? { key: 'bundledPlugins.reviewDeepsec.text.runARepositoryWideDeepsecSecurityAudit', fallback: 'Run a repository-wide DeepSec security audit.' }
       : { key: 'bundledPlugins.reviewDeepsec.text.reviewTheCurrentChangeWithDeepsec', fallback: 'Review the current change with DeepSec.' },
     promptAsset: repositoryAudit ? 'repository-security-audit-prompt' : 'review-prompt',
+    ...(repositoryAudit ? {
+      actions: [{ kind: 'contributionAction' as const, action: DEEPSEC_COUNT_ACTION }],
+      estimateAction: DEEPSEC_COUNT_ACTION,
+    } : {}),
     defaults: {
       retention: 'ephemeral' as const,
       runClass: 'bounded' as const,

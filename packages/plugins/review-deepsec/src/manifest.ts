@@ -3,6 +3,7 @@ import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
+import { countDeepSecAudit, DEEPSEC_COUNT_ACTION } from './agent/reviews/countAction.js';
 import { createDeepSecExecutionRunFactory } from './agent/reviews/execution.js';
 import { DEEPSEC_RUNNER_AGENTS } from './agent/reviews/modelAccess.js';
 import { createDeepSecReviewExecutionProfile } from './agent/reviews/profile.js';
@@ -83,6 +84,33 @@ export const DEEPSEC_PLUGIN = definePlugin({
         capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, { skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' }, executionRuns: { open: ['create'], checkpoint: false, stop: true } }),
       },
       factory: createDeepSecRuntime,
+    },
+  },
+  actions: {
+    [DEEPSEC_COUNT_ACTION]: {
+      title: { key: 'deepSec.options.count.title', fallback: 'Count files' },
+      description: { key: 'deepSec.options.count.description', fallback: 'Count files before applying the file limit or starting a paid investigation.' },
+      scopes: ['machine'],
+      surfaces: ['ui', 'plugin'],
+      dangerLevel: 'safe',
+      readOnly: true,
+      hostAccess: ['deepsec-process', 'deepsec-workspace'],
+      operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation: 'supported', presentation: { onStart: 'current' } },
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['cwd', 'options'],
+        properties: {
+          cwd: { type: 'string', minLength: 1 },
+          options: { type: 'object' },
+          reviewer: { type: 'object', additionalProperties: false, properties: {
+            agentId: { type: 'string', minLength: 1 }, modelId: { type: 'string', minLength: 1 },
+          } },
+        },
+      },
+      resultSchema: {
+        type: 'object', additionalProperties: false, required: ['count', 'unit'],
+        properties: { count: { type: 'integer', minimum: 0 }, unit: { type: 'string', const: 'files' } },
+      },
+      run: countDeepSecAudit,
     },
   },
   executionRunProfiles: {

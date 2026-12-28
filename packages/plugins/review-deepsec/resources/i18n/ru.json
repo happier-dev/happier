@@ -5,5 +5,7 @@
   "deepSec.options.concurrency.description": "Укажите, сколько пакетов DeepSec может анализировать одновременно.",
   "deepSec.options.concurrency.unset": "5 пакетов",
   "deepSec.options.thinkingLevel.description": "Укажите глубину рассуждений модели при проверке.",
-  "deepSec.options.thinkingLevel.unset": "xhigh (по умолчанию в DeepSec)"
+  "deepSec.options.thinkingLevel.unset": "xhigh (по умолчанию в DeepSec)",
+  "deepSec.options.count.title": "Подсчитать файлы",
+  "deepSec.options.count.description": "Подсчитывает файлы до применения лимита или запуска платного анализа."
 }

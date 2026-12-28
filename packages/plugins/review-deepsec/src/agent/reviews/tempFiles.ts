@@ -44,6 +44,7 @@ export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
 export async function readDeepSecCoverage(directory: string, limitedScope?: Readonly<{ folder?: string }>): Promise<{
   incompletePaths?: readonly string[];
   limitedCoverage?: Readonly<{ reviewed: number; total: number }>;
+  candidateCount?: number;
 }> {
   let total = 0;
   let reviewed = 0;
@@ -90,6 +91,7 @@ export async function readDeepSecCoverage(directory: string, limitedScope?: Read
   await visit(directory);
   return {
     ...(incomplete || skippedPaths.size ? { incompletePaths: [...skippedPaths].sort() } : {}),
+    ...(limitedScope ? { candidateCount: total } : {}),
     ...(limitedScope && reviewed < total ? { limitedCoverage: { reviewed, total } } : {}),
   };
 }

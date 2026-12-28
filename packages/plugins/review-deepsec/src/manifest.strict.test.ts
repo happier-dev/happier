@@ -34,7 +34,7 @@ describe('DeepSec strict plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.executionRunProfiles.map((profile) => profile.id)).toEqual([
       'review', 'repository-security-audit',
     ]);
-    expect(PLUGIN_MANIFEST.contributes.actions ?? []).toEqual([]);
+    expect(PLUGIN_MANIFEST.contributes.actions).toEqual([expect.objectContaining({ id: 'count', readOnly: true })]);
     expect(PLUGIN_MANIFEST.hostAccess.required).toEqual(expect.arrayContaining([
       expect.objectContaining({
         id: 'deepsec-workspace',

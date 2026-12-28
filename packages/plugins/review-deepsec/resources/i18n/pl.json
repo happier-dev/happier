@@ -5,5 +5,7 @@
   "deepSec.options.concurrency.description": "Ustaw liczbę partii, które DeepSec może analizować jednocześnie.",
   "deepSec.options.concurrency.unset": "5 partii",
   "deepSec.options.thinkingLevel.description": "Ustaw intensywność rozumowania modelu podczas przeglądu.",
-  "deepSec.options.thinkingLevel.unset": "xhigh (domyślne ustawienie DeepSec)"
+  "deepSec.options.thinkingLevel.unset": "xhigh (domyślne ustawienie DeepSec)",
+  "deepSec.options.count.title": "Policz pliki",
+  "deepSec.options.count.description": "Zlicza pliki przed zastosowaniem limitu lub rozpoczęciem płatnej analizy."
 }

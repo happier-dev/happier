@@ -298,6 +298,44 @@ export function usesDeepSecBundledClaude(route: Readonly<{
     || (route.gateway === true && route.agentCli === 'claude');
 }
 
+async function prepareDeepSecCommandWorkspace(tempFiles: DeepSecTempFiles) {
+  const exportPath = await tempFiles.createTextFile({ suffix: '.findings.json', contents: '' });
+  const directory = dirname(exportPath);
+  // An inert config ends DeepSec's upward search before it can load a foreign config.
+  await tempFiles.writeText(join(directory, 'deepsec.config.mjs'), 'export default { projects: [] };\n');
+  return { directory, exportPath, dataRoot: `${exportPath}.data` };
+}
+
+export async function countDeepSecAuditCandidates(params: Pick<RunDeepSecReviewParams,
+  'cwd' | 'exec' | 'tempFiles' | 'folder' | 'preferredExecutablePath' | 'signal'
+>): Promise<number> {
+  try {
+    const grant = await resolveDeepSecExecutable({
+      systemTools: params.exec.systemTools,
+      cwd: params.cwd,
+      preferredExecutablePath: params.preferredExecutablePath,
+      signal: params.signal,
+    });
+    const { directory, dataRoot } = await prepareDeepSecCommandWorkspace(params.tempFiles);
+    const result = await params.exec.run({
+      executable: grant.executable,
+      args: buildDeepSecCommand({ mode: 'repository_security_audit', rootPath: params.cwd }),
+      cwd: directory,
+      env: { DEEPSEC_DATA_ROOT: dataRoot },
+    }, { signal: params.signal });
+    params.signal?.throwIfAborted();
+    if (commandFailed(result)) {
+      const diagnostic = processFailureDiagnostic(result, 'scan');
+      throw new PluginError({ code: diagnostic.code, message: diagnostic.message, diagnostics: [diagnostic] });
+    }
+    const coverage = await readDeepSecCoverage(join(dataRoot, DEEPSEC_REVIEW_PROJECT_ID, 'files'), { folder: params.folder });
+    return coverage.candidateCount ?? 0;
+  } finally {
+    try { await params.tempFiles.cleanup(); }
+    catch { /* Preserve the scan result or its failure. */ }
+  }
+}
+
 export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<DeepSecReviewRunResult> {
   try {
     const selectedFiles = params.mode === 'selected_files' || params.mode === 'current_diff'
@@ -336,17 +374,11 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       }
       filesFromPath = selectedFileList.path;
     }
-    const exportPath = await params.tempFiles.createTextFile({
-      suffix: '.findings.json',
-      contents: '',
-    });
-    // DeepSec looks for a config in its folder and every folder above, and runs it as code. An own empty
-    // one ends that search, so nobody else's file in a shared temporary folder is started.
-    await params.tempFiles.writeText(join(dirname(exportPath), 'deepsec.config.mjs'), 'export default { projects: [] };\n');
+    const { directory, exportPath, dataRoot } = await prepareDeepSecCommandWorkspace(params.tempFiles);
     const work = params.mode === 'repository_security_audit' ? await params.openReviewWork?.() : undefined;
     // Direct reviews also write native project data. Keep it with the temporary
     // report, while repository audits can reuse the host's saved work.
-    const dataEnvironment = { ...params.environment, DEEPSEC_DATA_ROOT: work?.directory ?? `${exportPath}.data` };
+    const dataEnvironment = { ...params.environment, DEEPSEC_DATA_ROOT: work?.directory ?? dataRoot };
     if (params.instructions) await params.tempFiles.writeText(
       join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'INFO.md'), params.instructions);
     // DeepSec's nested Claude applies user, project and local `env` settings above the process environment
@@ -373,7 +405,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     const launch = (args: readonly string[]) => ({
       executable: grant.executable,
       args,
-      cwd: dirname(exportPath),
+      cwd: directory,
       env: environment,
     });
     const run = (args: readonly string[]) => params.exec.run(launch(args), { signal: params.signal });

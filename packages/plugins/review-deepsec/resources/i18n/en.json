@@ -5,5 +5,7 @@
   "deepSec.options.concurrency.description": "Set how many batches DeepSec can investigate at once.",
   "deepSec.options.concurrency.unset": "5 batches",
   "deepSec.options.thinkingLevel.description": "Set how much reasoning the model uses during the review.",
-  "deepSec.options.thinkingLevel.unset": "xhigh (DeepSec default)"
+  "deepSec.options.thinkingLevel.unset": "xhigh (DeepSec default)",
+  "deepSec.options.count.title": "Count files",
+  "deepSec.options.count.description": "Count files before applying the file limit or starting a paid investigation."
 }

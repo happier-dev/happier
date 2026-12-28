@@ -853,6 +853,51 @@ describe('activate', () => {
     } finally { await opened.dispose(); }
   });
 
+  it.each([false, true])('counts audit candidates through a private, cancelable native scan (cancelled: %s)', async cancelled => {
+    const controller = new AbortController();
+    const cwd = '/repo with spaces';
+    let scanCwd: string | undefined;
+    const fixture = createRuntimeContext({
+      async run(request, options) {
+        expect(request.args).toEqual(['scan', '--project-id', 'happier-review', '--root', cwd]);
+        expect(request.cwd).not.toBe(cwd);
+        expect(options?.signal).toBeDefined();
+        if (!request.cwd) throw new Error('Expected a private command folder');
+        scanCwd = request.cwd;
+        expect(await readFile(join(scanCwd, 'deepsec.config.mjs'), 'utf8')).toContain('projects: []');
+        if (cancelled) {
+          controller.abort();
+          options?.signal?.throwIfAborted();
+        }
+        const dataRoot = request.env?.DEEPSEC_DATA_ROOT;
+        if (!dataRoot) throw new Error('Expected a private data folder');
+        const records = join(dataRoot, 'happier-review', 'files');
+        await mkdir(records, { recursive: true });
+        for (const [index, filePath] of ['src/path one.ts', 'src/nested/path two.ts', 'src-other/path.ts'].entries()) {
+          await writeFile(join(records, `${index}.json`), JSON.stringify({ filePath, status: 'pending' }), 'utf8');
+        }
+        return processResult();
+      },
+    });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const profile = PLUGIN_MANIFEST.contributes.executionRunProfiles.find(profile => profile.id === 'repository-security-audit');
+      const actionId = profile?.estimateAction;
+      expect(actionId).toBe('count');
+      if (!actionId) throw new Error('Expected a native audit count Action');
+      const request = kit.invokeAction(actionId, { cwd, options: { folder: 'src', limit: 1 },
+        reviewer: { agentId: 'codex', modelId: 'gpt-5.5' } }, {
+        surface: 'plugin', signal: controller.signal, services: { exec: fixture.context.services.exec },
+      });
+      if (cancelled) await expect(request).rejects.toMatchObject({ code: 'plugin_action_aborted' });
+      else await expect(request).resolves.toEqual({ count: 2, unit: 'files' });
+      expect(fixture.run).toHaveBeenCalledTimes(1);
+      expect(fixture.checkReadiness).not.toHaveBeenCalled();
+      expect(scanCwd).toBeDefined();
+      if (scanCwd) await expect(readFile(join(scanCwd, 'deepsec.config.mjs'))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally { await kit.dispose(); }
+  });
+
   it('selects repository audit mode from the canonical execution-run profile', async () => {
     expect(PLUGIN_MANIFEST.contributes?.executionRunProfiles?.find(profile => profile.id === 'repository-security-audit')?.defaults.retention)
       .toBe('ephemeral');

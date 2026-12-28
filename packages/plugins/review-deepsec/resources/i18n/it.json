@@ -5,5 +5,7 @@
   "deepSec.options.concurrency.description": "Imposta quanti gruppi DeepSec può analizzare contemporaneamente.",
   "deepSec.options.concurrency.unset": "5 gruppi",
   "deepSec.options.thinkingLevel.description": "Imposta quanto ragionamento usa il modello durante la revisione.",
-  "deepSec.options.thinkingLevel.unset": "xhigh (predefinito di DeepSec)"
+  "deepSec.options.thinkingLevel.unset": "xhigh (predefinito di DeepSec)",
+  "deepSec.options.count.title": "Conta i file",
+  "deepSec.options.count.description": "Conta i file prima di applicare il limite o avviare un’indagine a pagamento."
 }

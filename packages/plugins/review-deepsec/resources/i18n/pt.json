@@ -5,5 +5,7 @@
   "deepSec.options.concurrency.description": "Defina quantos lotes o DeepSec pode investigar de uma vez.",
   "deepSec.options.concurrency.unset": "5 lotes",
   "deepSec.options.thinkingLevel.description": "Defina quanto raciocínio o modelo usa durante a revisão.",
-  "deepSec.options.thinkingLevel.unset": "xhigh (padrão do DeepSec)"
+  "deepSec.options.thinkingLevel.unset": "xhigh (padrão do DeepSec)",
+  "deepSec.options.count.title": "Contar arquivos",
+  "deepSec.options.count.description": "Conta os ficheiros antes de aplicar o limite ou iniciar uma investigação paga."
 }
