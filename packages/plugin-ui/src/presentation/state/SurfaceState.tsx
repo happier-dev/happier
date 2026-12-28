@@ -376,6 +376,8 @@ export function HappierSurfaceState(props: HappierSurfaceStateProps) {
         fullWidth
           ? {
               flexDirection: 'column',
+              // A wrapping column is only as wide as its buttons, so one alone would hug the start edge.
+              flexWrap: 'nowrap',
               alignItems: 'stretch',
               alignSelf: 'stretch',
             }
