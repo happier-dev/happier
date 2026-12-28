@@ -22,6 +22,16 @@ import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER, ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandler } from '@/api/rpc/types';
 import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
+import { accountSettingsParse, DEFAULT_PROVIDER_SETTINGS_V1, formatSharedSavedSecretRefV1, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
+import { lendRunProviderKeysV1, listRunProviderKeyRefsV1, readRunProvidersV1 } from '@happier-dev/protocol/workflows/workflowRunProvidersV1';
+import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
+import { resolveProviderConnectionForMachine } from '@/providers/registry';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -129,6 +139,8 @@ type ReviewRequest = Readonly<{
   installedAccountId?: string;
   encrypted?: boolean;
   detachedEngine?: boolean;
+  provider?: Readonly<{ selection: ReturnType<typeof ProviderBoundModelRefSchema.parse>;
+    signIns: Pick<WorkflowRunSignInsV1, 'providers' | 'providerKeys'> }>;
   /** Asks for a new round of a finished Run this Machine keeps, started by this Account, instead of a new Review. */
   newRoundOf?: Readonly<{ startedBy: string; sessionId?: string }>;
   restricted?: boolean;
@@ -226,7 +238,8 @@ async function startReview(request: ReviewRequest = {}) {
         ? { ...review, target: { kind: 'detached' as const }, cwd,
           ...(request.encrypted ? { scope: 'changes' as const,
             reviewers: [{ kind: 'engine' as const, engineId: 'roborev', connectedServices: reviewSignInSelection, options: { panel: 'none' },
-              runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } }] }
+              runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+              ...(request.provider ? { modelSelection: request.provider.selection } : {}) }] }
             : { reviewers: [{ kind: 'engine' as const, engineId: 'codex', connectedServices: null }] }) }
         : (request.unsignedForeignCaller || request.restricted) ? { ...review, target: { kind: 'detached' as const } }
         : { ...review, sessionId: reviewedSessionId } };
@@ -271,7 +284,7 @@ async function startReview(request: ReviewRequest = {}) {
       material: invocationMaterial!, restrictedReviewBirth, invocation,
       ...(request.detachedEngine && !request.restricted && !request.newRoundOf && !request.agentSession
         && custodianAccountId !== requesterId ? {
-          runSignIns: { defaultsByAgentTargetKey: {}, accounts: [{ account: reviewSignInAccount, content: {
+          runSignIns: { ...request.provider?.signIns, defaultsByAgentTargetKey: {}, accounts: [{ account: reviewSignInAccount, content: {
             kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: `csr_${'a'.repeat(22)}`,
             payload: { v: 1 as const, values: { accessToken: 'guest-fixture-sign-in' } },
           } }] },
@@ -721,6 +734,99 @@ describe('a Review with a model reviewer sent to the Machine that holds its Sess
     expect(review.reviewInstructions[0]).toContain(requesterReviewer.instructionsOverride[0]!.text);
     expect(review.reviewInstructions[0]).not.toContain(ownerReviewer.instructionsOverride[0]!.text);
     expect(reviewRuntimeOptions).toEqual(expect.arrayContaining([expect.objectContaining({ workspaceWrites: 'deny' })]));
+  });
+
+  it('starts an encrypted guest Review with a probed Provider connection absent from the Machine owner’s catalog', async () => {
+    const key = 'synthetic-guest-provider-key';
+    const vendor = createServer((request, response) => {
+      response.statusCode = request.headers.authorization !== `Bearer ${key}` ? 401
+        : request.method === 'POST' && request.url === '/v1/responses' ? 200 : 404;
+      response.end('{}');
+    });
+    const vendorFetch = globalThis.fetch;
+    await new Promise<void>(resolve => vendor.listen(0, '127.0.0.1', resolve));
+    try {
+      const address = vendor.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a local vendor');
+      const endpoint = `http://127.0.0.1:${address.port}/v1`;
+      const selection = ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:happier.agent.codex/codex',
+        providerConnectionId: 'guest-provider', modelId: 'fixture' });
+      const connectionId = ProviderConnectionIdSchema.parse('guest-provider');
+      const secretRef = formatSharedSavedSecretRefV1('guest-provider-key');
+      const settings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
+        v: 1, id: connectionId, role: 'named', displayName: 'Guest Provider', displayNameMode: 'custom',
+        revision: 1, createdAt: 1, updatedAt: 1, source: { kind: 'custom', template: {
+          v: 1, name: 'Guest Provider',
+          endpointTemplates: [{ id: 'responses', protocol: 'openai-responses', baseUrl: endpoint,
+            capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+          catalog: { source: 'probe', manualModelPolicy: 'allowed',
+            probes: [{ endpointTemplateId: 'responses', path: '/models', parser: 'openai-models' }] },
+          credential: { kind: 'apiKey', slotId: 'apiKey', required: true,
+            transports: [{ id: 'bearer', uses: ['probe', 'runtime'], protocols: ['openai-responses'],
+              destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
+        } },
+      }], secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: secretRef } } } });
+      const resolved = resolveProviderConnectionForMachine({ connectionId, machineId, providerSettings: settings,
+        registry: { providersByContributionKey: new Map() }, dnsEvidenceByEndpointUrl: new Map() });
+      if (resolved.status !== 'resolved') throw new Error(`Expected the guest Provider connection: ${resolved.status}`);
+      const { connectionSecurityFingerprint, endpointSetFingerprint } = resolved.record;
+      const { catalog } = splitProviderSettingsV1({ ...settings, machineGrants: [{
+        v: 1, connectionId, machineId, connectionSecurityFingerprint, endpointSetFingerprint, confirmedAt: 1,
+      }] });
+      const providers = readRunProvidersV1([connectionId], { snapshot: { status: 'ready', revision: 1, catalog },
+        definitions: [], computer: { kind: 'machine', machineId } });
+      const providerKeys = await lendRunProviderKeysV1(listRunProviderKeyRefsV1(providers, { machineId, own: false }),
+        async () => new Map([[secretRef, { value: key, sendable: true }]]));
+      let launchFailed: unknown;
+      const review = await startReview({ encrypted: true, detachedEngine: true, installedAccountId: 'machine-custodian',
+        provider: { selection, signIns: { providers, providerKeys } },
+        afterStart: async (_execute, context) => {
+          const options = reviewRuntimeOptions[0];
+          expect(options?.modelSelection).toEqual(selection);
+          if (!options?.runId || !options.backendTarget) throw new Error('Expected the admitted Review Run');
+          const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId,
+            serverHttpBaseUrl: 'https://review-home.test', isOwnerCurrent: () => true,
+            readCredentials: async () => { throw new Error('Unexpected installed Account read'); }, onSettings() {} });
+          const signal = context.signal ?? new AbortController().signal;
+          try {
+            const ownerProjection = createRuntimeProviderModelManagementServices({
+              machineId, happyHomeDir: runtimeFixture.happyHomeDir, featureGate: { isEnabled: () => true },
+              getAccountSettingsSnapshot: () => ({ source: 'network', settings: accountSettingsParse({}),
+                settingsVersion: 1, loadedAtMs: 1, scopeKey: 'machine-custodian', settingsSecretsReadKeys: [],
+                providerConnectionsCatalog: { status: 'ready', revision: 1,
+                  catalog: splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog } }),
+              acquireRuntimeLease: async () => {
+                const lease = runtimeFixture.controller.tryAcquireRuntimeRegistry();
+                if (!lease) throw new Error('Expected the Machine’s agent registry');
+                return lease;
+              },
+              modelSettingsMutation: async () => { throw new Error('Unexpected Provider catalog write'); },
+            });
+            const launch = await prepareExecutionRunRuntimeProviderLaunch({
+              runnerAgentTarget: options.runnerAgentTarget,
+              scope: 'detached', runId: options.runId, selection: options.modelSelection, machineId, agentId: 'codex',
+              backendTarget: options.backendTarget, connectedServices: null, happyHomeDir: runtimeFixture.happyHomeDir,
+              resolveProvidersFeatureEnabled: () => true, readModelProjection: (request, signal) => ownerProjection.projectModels(request, signal),
+              resolveAccountSettingsSnapshot: resolver.forInvocation({ signal, localActionContext: context }),
+              signal, runtimeRegistryLease: runtimeFixture.lease,
+            });
+            try {
+              expect(launch.providerBinding).toMatchObject({ connectionId, model: { id: selection.modelId } });
+              // The stand-in consumes the URL and credential the real launch prepared.
+              const url = launch.providerBinding?.upstream.normalizedUrl;
+              if (!url) throw new Error('Expected the admitted vendor URL');
+              const response = await vendorFetch(`${url}/responses`, {
+                method: 'POST', headers: { authorization: `Bearer ${launch.environment.HAPPIER_CODEX_PROVIDER_API_KEY}` },
+              });
+              await response.arrayBuffer();
+              expect(response.status).toBe(200);
+            } finally { await launch.cleanupOnExit?.(); }
+          } catch (error) { launchFailed = error; }
+          finally { await resolver.dispose(); }
+        } });
+      if (launchFailed) throw launchFailed;
+      expect(review.execution).toMatchObject({ ok: true, result: { results: [{ ok: true }] } });
+    } finally { await new Promise<void>((resolve, reject) => vendor.close(error => error ? reject(error) : resolve())); }
   });
 
   it.each([

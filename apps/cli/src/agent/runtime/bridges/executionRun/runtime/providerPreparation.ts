@@ -96,6 +96,8 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         : withSelectedProvider(operation, broughtProvider));
     return await trace('provider_launch', () => prepareExecutionRunProviderLaunch({
         ...preparation, featureEnabled: async () => await trace('provider_features', () => resolveProvidersFeatureEnabled?.()) === true,
+        // A scoped Review carries the requester’s chosen model. The Machine Account’s catalog cannot answer for it.
+        readModelProjection: scopedProvider ? undefined : preparation.readModelProjection,
         accountSettingsSnapshot: brought ? brought.readSnapshot() : accountSettingsSnapshot,
         ...(backgroundTaskDirect ? { backgroundTaskDirect } : {}),
         savedSecretOperationContext: brought ?? operation,

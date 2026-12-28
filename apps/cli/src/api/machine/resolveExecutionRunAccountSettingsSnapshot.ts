@@ -195,12 +195,13 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
                     if (!selected.ok) throw createExecutionRunCodedError(selected.code, describeWorkflowStepProviderRefusalV1(selected));
                     const scopeKey = runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
                         () => resolveAccountSettingsScopeKeyForAccount(binding.accountId));
+                    const grants = listSelectedProviderSessionGrantsV1(selected.provider);
                     return {
-                        snapshot: projectSelectedProviderSnapshot(selected.provider, {
-                            scopeKey, ownerAccountId: binding.accountId, withoutAccountSignIn: true,
-                        }),
-                        grantedSecrets: new Map(listSelectedProviderSessionGrantsV1(selected.provider)
-                            .map(({ ref, name }) => [ref, selected.keys[name]!])),
+                        // Provider authorization inspects the bound references; only the grant map carries their values.
+                        snapshot: projectSelectedProviderSnapshot({
+                            ...selected.provider, credentials: grants.map(({ ref }) => ({ ref, value: '' })),
+                        }, { scopeKey, ownerAccountId: binding.accountId, withoutAccountSignIn: true }),
+                        grantedSecrets: new Map(grants.map(({ ref, name }) => [ref, selected.keys[name]!])),
                     };
                 };
                 return Object.assign(() => refuseRequester(), { readScopedRunProvider });
