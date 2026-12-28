@@ -210,12 +210,17 @@ function SaveQueryAudience({ retainedRowId, teams, value, onChange }: Readonly<{
  * owner's choice: only them, or view-only for a Team, which the same Save shares it with.
  */
 export function SaveQueryFlow(
-  props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onClose(): void }>,
+  props: Readonly<{
+    targetKey: string;
+    savedQuery: ReturnType<typeof useDatabaseSavedQuery>;
+    onSaved(query: SavedQuery, sql: string, retryTeam?: SavedQueryTeam): void;
+    onClose(): void;
+  }>,
 ) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const descriptor = instance.target(props.targetKey);
-  const { saved, adoptSaved } = props.savedQuery;
+  const { saved } = props.savedQuery;
   const console = instance.console(props.targetKey);
   const sql = console.text.get().sql;
   const own = saved ? isOwnSavedQuery(saved) : false;
@@ -231,7 +236,6 @@ export function SaveQueryFlow(
   const [execution, setExecution] = React.useState<PluginActionExecution>({
     status: 'idle',
   });
-  const [sharing, setSharing] = React.useState<SavedQuery | null>(null);
   const teams = useSavedQueryTeams(true);
   // A saved query names a saved connection; a one-time connection has none to name.
   if (!isSavedConnectionTarget(descriptor.target)) return null;
@@ -284,17 +288,6 @@ export function SaveQueryFlow(
     ...(saved && own ? { previous: savedQueryRef(saved) } : {}),
     ...(team ? { audience: { kind: 'team', teamId: team.id } } : {}),
   });
-  if (sharing && team) {
-    return (
-      <ShareSavedQuery
-        query={sharing}
-        team={team}
-        step
-        onDone={props.onClose}
-        onCancel={props.onClose}
-      />
-    );
-  }
   const blocked = layout.length === 0
     ? t('plugins.database.savedQuery.noStatement', 'Write a read statement to save it.')
     : !single
@@ -400,10 +393,8 @@ export function SaveQueryFlow(
                 return;
               }
               if (settled.kind !== 'query') return;
-              adoptSaved(settled.query, statement);
               // The save shares it too. Only when that part failed is the share offered again.
-              if (team && settled.query.visibility !== 'shared') setSharing(settled.query);
-              else props.onClose();
+              props.onSaved(settled.query, statement, settled.query.visibility === 'shared' ? undefined : team);
             },
           }}
         />

@@ -951,6 +951,43 @@ describe('saved queries in the Console', () => {
     expect(await page.getByText('Presentation')).toBeTruthy();
   });
 
+  it('ends an edited defaults form when another saved query opens from the same rail', async () => {
+    const sql = 'SELECT ?1 AS first_value';
+    const otherSql = 'SELECT ?1 AS second_value';
+    const { page, control, remote, instance, targetKey } = await mountConsole({ sql, showRail: true });
+    const first = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'First report', connectionRef, sql,
+      parameters: [{ name: '?1', defaultValue: { type: 'text', value: 'monthly' } }],
+    }));
+    const second = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+      label: 'Second report', connectionRef, sql: otherSql,
+      parameters: [{ name: '?1', defaultValue: { type: 'text', value: 'north' } }],
+    }));
+    const console = instance.console(targetKey);
+    await act(async () => console.adoptSaved(first, sql));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'First reportDraft · revision 1' }));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Edit parameter defaults' }));
+    await settle();
+    await act(async () => typeInto('Name', 'Unsubmitted first report'));
+    await act(async () => typeInto('Value of ?1', 'quarterly'));
+    expect(control.presentation('Save query')?.disabled).toBe(false);
+    const beforeOpeningSecond = remote.invoked.length;
+
+    await page.press(await page.getByRole('button', { name: 'Second reportDraft · revision 1' }));
+    await settle();
+    if (control.presentation('Save query')) {
+      await act(async () => control.press('Save query'));
+      await settle();
+    }
+
+    expect(remote.invoked.slice(beforeOpeningSecond).filter(call => call.action === 'queries/save')).toEqual([]);
+    expect(control.presentation('Save query')).toBeUndefined();
+    expect(console.saved.get('saved')).toMatchObject({ rowId: second.rowId, label: second.label, sql: otherSql });
+  });
+
   it('saves the Console statement as a draft, runs it as itself, verifies it, and drops trust on an edit', async () => {
     const { page, control, remote, instance, targetKey } = await mountConsole({
       sql: 'SELECT 42 AS value;',

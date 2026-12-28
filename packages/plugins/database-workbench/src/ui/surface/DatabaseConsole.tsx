@@ -35,6 +35,7 @@ import {
 import { projectPluginActionRejectionV1, useHostDatabaseWorkbench, useHostPeopleDirectory, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseConsoleParameters, useDatabaseMachineDisplayName, useDatabaseSavedQuery, useWorkbenchInstance } from '../hooks.js';
 import { SaveQueryFlow, ShareSavedQuery, savedQueryBadgeWord, savedQueryRevisionLabel, useSavedQueryMenu } from './SavedQueries.js';
+import { savedQueryRowKey, type SavedQueryTeam } from '../savedQueries.js';
 import { hasPricedDatabaseStatements, type ConsoleExecution } from '../console.js';
 import type { ConsoleHistoryEntry } from '../consoleState.js';
 import { formatCount } from './sizes.js';
@@ -416,16 +417,32 @@ function DatabaseConsoleParameterFields(props: Readonly<{ targetKey: string; mod
   );
 }
 
+type SavedQueryFlow = Readonly<{
+  kind: 'save' | 'share';
+  targetKey: string;
+  queryKey: string | null;
+  retryTeam?: SavedQueryTeam;
+}>;
+
 /** SQL against this database: read by default, write only by choice, Explain beside Run. */
-export function DatabaseConsole(props: Readonly<{ targetKey: string }>) {
-  const [flow, setFlow] = React.useState<'save' | 'share' | null>(null);
+export function DatabaseConsole({ targetKey }: Readonly<{ targetKey: string }>) {
+  const [flow, setFlow] = React.useState<SavedQueryFlow | null>(null);
   const close = React.useCallback(() => setFlow(null), []);
-  const savedQuery = useDatabaseSavedQuery(props.targetKey);
+  const savedQuery = useDatabaseSavedQuery(targetKey);
   const { saved } = savedQuery;
-  // Save and Share are flows over the Console's own pane; Cancel returns to the statement where it was.
-  if (flow === 'save') return <SaveQueryFlow targetKey={props.targetKey} savedQuery={savedQuery} onClose={close} />;
-  if (flow === 'share' && saved) return <ShareSavedQuery query={saved} onDone={close} onCancel={close} />;
-  return <DatabaseConsoleBody targetKey={props.targetKey} savedQuery={savedQuery} onFlow={setFlow} />;
+  const queryKey = saved ? savedQueryRowKey(saved) : null;
+  // The rail can open another query while a form is visible in the same Console pane.
+  if (flow && (flow.targetKey !== targetKey || flow.queryKey !== queryKey)) {
+    setFlow(null);
+  } else if (flow?.kind === 'save') {
+    return <SaveQueryFlow targetKey={targetKey} savedQuery={savedQuery} onClose={close} onSaved={(query, sql, retryTeam) => {
+      setFlow(retryTeam ? { kind: 'share', targetKey, queryKey: savedQueryRowKey(query), retryTeam } : null);
+      savedQuery.adoptSaved(query, sql);
+    }} />;
+  } else if (flow?.kind === 'share' && saved) {
+    return <ShareSavedQuery query={saved} team={flow.retryTeam} step={flow.retryTeam !== undefined} onDone={close} onCancel={close} />;
+  }
+  return <DatabaseConsoleBody targetKey={targetKey} savedQuery={savedQuery} onFlow={(kind) => setFlow({ kind, targetKey, queryKey })} />;
 }
 
 function DatabaseConsoleBody(props: Readonly<{ targetKey: string; savedQuery: ReturnType<typeof useDatabaseSavedQuery>; onFlow(flow: 'save' | 'share'): void }>) {
