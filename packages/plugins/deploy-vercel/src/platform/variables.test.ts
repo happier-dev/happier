@@ -253,8 +253,8 @@ it.each(['set', 'remove'] as const)('preserves a foreign replacement during %s w
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
   try {
-    const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2,
-      owned: [{ key: 'TOKEN', providerId: 'deleted-old-row', desiredRevision: 1, providerRevision: '20' }],
+    const owned = [{ key: 'TOKEN', providerId: 'deleted-old-row', desiredRevision: 1, providerRevision: '20' }];
+    const result = await kit.invokeAction('variables-sync', { ...common, desiredRevision: 2, owned,
       set: operation === 'set' ? [createDeploymentVariableBindingV1({ phase: 'runtime', name: 'TOKEN', source: { kind: 'value', value: 'desired' } })] : [],
       remove: operation === 'remove' ? ['TOKEN'] : [], useOurs: [], keepTheirs: [] });
     expect(vendorValue).toBe('vendor-choice');
@@ -262,6 +262,9 @@ it.each(['set', 'remove'] as const)('preserves a foreign replacement during %s w
       variables: expect.arrayContaining([{ key: 'TOKEN', providerId: 'replacement', present: true, secret: false, owned: false,
         drift: 'unknown', providerRevision: '30' }]) });
     if (operation === 'remove') expect(result).toMatchObject({ owned: [] });
+    else expect(await kit.invokeAction('variables-read', { ...common, owned })).toEqual({ v: 1, variables: [
+      { key: 'TOKEN', providerId: 'replacement', present: true, secret: false, owned: false, drift: 'unknown', providerRevision: '30' },
+    ] });
   } finally { await kit.dispose(); }
 });
 
@@ -286,6 +289,7 @@ it('returns only masked metadata in the selected scope, and does not invent drif
   const http = createPluginHttpFixture({ async request() { return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ envs: [
     { id: 'owned', key: 'TOKEN', type: 'sensitive', target: ['production'], value: 'never-public' },
     { id: 'foreign', key: 'OTHER', type: 'plain', target: ['production'], value: 'also-private-at-this-boundary' },
+    { id: 'other-scope', key: 'OTHER', type: 'plain', target: ['production', 'preview'] },
     { id: 'preview', key: 'PREVIEW', type: 'sensitive', target: ['preview'], value: 'never-public' },
   ] })) }; } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
@@ -294,6 +298,7 @@ it('returns only masked metadata in the selected scope, and does not invent drif
     expect(result).toMatchObject({ v: 1, variables: [
       { key: 'TOKEN', providerId: 'owned', present: true, secret: true, owned: true, drift: 'unknown' },
       { key: 'OTHER', providerId: 'foreign', present: true, secret: false, owned: false, drift: 'unknown' },
+      { key: 'OTHER', providerId: 'other-scope', present: true, secret: false, owned: false, drift: 'unknown' },
     ] });
     expect(JSON.stringify(result)).not.toContain('never-public');
     expect(JSON.stringify(result)).not.toContain('also-private-at-this-boundary');
