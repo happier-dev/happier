@@ -52,7 +52,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 
-type BrowserDocumentBoundary = Readonly<{ window: Readonly<{ document: Document; HTMLElement: typeof HTMLElement; close(): void }> }>;
+type BrowserDocumentBoundary = Readonly<{ window: Readonly<{ document: Document; HTMLElement: typeof HTMLElement; Image: typeof Image; close(): void }> }>;
 const { createRequire } = getVitestNodeBuiltin<typeof import('node:module')>('node:module');
 const jsdomModule: unknown = createRequire(import.meta.url)('jsdom');
 if (typeof jsdomModule !== 'object' || jsdomModule === null || !('JSDOM' in jsdomModule)
@@ -2848,6 +2848,171 @@ describe('workflow editor body', () => {
         expect(row('redo')?.disabled).toBe(true);
         await act(async () => row('undo')!.onSelect());
         expect(undo).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the phone Canvas in the editor shell and returns from the Step page to Canvas', async () => {
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
+        const harness = await loadHarness();
+        const home = await serveActionHomes({ homes: [{ key: 'canvas', serverUrl: 'https://workflow-phone-canvas.test', accountId: 'canvas-account' }],
+            route: request => createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
+        bindingBoundaries.push(() => home.dispose());
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const initial = buildDraft(harness);
+        const change = vi.fn();
+        let bound = false;
+        function Editor() {
+            const { binding } = useServerCredentialAccountScopeBinding(home.homes.canvas!.id);
+            const [draft, setDraft] = React.useState(initial);
+            bound = Boolean(binding);
+            const [view, setView] = React.useState<React.ComponentProps<typeof harness.WorkflowEditorBody>['view']>('steps');
+            const [selectedBlockId, selectBlock] = React.useState<string | null>(null);
+            return <harness.WorkflowEditorBody accountLifetime={binding} draft={draft} view={view} onChangeView={setView}
+                selectedBlockId={selectedBlockId} onSelectBlock={selectBlock} onChange={(next) => {
+                    change(next);
+                    setDraft(next);
+                }} onCustomizeBlock={() => {}}
+                machineName="Mac Studio" composerScope={MACHINE_COMPOSER_SCOPE} onSave={() => {}} saveStatus={{ kind: 'unsaved' }} />;
+        }
+        const screen = await renderScreen(<Editor />);
+        await vi.waitFor(() => expect(bound).toBe(true));
+        const card = 'workflow-editor-flow-node-analyze';
+        expect(screen.findByTestId(card)).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-view:flow');
+        expect(screen.findByTestId('workflow-editor-header')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-save')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-menu')).not.toBeNull();
+        expect(screen.findByTestId('workflow-editor-view:steps')).not.toBeNull();
+        await screen.pressByTestIdAsync(card);
+        expect(screen.findByTestId('workflow-editor-step-io-back-line')).not.toBeNull();
+        expect(screen.findByTestId(card)).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+        expect(screen.findByTestId(card)).not.toBeNull();
+        const connection = 'workflow-editor-flow-slot-root-1';
+        await screen.pressByTestIdAsync(connection);
+        await screen.pressByTestIdAsync(`selection-list:add-root:option:${connection}-wait`);
+        expect(change).toHaveBeenCalledTimes(1);
+        const inserted = (change.mock.lastCall?.[0] as WorkflowEditorDraft).blocks[1]!;
+        expect(inserted.kind).toBe('wait');
+        expect((change.mock.lastCall?.[0] as WorkflowEditorDraft).blocks[0]).toEqual(initial.blocks[0]);
+        await screen.pressByTestIdAsync('workflow-editor-view:sentence');
+        expect(screen.findByTestId(card)).toBeNull();
+        await screen.pressByTestIdAsync('workflow-editor-view:flow');
+        expect(screen.findByTestId(card)).not.toBeNull();
+        expect(screen.findByTestId(`workflow-editor-flow-node-${inserted.id}`)).not.toBeNull();
+    });
+
+    it.each([2, 20])('keeps phone camera movement out of the %i-step draft and skips the hidden Canvas', async count => {
+        viewport.window = { width: 390, height: 844 };
+        paneState.detailsAvailable = false;
+        const harness = await loadHarness();
+        const flow = await import('../flow/workflowFlowProjection');
+        const { GestureDetector } = await import('react-native-gesture-handler');
+        const { WORKFLOW_RUN_STORAGE_HTTP_PATH } = await import('@happier-dev/protocol/workflows/workflowRunStorageV1');
+        const { WorkflowRunSourceSummariesResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const workflowId = `10000000-0000-4000-8000-${String(count).padStart(12, '0')}`;
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const features = createRootLayoutFeaturesResponse();
+        const home = await serveActionHomes({
+            homes: [{ key: 'camera', serverUrl: 'https://workflow-phone-camera.test', accountId: 'camera-account', currentAccount: true }],
+            route: request => {
+                if (request.path === '/v1/features') {
+                    return Response.json({ ...features, features: { ...features.features, workflows: { enabled: true },
+                        automations: { ...features.features.automations, enabled: true } } });
+                }
+                if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH) {
+                    return Response.json(WorkflowRunSourceSummariesResultV1Schema.parse({ summaries: [], remainingSourceArtifactIds: [] }));
+                }
+                return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+            },
+        });
+        bindingBoundaries.push(() => home.dispose());
+        const runRequests = () => home.httpRequests.filter(request => request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH);
+        const draft = buildDraft(harness);
+        const store = harness.createWorkflowEditorReadable<WorkflowEditorDraft>({
+            ...draft,
+            blocks: Array.from({ length: count }, (_, index) => ({
+                ...draft.blocks[0]!, id: `step-${index}`,
+            })),
+        });
+        const onChange = vi.fn(store.set);
+        const onSelect = vi.fn();
+        const publication = vi.fn();
+        const stop = store.subscribe(publication);
+        const project = vi.spyOn(flow, 'projectWorkflowFlow');
+        let bound = false;
+        function Editor({ view }: { view: 'steps' | 'flow' }) {
+            const { binding } = useServerCredentialAccountScopeBinding(home.homes.camera!.id);
+            bound = Boolean(binding);
+            return <harness.StoreWorkflowEditorBody draftStore={store} onChange={onChange} selectedBlockId={null} onSelectBlock={onSelect}
+                onCustomizeBlock={onSelect} view={view} onChangeView={() => {}} onSave={() => {}}
+                accountLifetime={binding} currentWorkflowRef={workflowId}
+                machineName="Mac Studio" composerScope={MACHINE_COMPOSER_SCOPE} />;
+        }
+        try {
+            const browser = announcementDocument!.window;
+            vi.stubGlobal('Image', browser.Image);
+            const screen = await renderScreen(<Editor view="steps" />, {
+                // A saved Workflow's linked row mounts a real browser drag binding.
+                createNodeMock: node => node.type === 'View' || node.type === 'Pressable' ? browser.document.createElement('div') : null,
+            });
+            await vi.waitFor(() => expect(bound).toBe(true));
+            expect(runRequests()).toHaveLength(0);
+            await screen.update(<Editor view="flow" />);
+            await vi.waitFor(() => expect(runRequests()).toHaveLength(1));
+            expect(runRequests()[0]?.body).toMatchObject({ operation: 'summaries', request: { sourceArtifactIds: [workflowId] } });
+            await flushHookEffects();
+            const settledRequests = home.httpRequests.length;
+            const layout = (name: string, width: number, height: number) => {
+                const view = screen.findHostByTestId(`workflow-editor-flow-${name}`);
+                expect(view).not.toBeNull();
+                view!.props.onLayout({ nativeEvent: { layout: { width, height } } });
+            };
+            await act(async () => {
+                layout('viewport', 390, 600);
+                layout('drawing', 600, 800);
+            });
+            expect(project.mock.calls.length).toBeGreaterThan(0);
+            type Gesture = { __config: { testId: string }; __handlers: Record<string, (event: Record<string, number>, success?: boolean) => void> };
+            const gestures = screen.findAllByType(GestureDetector).flatMap(node => (node.props.gesture.gestures ?? []) as Gesture[]);
+            const handlers = (name: string) => gestures.find(gesture => gesture.__config.testId === `media-${name}`)!.__handlers;
+            project.mockClear();
+            const pinch = handlers('pinch');
+            const pan = handlers('pan');
+            const focal = { focalX: 180, focalY: 250, numberOfPointers: 2 };
+            const motion = { translationX: 40, translationY: 20, velocityX: 0, velocityY: 0, numberOfPointers: 1 };
+            await act(async () => {
+                pinch.onStart(focal);
+                pinch.onUpdate({ ...focal, scale: 1.5 });
+                pinch.onEnd({});
+                pinch.onFinalize({}, true);
+                pan.onStart(motion);
+                pan.onUpdate(motion);
+                pan.onEnd(motion);
+                pan.onFinalize({}, true);
+            });
+            await act(async () => layout('viewport', 600, 390));
+            await flushHookEffects();
+            expect(home.httpRequests).toHaveLength(settledRequests);
+            expect(project).not.toHaveBeenCalled();
+            expect(publication).not.toHaveBeenCalled();
+            expect(onChange).not.toHaveBeenCalled();
+            expect(onSelect).not.toHaveBeenCalled();
+
+            await screen.update(<Editor view="steps" />);
+            project.mockClear();
+            await act(async () => store.set({
+                ...store.get(), blocks: store.get().blocks.map(block => ({ ...block, name: 'Updated step' })),
+            }));
+            await flushHookEffects();
+            expect(screen.findByTestId('workflow-editor-flow-canvas-surface')).toBeNull();
+            expect(project).not.toHaveBeenCalled();
+            expect(home.httpRequests).toHaveLength(settledRequests);
+        } finally {
+            project.mockRestore();
+            stop();
+        }
     });
 
     it('ends the phone page above the floating tab bar instead of under it', async () => {

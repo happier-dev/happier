@@ -102,7 +102,8 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   /** The host's presentation mode. Opening remains a separate caller-supplied action. */
   mode?: HappierWorkMapMode;
   /** Force lanes into a vertically ordered list when the host uses a phone layout. */
-  layout?: 'map' | 'list';
+  /** The spine keeps its drawing width inside an authoring camera. Other maps fit their column. */
+  layout?: 'map' | 'list' | 'intrinsic-spine';
   /** Comparisons and other hosts supply status words keyed by the node's stable identity. */
   nodeStatus?: ReadonlyMap<string, HappierWorkMapNodeStatus>;
   selectedNodeId: string | null;
@@ -382,7 +383,8 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     : null, [editing, list, props.rootLayout, props.map, props.presentNode]);
   const spineRoots = useMemo(() => spineMeasure?.roots(props.map.rootNodeIds) ?? null, [spineMeasure, props.map.rootNodeIds]);
   const spineHalf = spineRoots?.half ?? null;
-  const spine = spineHalf !== null && (width === null || 2 * spineHalf <= width);
+  const intrinsicWidth = props.layout === 'intrinsic-spine' && spineHalf !== null ? 2 * spineHalf : null;
+  const spine = spineHalf !== null && (intrinsicWidth !== null || width === null || 2 * spineHalf <= width);
   const g = spine ? SPINE_GEOMETRY : editing ? EDIT_GEOMETRY : GEOMETRY[density];
   // A lane card's name keeps its mark beside it while it has the width the narrowest lane gives a name beside
   // one mark (lab map-M1 wraps "Retry states and copy" there, QA-DESIGN-R2 M1). The width is measured in text:
@@ -997,7 +999,9 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
   };
 
   return (
-    <View testID={testIDPrefix} accessibilityRole="list" style={spine ? [styles.container, spineStyles.map] : styles.container} onLayout={onLayout}
+    <View testID={testIDPrefix} accessibilityRole="list"
+      style={spine ? [styles.container, spineStyles.map, intrinsicWidth === null ? null : { width: intrinsicWidth }] : styles.container}
+      onLayout={intrinsicWidth === null ? onLayout : undefined}
       {...{ dataSet: { mode, layout: list ? 'list' : spine ? 'spine' : 'map' } }}>
       {/* On the spine the header keeps the run frame's width, so the spine leaves from under its middle; stacked, it
           fills the column its cards fill. One holder in both, so crossing between them never remounts it. */}

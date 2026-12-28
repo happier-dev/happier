@@ -57,6 +57,7 @@ async function renderCanvas(
   runTitle?: string,
   authoredDefinition = definition,
   projectionOptions?: Parameters<typeof projectWorkflowFlow>[3],
+  touchViewport = false,
 ) {
   const store = createWorkflowEditorReadable<WorkflowEditorDraft>(
     buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Weekly triage', definition: authoredDefinition }),
@@ -74,6 +75,7 @@ async function renderCanvas(
   const onOpenSettings = vi.fn();
   const screen = await renderScreen(
     <WorkflowEditorCanvas
+      touchViewport={touchViewport}
       highlightedBlockIds={highlightedBlockIds}
       draftStore={store}
       projection={projectWorkflowFlow(draftDefinition, {}, {}, projectionOptions)}
@@ -120,6 +122,42 @@ async function renderCanvas(
 }
 
 describe('workflow canvas authoring', () => {
+  const renderTouchCanvas = () => renderCanvas(null, undefined, undefined, undefined, definition, { editableLists: true }, true);
+
+  it('opens a phone card immediately even when the pointer reports a click count', async () => {
+    const canvas = await renderTouchCanvas();
+    const flow = canvas.screen.root.findByType(WorkflowFlowView);
+    await act(async () => flow.props.onSelectNode('fetch', 1));
+    expect(canvas.onEditStep).toHaveBeenCalledExactlyOnceWith({ kind: 'prompt', blockId: 'fetch' });
+    expect(canvas.changes).toHaveLength(0);
+    expect(canvas.screen.findByTestId('canvas-grip-fetch')).toBeNull();
+    await canvas.screen.unmount();
+  });
+
+  it('moves an authored step by choosing a connection without dragging', async () => {
+    const canvas = await renderTouchCanvas();
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const move = async () => {
+      await canvas.screen.pressByTestIdAsync('canvas-node-fetch-actions');
+      const menu = canvas.screen.root.findAllByType(DropdownMenu)
+        .find(node => node.props.items.some((item: { id: string }) => item.id === 'move'));
+      expect(menu).toBeDefined();
+      await act(async () => menu!.props.onSelect('move'));
+    };
+    await move();
+    expect(canvas.screen.findByTestId('canvas-slot-root-0')).toBeNull();
+    await canvas.screen.pressByTestIdAsync('canvas-move-cancel');
+    expect(canvas.changes).toHaveLength(0);
+    await move();
+    await canvas.screen.pressByTestIdAsync('canvas-slot-root-3');
+    expect(canvas.ids()).toEqual(['group', 'post', 'fetch']);
+    expect(canvas.changes.map(change => change.label)).toEqual(['workflows.editor.history.moveStep']);
+    expect(canvas.changes[0]?.draft.blocks[0]).toMatchObject({ id: 'group', body: [{ id: 'draft' }] });
+    expect(canvas.onEditStep).not.toHaveBeenCalled();
+    expect(canvas.screen.findByTestId('canvas-move-cancel')).toBeNull();
+    await canvas.screen.unmount();
+  });
+
   it('fits a tall map to the same viewport after repeated Fit and manual zoom', async () => {
     const { screen, press } = await renderCanvas(null);
     const map = screen.root.findAll((node) => typeof node.props.onLayout === 'function'

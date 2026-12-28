@@ -123,6 +123,7 @@ import {
     type WorkflowSaveConflict,
     type WorkflowSaveStatusState,
 } from '../editor/WorkflowSaveStatus';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
 import { useWorkflowEditorRun } from '../editor/useWorkflowEditorRun';
 import { useWorkflowTestRunPresentation } from '../editor/useWorkflowTestRunPresentation';
@@ -137,6 +138,7 @@ import { useNavigation, useRouter } from '@/components/appShell/workspace/destin
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
+import type { ZoomableViewportPlace } from '@/components/ui/media/zoom/useZoomableViewport';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { formatWorkflowIssueText, isWorkflowDefaultAgentIssue } from '../editor/workflowIssueText';
 import type { WorkflowSettingsPart, WorkflowSettingsReveal } from '../editor/workflowSettingsReveal';
@@ -389,14 +391,6 @@ export type WorkflowEditorView = 'steps' | 'flow' | 'sentence';
 /** Desktop opens on the full Canvas; phone stays on List (Plan D UD3 / Design Lab 3). */
 export function resolveDefaultWorkflowEditorView(phone: boolean): WorkflowEditorView {
     return phone ? 'steps' : 'flow';
-}
-
-/**
- * The view the page shows for the one the person chose. A phone has no Canvas, so a Canvas chosen with the room for it
- * reads as the phone's own view there; the choice itself stays, and is back once the page is wide again.
- */
-export function resolveShownWorkflowEditorView(chosen: WorkflowEditorView, phone: boolean): WorkflowEditorView {
-    return phone && chosen === 'flow' ? resolveDefaultWorkflowEditorView(phone) : chosen;
 }
 
 type WorkflowEditorCompanion = 'events' | 'settings';
@@ -916,7 +910,7 @@ function WorkflowEditorFlowContent(props: Readonly<{
     onSelectBlock: (blockId: string | null) => void;
     /** The editor's one step opener (the Step I/O overlay): the Canvas edits a step in place through it. */
     onOpenStep: (target: WorkflowFlowEditTarget) => void;
-    /** The desktop Canvas: authoring on the map, read-only for a document this person cannot change. Absent on a phone. */
+    /** Canvas controls for the current editor and document. */
     canvas: Omit<React.ComponentProps<typeof WorkflowEditorCanvas>, 'draftStore' | 'projection' | 'definition'
         | 'selectedBlockId' | 'onSelectBlock' | 'onEditStep' | 'issueTexts' | 'stepsMissingDefaultAgent' | 'testIDPrefix'>;
     revealIssues?: boolean;
@@ -1138,7 +1132,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         setDetailsCompanion('settings');
     }, []);
     const phoneNavigation = useDeviceType() === 'phone';
-    const shownView = resolveShownWorkflowEditorView(props.view, phoneNavigation);
+    const shownView = props.view;
     const stepsHidden = shownView !== 'steps';
     /** Field-level issues stay silent until an explicit Run or Save is refused (B3). */
     const [issuesRevealed, setIssuesRevealed] = React.useState(false);
@@ -1531,6 +1525,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     // The Canvas edits in place through the same opener: a step opens on its Step tab, a container on Settings.
     // Its Edit control is the map's own, so focus returns to the Canvas frame rather than to a List control.
     const canvasStepAnchorRef = React.useRef<View | null>(null);
+    // A phone shows a step in place of the Canvas; closing it returns to the same spot.
+    const canvasViewRef = React.useRef<ZoomableViewportPlace | null>(null);
     const openedDebugRun = React.useRef<string | null>(null);
     const debugRunId = props.debugRun?.runId;
     const debugBlockId = props.debugRun == null ? null : workflowEditorBlockIdForRunOccurrence(props.debugRun.fromOccurrencePath);
@@ -1569,8 +1565,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     // The mounted editor shares one inspected Run across Output, Canvas and in-place test results.
     // A read-only or built-in workflow reads on the same Canvas, its editing affordances off (plan D UD3).
-    const desktopCanvasFullBleed = shownView === 'flow';
-    const canvasShown = desktopCanvasFullBleed || (detailsPaneAvailable && flowOpen);
+    const canvasPage = shownView === 'flow';
+    const desktopCanvasFullBleed = canvasPage && !phoneNavigation;
+    const layoutActive = useLayoutPresentationActive();
+    const canvasShown = layoutActive && hasPageCommands && !phoneStepOpen && (canvasPage || (detailsPaneAvailable && flowOpen));
     const explicitRunId = props.testRunId ?? props.debugRun?.runId ?? null;
     const latestRunDemanded = settingsPopoverShown || (explicitRunId === null && canvasShown);
     const latestRunIds = React.useMemo(() => latestRunDemanded && props.currentWorkflowRef ? [props.currentWorkflowRef] : NO_WORKFLOW_IDS,
@@ -1783,7 +1781,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowResultFoot draftStore={draftStore} onChange={onChange} editable={documentEditable} decides={props.resultDecides ?? null}
             presentation="canvas" presented={!settingsPopoverShown} testIDPrefix={`${testIDPrefix}-canvas`} />
     ) : null;
-    const flowContent = (
+    const flowContent = canvasShown ? (
         <WorkflowEditorFlowContent draftStore={draftStore} readValidation={readValidation} presented={!settingsPopoverShown}
             testIDPrefix={testIDPrefix}
             selectedBlockId={props.selectedBlockId} documentEditable={documentEditable} onSelectBlock={props.onSelectBlock}
@@ -1800,6 +1798,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 triggers: props.triggersSentence ?? null,
                 onOpenSettings: openSettingsDrawer,
                 editable: documentEditable,
+                touchViewport: phoneNavigation,
+                keptView: canvasViewRef,
                 ...(props.onBlockRemoved === undefined ? {} : { onBlockRemoved: props.onBlockRemoved }),
                 result: canvasResult,
                 runId: stepIoRunId,
@@ -1809,7 +1809,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 runScope: inspectedRun.lifetime?.scope,
                 dragScope: props.sessionBindingScope ?? null,
             }} />
-    );
+    ) : null;
 
     const duplicateButton = props.onDuplicate === undefined ? null : (
         <RoundButton testID={`${testIDPrefix}-duplicate`} display="secondary"
@@ -2171,20 +2171,23 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowEditorPageTabs navigation={navigation} phone={phoneNavigation} onSelect={selectNavigation}
             history={props.history} testIDPrefix={testIDPrefix} />
     );
-    // One page tree at every width, so a breakpoint never remounts the document, its cards or the scroll (E09).
-    // Wide: the tool band stands over whichever view fills the rest; the canvas takes the remaining height and
-    // List and Sentence scroll under the band (lab workflow-canvas-v2 `wc-eh`). Phone: the page header and the
-    // view tabs scroll with the document (the lab's phone page).
+    // Canvas takes the remaining height below the editor controls. List and Sentence scroll with
+    // the phone header and view tabs, or beneath the wide tool band.
     const page = (
         <View testID={`${testIDPrefix}-band-shell`} style={styles.bandShell} onLayout={phoneNavigation ? undefined : measureBandShell}>
             {toolBand ? <PaneMainTopAnchor><View onLayout={measureBand}>{identity}{bandFolded ? pageTabsNode : null}</View></PaneMainTopAnchor> : null}
             <WorkflowEditorCompanionFit flowOpen={flowOpen} foldedRef={flowFoldedRef} requestedRef={flowRequestedBesideRef}
                 onFlowFolded={closeSettings} />
-            {desktopCanvasFullBleed ? (
-                <View testID={`${testIDPrefix}-scroll`} style={styles.canvasPageShell}>
-                    {props.createOwnerField ? <View style={[styles.bodyColumn, maxWidthStyle]}>{props.createOwnerField}</View> : null}
-                    {props.reviewNotice ? <View style={[styles.bodyColumn, maxWidthStyle]}>{props.reviewNotice}</View> : null}
-                    {stepsPresentation}
+            {canvasPage ? (
+                <View testID={`${testIDPrefix}-scroll`} style={[styles.canvasPageShell,
+                    phoneNavigation && chromeClearance > 0 ? { paddingBottom: chromeClearance } : null]}>
+                    {toolBand ? null : identity}
+                    <View style={[styles.bodyColumn, maxWidthStyle]}>
+                        {props.createOwnerField}
+                        {props.reviewNotice}
+                        {toolBand ? null : pageTabsNode}
+                        {stepsPresentation}
+                    </View>
                     <View ref={canvasStepAnchorRef} style={styles.canvasViewport}>
                         {flowContent}
                     </View>

@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
-import { useZoomableViewport } from './useZoomableViewport';
+import { useZoomableViewport, type ZoomableViewportPlace } from './useZoomableViewport';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -49,6 +49,37 @@ describe('zoom gesture arbitration', () => {
         expect(current!.translationX.value / current!.scale.value).toBe(100);
         expect(current!.translationY.value / current!.scale.value).toBe(50);
         await screen.unmount();
+    });
+
+    it('opens interactive content from its top and returns to the place it was left at', async () => {
+        const keptView = React.createRef<ZoomableViewportPlace>() as React.RefObject<ZoomableViewportPlace | null>;
+        let current: ReturnType<typeof useZoomableViewport> | undefined;
+        const unmeasured = { width: 0, height: 0 };
+        function Harness({ imageSize, viewportSize }: Record<'imageSize' | 'viewportSize', { width: number; height: number }>) {
+            current = useZoomableViewport({ imageSize, viewportSize, devicePixelRatio: 1, reducedMotion: true, interactiveContent: true, keptView });
+            return null;
+        }
+        const drawing = { width: 500, height: 2000 };
+        const phone = { width: 390, height: 600 };
+        const open = async () => {
+            const screen = await renderScreen(<Harness imageSize={unmeasured} viewportSize={unmeasured} />);
+            await screen.update(<Harness imageSize={drawing} viewportSize={phone} />);
+            return screen;
+        };
+        const first = await open();
+        expect(current!.scale.value).toBe(1);
+        expect(current!.translationY.value).toBe(700);
+        await act(async () => current!.wheelHandlers.onPan({ x: 20, y: -900 }));
+        // Content that grows below leaves the shown part where it is.
+        await first.update(<Harness imageSize={{ width: 500, height: 2400 }} viewportSize={phone} />);
+        expect(current!.translationY.value).toBe(0);
+        await first.unmount();
+
+        const again = await open();
+        expect(current!.scale.value).toBe(1);
+        expect(current!.translationX.value).toBe(20);
+        expect(current!.translationY.value).toBe(-200);
+        await again.unmount();
     });
 
     it('returns a cancelled gallery drag and pages only when the stroke started at the pan edge', async () => {

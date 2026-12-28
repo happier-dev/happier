@@ -139,6 +139,8 @@ export function WorkflowFlowView(props: Readonly<{
     agentMarkForNode?: (node: WorkflowFlowNode, markSize: number, block?: WorkflowBlock) => React.ReactNode | null;
     /** Canvas authoring; its owner opens the selected step itself, so the map draws no Edit action. */
     canvasEdit?: WorkflowFlowCanvasEdit;
+    /** The authoring viewport scales the drawing without reflowing it. */
+    intrinsicSpine?: boolean;
 }>): React.ReactElement {
     const testIDPrefix = props.testIDPrefix ?? 'workflow-flow';
     const { theme } = useUnistyles();
@@ -308,6 +310,7 @@ export function WorkflowFlowView(props: Readonly<{
     return (
         <WorkMapView<WorkflowFlowNode>
             map={projection}
+            layout={props.intrinsicSpine ? 'intrinsic-spine' : undefined}
             mode={props.onEditStep === undefined ? 'view' : 'edit'}
             selectedNodeId={props.selectedNodeId}
             testIDPrefix={testIDPrefix}

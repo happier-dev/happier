@@ -4,10 +4,13 @@ import {
   ScrollView,
   StyleSheet as RNStyleSheet,
   View,
+  type StyleProp,
   type ViewStyle,
   type LayoutChangeEvent,
   type TextInput,
 } from 'react-native';
+import { GestureDetector } from 'react-native-gesture-handler';
+import Animated from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_CARRIED_SOURCE_OPACITY,
@@ -41,6 +44,8 @@ import {
   readWindowBounds,
   toTreeDropMeasurableRef,
 } from '@/components/ui/treeDragDrop/registry/measureWindowBounds';
+import { useZoomableViewport, type ZoomableViewportPlace } from '@/components/ui/media/zoom/useZoomableViewport';
+import type { ZoomSize } from '@/components/ui/media/zoom/zoomGeometry';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
@@ -136,6 +141,9 @@ type Props = Readonly<{
   onCopyBlockYaml?: (block: WorkflowBlock) => void;
   /** False for a workflow this person cannot change (read-only or built-in): the same map, with nothing that writes. */
   editable?: boolean;
+  touchViewport?: boolean;
+  /** Keeps the place a phone's Canvas was left at while a step's page is open. */
+  keptView?: React.RefObject<ZoomableViewportPlace | null>;
   /** The Agents and models a step's engine line names, as the List's step cards read them. */
   authoringFacts?: SessionAuthoringControlFacts;
   /** Each block's first issue in the List's words, once the page reveals issues. */
@@ -153,14 +161,18 @@ type CanvasCarry = Readonly<{
   instance: string;
 }>;
 
+const subscribeToNoCarry = () => () => {};
+
 /** The step of this draft that a pointer is carrying, if any; one value, so carry frames do not render. */
 function usePointerCarriedBlock(
   runtime: EntityDragDropRuntime,
   draftId: string,
+  enabled: boolean,
 ): string | null {
   return React.useSyncExternalStore(
-    runtime.subscribe,
+    enabled ? runtime.subscribe : subscribeToNoCarry,
     () => {
+      if (!enabled) return null;
       const snapshot = runtime.getSnapshot();
       const item = snapshot.item;
       return snapshot.phase === 'carrying' &&
@@ -174,7 +186,7 @@ function usePointerCarriedBlock(
 }
 
 /**
- * The desktop editor's Canvas (UD3): the one Work map in edit mode. Each connection of a list this
+ * The editor's Canvas (UD3): the one Work map in edit mode. Each connection of a list this
  * draft owns takes a block (+) or, while a step is dragged, the step itself; a pressed step opens in its editor;
  * a configured retry reads beside the step's run state. Every change is one draft edit through the
  * editor's own change path, so each is one Undo.
@@ -192,25 +204,26 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     frozenChildren: props.runFrozenChildren,
     scope: props.runScope,
   });
-  const [zoom, setZoom] = React.useState(1);
   const [renaming, setRenaming] = React.useState<string | null>(null);
   // A step is held by its card and dragged; the connections it can go to are each one draft edit. The List
   // keeps the press path (its Move up and down) for anyone not dragging.
   const runtime = useEntityDragDropRuntime();
   const instance = React.useId();
   const draftId = draftStore.get().draftId;
-  const carryingNow = usePointerCarriedBlock(runtime, draftId);
+  const editable = props.editable !== false;
+  const touchViewport = editable && props.touchViewport === true;
+  const dragScope = editable && !touchViewport ? (props.dragScope ?? null) : null;
+  const carryingNow = usePointerCarriedBlock(runtime, draftId, dragScope !== null);
   // Carrying state is consumed only by connection slots; keeping it in a readable store prevents
   // drag/Move transitions from invalidating `canvasEdit` or re-rendering any untouched node cards.
   const [carryingStore] = React.useState(() =>
     createWorkflowEditorReadable<string | null>(carryingNow),
   );
-  carryingStore.stage(carryingNow);
+  if (!touchViewport) carryingStore.stage(carryingNow);
   React.useLayoutEffect(() => {
     carryingStore.publish();
   });
-  const editable = props.editable !== false;
-  const dragScope = editable ? (props.dragScope ?? null) : null;
+  const clearMove = React.useCallback(() => carryingStore.set(null), [carryingStore]);
   const carry = React.useMemo(
     (): CanvasCarry | null =>
       dragScope === null ? null : { runtime, scope: dragScope, draftId, instance },
@@ -266,7 +279,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     if (pendingOpen.current !== null) clearTimeout(pendingOpen.current);
     pendingOpen.current = null;
     const node = projection.nodesById.get(nodeId);
-    const renameable = node !== undefined && ownBlock(node) !== null;
+    const renameable = !touchViewport && node !== undefined && ownBlock(node) !== null;
     if (renameable && pointerClicks >= 2) {
       onSelectBlock(nodeId);
       setRenaming(nodeId);
@@ -294,9 +307,10 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const cardEdit = React.useMemo((): WorkflowCanvasCardEdit => ({
     open: openNode,
     rename: renameFromMenu,
+    move: touchViewport ? carryingStore.set : undefined,
     context: { readDraft: readDraftForMenu, onChange: changeFromMenu, onSelect: selectFromMenu, onBlockRemoved: reportRemoval },
     copyYaml: props.onCopyBlockYaml,
-  }), [changeFromMenu, openNode, props.onCopyBlockYaml, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu]);
+  }), [carryingStore, changeFromMenu, openNode, props.onCopyBlockYaml, readDraftForMenu, renameFromMenu, reportRemoval, selectFromMenu, touchViewport]);
   const renderMenu = React.useCallback((node: WorkflowFlowNode, block: WorkflowBlock | undefined) => {
     return block === undefined || !isOwnNode(node) ? null : (
       <WorkflowCanvasCardMenu block={block} edit={cardEdit} testID={`${testIDPrefix}-node-${node.nodeId}-actions`} />
@@ -334,6 +348,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         count={slot.count}
         carryingStore={carryingStore}
         carry={carry}
+        onMoveComplete={touchViewport ? clearMove : undefined}
         draftStore={draftStore}
         projection={projection}
         onChange={onChange}
@@ -348,6 +363,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     [
       carry,
       carryingStore,
+      clearMove,
       draftStore,
       editable,
       handleRequestPromptFocus,
@@ -357,6 +373,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       props.composerScope,
       props.currentWorkflowRef,
       testIDPrefix,
+      touchViewport,
     ],
   );
   const renderFact = React.useCallback(
@@ -505,6 +522,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         {...(runStates === undefined ? {} : { runStates })}
         agentMarkForNode={agentMarkForNode}
         canvasEdit={canvasEdit}
+        intrinsicSpine={touchViewport}
         testIDPrefix={testIDPrefix}
       />
     ),
@@ -517,9 +535,43 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       props.selectedBlockId,
       runStates,
       testIDPrefix,
+      touchViewport,
     ],
   );
 
+  const dotGridWebStyle = React.useMemo<ViewStyle | null>(() => {
+    if (Platform.OS !== 'web') return null;
+    const dotColor = theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.09)';
+    return {
+      backgroundImage: `radial-gradient(circle, ${dotColor} 1.1px, transparent 1.4px)`,
+      backgroundSize: '20px 20px',
+    } as unknown as ViewStyle;
+  }, [theme.dark]);
+  const viewportProps = {
+    content: flowMap,
+    style: [styles.canvas, dotGridWebStyle],
+    testIDPrefix,
+    runTitle: editable && (runStates?.size ?? 0) > 0 ? props.runTitle : undefined,
+  };
+  return touchViewport ? (
+    <WorkflowCanvasTouchViewport {...viewportProps} carryingStore={carryingStore} clearMove={clearMove}
+      {...(props.keptView === undefined ? {} : { keptView: props.keptView })} />
+  ) : (
+    <WorkflowCanvasScrollViewport {...viewportProps} dropDom={dropDom} />
+  );
+}
+
+type CanvasViewportProps = Readonly<{
+  content: React.ReactNode;
+  style: StyleProp<ViewStyle>;
+  testIDPrefix: string;
+  runTitle: string | undefined;
+}>;
+
+function WorkflowCanvasScrollViewport({
+  content, style, testIDPrefix, runTitle, dropDom,
+}: CanvasViewportProps & Readonly<{ dropDom: React.Ref<View> }>): React.ReactElement {
+  const [zoom, setZoom] = React.useState(1);
   // Zoom lays the map out at the width it will be drawn at, then scales it, so it always fits across
   // and its height is the drawn height: the page scrolls it like any document.
   const [viewportHeight, setViewportHeight] = React.useState<number | null>(null);
@@ -551,17 +603,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   };
 
-  const dotGridWebStyle = React.useMemo<ViewStyle | null>(() => {
-    if (Platform.OS !== 'web') return null;
-    const dotColor = theme.dark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.09)';
-    return {
-      backgroundImage: `radial-gradient(circle, ${dotColor} 1.1px, transparent 1.4px)`,
-      backgroundSize: '20px 20px',
-    } as unknown as ViewStyle;
-  }, [theme.dark]);
-
   return (
-    <View style={[styles.canvas, dotGridWebStyle]} testID={`${testIDPrefix}-canvas-surface`} onLayout={onViewportLayout}>
+    <View style={style} testID={`${testIDPrefix}-canvas-surface`} onLayout={onViewportLayout}>
       <ScrollView
         ref={scrollRef}
         style={styles.canvasScroll}
@@ -588,60 +631,125 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
                 : null
             }
           >
-            {flowMap}
+            {content}
           </View>
         </View>
       </ScrollView>
       <View style={styles.toolbarLayer} pointerEvents="box-none" testID={`${testIDPrefix}-toolbar`}>
-        <GlassSurface surfaceGroup="floating" style={styles.zoomPill}>
-          <IconButton
-            testID={`${testIDPrefix}-zoom-out`}
-            iconName="minus"
-            variant="plain"
-            size={28}
-            iconSize={ICON_SIZE.xs}
-            accessibilityLabel={t('workflows.canvas.zoomOut')}
-            tooltip={t('workflows.canvas.zoomOut')}
-            disabled={zoom <= ZOOM_MIN}
-            onPress={() => setZoom((value) => clampZoom(value - ZOOM_STEP))}
-          />
-          <Text testID={`${testIDPrefix}-zoom`} style={styles.zoomValue}>
-            {t('workflows.canvas.zoom', { percent: Math.round(zoom * 100) })}
-          </Text>
-          <IconButton
-            testID={`${testIDPrefix}-zoom-in`}
-            iconName="plus"
-            variant="plain"
-            size={28}
-            iconSize={ICON_SIZE.xs}
-            accessibilityLabel={t('workflows.canvas.zoomIn')}
-            tooltip={t('workflows.canvas.zoomIn')}
-            disabled={zoom >= ZOOM_MAX}
-            onPress={() => setZoom((value) => clampZoom(value + ZOOM_STEP))}
-          />
-          <View style={styles.pillDivider} />
-          {/* The link sits at a sentence's start by default; in the pill it centres on the zoom readout's line. */}
-          <View style={styles.fitAction}>
-            <TextLinkButton
-              testID={`${testIDPrefix}-zoom-fit`}
-              label={t('workflows.canvas.fit')}
-              tone="quiet"
-              size="meta"
-              icon="arrows-out"
-              onPress={fit}
-            />
-          </View>
-          {props.runTitle === undefined || !editable || (runStates?.size ?? 0) === 0 ? null : (
-            <>
-              <View style={styles.pillDivider} />
-              <Text testID={`${testIDPrefix}-run-provenance`} style={styles.stepEngine}>
-                {t('workflows.canvas.runProvenance', { run: props.runTitle })}
-              </Text>
-            </>
-          )}
-        </GlassSurface>
+        <WorkflowCanvasZoomControls testIDPrefix={testIDPrefix} zoom={zoom} fit={fit} runTitle={runTitle}
+          zoomOut={() => setZoom(value => clampZoom(value - ZOOM_STEP))}
+          zoomIn={() => setZoom(value => clampZoom(value + ZOOM_STEP))}
+        />
       </View>
     </View>
+  );
+}
+
+function useMeasuredSize(): readonly [ZoomSize, (event: LayoutChangeEvent) => void] {
+  const [size, setSize] = React.useState<ZoomSize>({ width: 0, height: 0 });
+  const measure = React.useCallback(({ nativeEvent: { layout: { width, height } } }: LayoutChangeEvent) => {
+    setSize(current => current.width === width && current.height === height ? current : { width, height });
+  }, []);
+  return [size, measure];
+}
+
+function WorkflowCanvasTouchViewport({
+  content, style, testIDPrefix, runTitle, carryingStore, clearMove, keptView,
+}: CanvasViewportProps & Readonly<{
+  carryingStore: WorkflowEditorReadable<string | null>;
+  clearMove: () => void;
+  keptView?: React.RefObject<ZoomableViewportPlace | null>;
+}>): React.ReactElement {
+  const [viewportSize, measureViewport] = useMeasuredSize();
+  const [imageSize, measureDrawing] = useMeasuredSize();
+  const camera = useZoomableViewport({
+    viewportSize, imageSize, interactiveContent: true, keptView,
+    // Cards are laid out in logical points, independently of display density.
+    devicePixelRatio: 1,
+  });
+  return (
+    <View style={style} testID={`${testIDPrefix}-canvas-surface`}>
+      <GestureDetector gesture={camera.gesture}>
+        <View ref={camera.interactiveContentRef} style={styles.touchViewport}
+          testID={`${testIDPrefix}-viewport`} onLayout={measureViewport}>
+          <View testID={`${testIDPrefix}-drawing`} onLayout={measureDrawing} style={styles.drawing}>
+            <Animated.View style={camera.contentStyle}>{content}</Animated.View>
+          </View>
+        </View>
+      </GestureDetector>
+      <View style={styles.touchToolbar} testID={`${testIDPrefix}-toolbar`}>
+        <WorkflowCanvasZoomControls testIDPrefix={testIDPrefix} fit={camera.fit} zoomIn={camera.zoomIn} zoomOut={camera.zoomOut} />
+        <WorkflowCanvasMoveCancel carryingStore={carryingStore} onCancel={clearMove} testIDPrefix={testIDPrefix} />
+      </View>
+      {runTitle === undefined ? null : (
+        <Text testID={`${testIDPrefix}-run-provenance`} numberOfLines={1} style={[styles.stepEngine, styles.touchProvenance]}>
+          {t('workflows.canvas.runProvenance', { run: runTitle })}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+function WorkflowCanvasZoomControls({
+  testIDPrefix, zoom, fit, zoomOut, zoomIn, runTitle,
+}: Readonly<{
+  testIDPrefix: string;
+  zoom?: number;
+  fit: () => void;
+  zoomOut: () => void;
+  zoomIn: () => void;
+  runTitle?: string | undefined;
+}>): React.ReactElement {
+  return (
+    <GlassSurface surfaceGroup="floating" style={styles.zoomPill}>
+      <IconButton
+        testID={`${testIDPrefix}-zoom-out`}
+        iconName="minus"
+        variant="plain"
+        size={28}
+        iconSize={ICON_SIZE.xs}
+        accessibilityLabel={t('workflows.canvas.zoomOut')}
+        tooltip={t('workflows.canvas.zoomOut')}
+        disabled={zoom !== undefined && zoom <= ZOOM_MIN}
+        onPress={zoomOut}
+      />
+      {zoom === undefined ? null : (
+        <Text testID={`${testIDPrefix}-zoom`} style={styles.zoomValue}>
+          {t('workflows.canvas.zoom', { percent: Math.round(zoom * 100) })}
+        </Text>
+      )}
+      <IconButton
+        testID={`${testIDPrefix}-zoom-in`}
+        iconName="plus"
+        variant="plain"
+        size={28}
+        iconSize={ICON_SIZE.xs}
+        accessibilityLabel={t('workflows.canvas.zoomIn')}
+        tooltip={t('workflows.canvas.zoomIn')}
+        disabled={zoom !== undefined && zoom >= ZOOM_MAX}
+        onPress={zoomIn}
+      />
+      <View style={styles.pillDivider} />
+      {/* The link sits at a sentence's start by default; in the pill it centres on the zoom readout's line. */}
+      <View style={styles.fitAction}>
+        <TextLinkButton
+          testID={`${testIDPrefix}-zoom-fit`}
+          label={t('workflows.canvas.fit')}
+          tone="quiet"
+          size="meta"
+          icon="arrows-out"
+          onPress={fit}
+        />
+      </View>
+      {runTitle === undefined ? null : (
+        <>
+          <View style={styles.pillDivider} />
+          <Text testID={`${testIDPrefix}-run-provenance`} style={styles.stepEngine}>
+            {t('workflows.canvas.runProvenance', { run: runTitle })}
+          </Text>
+        </>
+      )}
+    </GlassSurface>
   );
 }
 
@@ -693,6 +801,19 @@ function useCanvasPan(scrollRef: React.RefObject<ScrollView | null>): void {
 
 const readCarrying = (value: string | null) => value;
 
+function WorkflowCanvasMoveCancel({ carryingStore, onCancel, testIDPrefix }: Readonly<{
+  carryingStore: WorkflowEditorReadable<string | null>;
+  onCancel: () => void;
+  testIDPrefix: string;
+}>): React.ReactElement | null {
+  const carrying = useWorkflowEditorSelector(carryingStore, readCarrying);
+  return carrying === null ? null : (
+    <View style={styles.fitAction}>
+      <TextLinkButton testID={`${testIDPrefix}-move-cancel`} label={t('common.cancel')} onPress={onCancel} />
+    </View>
+  );
+}
+
 /** One connection: a block (+), or, while a step is carried, the place it can go. */
 const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
   props: Readonly<{
@@ -701,6 +822,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
     count: number;
     carryingStore: WorkflowEditorReadable<string | null>;
     carry: CanvasCarry | null;
+    onMoveComplete: (() => void) | undefined;
     draftStore: WorkflowEditorDraftStore;
     projection: WorkflowFlowProjection;
     onChange: Props['onChange'];
@@ -756,7 +878,7 @@ const WorkflowCanvasSlot = React.memo(function WorkflowCanvasSlot(
     },
   );
   const handlePressMoveHere = useEventCallback(() => {
-    if (carrying !== null) apply(carrying);
+    if (carrying !== null && apply(carrying)) props.onMoveComplete?.();
   });
   if (place === null) return null;
   // A place that would leave the step where it is, or inside itself, takes nothing.
@@ -939,6 +1061,7 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
 type WorkflowCanvasCardEdit = Readonly<{
   open: (blockId: string) => void;
   rename: (blockId: string) => void;
+  move: ((blockId: string) => void) | undefined;
   context: WorkflowBlockEditActionContext;
   copyYaml: ((block: WorkflowBlock) => void) | undefined;
 }>;
@@ -950,10 +1073,14 @@ const WorkflowCanvasCardMenu = React.memo(function WorkflowCanvasCardMenu(props:
   testID: string;
 }>): React.ReactElement | null {
   const { block, edit } = props;
+  const { move } = edit;
   const actions: readonly WorkflowBlockAction[] = [
     { id: 'open', label: t('common.open'), icon: 'sliders-horizontal', onSelect: () => edit.open(block.id) },
     // F2 renames the focused card (the Canvas's own key handler).
     { id: 'rename', label: t('common.rename'), icon: 'pencil-simple', shortcut: 'F2', onSelect: () => edit.rename(block.id) },
+    ...(move === undefined ? [] : [{
+      id: 'move', label: t('workflows.editor.history.moveStep'), icon: 'arrows-out', onSelect: () => move(block.id),
+    } satisfies WorkflowBlockAction]),
     { ...duplicateWorkflowBlockAction(edit.context, block), icon: 'copy' },
     ...(edit.copyYaml ? [{ ...copyWorkflowBlockYamlAction(edit.copyYaml, block), icon: 'file-text' as const }] : []),
     ...addWorkflowFailureStepsActions(edit.context, block).map(action => ({ ...action, icon: 'warning-circle' as const })),
@@ -1009,6 +1136,26 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
     position: 'relative',
     overflow: 'hidden',
+  },
+  touchViewport: {
+    flex: 1,
+    minHeight: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  drawing: { flexShrink: 0 },
+  touchToolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: theme.space.s8,
+    paddingHorizontal: theme.space.s16,
+    paddingVertical: theme.space.s8,
+  },
+  touchProvenance: {
+    paddingHorizontal: theme.space.s16,
+    paddingBottom: theme.space.s8,
   },
   canvasScroll: {
     flex: 1,

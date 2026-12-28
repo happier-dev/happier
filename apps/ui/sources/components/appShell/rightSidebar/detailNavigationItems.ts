@@ -169,8 +169,7 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
             ...page(id, title, icon), navigation: { kind: 'companion', companion: id }, phonePlacement: 'more',
         });
         const descriptors: DetailPageNavigationItem[] = input.scope === 'workflowEditor'
-            // Canvas | List | Sentence (lab wcv2 FD1). A phone keeps List | Sentence: it never pans a canvas.
-            ? [{ ...page('flow', t('workflows.tabs.canvas'), 'graph'), phonePlacement: 'none',
+            ? [{ ...page('flow', t('workflows.tabs.canvas'), 'graph'),
                     ...(input.canvasCompanionAvailable === false ? {} : {
                         navigation: { kind: 'both', page: 'flow', companion: 'flow', desktop: 'tabs' } as const,
                     }) },

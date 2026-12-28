@@ -2,7 +2,8 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { View } from 'react-native';
+import { Dimensions, View } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -17,9 +18,42 @@ import { projectWorkflowFlow } from './workflowFlowProjection';
 import { resolveWorkflowCanvasNodeList } from './workflowCanvasSlots';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// Gestures are exercised by the real recognizer suite. Chromium measures the layout below this boundary.
+vi.mock('react-native-gesture-handler', async importOriginal => ({
+    ...await importOriginal<typeof import('react-native-gesture-handler')>(),
+    GestureDetector: ({ children }: React.PropsWithChildren) => children,
+}));
+vi.mock('react-native-reanimated', async () => {
+    const { useState } = await import('react');
+    const { createReanimatedWebHostsMock } = await import('@/dev/testkit/mocks/reanimated');
+    const runtime = await createReanimatedWebHostsMock({ reactiveReactions: true });
+    return { ...runtime, useAnimatedStyle: <T,>(read: () => T) => {
+        const [style, setStyle] = useState(read);
+        runtime.useAnimatedReaction(read, next => {
+            setStyle(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
+        });
+        return style;
+    } };
+});
+const colorScheme = vi.hoisted(() => ({ current: 'light' as 'light' | 'dark' }));
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-    return createUnistylesMock();
+    const { darkTheme } = await import('@/theme');
+    const light = await createUnistylesMock();
+    const dark = await createUnistylesMock({ theme: darkTheme, rt: { themeName: 'dark', colorScheme: 'dark' } });
+    return {
+        ...light,
+        useUnistyles: () => (colorScheme.current === 'dark' ? dark : light).useUnistyles(),
+        StyleSheet: {
+            ...light.StyleSheet,
+            create: (input: unknown) => {
+                const variants = { light: light.StyleSheet.create(input), dark: dark.StyleSheet.create(input) };
+                return new Proxy(variants.light as object, {
+                    get: (_target, key) => Reflect.get(variants[colorScheme.current] as object, key),
+                });
+            },
+        },
+    };
 });
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -35,6 +69,100 @@ afterEach(async () => {
     root = null;
     host?.remove();
     host = null;
+    colorScheme.current = 'light';
+    vi.restoreAllMocks();
+});
+
+describe('Phone Workflow Canvas', () => {
+    it.each(['light', 'dark'] as const)('fits the authored branches and keeps the editor controls in reach in %s', async mode => {
+        colorScheme.current = mode;
+        const viewport = { width: 390, height: 844 };
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ ...viewport, scale: 1, fontScale: 1 });
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
+        const { NavigationBackChromeProvider } = await import('@/components/ui/layout/NavigationBackChrome');
+        const { usePageBackControl } = await import('@/components/ui/layout/usePageBackControl');
+        const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+        const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+        const check = (id: string, name: string): WorkflowBlock => ({
+            kind: 'step', id, name, document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' },
+        });
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+            { kind: 'parallel', id: 'review', failurePolicy: 'collect_outcomes', branches: [
+                { id: 'copy', blocks: [check('copy-check', 'Check the copy')] },
+                { id: 'links', blocks: [check('links-check', 'Check the links')] },
+            ] },
+            check('publish', 'Publish the notes'),
+        ] };
+        const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+            draftId: 'phone', name: 'Review and converge', definition,
+        }));
+        const projection = projectWorkflowFlow(definition);
+        const edit = vi.fn();
+        const save = vi.fn();
+        function Editor() {
+            const back = usePageBackControl('workflow-back', () => {});
+            return <NavigationBackChromeProvider control={back}>
+                <WorkflowEditorBody draftStore={draftStore} view="flow" onChangeView={() => {}}
+                    onChange={edit} selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}}
+                    machineName="Desktop"
+                    composerScope={{ kind: 'machine', serverId: 'home', machineId: 'desktop', directory: '/workspace', machineHomeDir: null }}
+                    onSave={save} saveStatus={{ kind: 'unsaved' }} />
+            </NavigationBackChromeProvider>;
+        }
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => root!.render(
+            <View style={viewport}>
+                <SafeAreaInsetsContext.Provider value={{ top: 0, bottom: 0, left: 0, right: 0 }}>
+                    <AppPaneProvider><Editor /></AppPaneProvider>
+                </SafeAreaInsetsContext.Provider>
+            </View>,
+        ));
+        const control = (id: string) => {
+            const element = host!.querySelector<HTMLElement>(`[data-testid="workflow-editor-${id}"]`);
+            expect(element, id).not.toBeNull();
+            return element!;
+        };
+        // Replay the browser's layout events to the mounted RN Web tree before invoking Fit.
+        const measure = () => measureWebLayout(host!, {
+            viewport, settle: replay => act(replay),
+        });
+        const opened = await measure();
+        const drawing = (layout: typeof opened) => layout.rect('workflow-editor-flow');
+        // It opens at reading size from the start of the Workflow, with its small controls big enough for a finger.
+        expect(drawing(opened).top).toBeGreaterThanOrEqual(opened.rect('workflow-editor-flow-viewport').top - 1);
+        await act(async () => control('flow-zoom-in').click());
+        const zoomed = await measure();
+        expect(drawing(zoomed).width).toBeGreaterThan(drawing(opened).width);
+        await act(async () => control('flow-zoom-fit').click());
+        const layout = await measure();
+        expect(drawing(layout).width).toBeLessThan(drawing(opened).width);
+        const rect = (id: string) => layout.rect(`workflow-editor-${id}`);
+        const camera = rect('flow-viewport');
+        expect(camera.width).toBeGreaterThan(0);
+        expect(camera.height).toBeGreaterThan(0);
+        expect(rect('flow-node-copy-check').right).toBeLessThanOrEqual(rect('flow-node-links-check').left);
+        for (const id of ['flow', ...projection.nodes.map(node => `flow-node-${node.nodeId}`)]) {
+            const item = rect(id);
+            expect(item.width, id).toBeGreaterThan(0);
+            expect(item.left, id).toBeGreaterThanOrEqual(camera.left - 1);
+            expect(item.top, id).toBeGreaterThanOrEqual(camera.top - 1);
+            expect(item.right, id).toBeLessThanOrEqual(camera.right + 1);
+            expect(item.bottom, id).toBeLessThanOrEqual(camera.bottom + 1);
+        }
+        for (const id of ['header', 'workflow-back', 'save', 'menu', 'view:steps', 'view:sentence', 'view:flow', 'flow-zoom-fit']) {
+            const item = id === 'workflow-back' ? layout.rect(id) : rect(id);
+            expect(item.width, id).toBeGreaterThan(0);
+            expect(item.left, id).toBeGreaterThanOrEqual(0);
+            expect(item.top, id).toBeGreaterThanOrEqual(0);
+            expect(item.right, id).toBeLessThanOrEqual(viewport.width);
+            expect(item.bottom, id).toBeLessThanOrEqual(viewport.height);
+        }
+        expect(edit).not.toHaveBeenCalled();
+        expect(save).not.toHaveBeenCalled();
+    });
 });
 
 function createLoopDefinition(depth: number): WorkflowDefinitionV1 {

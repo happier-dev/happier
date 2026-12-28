@@ -130,7 +130,7 @@ import {
 import { useDeviceType } from '@/utils/platform/responsive';
 import { environmentTriggerKind, readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
 import { Text } from '@/components/ui/text/Text';
-import { resolveDefaultWorkflowEditorView, resolveShownWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
+import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { WorkflowDefaultEngineControls } from '../editor/WorkflowDefaultEngineControls';
 import { useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
 import { useWorkflowDraftComparison, type WorkflowSaveConflict, type WorkflowSaveStatusState } from '../editor/WorkflowSaveStatus';
@@ -3376,7 +3376,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         <WorkflowEventValueContext.Provider value={eventValueContext}>
         <View style={styles.root}>
             {presented ? <WorkflowEditorCurrentContext draftStore={bodyDraftStore} scope={authoringHost.sessionBindingScope}
-                workflowId={saved?.definitionId} view={resolveShownWorkflowEditorView(view, isPhone)} selectedBlockId={selection.selectedBlockId} /> : null}
+                workflowId={saved?.definitionId} view={view} selectedBlockId={selection.selectedBlockId} /> : null}
             {deletePending ? <SurfaceStateCard testID="workflow-editor-deleting" size="line" kind="loading"
                 title={t('status.working')} reason={t('workflows.page.deleteWorkflow')} accessibilitySemantics="status" /> : null}
             {deviceDraft.failed || warnPrivateRecovery || triggerRecoveryIssue !== null ? <SurfaceStateCard

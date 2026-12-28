@@ -2691,7 +2691,8 @@ describe('editor workflow composer', () => {
         }
     });
 
-    it.each(['saved', 'repository', 'builtin'] as const)('reads the %s editor as its List on a phone, and as its Canvas again once wide', async (host) => {
+    it.each(['saved', 'seeded', 'repository', 'builtin'] as const)('opens the %s editor in List on a phone and keeps a chosen Canvas across widths', async (host) => {
+        const { storeWorkflowDefinitionDraftSeed } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
         const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { storeRepositoryWorkflowTargetSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
         const { WorkflowRepositoryEditorRoute } = await import('./WorkflowRepositoryEditor');
@@ -2708,23 +2709,32 @@ describe('editor workflow composer', () => {
                 execute: () => ({ workflow: `repo:${path}`, path, digest: 'a'.repeat(64), consent: 'review_required',
                     document: { kind: 'happier.workflow', version: 1, definition: savedAgentDefinition() }, yaml: 'version: 1\n' }),
             }));
-        const prefix = host === 'saved' ? 'workflow-editor' : host === 'repository' ? 'workflow-repository-editor' : 'workflow-builtin';
+        const prefix = host === 'builtin' ? 'workflow-builtin' : host === 'repository' ? 'workflow-repository-editor' : 'workflow-editor';
         let seedId = '';
-        const editor = () => <AppPaneProvider>{host === 'saved' ? <WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />
-            : host === 'repository' ? <WorkflowRepositoryEditorRoute seedId={seedId} lifetime={lifetime} />
-                : <WorkflowBuiltinEditorHostScreen workflow="builtin:plan-with-a-panel" />}</AppPaneProvider>;
+        const editor = () => {
+            switch (host) {
+                case 'saved': return <AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} /></AppPaneProvider>;
+                case 'seeded': return <AppPaneProvider><WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: seedId }} /></AppPaneProvider>;
+                case 'repository': return <AppPaneProvider><WorkflowRepositoryEditorRoute seedId={seedId} lifetime={lifetime} /></AppPaneProvider>;
+                case 'builtin': return <AppPaneProvider><WorkflowBuiltinEditorHostScreen workflow="builtin:plan-with-a-panel" /></AppPaneProvider>;
+            }
+        };
         const open = async (width: number) => {
             viewport.width = width;
-            // A mounted editor takes its seed with it, so each opening brings its own.
-            seedId = storeRepositoryWorkflowTargetSeed({ workflow: `repo:${path}`, project }, lifetime);
+            // Each opening consumes a fresh seed.
+            if (host === 'repository') seedId = storeRepositoryWorkflowTargetSeed({ workflow: `repo:${path}`, project }, lifetime);
+            if (host === 'seeded') seedId = storeWorkflowDefinitionDraftSeed({ name: 'Prepared Workflow', definition: savedAgentDefinition() });
             const screen = await renderScreen(editor());
             await waitForHomeGovernance(() => expect(screen.root.findAllByType(WorkflowEditorBody)).toHaveLength(1));
+            if (host === 'seeded') expect(screen.root.findByType(WorkflowEditorBody).props.draftStore.get().blocks)
+                .toMatchObject(savedAgentDefinition().blocks.map(block => ({ id: block.id })));
             return screen;
         };
-        const shown = (screen: Awaited<ReturnType<typeof open>>) => ({
-            list: StyleSheet.flatten(screen.findHostByTestId(`${prefix}-steps-presentation`)?.props.style)?.display !== 'none',
-            canvas: screen.findHostByTestId(`${prefix}-flow-starts-when`) !== null,
-        });
+        const shown = (screen: Awaited<ReturnType<typeof open>>) => {
+            const list = screen.findHostByTestId(`${prefix}-steps-presentation`);
+            return { list: list !== null && StyleSheet.flatten(list.props.style)?.display !== 'none',
+                canvas: screen.findHostByTestId(`${prefix}-flow-starts-when`) !== null };
+        };
         const resize = async (screen: Awaited<ReturnType<typeof open>>, width: number) => {
             viewport.width = width;
             await screen.update(editor());
@@ -2751,18 +2761,27 @@ describe('editor workflow composer', () => {
             await act(async () => getStorage().setState({ localSettings }));
         }
         await resize(wide, 390);
-        expect(shown(wide)).toEqual({ list: true, canvas: false });
-        expect(wide.findHostByTestId(`${prefix}-list-root`)).not.toBeNull();
-        // Narrowing never changed the choice: the Canvas is back with the room for it.
+        expect(shown(wide)).toEqual({ list: false, canvas: true });
+        expect(wide.findHostByTestId(`${prefix}-header`)).not.toBeNull();
         await resize(wide, 1280);
         expect(shown(wide)).toEqual({ list: false, canvas: true });
         await wide.unmount();
 
         const phone = await open(390);
         expect(shown(phone)).toEqual({ list: true, canvas: false });
+        if (host === 'seeded') {
+            expect(phone.findByTestId(`${prefix}-step-io`)).not.toBeNull();
+            await phone.pressByTestIdAsync(`${prefix}-step-io-close`);
+            expect(shown(phone)).toEqual({ list: true, canvas: false });
+        }
+        await phone.pressByTestIdAsync(`${prefix}-view:flow`);
+        expect(shown(phone)).toEqual({ list: false, canvas: true });
+        if (host === 'builtin') {
+            expect(phone.findByTestId(`${prefix}-duplicate`)).not.toBeNull();
+            expect(phone.findByTestId(`${prefix}-flow-slot-root-0`)).toBeNull();
+        }
         await phone.unmount();
     });
-
 
     it('only offers eligible editor views to shell and palette commands from a phone Sentence', async () => {
         const { PresentedDetailNavigationProvider } = await import('@/components/appShell/rightSidebar/usePresentedDetailNavigation');
@@ -2782,15 +2801,15 @@ describe('editor workflow composer', () => {
             await screen.pressByTestIdAsync('workflow-editor-view:sentence');
             for (const uiMultiPanePanelsEnabled of [true, false]) {
                 await act(async () => getStorage().setState({ localSettings: { ...localSettings, uiMultiPanePanelsEnabled } }));
-                expect(screen.findByTestId('workflow-editor-view:flow')).toBeNull();
+                expect(screen.findByTestId('workflow-editor-view:flow')).not.toBeNull();
                 expect.soft(await invokeScopeAction('shell.column.get', { column: 'main' })).toMatchObject({
-                    activeTab: 'sentence', items: expect.not.arrayContaining([expect.objectContaining({ id: 'flow' })]),
+                    activeTab: 'sentence', items: expect.arrayContaining([expect.objectContaining({ id: 'flow', available: true })]),
                 });
                 expect.soft(await invokeScopeAction('shell.column.get', { column: 'side' })).toMatchObject({
                     items: expect.not.arrayContaining([expect.objectContaining({ id: 'flow' })]),
                 });
                 expect(commands()).toContain('workflows.tabs.sentence');
-                expect.soft(commands()).not.toContain('workflows.tabs.canvas');
+                expect(commands().filter(title => title === 'workflows.tabs.canvas')).toHaveLength(1);
             }
             viewport.width = 1280;
             await screen.update(editor());

@@ -32,7 +32,8 @@ export function useWorkflowNavigation(input: Readonly<{
     const sideIds = React.useMemo(() => input.companion?.activeIds ?? (sideId ? [sideId] : []), [input.companion?.activeIds, sideId]);
     const locale = usePreferredLanguage();
     const items = React.useMemo(() => {
-        const catalog = resolveDetailNavigationItems({ scope: input.pageKind, canvasCompanionAvailable: input.canvasCompanionAvailable });
+        const catalog = resolveDetailNavigationItems({ scope: input.pageKind,
+            canvasCompanionAvailable: !input.phone && input.canvasCompanionAvailable !== false });
         return input.phone ? resolveDetailNavigationProjection(catalog, 'mobile').phone : catalog;
     }, [input.pageKind, input.phone, input.canvasCompanionAvailable, locale]);
     const mainControls = React.useRef<PaneMainColumnState | null>(null);
