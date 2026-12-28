@@ -533,12 +533,17 @@ export function WorkflowStepIoFrame(props: Readonly<{
   const chromeClearance = useFloatingChromeClearance();
   // A phone's step page hides the route header, so its Back line clears the status bar itself.
   const statusBarInset = useChromeSafeAreaInsets().top;
-  const [overlayWidth, setOverlayWidth] = React.useState<number | null>(null);
+  const { theme } = useUnistyles();
+  const [hostWidth, setHostWidth] = React.useState<number | null>(null);
   const [localExpanded, setLocalExpanded] = React.useState(false);
   const { expanded, onChange: setExpanded } = props.expansion ?? { expanded: localExpanded, onChange: setLocalExpanded };
   const renderStepTab = props.renderStepTab ?? null;
   const hasStepTab = renderStepTab !== null;
   const [selectedTab, setSelectedTab] = React.useState(props.initialTab);
+  // Use the host width for both presentations. Tabs fill the host, but the
+  // column breakpoint budgets the insets the column frame would have.
+  const frameInset = expanded ? 0 : theme.space.s24;
+  const overlayWidth = hostWidth === null ? null : hostWidth - 2 * frameInset;
   const presentation = resolveWorkflowStepIoPresentation({
     compact: props.compact,
     overlayWidthPx: overlayWidth,
@@ -567,7 +572,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
     const width = Math.round(event.nativeEvent.layout.width);
-    setOverlayWidth((current) => (current === width ? current : width));
+    setHostWidth((current) => (current === width ? current : width));
   }, []);
 
   const centre =
@@ -728,7 +733,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const flush = tabs || expanded;
   return (
-    <View style={[styles.layer, props.topInsetPx ? { top: props.topInsetPx } : null]} testID={id}>
+    <View style={[styles.layer, props.topInsetPx ? { top: props.topInsetPx } : null]} testID={id} onLayout={onLayout}>
       <FloatingScrim mode="dim" style={styles.fillAbsolute} />
       <Pressable
         style={styles.fillAbsolute}
@@ -738,7 +743,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
       />
       {/* One floating surface in every size: only its inset and corners change, never its component type. */}
       <View
-        style={[styles.frame, flush ? styles.frameFlush : null]}
+        style={[styles.frame, flush ? styles.frameFlush : { left: frameInset, right: frameInset }]}
         pointerEvents="box-none"
       >
         <FloatingOverlay
@@ -752,7 +757,6 @@ export function WorkflowStepIoFrame(props: Readonly<{
         >
           <View
             style={styles.fill}
-            onLayout={onLayout}
             accessibilityViewIsModal
             accessibilityLabel={t('workflows.run.stepIo.overlay')}
           >
@@ -818,9 +822,7 @@ const styles = StyleSheet.create((theme) => ({
   frame: {
     position: 'absolute',
     top: theme.space.s20,
-    right: theme.space.s24,
     bottom: theme.space.s24,
-    left: theme.space.s24,
   },
   frameFlush: { top: 0, right: 0, bottom: 0, left: 0 },
   surface: { flex: 1, overflow: 'hidden' },

@@ -7,6 +7,7 @@ import { createWorkflowEditorReadable } from '../workflowEditorDraftStore';
 import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/run/useWorkflowRunInvocationHistory';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { View } from 'react-native';
+import { act } from 'react-test-renderer';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 
@@ -244,6 +245,38 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     await screen.update(renderFrame(false));
     expect(screen.findHostByTestId('step-panel')).not.toBeNull();
     expect(screen.findHostByTestId('step-io-centre-tabs:step')?.props['aria-selected']).toBe(true);
+  });
+
+  it('settles at a 950 px host across repeated measurements and expansion', async () => {
+    const frame = (compact: boolean, expanded: boolean) => <WorkflowStepIoFrame
+      testID="step-io" label="Measure" initialTab="step" compact={compact}
+      anchorRef={{ current: null }} onClose={() => {}}
+      inputPane={<View testID="input-panel" />} outputPane={<View testID="output-panel" />}
+      renderStepTab={() => <View />} settings={<View />}
+      expansion={{ expanded, onChange: () => {} }} />;
+    const screen = await renderScreen(frame(false, false));
+    const mode = () => screen.findHostByTestId('step-io-tabs:step') ? 'tabs' : 'columns';
+    const measure = async (expanded = false) => {
+      const host = screen.findHostByTestId('step-io')!;
+      const measured = typeof host.props.onLayout === 'function' ? host :
+        host.findAll(node => typeof node.type === 'string' && node.props.accessibilityViewIsModal === true &&
+          typeof node.props.onLayout === 'function')[0]!;
+      // The host is 950 px. An unexpanded column frame takes 24 px off each side.
+      const width = measured !== host && !expanded && mode() === 'columns' ? 950 - 2 * 24 : 950;
+      await act(async () => measured.props.onLayout({ nativeEvent: { layout: { width } } }));
+    };
+    const unexpanded: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      await measure();
+      unexpanded.push(mode());
+    }
+    expect(unexpanded).toEqual(['tabs', 'tabs', 'tabs']);
+    await screen.update(frame(false, true));
+    await measure(true);
+    expect(mode()).toBe('columns');
+    await screen.update(frame(true, true));
+    await measure(true);
+    expect(mode()).toBe('tabs');
   });
 
   it('keeps a trigger’s side-pane selection across layouts and always shows its Settings in the centre', async () => {
