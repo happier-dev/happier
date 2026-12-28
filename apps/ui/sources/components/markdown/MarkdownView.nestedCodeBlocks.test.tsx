@@ -6,7 +6,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { splitMarkdownRenderSegments } from './rendering/splitMarkdownRenderSegments';
 import { projectMarkdownFindText } from './rendering/markdownFindProjection';
-import { parseMarkdownSyntax } from './streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from './markdownSyntax';
 import { MarkdownView } from './MarkdownView';
 import { MarkdownCodeBlockWrapStateProvider } from './MarkdownCodeBlockWrapState';
 

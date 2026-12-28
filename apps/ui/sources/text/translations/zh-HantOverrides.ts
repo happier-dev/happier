@@ -5822,6 +5822,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 tooLarge: '由於此檔案對於豐富編輯器來說過大，正在以原始文字編輯。',
                 referenceLinks: '由於此檔案包含參照樣式連結，正在以原始文字編輯。',
                 footnotes: '由於此檔案包含註腳，正在以原始文字編輯。',
+                pipeTables: '此檔案包含 Markdown 表格，因此以原始文字編輯。',
+                images: '此檔案包含 Markdown 圖片，因此以原始文字編輯。',
                 htmlOrJsx: '由於此檔案包含 HTML 或 JSX，正在以原始文字編輯。',
             },
         },

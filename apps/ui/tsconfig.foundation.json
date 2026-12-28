@@ -916,6 +916,7 @@
     "sources/components/markdown/markdownInlineReferences.ts",
     "sources/components/markdown/markdownLineContent.ts",
     "sources/components/markdown/markdownLinkPolicyCore.ts",
+    "sources/components/markdown/markdownSyntax.ts",
     "sources/components/markdown/mermaidWebViewBundle.generated.ts",
     "sources/components/markdown/mermaidWebViewRuntime.ts",
     "sources/components/markdown/rendering/MarkdownLinkPolicyContext.ts",

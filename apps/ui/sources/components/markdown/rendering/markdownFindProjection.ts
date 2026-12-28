@@ -6,7 +6,8 @@ import { normalizeInlineCodeText } from '../parseMarkdownSpansCore';
 import { markdownUiLinkPolicy } from '../enriched/enrichedMarkdownLinkHandling';
 import { readInlineCodeMarkdownLink, type MarkdownLinkNormalizationOptions } from '../markdownLinkPolicyCore';
 import { parseMarkdownTableSources } from '@/components/markdown/parseMarkdownBlock';
-import { parseMarkdownSyntax, readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
+import { readMarkdownReferenceDestination, readMarkdownReferenceDestinations } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
 import { splitMarkdownRenderSegments } from '@/components/markdown/rendering/splitMarkdownRenderSegments';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 

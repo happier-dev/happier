@@ -9,7 +9,7 @@ import { formatSessionInputMentionMarkerV1 } from '@happier-dev/protocol/session
 import type { MarkdownInlineReference } from '@/components/markdown/markdownInlineReferences';
 import { readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '../structured/happierMetaEnvelope';
 import { resolveSessionMediaInlineRenderableImageMimeType } from '@/components/sessions/media/presentation';
-import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
 
 import { extractWorkspaceFileMentions } from '@/components/sessions/linkedFiles/extractWorkspaceFileMentions';
 import { isSafeWorkspaceRelativePath } from '@/utils/path/isSafeWorkspaceRelativePath';

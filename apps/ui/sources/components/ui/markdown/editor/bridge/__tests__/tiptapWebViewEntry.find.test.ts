@@ -1,5 +1,10 @@
 /** @vitest-environment jsdom */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import {
+    evaluateMarkdownRichEligibility,
+    RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+    RICH_MARKDOWN_MAX_BYTES,
+} from '../../core/eligibility/markdownRichEligibility';
 import { tiptapWebViewApi } from '../tiptapWebViewEntry';
 import { readCodeMirrorFindStatus } from '../../../../code/editor/bridge/codeEditorFindBridge';
 import { TIPTAP_WEBVIEW_BUNDLE_JS } from '../tiptapWebViewBundle.generated';
@@ -30,6 +35,38 @@ describe.each([{ name: 'source', api: tiptapWebViewApi }, { name: 'generated bun
             expect(messages.filter(message => message.type === 'docChanged')).toHaveLength(0);
         } finally { runtime.destroy(); root.remove(); }
     });
+
+    it.each([
+        '| Fruit | Count |\n| --- | --- |\n| Pear | 2 |',
+        '![Pear](fruit.png)',
+    ])('preserves %s after changing an unrelated paragraph', async (block) => {
+        const doc = 'Try apples.\n\n' + block;
+        const expected = 'Try plums.\n\n' + block;
+        if (!evaluateMarkdownRichEligibility(doc, {
+    language: 'markdown',
+    maxBytes: RICH_MARKDOWN_MAX_BYTES,
+    htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+}).eligible) {
+            const raw = document.createElement('textarea');
+            raw.value = doc;
+            raw.setRangeText('plums', 4, 10);
+            expect(raw.value).toBe(expected);
+            return;
+        }
+        const messages: Array<{ type: string; payload?: unknown }> = [];
+        const root = document.createElement('div');
+        document.body.appendChild(root);
+        const runtime = api.createRuntime({ root, postEnvelope: message => messages.push(message), config: { readOnly: false, changeDebounceMs: 0 } });
+        try {
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc } });
+            root.querySelector('.ProseMirror p')!.firstChild!.nodeValue = 'Try plums.';
+            await vi.waitFor(() => expect(messages.filter(message => message.type === 'docChanged').at(-1)?.payload)
+                .toMatchObject({ doc: expect.stringContaining('Try plums.') }));
+            runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId: 'save' } });
+            expect(messages.filter(message => message.type === 'docSnapshot').at(-1)?.payload).toEqual({ requestId: 'save', doc: expected });
+        } finally { runtime.destroy(); root.remove(); }
+    });
+
     it('conditionally replaces at the engine after typing interleaves with the caller snapshot', () => {
         const messages: Array<{ type: string; payload?: unknown }> = [];
         const root = document.createElement('div');

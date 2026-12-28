@@ -2,6 +2,11 @@
 import * as React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+    evaluateMarkdownRichEligibility,
+    RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+    RICH_MARKDOWN_MAX_BYTES,
+} from '../core/eligibility/markdownRichEligibility';
 import type { MarkdownEditorSurfaceRef } from '../MarkdownEditor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -70,6 +75,36 @@ describe('real rich Markdown editor', () => {
                 expect(open).toHaveBeenCalledExactlyOnceWith(href, '_blank', 'noopener,noreferrer');
             }
         } finally { restoreAuth(); }
+    });
+
+
+    it.each([
+        '| Fruit | Count |\n| --- | --- |\n| Pear | 2 |',
+        '![Pear](fruit.png)',
+    ])('preserves %s after changing an unrelated paragraph', async (block) => {
+        const value = 'Try apples.\n\n' + block;
+        const expected = 'Try plums.\n\n' + block;
+        const ref = React.createRef<MarkdownEditorSurfaceRef>();
+        let changed = value;
+        if (evaluateMarkdownRichEligibility(value, {
+    language: 'markdown',
+    maxBytes: RICH_MARKDOWN_MAX_BYTES,
+    htmlRoundTripMaxBytes: RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
+}).eligible) {
+            await renderEditor(<TiptapEditorSurface ref={ref} resetKey="preserve-block" value={value}
+                changeDebounceMs={0} onChange={(next) => { changed = next; }} />);
+            await React.act(async () => {
+                document.querySelector('.ProseMirror p')!.firstChild!.nodeValue = 'Try plums.';
+            });
+            await vi.waitFor(() => expect(changed).toContain('Try plums.'));
+            await React.act(async () => { await ref.current!.flushPendingChange(); });
+            expect(ref.current!.getValue()).toBe(expected);
+        } else {
+            const raw = document.createElement('textarea');
+            raw.value = value;
+            raw.setRangeText('plums', 4, 10);
+            expect(raw.value).toBe(expected);
+        }
     });
 
     it('adopts a delayed saved document without emitting an empty edit or losing its visible text', async () => {

@@ -6,7 +6,7 @@ import type { MarkdownBlock } from '../parseMarkdown';
 import { parseMarkdownTableSources, type MarkdownTableCellSource } from '../parseMarkdownBlock';
 import { projectFindTextThroughSourceMap, projectPlainFindText } from './markdownFindProjection';
 import { projectLeafRanges } from './MarkdownFindDecorationContext';
-import { parseMarkdownSyntax } from '../streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from '../markdownSyntax';
 import { readMarkdownSpecialCodeSources } from '../streaming/readMarkdownContainerBlock';
 import type { StreamingTextRevealPreset } from '../streaming/streamingTextRevealConfig';
 import { markdownProfileToLegacyVariant, type MarkdownRenderingProfile } from './MarkdownRenderingProfile';

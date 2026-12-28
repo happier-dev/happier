@@ -6320,6 +6320,8 @@ const enSettingsSourceControl = {
       referenceLinks:
         'Editing as raw text because this file contains reference-style links.',
       footnotes: 'Editing as raw text because this file contains footnotes.',
+      pipeTables: 'Editing as raw text because this file contains a Markdown table.',
+      images: 'Editing as raw text because this file contains a Markdown image.',
       htmlOrJsx: 'Editing as raw text because this file contains HTML or JSX.',
     },
   },

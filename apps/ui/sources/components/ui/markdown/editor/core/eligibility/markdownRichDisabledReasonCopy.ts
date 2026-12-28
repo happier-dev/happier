@@ -25,6 +25,10 @@ export function resolveMarkdownRichDisabledReasonCopy(
             return t('settingsSourceControl.markdownEditMode.disabledReason.referenceLinks');
         case 'footnotes':
             return t('settingsSourceControl.markdownEditMode.disabledReason.footnotes');
+        case 'pipe-tables':
+            return t('settingsSourceControl.markdownEditMode.disabledReason.pipeTables');
+        case 'images':
+            return t('settingsSourceControl.markdownEditMode.disabledReason.images');
         case 'html-or-jsx':
             return t('settingsSourceControl.markdownEditMode.disabledReason.htmlOrJsx');
         default:

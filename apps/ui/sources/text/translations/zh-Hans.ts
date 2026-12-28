@@ -6455,6 +6455,8 @@ export const zhHans: TranslationStructure = {
       tooLarge: '由于此文件对于富文本编辑器来说过大，正在以源码文本编辑。',
       referenceLinks: '由于此文件包含引用样式链接，正在以源码文本编辑。',
       footnotes: '由于此文件包含脚注，正在以源码文本编辑。',
+      pipeTables: '此文件包含 Markdown 表格，因此以源码文本编辑。',
+      images: '此文件包含 Markdown 图片，因此以源码文本编辑。',
       htmlOrJsx: '由于此文件包含 HTML 或 JSX，正在以源码文本编辑。',
     },
   },

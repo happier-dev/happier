@@ -2,7 +2,8 @@ import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOp
 import { isAcceptedHappierUrlProtocol } from '@/utils/url/appScheme';
 import { INLINE_REFERENCE_HREF_PREFIX_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
-import { parseMarkdownSyntax, splitMarkdownIntoBlockSources } from '../streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from '../markdownSyntax';
+import { splitMarkdownIntoBlockSources } from '../streaming/splitMarkdownIntoBlockSources';
 import { hasMarkdownPathCharacterReference, isWorkspaceFileLinkTarget, readInlineCodeWorkspaceFileReference } from '@/utils/workspaceFileReferences/resolveWorkspaceFileReference';
 import {
     isExternallyOpenableMarkdownLink as isExternallyOpenableMarkdownLinkCore,

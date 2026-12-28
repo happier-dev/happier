@@ -13,6 +13,8 @@
  * none, conservatively blocking HTML-containing markdown (R16).
  */
 
+import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
+
 import { createBoundedFifoCache, hashContent } from './_shared';
 import { extractFrontMatter } from './markdownFrontmatter';
 import { stripMarkdownCode } from './stripMarkdownCode';
@@ -22,6 +24,8 @@ export type MarkdownRichIneligibleReason =
     | 'too-large'
     | 'reference-links'
     | 'footnotes'
+    | 'pipe-tables'
+    | 'images'
     | 'html-or-jsx';
 
 export type MarkdownRichEligibility = Readonly<{
@@ -107,6 +111,11 @@ function rememberResult(key: string, result: MarkdownRichEligibility): MarkdownR
     return eligibilityCache.set(key, result);
 }
 
+const UNSUPPORTED_SYNTAX = new Map<string, MarkdownRichIneligibleReason>([
+    ['Table', 'pipe-tables'],
+    ['Image', 'images'],
+]);
+
 const ELIGIBLE: MarkdownRichEligibility = { eligible: true };
 
 /**
@@ -140,6 +149,14 @@ export function evaluateMarkdownRichEligibility(
     const bodyBytes = byteLen(body);
     if (bodyBytes > opts.maxBytes) {
         return rememberResult(key, { eligible: false, reason: 'too-large' });
+    }
+
+    if (body.includes('|') || body.includes('![')) {
+        const cursor = parseMarkdownSyntax(body).cursor();
+        do {
+            const reason = UNSUPPORTED_SYNTAX.get(cursor.name);
+            if (reason) return rememberResult(key, { eligible: false, reason });
+        } while (cursor.next());
     }
 
     // 4) Remove code regions so examples inside code don't trip the blockers.

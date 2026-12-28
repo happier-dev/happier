@@ -21,6 +21,30 @@ describe('evaluateMarkdownRichEligibility', () => {
         expect(evaluateMarkdownRichEligibility(raw, BASE_OPTS)).toEqual({ eligible: true });
     });
 
+
+    it.each([
+        ['| Fruit | Count |\n| --- | --- |\n| Pear | 2 |', 'pipe-tables'],
+        ['> | Fruit | Count |\n> | --- | --- |\n> | Pear | 2 |', 'pipe-tables'],
+        ['![Pear](fruit.png)', 'images'],
+        ['- [![Pear](fruit.png)](menu.md)', 'images'],
+        ['> ![Pear][picture]\n\n[picture]: fruit.png', 'images'],
+        ['![Pear][]\n\n[Pear]: fruit.png', 'images'],
+        ['![Pear]\n\n[Pear]: fruit.png', 'images'],
+    ])('opens %s as raw Markdown', (source, reason) => {
+        expect(evaluateMarkdownRichEligibility(source, BASE_OPTS)).toEqual({ eligible: false, reason });
+    });
+
+    it.each([
+        'Pear | Plum in a sentence.',
+        '\\![Pear](fruit.png)',
+        'Inline `![Pear](fruit.png)` and `| Fruit |`.',
+        '    | Fruit |\n    | --- |\n    ![Pear](fruit.png)',
+        '~~~~\n| Fruit |\n| --- |\n![Pear](fruit.png)\n~~~~',
+        '````md\n```\n| Fruit |\n| --- |\n![Pear](fruit.png)\n```\n````',
+    ])('ignores pipes and image markers that are prose or code in %s', (source) => {
+        expect(evaluateMarkdownRichEligibility(source, BASE_OPTS)).toEqual({ eligible: true });
+    });
+
     it('blocks non-markdown languages as mdx', () => {
         const raw = `# Doc ${docCounter++}`;
         expect(evaluateMarkdownRichEligibility(raw, { ...BASE_OPTS, language: 'mdx' })).toEqual({

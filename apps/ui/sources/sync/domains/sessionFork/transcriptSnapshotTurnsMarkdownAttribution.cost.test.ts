@@ -6,7 +6,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionMessages } from '@/sync/store/domains/messages';
 import { getForkedTranscriptSnapshotCached } from './forkedTranscriptSnapshot';
 import { buildTranscriptTurns, buildTranscriptTurnsCached } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
-import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { parseMarkdownSyntax } from '@/components/markdown/markdownSyntax';
 import {
     readMarkdownCodeBlock,
     readMarkdownContainerBlock,
