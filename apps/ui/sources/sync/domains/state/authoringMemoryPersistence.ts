@@ -28,6 +28,13 @@ const StoredAuthoringMemoryProjectionSchema = createStoredReadSchema(AuthoringMe
 
 type AuthoringMemoryProjection = Readonly<z.output<typeof AuthoringMemoryProjectionSchema>>;
 
+export function forgetRecentMachinePaths(scope: AccountSettingsScope): void {
+    const projection = loadAuthoringMemoryProjection(scope);
+    if (projection?.recentMachinePaths.length) {
+        saveAuthoringMemoryProjection(scope, { ...projection, recentMachinePaths: [] });
+    }
+}
+
 function projectionKey(scope: AccountSettingsScope): string {
     return `authoring-memory:v1:${accountSettingsScopeKeySuffix(scope)}`;
 }

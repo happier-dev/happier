@@ -49,6 +49,26 @@ function createUnboundedLengthWorker(): NativeCryptoWorker {
 }
 
 describe('runNativeCryptoWorkerProbe', () => {
+    it('fails when the worker cannot open X-Wing data keys', async () => {
+        const inner = createFakeCryptoWorker();
+        const worker: NativeCryptoWorker = {
+            ...inner,
+            async decryptDataKeyEnvelopeV1(request) {
+                if (!request.other) return inner.decryptDataKeyEnvelopeV1(request);
+                return { status: 'ok', source: 'reference', items: request.items.map(() => null) };
+            },
+        };
+
+        const report = await runNativeCryptoWorkerProbe({
+            worker,
+            expectedBatchSource: 'reference',
+            requireJsResponsiveness: false,
+        });
+
+        expect(report.checks.dataKey.status).toBe('fail');
+        expect(report.status).toBe('fail');
+    });
+
     it('proves vector parity and invalid item isolation through the worker boundary', async () => {
         const report = await runNativeCryptoWorkerProbe({
             worker: createFakeCryptoWorker(),
@@ -65,7 +85,7 @@ describe('runNativeCryptoWorkerProbe', () => {
         expect(report.checks.fixedLengthDataKey.status).toBe('pass');
         expect(report.checks.jsResponsive.status).toBe('skipped');
         expect(report.status).toBe('pass');
-        expect(report.evidence.dataKey).toMatchObject({ validItems: 5, nullItems: 4 });
+        expect(report.evidence.dataKey).toMatchObject({ validItems: 7, nullItems: 4 });
         expect(report.evidence.secretbox).toMatchObject({ validItems: 9, nullItems: 2 });
         expect(report.evidence.aesGcm).toMatchObject({ validItems: 9, nullItems: 2 });
         expect(report.evidence.invalidItems).toMatchObject({ nullItems: 8, validItemsAfterInvalid: 3 });

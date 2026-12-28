@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { MMKV } from 'react-native-mmkv';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import {
     DoctorSnapshotSchema,
@@ -33,8 +34,12 @@ function resolveDoctorSnapshotAccountId(accountId?: string | null): string {
     return readRegisteredStorageState()?.profile?.id ?? '';
 }
 
+function doctorSnapshotScopePrefix(scope: ServerAccountScope): string {
+    return `${CACHE_PREFIX}:${scope.accountId}:${scope.serverId}:`;
+}
+
 export function buildMachineDoctorSnapshotCacheKey(input: Readonly<{ serverId: string; machineId: string; accountId?: string | null }>): string {
-    return `${CACHE_PREFIX}:${resolveDoctorSnapshotAccountId(input.accountId)}:${input.serverId}:${input.machineId}`;
+    return doctorSnapshotScopePrefix({ ...input, accountId: resolveDoctorSnapshotAccountId(input.accountId) }) + input.machineId;
 }
 
 export function readCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string; accountId?: string | null }>): CachedMachineDoctorSnapshot | null {
@@ -106,6 +111,16 @@ export function writeCachedMachineDoctorSnapshot(input: Readonly<{ serverId: str
     const storage = getStorage();
     if (storage.getString(key) !== raw) storage.set(key, raw);
     decodedCache.set(key, { raw, value: { cachedAt: input.cachedAt, snapshot } });
+}
+
+export function forgetCachedMachineDoctorSnapshots(scope: ServerAccountScope): void {
+    const prefix = doctorSnapshotScopePrefix(scope);
+    const storage = getStorage();
+    for (const key of storage.getAllKeys()) {
+        if (!key.startsWith(prefix)) continue;
+        storage.delete(key);
+        decodedCache.delete(key);
+    }
 }
 
 export function clearCachedMachineDoctorSnapshot(input: Readonly<{ serverId: string; machineId: string; accountId?: string | null }>): void {

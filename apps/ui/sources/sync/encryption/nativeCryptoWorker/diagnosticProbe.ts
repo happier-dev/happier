@@ -17,7 +17,10 @@ import {
     type NativeCryptoWorkerSecretboxJsonItem,
 } from './types';
 import { CRYPTO_GOLDEN_VECTORS } from '@happier-dev/protocol/crypto/cryptoGoldenVectors';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { parseSerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
+
+import xWingVectors from '../../../../../../packages/protocol/src/crypto/fixtures/xWingDraft11Vectors.json';
 
 export type NativeCryptoWorkerProbeCheckStatus = 'pass' | 'fail' | 'skipped';
 
@@ -162,6 +165,21 @@ function supportedOperationsMatch(supportedOperations: readonly NativeCryptoWork
         NATIVE_CRYPTO_WORKER_OPERATION.decryptSecretboxJson,
         NATIVE_CRYPTO_WORKER_OPERATION.decryptAesGcmJson,
     ].every((operation) => supportedOperations.includes(operation));
+}
+
+function buildXWingProbeCases() {
+    return xWingVectors.fixedEnvelopes.map(({ kemVector, purpose, secretbox, dataKey }) => {
+        if (purpose !== 'machine' && purpose !== 'session') throw new Error('Unsupported X-Wing probe purpose');
+        const { ct, seed } = xWingVectors.kem[kemVector];
+        const tag = ENCRYPTED_DATA_KEY_OTHER_TAG.toString(16).padStart(2, '0');
+        const request: NativeCryptoWorkerDataKeyEnvelopeRequest = {
+            scope: probeScope,
+            material: {},
+            items: [{ envelopeBase64: base64FromHex(tag + ct + secretbox) }],
+            other: { recipientSeedBase64: base64FromHex(seed), purpose },
+        };
+        return { request, expected: base64FromHex(dataKey) };
+    });
 }
 
 function buildDataKeyBatches(): readonly NativeCryptoWorkerDataKeyEnvelopeRequest[] {
@@ -415,12 +433,13 @@ export async function runNativeCryptoWorkerProbe(
     let secretboxError: string | null = null;
     let aesGcmError: string | null = null;
 
-    const dataKeyExpected = buildExpectedDataKeyItems();
+    const xWingCases = buildXWingProbeCases();
+    const dataKeyExpected = [...buildExpectedDataKeyItems(), ...xWingCases.map(({ expected }) => expected)];
     const secretboxExpected = buildExpectedSecretboxItems();
     const aesGcmExpected = buildExpectedAesGcmItems();
 
     try {
-        for (const batch of buildDataKeyBatches()) {
+        for (const batch of [...buildDataKeyBatches(), ...xWingCases.map(({ request }) => request)]) {
             const result = okResult(await worker.decryptDataKeyEnvelopeV1(batch));
             if (!result) throw new Error('Data-key worker probe did not complete');
             dataKeyResults.push(result);
@@ -451,7 +470,7 @@ export async function runNativeCryptoWorkerProbe(
     const dataKeyItems = dataKeyResults.flatMap(result => result.items);
     const secretboxItems = secretboxResult?.items ?? [];
     const aesGcmItems = aesGcmResult?.items ?? [];
-    const dataKeyValidIndexes = [0, 1, 2, 3, 8] as const;
+    const dataKeyValidIndexes = dataKeyExpected.flatMap((expected, index) => expected === null ? [] : [index]);
     const dataKeyInvalidIndexes = [4, 5, 6, 7] as const;
     // The only two probe vectors a runtime can open cryptographically and must
     // still reject, because their payload is not exactly one data key.

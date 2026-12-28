@@ -17587,7 +17587,7 @@ settingsSession: {
     logoutSubtitle: "Cerrar sesión en este Home en este dispositivo",
     currentHome: "Home actual",
     logoutHome: ({ home }: { home: string }) => `Cerrar sesión en ${home}`,
-    logoutHomeSubtitle: ({ home }: { home: string }) => `Cierra sesión en ${home} en este dispositivo. Los demás Homes guardados y el servicio de inicio de sesión seguirán conectados. Los borradores y los mensajes no enviados te esperan aquí.`,
+    logoutHomeSubtitle: ({ home }: { home: string }) => `Cierra sesión en ${home} en este dispositivo. Los demás Homes guardados y el servicio de inicio de sesión seguirán conectados. La configuración, los borradores y los mensajes no enviados se guardan en este dispositivo.`,
     forgetAllCredentials: "Cerrar sesión en todas partes en este dispositivo",
     forgetAllCredentialsSubtitle: "Cerrar sesión en todos los Homes y servicios de inicio de sesión y eliminar lo que este dispositivo conserva de ellos, incluidos los borradores y los mensajes no enviados",
     deleteAccount: "Eliminar cuenta",

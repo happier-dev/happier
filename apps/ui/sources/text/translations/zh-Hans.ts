@@ -17105,7 +17105,7 @@ settingsSession: {
     logoutSubtitle: "在此设备上退出此 Home",
     currentHome: "当前 Home",
     logoutHome: ({ home }: { home: string }) => `退出 ${home}`,
-    logoutHomeSubtitle: ({ home }: { home: string }) => `在此设备上退出 ${home}。其他已保存的 Home 和登录服务将保持登录。草稿和未发送的消息会保留在这里。`,
+    logoutHomeSubtitle: ({ home }: { home: string }) => `在此设备上退出 ${home}。其他已保存的 Home 和登录服务将保持登录。设置、草稿和未发送的消息会保留在此设备上。`,
     forgetAllCredentials: "在此设备上退出所有登录",
     forgetAllCredentialsSubtitle: "退出所有 Home 和登录服务，并删除此设备为它们保存的内容，包括草稿和未发送的消息",
     deleteAccount: "删除账户",

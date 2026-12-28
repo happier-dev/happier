@@ -17690,7 +17690,7 @@ settingsSession: {
     logoutSubtitle: "Sair deste Home neste dispositivo",
     currentHome: "Home atual",
     logoutHome: ({ home }: { home: string }) => `Sair de ${home}`,
-    logoutHomeSubtitle: ({ home }: { home: string }) => `Sair de ${home} neste dispositivo. Os outros Homes guardados e o serviço de início de sessão continuarão ligados. Os rascunhos e as mensagens não enviadas esperam por si aqui.`,
+    logoutHomeSubtitle: ({ home }: { home: string }) => `Sair de ${home} neste dispositivo. Os outros Homes guardados e o serviço de início de sessão continuarão ligados. As definições, os rascunhos e as mensagens não enviadas ficam neste dispositivo.`,
     forgetAllCredentials: "Terminar sessão em todos os serviços neste dispositivo",
     forgetAllCredentialsSubtitle: "Sair de todos os Homes e serviços de login e excluir o que este dispositivo guarda para eles, incluindo rascunhos e mensagens não enviadas",
     deleteAccount: "Excluir conta",

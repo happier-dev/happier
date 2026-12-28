@@ -17413,7 +17413,7 @@ settingsSession: {
     logoutSubtitle: "Wyloguj się z tego Home na tym urządzeniu",
     currentHome: "Bieżący Home",
     logoutHome: ({ home }: { home: string }) => `Wyloguj się z ${home}`,
-    logoutHomeSubtitle: ({ home }: { home: string }) => `Wyloguj się z ${home} na tym urządzeniu. Inne zapisane Home i usługa logowania pozostaną zalogowane. Wersje robocze i niewysłane wiadomości będą tu na Ciebie czekać.`,
+    logoutHomeSubtitle: ({ home }: { home: string }) => `Wyloguj się z ${home} na tym urządzeniu. Inne zapisane Home i usługa logowania pozostaną zalogowane. Ustawienia, wersje robocze i niewysłane wiadomości pozostaną na tym urządzeniu.`,
     forgetAllCredentials: "Wyloguj się wszędzie na tym urządzeniu",
     forgetAllCredentialsSubtitle: "Wyloguj się ze wszystkich Home i usług logowania oraz usuń to, co przechowuje dla nich to urządzenie, w tym wersje robocze i niewysłane wiadomości",
     deleteAccount: "Usuń konto",

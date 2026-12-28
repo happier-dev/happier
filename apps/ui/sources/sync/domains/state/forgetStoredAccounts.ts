@@ -1,8 +1,11 @@
 import { Platform } from 'react-native';
 
+import { forgetCachedMachineDoctorSnapshots } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
+
 import { storedKeyNamesAccount, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileLegacyServerIds } from '@/sync/domains/server/serverProfiles';
 
+import { forgetRecentMachinePaths } from './authoringMemoryPersistence';
 import { getPersistenceStorage, publishPersistenceStorageCleared, usesVolatileBrowserStorage } from './persistenceStorage';
 import { prepareWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
 import { forgetAccountWarmCache, forgetWarmCacheWhere } from './warmCachePersistence';
@@ -25,12 +28,17 @@ function storedKeysOf(accounts: StoredAccounts): (key: string) => boolean {
 }
 
 /**
- * Removes only the saved lists (Sessions, computers, usage): copies the Home gives again after the next sign-in.
+ * Removes saved lists (Sessions, computers, usage), plus recent folders and Doctor results on the web.
  * The browser waits for the Account's IndexedDB projection to be removed before leaving.
  */
 export async function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>): Promise<void> {
     if (Platform.OS === 'web') {
-        const removed = await Promise.all(accounts.homeIds.map(homeId => forgetAccountWarmCache(homeId, accounts.accountId)));
+        const removed = await Promise.all(accounts.homeIds.map(async serverId => {
+            const scope = { serverId, accountId: accounts.accountId };
+            forgetRecentMachinePaths(scope);
+            forgetCachedMachineDoctorSnapshots(scope);
+            return forgetAccountWarmCache(serverId, accounts.accountId);
+        }));
         if (removed.some(result => !result)) throw new SavedListsRemovalError();
         return;
     }
