@@ -105,24 +105,6 @@ function parseExistingSessionTemplate(params: Readonly<{
     };
 }
 
-/** Resolves the persisted Account-mode authority for layout-one Session owner content. */
-async function readSessionOwnerMetadataAccountModeTx(params: {
-    tx: Tx;
-    accountId: string;
-}): Promise<"e2ee" | "plain"> {
-    const account = await params.tx.account.findUnique({
-        where: { id: params.accountId },
-        select: { encryptionMode: true },
-    });
-    if (
-        account?.encryptionMode !== "plain"
-        && account?.encryptionMode !== "e2ee"
-    ) {
-        throw new AutomationValidationError("Account encryption mode is unavailable");
-    }
-    return account.encryptionMode;
-}
-
 type ExistingSessionAutomationTarget = Readonly<{
     tx: Tx;
     accountId: string;
@@ -203,15 +185,14 @@ async function readExistingSessionAutomationTargetTx(params: ExistingSessionAuto
     return session;
 }
 
-export async function validateExistingSessionAutomationTargetTx(params: ExistingSessionAutomationTarget): Promise<void> {
+export async function validateExistingSessionAutomationTargetTx(params: ExistingSessionAutomationTarget & { accountMode: "e2ee" | "plain" }): Promise<void> {
     const session = await readExistingSessionAutomationTargetTx(params);
     if (session === undefined) return;
     if (!session) throw new AutomationValidationError("existing session target does not exist");
     if (session.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1) {
-        const accountMode = await readSessionOwnerMetadataAccountModeTx(params);
         const ownerEnvelope = parsePersistedSessionOwnerMetadataEnvelopeV1({
             metadataLayoutVersion: session.metadataLayoutVersion,
-            accountMode,
+            accountMode: params.accountMode,
             ownerMetadata: session.ownerMetadata,
 
         });

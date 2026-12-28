@@ -74,6 +74,7 @@ describe("validateExistingSessionAutomationTargetTx", () => {
             } as any,
             accountId: "owner",
             targetType: "existing_session",
+            accountMode: "plain",
             templateCiphertext: JSON.stringify({
                 kind: "unknown_template_envelope",
                 existingSessionId: "session-1",
@@ -281,6 +282,7 @@ describe("validateExistingSessionAutomationTargetTx", () => {
             tx: tx as any,
             accountId: "owner",
             targetType: "existing_session",
+            accountMode: "plain",
             templateCiphertext: JSON.stringify({
                 kind: "happier_automation_template_plain_v1",
                 payload: { existingSessionId: "session-1" },
@@ -301,12 +303,7 @@ describe("validateExistingSessionAutomationTargetTx", () => {
                 ownerMetadata: true,
             },
         });
-        // The mode authority is a server-owned column; the owner ciphertext is
-        // still never opened.
-        expect(accountFindUnique).toHaveBeenCalledWith({
-            where: { id: "owner" },
-            select: { encryptionMode: true },
-        });
+        expect(accountFindUnique).not.toHaveBeenCalled();
     });
 
     it("fails typed for an unsupported future layout before shared metadata can grant resume authority", async () => {
@@ -329,6 +326,7 @@ describe("validateExistingSessionAutomationTargetTx", () => {
             } as any,
             accountId: "owner",
             targetType: "existing_session",
+            accountMode: "plain",
             templateCiphertext: JSON.stringify({
                 kind: "happier_automation_template_plain_v1",
                 payload: { existingSessionId: "session-1" },
