@@ -5,7 +5,10 @@ import type { HandleCreateSessionOptions } from '../hooks/useCreateNewSession';
 import { storage } from '@/sync/domains/state/storageStore';
 import { EMPTY_SCM_CAPABILITIES } from '@/scm/core/snapshotMappers';
 import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { Modal } from '@/modal';
+import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/session/resolveWorkspaceTargetForSessionFromState';
+import { useWorkspaceReviewCommentsDrafts } from '@/sync/store/hooks';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { seedAndOpenNewSession } from '../newSessionSeedComposer';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
@@ -46,12 +49,14 @@ afterEach(async () => {
     resetSessionDraftRepositoryForTests();
 });
 
-it('includes only the target Home review comments when cold discovery resolves a repository root', async () => {
+it('shares folder review drafts with the Session through reload, repository discovery and Discard', async () => {
+    const previous = storage.getState();
     const activeScope = { serverId: 'home-a', accountId: 'account-a' };
     const active = await activateStorageAccountScope(activeScope);
     const targetServerId = 'home-b';
     const selectedMachineId = 'machine-a';
     const rootPath = '/repo';
+    const selectedPath = '/repo/src';
     const comment = {
         filePath: 'src/a.ts', source: 'file' as const,
         anchor: { kind: 'fileLine' as const, startLine: 4, lineHash: 'lh1:1234567890abcdef' as const },
@@ -60,25 +65,38 @@ it('includes only the target Home review comments when cold discovery resolves a
     };
     const draftA = { ...comment, id: 'outside', body: 'Keep the focused Home comment' };
     const draftB = { ...comment, id: 'target', body: 'Check the target Home change' };
-    const focusedKey = buildWorkspaceCacheKey({ serverId: activeScope.serverId, machineId: selectedMachineId, rootPath });
-    const targetKey = buildWorkspaceCacheKey({ serverId: targetServerId, machineId: selectedMachineId, rootPath });
-    const previous = storage.getState().reviewCommentsDraftsByWorkspaceCacheKey;
-    // The local store already holds drafts under each Home address, for one Machine id.
-    storage.setState({ reviewCommentsDraftsByWorkspaceCacheKey: { [focusedKey]: [draftA], [targetKey]: [draftB] } });
+    const rootDraft = { ...comment, id: 'root', body: 'Keep the repository root comment' };
+    const focusedKey = buildWorkspaceCacheKey({ serverId: activeScope.serverId, machineId: selectedMachineId, rootPath: selectedPath });
+    const makeSession = (id: string, path: string) => createSessionFixture({
+        id, serverId: targetServerId,
+        metadata: { host: 'localhost', machineId: selectedMachineId, path, homeDir: '/home/user' },
+    });
+    storage.setState({
+        sessions: { root: makeSession('root', rootPath), nested: makeSession('nested', selectedPath) },
+        machines: {}, sessionListRowsByServerId: {},
+        machineListByServerId: { [targetServerId]: [createMachineFixture({ id: selectedMachineId, active: true })] },
+    });
+    const rootScope = resolveWorkspaceTargetForSessionFromState(storage.getState(), { sessionId: 'root', serverId: targetServerId });
+    const nestedScope = resolveWorkspaceTargetForSessionFromState(storage.getState(), { sessionId: 'nested', serverId: targetServerId });
+    if (!rootScope || !nestedScope) throw new Error('Expected both Session folders to resolve');
+    storage.getState().activateSessionLocalStateScope(activeScope);
+    storage.getState().upsertWorkspaceReviewCommentDraft(focusedKey, draftA);
+    storage.getState().upsertWorkspaceReviewCommentDraft(rootScope.workspaceCacheKey, rootDraft);
+    storage.getState().upsertWorkspaceReviewCommentDraft(nestedScope.workspaceCacheKey, draftB);
+    storage.getState().clearSessionLocalStateScope();
+    storage.getState().activateSessionLocalStateScope(activeScope);
     const promptStore = createNewSessionPromptStore('Check the workspace');
     const handleCreateSession = vi.fn<(options?: HandleCreateSessionOptions) => void>();
-    const selectedPath = '/repo/src';
     const response = Promise.withResolvers<unknown>();
     machineRpc.mockImplementation(async (request: { method: string; serverId?: string }) => {
         if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT && request.serverId === targetServerId) return response.promise;
         return { success: false, errorCode: 'NOT_SUPPORTED' };
     });
     const hook = await renderHook(() => {
-        const { repositoryRootPath } = useNewSessionRepoScmSnapshot({
+        const { snapshot } = useNewSessionRepoScmSnapshot({
             serverId: targetServerId, machineId: selectedMachineId, path: selectedPath, enrichWorktrees: false,
         });
-        return useNewSessionAttachmentsController({
-            repositoryRootPath,
+        const composer = useNewSessionAttachmentsController({
             flowId: 'find-review-comments',
             isCreating: false,
             promptStore,
@@ -88,9 +106,12 @@ it('includes only the target Home review comments when cold discovery resolves a
             selectedPath,
             targetServerId,
         });
+        return { ...composer, snapshot, rootDrafts: useWorkspaceReviewCommentsDrafts(rootScope), nestedDrafts: useWorkspaceReviewCommentsDrafts(nestedScope) };
     });
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
     try {
-        expect(hook.getCurrent().actionChips.some(chip => chip.key === 'review-comments')).toBe(false);
+        expect(hook.getCurrent().rootDrafts).toEqual([rootDraft]);
+        expect(hook.getCurrent().nestedDrafts).toEqual([draftB]);
         await vi.waitFor(() => expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
             machineId: selectedMachineId, serverId: targetServerId, method: RPC_METHODS.SCM_STATUS_SNAPSHOT,
             payload: expect.objectContaining({ cwd: selectedPath, detail: 'facts' }),
@@ -106,7 +127,8 @@ it('includes only the target Home review comments when cold discovery resolves a
                 capabilities: EMPTY_SCM_CAPABILITIES,
             },
         }));
-        await vi.waitFor(() => expect(hook.getCurrent().actionChips.some(chip => chip.key === 'review-comments')).toBe(true));
+        await vi.waitFor(() => expect(hook.getCurrent().snapshot?.repo.rootPath).toBe(rootPath));
+        expect(hook.getCurrent().actionChips.some(chip => chip.key === 'review-comments')).toBe(true);
         await act(async () => { hook.getCurrent().handleSend(); });
         await vi.waitFor(() => expect(handleCreateSession).toHaveBeenCalledOnce());
         expect(handleCreateSession.mock.calls[0]?.[0]).toMatchObject({
@@ -114,10 +136,31 @@ it('includes only the target Home review comments when cold discovery resolves a
             initialInputReviewComments: { comments: [expect.objectContaining({ id: draftB.id })] },
         });
         expect(handleCreateSession.mock.calls[0]?.[0]?.inputTextOverride).not.toContain(draftA.body);
+        expect(handleCreateSession.mock.calls[0]?.[0]?.inputTextOverride).not.toContain(rootDraft.body);
+        await act(async () => {
+            const badge = hook.getCurrent().attachmentRowItems.find(item => item.key === 'review-comments');
+            if (badge?.kind !== 'badge' || !badge.onRemove) throw new Error('Expected a removable review comments badge');
+            badge.onRemove();
+            const discard = alert.mock.lastCall?.[2]?.find(button => button.style === 'destructive')?.onPress;
+            if (!discard) throw new Error('Expected a Discard button');
+            discard();
+        });
+        expect(hook.getCurrent().nestedDrafts).toEqual([]);
+        expect(hook.getCurrent().rootDrafts).toEqual([rootDraft]);
+        await act(async () => {
+            storage.getState().clearSessionLocalStateScope();
+            storage.getState().activateSessionLocalStateScope(activeScope);
+        });
+        expect(hook.getCurrent().nestedDrafts).toEqual([]);
+        expect(hook.getCurrent().rootDrafts).toEqual([rootDraft]);
+        expect(storage.getState().reviewCommentsDraftsByWorkspaceCacheKey[focusedKey]).toEqual([draftA]);
     } finally {
+        alert.mockRestore();
         await hook.unmount();
-        storage.setState({ reviewCommentsDraftsByWorkspaceCacheKey: previous });
+        storage.getState().clearSessionLocalStateScope();
+        if (previous.sessionLocalStateScope) storage.getState().activateSessionLocalStateScope(previous.sessionLocalStateScope);
         active.dispose();
+        storage.setState(previous);
     }
 });
 

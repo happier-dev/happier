@@ -52,7 +52,7 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
     enabled?: boolean;
     /** Only the open checkout picker consumes these details. */
     enrichWorktrees?: boolean;
-}>): Readonly<{ snapshot: ScmWorkingSnapshot | null; repositoryRootPath: string | null; refreshSnapshot: () => void }> {
+}>): Readonly<{ snapshot: ScmWorkingSnapshot | null; refreshSnapshot: () => void }> {
     const fetchEnabled = input.enabled !== false;
     const target = React.useMemo(() => {
         const machineId = input.machineId?.trim() ?? '';
@@ -178,8 +178,6 @@ export function useNewSessionRepoScmSnapshot(input: Readonly<{
 
     return {
         snapshot: enriched?.source === snapshot ? enriched.snapshot : snapshot,
-        // A retained worktree list can describe the repository without knowing the root of the newly selected checkout.
-        repositoryRootPath: published?.target === target && snapshot?.repo.isRepo ? snapshot.repo.rootPath : null,
         refreshSnapshot,
     };
 }

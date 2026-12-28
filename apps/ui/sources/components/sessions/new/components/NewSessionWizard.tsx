@@ -251,7 +251,6 @@ export interface NewSessionWizardMachineProps {
     setDraftSelectedPath?: (path: string) => void;
     favoriteMachines: ReadonlyArray<string>;
     selectedPath: string;
-    repositoryRootPath?: string | null;
     recentPaths: ReadonlyArray<string>;
     usePathPickerSearch: boolean;
     favoriteDirectories: ReadonlyArray<string>;
@@ -447,7 +446,6 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
         selectedMachineId: props.machine.selectedMachine?.id ?? null,
         selectedMachineHomeDir: props.machine.selectedMachine?.metadata?.homeDir ?? null,
         selectedPath: props.machine.selectedPath,
-        repositoryRootPath: props.machine.repositoryRootPath,
         baseActionChips: [
             ...(props.footer.agentInputExtraActionChips ?? []),
             ...(props.footer.composerDocument?.extraActionChips ?? []),

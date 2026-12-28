@@ -28,9 +28,7 @@ function normalizeText(value: unknown): string {
  *    rows; returning a partial scope would make the daemon search its OWN working directory
  *    (HOME) and offer the user files from an unrelated tree.
  *
- * It deliberately does NOT prefer an SCM repository root the way the review-comments scope
- * does: this is the folder the session will actually run in, and it must be the same folder an
- * existing session on that path would search.
+ * File suggestions and review comments use the folder the session will actually run in.
  */
 export function resolveNewSessionFileSuggestionScope(params: Readonly<{
     targetServerId?: string | null;

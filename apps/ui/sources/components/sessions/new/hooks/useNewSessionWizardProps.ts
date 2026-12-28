@@ -168,7 +168,6 @@ export function useNewSessionWizardProps(params: Readonly<{
     setDraftSelectedPath?: (path: string) => void;
     favoriteMachines: ReadonlyArray<string>;
     selectedPath: string;
-    repositoryRootPath?: string | null;
     recentPaths: ReadonlyArray<string>;
     usePathPickerSearch: boolean;
     favoriteDirectories: ReadonlyArray<string>;
@@ -581,7 +580,6 @@ export function useNewSessionWizardProps(params: Readonly<{
             setDraftSelectedPath: params.setDraftSelectedPath,
             favoriteMachines: params.favoriteMachines,
             selectedPath: params.selectedPath,
-            repositoryRootPath: params.repositoryRootPath,
             recentPaths: params.recentPaths,
             usePathPickerSearch: params.usePathPickerSearch,
             favoriteDirectories: params.favoriteDirectories,
@@ -601,7 +599,6 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.refreshMachineData,
         params.selectedMachine,
         params.selectedPath,
-        params.repositoryRootPath,
         params.setFavoriteDirectories,
         params.setSelectedMachineId,
         params.setSelectedPath,

@@ -125,7 +125,6 @@ export function useNewSessionScreenSimplePanelProps(params: Readonly<{
         | 'onChooseWorkflowMachine'
         | 'selectedMachineHomeDir'
         | 'selectedPath'
-        | 'repositoryRootPath'
         | 'onChangeDirectory'
         | 'pathPopover'
         | 'folderChipState'

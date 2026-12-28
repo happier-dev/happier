@@ -2290,7 +2290,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const [checkoutPickerOpen, setCheckoutPickerOpen] = React.useState(false);
     const [reviewedPromptLink, setReviewedPromptLink] = React.useState<typeof linkedPrompt>(null);
     const reviewingPullRequest = expandedPromptLink !== null && reviewedPromptLink === expandedPromptLink;
-    const { snapshot: repoScmSnapshot, repositoryRootPath, refreshSnapshot: refreshRepoScmSnapshot } = useNewSessionRepoScmSnapshot({
+    const { snapshot: repoScmSnapshot, refreshSnapshot: refreshRepoScmSnapshot } = useNewSessionRepoScmSnapshot({
         serverId: targetServerId,
         machineId: backgroundDetailsReady ? selectedMachineId : null,
         path: selectedPath,
@@ -5934,7 +5934,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             setDraftSelectedPath,
             favoriteMachines,
             selectedPath,
-            repositoryRootPath,
             recentPaths,
             usePathPickerSearch,
             favoriteDirectories,
@@ -6095,7 +6094,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ? chooseWorkflowMachine : undefined,
             selectedMachineHomeDir: displayedMachineHomeDir,
             selectedPath,
-            repositoryRootPath,
             onChangeDirectory: directoryIntentFixed ? undefined : setWorkflowDirectoryWithAction,
             pathPopover,
             folderChipState,
