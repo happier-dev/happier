@@ -181,11 +181,7 @@ describe('VoiceGlance', () => {
                 status: 'interrupted', completion: 'known', sourceId: share.sourceId, target: share.source.target,
             } }));
             expect(screen.getTextContent()).toContain(t('computerUse.strip.pausedDetail', { target: t('computerUse.presentation.tabFallback') }));
-            // Stopped work has nothing left to stop, until Voice has control again.
-            expect(screen.findByTestId('voice-glance-computer-stop-work')).toBeNull();
-            await act(async () => feature.publishComputerControlResult(share, { ok: true, value: {
-                status: 'dispatched', sourceId: share.sourceId, target: share.source.target,
-            } }));
+            // The person may have given the window back on another device, so Stop stays while it is shared for use.
             expect(screen.findByTestId('voice-glance-computer-stop-work')).not.toBeNull();
             await screen.pressByTestIdAsync('voice-glance-computer-stop');
             expect(feature.readComputerShare()).toBeNull();
