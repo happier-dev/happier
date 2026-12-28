@@ -32,7 +32,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { DeploymentEnvironmentCreateIntentInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { buildMachineContentRootUpgradePathV1, MachineContentRootUpgradeStateV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
@@ -424,8 +424,15 @@ describe('real Machine re-pair after Account recovery rotation', () => {
       .toMatchObject({ status: 'present', profile: { id: profile.id, name: profile.name } });
   });
 
-  it('refuses an Environment create retry when re-pairing left only the current Account key', async () => {
-    const { accountId, cli, installation, repaired, serverId, workspace } = fixture;
+  it('answers an Environment create retry with the same Environment after re-pairing brought the original Account key', async () => {
+    const { accountId, cli, credentials, installation, repaired, repairedCredential, serverId, workspace } = fixture;
+    const encryption = repairedCredential.encryption;
+    // The computer reads the original key from the Account's signed recovery history. It is the key the App read there.
+    if (encryption?.type !== 'rotatedContent' || !encryption.legacyContentKey || !credentials.legacyContentKey) {
+      throw new Error('Expected current Account custody with the original content key from re-pair');
+    }
+    expect(timingSafeEqual(encryption.legacyContentKey, Buffer.from(credentials.legacyContentKey, 'base64url')), 'the Account\'s original content key')
+      .toBe(true);
     const name = 'Environment after Account rotation';
     const definition = { from: 'compose', document: 'services:\n  app:\n    image: nginx:1\n', profiles: [], services: ['app'] };
     const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({ serverId, name, requestKey: randomUUID(),
@@ -436,9 +443,17 @@ describe('real Machine re-pair after Account recovery rotation', () => {
     });
     const args = ['actions', 'invoke', DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, '--input-json', JSON.stringify(input),
       '--server-id', repaired.serverId, '--machine-id', repaired.machineId, '--project-directory', workspace, '--yes', '--json'];
-    const refusal = { ok: false, error: { code: 'rotation_requires_fresh_create', details: { environmentName: name } } };
-    expect(await cli('environment-create-without-predecessor', args)).toMatchObject(refusal);
-    expect(await cli('environment-create-retry-without-predecessor', args)).toMatchObject(refusal);
+    const create = async (label: string) => {
+      const answer = await cli(label, args);
+      expect(answer, label).toMatchObject({ ok: true });
+      const result = DeploymentEnvironmentCreateResultV1Schema.parse(answer.data);
+      if (!('environmentId' in result)) throw new Error(`${label} omitted the Environment`);
+      return result;
+    };
+    const created = await create('environment-create-after-rotation');
+    expect(created.replayed).toBeUndefined();
+    // Home compares the commitment made from the original key, so the retry finds the first Environment.
+    expect(await create('environment-create-retry-after-rotation')).toMatchObject({ environmentId: created.environmentId, replayed: true });
   });
 
   it('replaces a connected credential and reopens its shared Team resource label', async () => {
