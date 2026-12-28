@@ -2701,6 +2701,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     } catch {
       throw Object.assign(new Error('Workspace sync source seed root changed after admission'), { code: 'root_changed' });
     }
+    this.notifySourceSeedCopyStarted(request.operationId);
     return await exportSource(canonicalSourcePath, admittedManagedSource);
   }
   notifySourceSeedCopyStarted(operationId: string): void {

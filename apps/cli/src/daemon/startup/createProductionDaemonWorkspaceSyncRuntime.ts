@@ -926,7 +926,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         throw compositionError('workspace_sync_unavailable', 'Workspace sync runtime is unavailable');
       }
       const sync = runtime.managedWorkspaceSync;
-      const exported = await sync.withAuthorizedSourceSeedExport({
+      return await sync.withAuthorizedSourceSeedExport({
         operationId,
         sourceWorkspaceRefId,
         targetMachineId,
@@ -948,17 +948,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           workspaceTransfer: resolveSeedWorkspaceTransfer(contentPolicy, exclusionCandidates),
         });
       });
-      return {
-        ...exported,
-        onDemandScope: {
-          ...exported.onDemandScope,
-          resolvePayloadSourceOnOpen: async (request) => {
-            const source = await exported.onDemandScope.resolvePayloadSourceOnOpen(request);
-            sync.notifySourceSeedCopyStarted(operationId);
-            return source;
-          },
-        },
-      };
     },
     resolutionMaterialDirectory: join(input.activeServerDir, 'workspace-sync', 'resolution'),
     resolveLocalResolutionEndpoint: async (relationshipId, workspaceRefId) => await runtime?.managedWorkspaceSync.resolveLocalResolutionEndpoint(
@@ -1061,7 +1050,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                   contentPolicy: request.contentPolicy, exclusionCandidates: request.exclusionCandidates }),
                 readBlob: chunk => reader.readSourceSeedBlob({ operationId: request.operationId, ...chunk }) });
               try {
-                sync.notifySourceSeedCopyStarted(request.operationId);
                 return await factories.materializeSeedExport({ ...request, targetPath: request.canonicalRoot,
                   daemonLifecycleDir: input.daemonLifecycleDir,
                   requestPayload: async (payload) => {

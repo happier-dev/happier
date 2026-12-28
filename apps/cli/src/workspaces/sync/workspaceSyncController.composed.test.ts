@@ -2253,6 +2253,49 @@ describe('WorkspaceSyncController', () => {
     }
   });
 
+  it('announces a remote handoff copy before scanning its admitted source', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-handoff-copy-progress-'));
+    const rootOwnershipManager = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') });
+    const sourcePath = join(fixture, 'source');
+    const operation = { v: 1 as const, operationId: 'handoff-copy', controllerMachineId: 'm1',
+      alphaWorkspaceRefId: 'a', betaWorkspaceRefId: 'b', contentPolicy: definition.contentPolicy };
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter(), lifecycle: lifecycle(), localServerId: 'home-a', localMachineId: 'm1',
+      resolveWorkspaceRef: id => id === 'a'
+        ? { serverId: 'home-a', machineId: 'm1', rootPath: sourcePath }
+        : { serverId: 'home-a', machineId: 'm2', rootPath: join(fixture, 'target') },
+      rootOwnershipManager,
+    });
+    try {
+      await mkdir(sourcePath);
+      await writeFile(join(sourcePath, 'readme.txt'), 'workspace bytes');
+      const sourceFence = await rootOwnershipManager.tryAcquire({ ownerId: operation.operationId,
+        canonicalRoot: sourcePath, operation: 'handoff' });
+      if ('kind' in sourceFence) throw new Error('Copy fixture could not acquire its source root');
+      try {
+        const request = { operationId: operation.operationId, sourceWorkspaceRefId: 'a',
+          targetMachineId: 'm2', contentPolicy: operation.contentPolicy };
+        const transitions: string[] = [];
+        const exportSource = async (root: string) => {
+          transitions.push('source scan');
+          return readFile(join(root, 'readme.txt'), 'utf8');
+        };
+        await controller.withSourceSeedAuthorization(operation, [sourceFence], async () => {
+          await expect(controller.withAuthorizedSourceSeedExport({ ...request, targetMachineId: 'm3' }, exportSource))
+            .rejects.toMatchObject({ code: 'target_unavailable' });
+          expect(transitions).toEqual([]);
+          await expect(controller.withAuthorizedSourceSeedExport(request, exportSource)).resolves.toBe('workspace bytes');
+          expect(transitions).toEqual(['copy started', 'source scan']);
+        }, { onCopyStarted: () => { transitions.push('copy started'); } });
+      } finally {
+        await sourceFence.release();
+      }
+    } finally {
+      await controller.shutdown();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('exports the admitted managed seed even when the same path exists on the controller', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-managed-seed-'));
     const visibleRoot = join(fixture, 'project');
