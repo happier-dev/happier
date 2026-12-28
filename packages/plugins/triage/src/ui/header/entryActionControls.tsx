@@ -522,10 +522,11 @@ export function TriageEntryActionControls(
     primary === null || sendControl === undefined ? undefined : {
       action: TRIAGE_SESSION_HANDOFF_ACTION_REF_V1,
       prepare: (_id, options) => prepareSend({ action: primary, entryRef, sourceInstanceId }, options),
-      // A declined "Send to this Session?" is the person's choice, not a failure: it settles with no notice (N27).
+      // The detail region presents uncertainty, and declining confirmation settles without a notice (N27).
       onSettled: (execution) => {
+        const outcome = projectPluginActionControlExecutionV1(execution, text);
         const settled = sendControl.onSettled(execution);
-        return isPluginActionConfirmationDeclined(projectPluginActionControlExecutionV1(execution, text)) ? true : settled;
+        return outcome.status === 'outcomeUnknown' || isPluginActionConfirmationDeclined(outcome) ? true : settled;
       },
     };
   const startGroups = sendControl === undefined ? [] : [{
