@@ -1007,6 +1007,43 @@ describe('the Releases Project page', () => {
     expect(handoffs).toHaveLength(1);
   });
 
+  it.each([
+    { previousTag: 'v1', heading: 'GitHub’s notes for the changes since v1' },
+    { previousTag: '', heading: 'Release notes' },
+  ])('labels a mounted notes proposal from the generation comparison ($heading)', async ({ previousTag, heading }) => {
+    const { scope, invoke } = await createReleaseActionHost();
+    const calls: string[] = [];
+    const generatedComparisons: (string | undefined)[] = [];
+    const generatedBody = '## What changed\n\n- Generated';
+    const page = await mountReleases({ rows: [RC4], calls, subPath: 'compose', mountId: 'release-cmd', scope,
+      executeAction: async ({ action, input }): Promise<JsonValue> => {
+        const localId = (action as { localId: string }).localId;
+        if (localId === GITHUB_RELEASE_ACTION_IDS_V1.listReleases) return { kind: 'value', value: { ...emptyPage, rows: [RC4] } };
+        if (localId === GITHUB_RELEASE_ACTION_IDS_V1.generateReleaseNotes) {
+          generatedComparisons.push(ForgeReleaseActionInputSchemasV1.generateReleaseNotes.parse(input).previousTagName);
+          return { kind: 'value', value: { name: 'Generated release', body: generatedBody } };
+        }
+        return { kind: 'unavailable', failure: { class: 'transient', code: 'not-under-test' } };
+      } });
+    await page.findByRole('button', { name: 'Write my own' });
+    const setComparison = (value: string) => invoke(page, 'release-cmd', { kind: 'setField', field: 'previousTagName', value });
+    await act(async () => { expect(await setComparison(previousTag)).toEqual({ status: 'applied' }); });
+    await act(async () => {
+      expect(await invoke(page, 'release-cmd', { kind: 'command', command: 'generate' })).toEqual({ status: 'applied' });
+    });
+    expect(generatedComparisons).toEqual([previousTag || undefined]);
+
+    await act(async () => { expect(await setComparison('v2')).toEqual({ status: 'applied' }); });
+    expect(await page.queryByText(heading)).toBeDefined();
+    expect(await page.queryByText('GitHub’s notes for the changes since v2')).toBeUndefined();
+    await act(async () => {
+      expect(await invoke(page, 'release-cmd', { kind: 'applyGenerated', mode: 'use' })).toEqual({ status: 'applied' });
+    });
+    await page.findByRole('textbox', { label: 'Release notes', value: generatedBody });
+    expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.createReleaseDraft);
+    expect(calls).not.toContain(GITHUB_RELEASE_ACTION_IDS_V1.editReleaseDraft);
+  });
+
   it('drives the editor’s guard, conflict, uncertain-result and generated-proposal transitions through the mounted Action', async () => {
     const { scope, invoke } = await createReleaseActionHost();
     const calls: string[] = [];

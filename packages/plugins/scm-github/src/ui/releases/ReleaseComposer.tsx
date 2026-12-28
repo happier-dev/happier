@@ -374,6 +374,7 @@ function ComposerSheet(
 
   const generating = busy === 'generateReleaseNotes';
   const notesStart = fields.body === '' && !generating && !proposal;
+  const proposalPreviousTag = snapshot.proposalFor?.previousTagName;
   const proposalPanel = proposal ? (
     <Stack
       gap="small"
@@ -390,11 +391,13 @@ function ComposerSheet(
         <Icon name="generate" size="small" tone="secondary" />
         <Text
           variant="label"
-          value={t(
-            'plugins.github.releases.compose.proposal.title',
-            'GitHub’s notes for the changes since {tag}',
-            { tag: fields.previousTagName || props.previousTag },
-          )}
+          value={proposalPreviousTag
+            ? t(
+                'plugins.github.releases.compose.proposal.title',
+                'GitHub’s notes for the changes since {tag}',
+                { tag: proposalPreviousTag },
+              )
+            : t('plugins.github.releases.compose.notes', 'Release notes')}
         />
       </Row>
       <Stack gap="none" style={{ maxHeight: 220, overflow: 'hidden' }}>
