@@ -774,11 +774,13 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
         // This observation belongs to one invalidation, never a later focus or retry.
         const summaryInvalidation = summaryInvalidationRef.current;
         summaryInvalidationRef.current = null;
+        const failureReadUnfinished = firstFailedReadRef.current?.signal.aborted === true;
+        const reopeningUnfinishedFailure = failureReadUnfinished && summaryInvalidation === null && pendingRefreshRevision === null;
         // Recording a completed revision clears pendingRefreshRevision. That
         // transition acknowledges the load; it is not another read request.
-        if (summaryInvalidation === null && pendingRefreshRevision === null
+        if (!failureReadUnfinished && summaryInvalidation === null && pendingRefreshRevision === null
             && loadedDetail?.contentIdentity === contentIdentity) return;
-        if (summaryInvalidation !== 'materialized' || pendingRefreshRevision !== null) attentionRefreshNeededRef.current = true;
+        if (!reopeningUnfinishedFailure && (summaryInvalidation !== 'materialized' || pendingRefreshRevision !== null)) attentionRefreshNeededRef.current = true;
         const requestScopeKey = contentIdentity;
         /**
          * A background invalidation restates what changed; it does not reopen
@@ -835,7 +837,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 void backgroundHistory?.catch(() => undefined);
                 void backgroundAttention?.catch(() => undefined);
                 const knownTerminalTransition = isBackgroundRefresh && loadedDetail.terminal === false && observedTerminal;
-                if (isBackgroundRefresh && !knownTerminalTransition && summaryInvalidation !== 'materialized'
+                if (isBackgroundRefresh && !reopeningUnfinishedFailure && !knownTerminalTransition && summaryInvalidation !== 'materialized'
                     && (summaryInvalidation === 'refresh' || pendingRefreshRevision === null)) {
                     await refreshWorkflowRunById(runId, { signal: controller.signal, fence: lifetime, accountLifetime: lifetime });
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
@@ -848,7 +850,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 const summaryTerminal = refreshedSummary === undefined || refreshedSummary === null
                     ? observedTerminal
                     : isTerminalWorkflowRunState(refreshedSummary.state);
-                if (terminalBackgroundRefresh && summaryTerminal
+                if (!failureReadUnfinished && terminalBackgroundRefresh && summaryTerminal
                     && refreshedSummary?.revision === loadedDetail.revision
                     && getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)]?.history.loaded === true) {
                     setLoadState('ready');
@@ -1026,7 +1028,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     } catch {
                         if (isCurrent()) setFirstFailedInvocationResolution('error');
                     } finally {
-                        if (firstFailedReadRef.current === controller) firstFailedReadRef.current = null;
+                        // A hidden Run still needs this lookup when it opens again.
+                        if (firstFailedReadRef.current === controller && !controller.signal.aborted) firstFailedReadRef.current = null;
                         retirement.dispose();
                     }
                 };

@@ -3185,6 +3185,64 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(readContentProps()?.invocationHistoryComplete).toBe(true));
     });
 
+    it('resumes an aborted failure lookup on reopening and keeps the settled failure', async () => {
+        const runId = '11111111-1111-4111-8111-111111111111';
+        const run = createWorkflowRunSummaryFixture({ id: runId, state: 'failed' });
+        const failed = createWorkflowInvocationIndexFixture({
+            id: '99999999-9999-4999-8999-999999999999', sequence: '90', lifecycle: 'failed',
+        });
+        const firstRead = createDeferred<ReturnType<typeof invocationPage>>();
+        const failureSignals: AbortSignal[] = [];
+        detailActions.listRuns.mockResolvedValue({ runs: [run], metadataByRunId: {} });
+        detailActions.getRun.mockResolvedValue({
+            run, definition: DEFINITION, authoredDefinition: DEFINITION,
+            acceptedContext: ACCEPTED_CONTEXT, callerAccess: { canEdit: true }, checkpoint: null,
+        });
+        detailActions.listInvocations.mockImplementation(async (
+            input: Readonly<{ lifecycles?: readonly string[] }>, signal: AbortSignal,
+        ) => {
+            if (input.lifecycles?.length === 1 && input.lifecycles[0] === 'failed') {
+                failureSignals.push(signal);
+                return failureSignals.length === 1 ? firstRead.promise : invocationPage([failed]);
+            }
+            return { ...invocationPage([]), nextCursor: 'more-history' };
+        });
+        detailActions.getInvocation.mockResolvedValue({ invocation: {
+            index: failed, parentRevision: run.revision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1', blockKind: 'root', attempt: failed.attempt,
+                logicalInvocationRecordId: failed.id, invocationPath: { blockId: '$root', scope: [] },
+            }),
+        } });
+        const navigation = { ...routerSpy, replace: vi.fn() };
+        const destination = (visible: boolean) => React.createElement(DestinationInstanceHost, {
+            tabId: 'workflow-run-tab',
+            ref: { kind: 'workflowRun', params: { runId } },
+            pathname: `/workflows/runs/${runId}`,
+            focused: visible, visible, navigation,
+            children: createRunScreenElement(),
+        });
+        const screen = await renderScreen(destination(true));
+        await vi.waitFor(() => expect(readContentProps()?.invocationsLoaded).toBe(true));
+        expect(readContentProps()?.firstFailedInvocationResolution).toBe('loading');
+        expect(failureSignals).toHaveLength(1);
+
+        await screen.update(destination(false));
+        expect(failureSignals[0]?.aborted).toBe(true);
+        await act(async () => firstRead.reject(new DOMException('Aborted', 'AbortError')));
+        expect(failureSignals).toHaveLength(1);
+
+        await screen.update(destination(true));
+        await vi.waitFor(() => expect(readContentProps()?.firstFailedInvocationId).toBe(failed.id));
+        expect(readContentProps()?.firstFailedInvocationResolution).toBe('resolved');
+        expect(failureSignals).toHaveLength(2);
+
+        await screen.update(destination(false));
+        await screen.update(destination(true));
+        expect(readContentProps()?.firstFailedInvocationId).toBe(failed.id);
+        expect(failureSignals).toHaveLength(2);
+    });
+
     it('keeps failure discovery unresolved through loading and error without discarding the result preview', async () => {
         const failedPage = createDeferred<ReturnType<typeof invocationPage>>();
         const run = createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111', state: 'succeeded' });
