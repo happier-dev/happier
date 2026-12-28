@@ -234,5 +234,5 @@ export function useSoftwareTargetsDraft(openedFor?: StoreSoftwareTarget): Target
   const [chosen, setChosen] =
     React.useState<ReadonlyMap<string, StoreSoftwareTarget>>(() => openedFor?.machine
       ? new Map([[openedFor.machine.machineId, openedFor]]) : NO_TARGETS);
-  return page ?? { chosen, setChosen };
+  return openedFor?.machine || !page ? { chosen, setChosen } : page;
 }

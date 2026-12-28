@@ -280,13 +280,21 @@ it('keeps recipe fields and presets available when a selected Machine lacks the 
     expect(switches().filter(node => node.props.value)).toHaveLength(0);
     expect(network.requests).toHaveLength(0);
     const { SoftwareTargetsDraftProvider } = await import('./StoreSoftwareTargets');
-    const page = (value: typeof ref) => <SoftwareTargetsDraftProvider>
-        <StoreSoftwareRouteListing key={value.recipeId} reference={{ ...route.reference, value }} pushed={false} onClose={() => {}} />
+    const page = (value: typeof ref, openedFor?: typeof target, pushed = false) => <SoftwareTargetsDraftProvider>
+        <StoreSoftwareRouteListing key={openedFor ? `${value.recipeId}:${pushed}` : value.recipeId}
+            reference={{ ...route.reference, value, target: openedFor }} pushed={pushed} onClose={() => {}} />
     </SoftwareTargetsDraftProvider>;
     await screen.update(page({ ...ref, recipeId: 'other-1' }));
     await act(async () => { targetSwitch('machine-0').props.onValueChange(true); });
     await screen.update(page(ref));
     expect(targetSwitch('machine-0').props.value).toBe(true);
+    const openedFor = { ...target, machine: { ...target.machine, machineId: 'machine-1' } };
+    for (const pushed of [false, true]) {
+        await screen.update(page(ref, openedFor, pushed));
+        expect(['machine-0', 'machine-1'].filter(id => targetSwitch(id).props.value)).toEqual(['machine-1']);
+    }
+    await screen.update(page(ref));
+    expect(['machine-0', 'machine-1'].filter(id => targetSwitch(id).props.value)).toEqual(['machine-0']);
     await act(async () => { targetSwitch('machine-1').props.onValueChange(true); });
     expect(targetSwitch('machine-1').props.value).toBe(true);
     await waitForHomeGovernance(() => {
@@ -707,7 +715,10 @@ it('keeps offline and retired Machines unavailable without a queued read or ambi
     expect(network.requests).toHaveLength(0);
 });
 
-it('prepares one full-target review then submits one public Apply without executing effects during selection', async () => {
+it.each([
+    { name: 'reviews the explicitly opened Machine in the pane and pushed listing', explicitListing: true },
+    { name: 'prepares one full-target review then submits one public Apply without executing effects during selection', explicitListing: false },
+])('$name', async ({ explicitListing }) => {
     const { target, homeId, machines } = await setup();
     await publishSoftwareDeclarations(target.scope, [recipe]);
     const active = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -896,6 +907,39 @@ it('prepares one full-target review then submits one public Apply without execut
             return { body: { v: 1, actionId, requestId: envelope.requestId, execution } };
         },
     });
+    }
+    if (explicitListing) {
+        const { ModalProvider } = await import('@/modal');
+        const { StoreSoftwareRouteListing } = await import('./StoreSoftwarePage');
+        const { SoftwareTargetsDraftProvider } = await import('./StoreSoftwareTargets');
+        const { Switch } = await import('@/components/ui/forms/Switch');
+        const inputs = { manager: 'apt', packages: [{ name: 'exact-package', version: '2.1' }] };
+        const openedFor = { ...target, machine: { ...target.machine, machineId: 'machine-1' } };
+        const page = (pushed: boolean, explicit: boolean) => <ModalProvider>
+            <SoftwareTargetsDraftProvider>
+                <StoreSoftwareRouteListing key={explicit ? `explicit-${pushed}` : 'untargeted'}
+                    reference={{ type: 'software', value: ref, inputs, target: explicit ? openedFor : undefined }}
+                    pushed={pushed} onClose={() => {}} />
+            </SoftwareTargetsDraftProvider>
+        </ModalProvider>;
+        const screen = await renderScreen(page(false, false));
+        const firstSwitch = () => screen.root.findByProps({
+            testID: 'store.software.listing.target.machine-0',
+        }).findByType(Switch);
+        await waitForHomeGovernance(() => expect(firstSwitch().props.disabled).toBe(false));
+        await act(async () => { firstSwitch().props.onValueChange(true); });
+        for (const pushed of [false, true]) {
+            await screen.update(page(pushed, true));
+            await screen.pressByTestIdAsync('store.software.listing:primary');
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId('store.software.review.target.machine-1'))).toBe(true));
+            expect(screen.findByTestId('store.software.review.target.machine-0') === null).toBe(true);
+            await screen.pressByTestIdAsync('store.software.review.cancel');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.review') === null).toBe(true));
+        }
+        await screen.update(page(false, false));
+        expect(firstSwitch().props.value).toBe(true);
+        expect(applied).toEqual([]);
+        return;
     }
     const { StoreSoftwareEntry } = await import('./StoreSoftwareEntry');
     let detail: StoreSoftwareEntryState | undefined;
