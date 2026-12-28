@@ -525,6 +525,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
           const seededCopy = prepared.copyOnceBaseline !== undefined
             && (prepared.action.contentPolicy.contentOnly || isSharedProjectSourceSeed(prepared.action.contentPolicy.selection, operation?.context));
           if (!seededCopy && !sameExecutionWorkspace(preparedInput)) {
+            operation?.admittedInput.onCopyStarted?.();
             status = assertWorkspaceSyncStatusClean(await deps.sync.copyOnce(copyOnceInput(preparedInput), input.signal, operation?.fence?.ownershipHandles));
           }
         } else if (prepared.action.kind === 'relationship' && prepared.action.flushBeforeCommit) {
