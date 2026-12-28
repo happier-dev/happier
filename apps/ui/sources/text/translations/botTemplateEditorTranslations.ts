@@ -2,6 +2,21 @@ import type { SupportedLanguage } from '../_all';
 
 type Count = { count: number };
 
+const releaseVersionRequired = {
+    en: 'Use a higher version number to share this template.',
+    fr: 'Utilisez un numéro de version supérieur pour partager ce modèle.',
+    de: 'Verwende eine höhere Versionsnummer, um diese Vorlage zu teilen.',
+    es: 'Usa un número de versión superior para compartir esta plantilla.',
+    it: 'Usa un numero di versione più alto per condividere questo modello.',
+    pt: 'Usa um número de versão superior para partilhar este modelo.',
+    ca: 'Fes servir un número de versió superior per compartir aquesta plantilla.',
+    ja: 'このテンプレートを共有するには、より大きいバージョン番号を指定してください。',
+    ru: 'Чтобы поделиться шаблоном, укажите более высокий номер версии.',
+    pl: 'Użyj wyższego numeru wersji, aby udostępnić ten szablon.',
+    'zh-Hans': '请使用更高的版本号来分享此模板。',
+    'zh-Hant': '請使用更高的版本號碼來分享此範本。',
+} satisfies Record<SupportedLanguage, string>;
+
 const personalFacts = {
     en: ({ count }: Count) => `${count} ${count === 1 ? 'fact' : 'facts'} about you`,
     fr: ({ count }: Count) => `${count} ${count === 1 ? 'fait' : 'faits'} vous concernant`,
@@ -86,7 +101,8 @@ function copy(words: readonly string[], language: SupportedLanguage) {
     const starts: typeof startsAs.en = startsAs[language];
     const comparisons: typeof sourceComparisons.en = sourceComparisons[language];
     const facts: typeof personalFacts.en = personalFacts[language];
-    return { ...starts, ...comparisons, invalidSkillName: invalidSkillName[language], personalFacts: facts,
+    return { ...starts, ...comparisons, releaseVersionRequired: releaseVersionRequired[language],
+        invalidSkillName: invalidSkillName[language], personalFacts: facts,
         needsCatalogUnavailable: catalogs[language][0], needsCatalogEmpty: catalogs[language][1],
         fromMemory: words[0]!, memoryDescription: words[1]!, personalFact: words[2]!,
         skillsDescription: words[3]!, keepPrivate: words[4]!, asIs: words[5]!, generalCopy: words[6]!, reviewFiles: words[7]!,

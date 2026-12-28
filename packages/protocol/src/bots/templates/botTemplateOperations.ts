@@ -288,7 +288,7 @@ export function createBotTemplateActionExecuteV1(port: BotTemplateOperationPortV
       let revision;
       if (reused && previous?.state === 'released' && current) { release = previous.release; revision = current.revision; }
       else {
-        if (previous?.state === 'released' && !semverGt(input.version, previous.release.version)) return failure('version_mismatch');
+        if (previous?.state === 'released' && !semverGt(input.version, previous.release.version)) return failure('bot_template_release_version_required');
         const envelope = { v: 1 as const, state: 'released' as const, release };
         // Deliberately no savedBy or source: the released Artifact contains portable reviewed bytes only.
         const write = { artifactId: draft.releaseArtifactId, header: projectBotTemplateArtifactHeaderV1WithPublishedAs(envelope, current), body: JSON.stringify(envelope), savedBy: null, signal };

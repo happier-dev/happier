@@ -559,9 +559,9 @@ describe('template Actions through the executor', () => {
       version: '1.0.0', changelog: 'First release' };
     await f.run('template.release', input);
     expect(await f.run('template.release', { ...input, changelog: 'Unreviewed replacement notes' }))
-      .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+      .toMatchObject({ ok: false, errorCode: 'bot_template_release_version_required' });
     expect(await f.run('template.release', { ...input, version: '0.9.0' }))
-      .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+      .toMatchObject({ ok: false, errorCode: 'bot_template_release_version_required' });
     const next = { ...input, version: '1.1.0', changelog: 'A deliberate new publication' };
     expect(await f.run('template.release', next)).toMatchObject({ ok: true, result: {
       reused: false, release: { version: next.version, changelog: next.changelog, content } } });
@@ -580,7 +580,7 @@ describe('template Actions through the executor', () => {
       reused: false, release: { releasedAtMs: input.releasedAtMs, version: input.version, changelog: input.changelog, content } } });
     expect(JSON.parse(String(f.boundary.rows.get(releaseId)!.body)).release.releasedAtMs).toBe(input.releasedAtMs);
     expect(await f.run('template.release', { ...input, releasedAtMs: 54322 }))
-      .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+      .toMatchObject({ ok: false, errorCode: 'bot_template_release_version_required' });
   });
 
   it('keeps content operations usable when a headless host has no presenter', async () => {
@@ -613,7 +613,7 @@ describe('template Actions through the executor', () => {
     await f.run('template.draft', { sourceSessionRef, draftArtifactId: draftId, expectedRevision: input.expectedRevision, content: changed });
     expect(f.boundary.rows.get(releaseId)!.body).toEqual(releasedBody);
     expect(await f.run('template.release', { ...input, expectedRevision: { headerVersion: 2, bodyVersion: 2 } }))
-      .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+      .toMatchObject({ ok: false, errorCode: 'bot_template_release_version_required' });
     expect(await f.run('template.release', { ...input, expectedRevision: { headerVersion: 2, bodyVersion: 2 }, version: '1.0.1' }))
       .toMatchObject({ ok: true, result: { release: { version: '1.0.1', content: changed } } });
   });

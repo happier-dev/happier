@@ -596,6 +596,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         || code === 'currentness_conflict' || code === 'coach_remedy_unavailable' || code === 'coach_evidence_not_current') {
         return t('approvals.conflictFailure');
     }
+    if (code === 'bot_template_release_version_required') return t('botTemplates.releaseVersionRequired');
     if (code === 'version_mismatch' || code === 'version-mismatch') return t('artifacts.browser.conflict.title');
     if (code === 'artifact_not_found' || code === 'not_found') return t('artifacts.notFound');
     if (code === 'artifact_content_unavailable') {

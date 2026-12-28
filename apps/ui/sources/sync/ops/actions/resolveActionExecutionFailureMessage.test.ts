@@ -914,6 +914,13 @@ describe('Action failure presentation', () => {
             .toBe(t('errors.machineAdminAccessRequired'));
     });
 
+    it('distinguishes a template release version bump from a stale reviewed revision', () => {
+        expect(resolveActionExecutionErrorMessage({ code: 'bot_template_release_version_required' }, 'Share failed'))
+            .toBe(t('botTemplates.releaseVersionRequired'));
+        expect(resolveActionExecutionErrorMessage({ code: 'version_mismatch' }, 'Share failed'))
+            .toBe(t('artifacts.browser.conflict.title'));
+    });
+
     it('keeps dashboard deletion refusals distinct from a generic delete failure', () => {
         for (const [code, key] of [
             ['widget_area_layout_default_protected', 'projects.dashboard.defaultProtected'],
