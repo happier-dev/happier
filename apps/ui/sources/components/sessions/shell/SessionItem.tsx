@@ -792,7 +792,7 @@ const SessionItemContent = React.memo(
         // While choosing sessions a row is a choice: no actions over its title (lab list-sel).
         const touchRosterActions = showTalkAction && touchPrimaryPointer && !rowSelection.isSelectionMode;
         // Engaged: the pointer on the row or its actions, keyboard focus inside it, or one of its menus open. The
-        // actions then take the row's end and its status hides (owner 2026-11-11); a touch roster keeps them beside it.
+        // actions take the row's end or sit beside its request. A touch roster shows its actions at rest.
         const hoverEngaged = isWeb && isBeingDragged !== true && !touchRosterActions && !rowSelection.isSelectionMode
             && (isRowHovered || isActionsHovered || keyboardFocusWithin || tagMenuOpen || moreMenuOpen);
         const showRowActions = isBeingDragged !== true && (touchRosterActions || hoverEngaged);
@@ -1618,8 +1618,8 @@ const SessionItemContent = React.memo(
                 ))}
             </View>
         );
-        // The row's actions: beside its status on a touch roster row (no hover there), and over the row's end while
-        // the row is engaged on the web, where they replace the status (owner 2026-11-11).
+        // A touch roster shows its actions beside the status. On the web they appear over the title's end,
+        // replacing passive status or sitting beside Review request.
         const rowActionButtons = showRowActions ? (<>
             {showTagAction ? (
                 <DropdownMenu
@@ -2043,7 +2043,11 @@ const SessionItemContent = React.memo(
                 </>}
                 children={!rowLayout && showBelowTagChips ? renderTagChipRow('below') : null}
                 fallbackLines={detailLines}
-                engagedTrailing={hoverEngaged && rowActionCount > 0 ? { node: <>{triageButtons}{rowActionButtons}</>, actionCount: rowActionCount } : null}
+                engagedTrailing={hoverEngaged && rowActionCount > 0 ? {
+                    node: <>{triageButtons}{rowActionButtons}</>,
+                    actionCount: rowActionCount,
+                    keepRestingControl: showTrailingAttentionIndicator && hasRequestControl,
+                } : null}
                 trailingProps={{
                     testID: 'session-item-right-area',
                     onPointerEnter: isWeb ? handleActionsHoverIn : undefined,

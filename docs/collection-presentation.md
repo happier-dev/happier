@@ -378,7 +378,10 @@ A lone status mark sits at the trailing gap from the title (a status word keeps 
 row is engaged (pointer on it, keyboard focus inside it, or one of its menus open), `engagedTrailing` puts its
 actions at the row's far end in place of the status: the resting trailing content keeps its box, hidden and out
 of the accessibility tree, so the title never reflows, and on the web the title fades out under the actions
-rather than under a painted backdrop. Touch rows have no hover and keep their status (owner 2026-11-11).
+rather than under a painted backdrop. In 0.3 development, Sessions set `engagedTrailing.keepRestingControl`
+when the trailing slot holds Review request. The control keeps its resting position and remains available while
+the actions sit to its left. The web title fades under the wider action band. Touch rows have no hover and keep
+their status (owner 2026-11-11).
 Child keys and expanded/collapsed rollup facts remain separate from row content,
 so the existing collection model retains hierarchy, selection and navigation.
 

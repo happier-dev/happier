@@ -1703,7 +1703,7 @@ describe('SessionItem activity time', () => {
         expect(screen.getTextContent()).not.toContain(sessionPath);
     });
 
-    it.each([false, true])('keeps the request slot mounted on hover (in Needs you shelf: %s)', async (inAttentionShelf) => {
+    it.each([false, true])('keeps the request slot mounted and available on hover (in Needs you shelf: %s)', async (inAttentionShelf) => {
         // A hovered row listens on the document for the pointer leaving it.
         vi.stubGlobal('document', new EventTarget());
         onTestFinished(() => { vi.unstubAllGlobals(); });
@@ -1729,6 +1729,7 @@ describe('SessionItem activity time', () => {
                 compact
                 compactMinimal
                 inAttentionShelf={inAttentionShelf}
+                onTogglePinned={vi.fn()}
             />,
         );
         const findSlot = () => screen.root.findAll((node) => typeof node.type === 'string'
@@ -1738,7 +1739,10 @@ describe('SessionItem activity time', () => {
         // The row and the slot share one pointer entry: entering the slot from the pane also hovers the row.
         const row = screen.root.findAll((node) => typeof node.type === 'string' && typeof node.props.onPointerEnter === 'function'
             && node.findAll((child) => child === slot).length > 0)[0];
+        expect(screen.findHostByTestId('session-item-pin-action')).toBeNull();
         await act(async () => { row.props.onPointerEnter(); });
+        expect(screen.findHostByTestId('session-item-pin-action')).toBeTruthy();
+        expect(screen.findHostByTestId('session-item-right-area:rest')!.props['aria-hidden']).toBeUndefined();
         expect(findSlot() === slot, 'entering the row kept the slot instance').toBe(true);
         await act(async () => { row.props.onPointerLeave(); });
         expect(findSlot() === slot, 'leaving the row kept the slot instance').toBe(true);

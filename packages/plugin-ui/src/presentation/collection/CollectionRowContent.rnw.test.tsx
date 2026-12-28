@@ -1,12 +1,12 @@
 import { act } from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { HappierCollectionRowContent } from './CollectionRowContent.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 
 const FILLS = Object.freeze({ selected: '#e0e0e0', hover: '#f0f0f0' });
 
-function row(engaged: boolean) {
+function row(engaged: boolean, options?: { onReview: () => void; lined: boolean }) {
   return (
     <HappierCollectionRowContent
       density="compact"
@@ -16,11 +16,15 @@ function row(engaged: boolean) {
         <span data-testid="title">A long Session title that truncates</span>
       }
       trailingProps={{ testID: 'trailing' }}
-      trailing={<span data-testid="status">●</span>}
+      lines={options?.lined ? [{ key: 'detail', start: <span>Detail</span> }] : undefined}
+      trailing={options
+        ? <button data-testid="review" onClick={options.onReview}>Review request</button>
+        : <span data-testid="status">●</span>}
       engagedTrailing={
         engaged
           ? {
               actionCount: 2,
+              keepRestingControl: options != null,
               node: (
                 <>
                   <button data-testid="pin">pin</button>
@@ -40,6 +44,26 @@ function row(engaged: boolean) {
 }
 
 describe('HappierCollectionRowContent engaged trailing (owner 2026-11-11)', () => {
+  it.each([false, true])('keeps the review control visible and usable beside the actions (lined: %s)', async (lined) => {
+    const onReview = vi.fn();
+    const view = mountThroughReactNativeWeb(row(false, { onReview, lined }));
+    try {
+      const q = (id: string) => view.container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+      const review = q('review');
+      await view.render(row(true, { onReview, lined }));
+      expect(q('review')).toBe(review);
+      expect(review.closest('[aria-hidden="true"]')).toBeNull();
+      expect(getComputedStyle(review.parentElement!).opacity).not.toBe('0');
+      expect(q('trailing').contains(q('pin'))).toBe(true);
+      // The action band starts to the left of the resting box. The browser test checks the actual hit boxes.
+      expect(getComputedStyle(q('more').parentElement!).right).toBe('100%');
+      await act(async () => { review.click(); });
+      expect(onReview).toHaveBeenCalledOnce();
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('swaps the status for the row actions at the far end, keeping the status box so the title never reflows', async () => {
     const view = mountThroughReactNativeWeb(row(false));
     try {
