@@ -2191,7 +2191,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     return await deps.resolveRemoteReleaseTarget({ ssh, knownHostsMode });
   }
 
-  async function readRemoteStatus(params: Readonly<{ parsed: RelayRuntimeTaskParams; ssh: SystemTaskSshConnectionConfig }>): Promise<RelayRuntimeStatusSnapshot> {
+  async function resolveRemoteService(params: Readonly<{ parsed: RelayRuntimeTaskParams; ssh: SystemTaskSshConnectionConfig }>) {
     const knownHostsMode: 'app' | 'system' = params.ssh.knownHostsPath ? 'app' : 'system';
     const target = await resolveRemoteTarget(params.ssh, knownHostsMode);
     const platform = resolveRemotePlatform({ target });
@@ -2200,6 +2200,20 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const defaults = resolveRelayDefaultsForRemote({ platform, channel, mode });
     const remoteHomeDir = await resolveRemoteUserHomeDir(deps, { ssh: params.ssh, knownHostsMode })
       ?? resolveRemoteHomeDirForRuntime();
+    const backend = resolveServiceBackend({ platform, mode });
+    const serviceName = await resolveRemoteEffectiveServiceName({
+      ssh: params.ssh,
+      knownHostsMode,
+      backend,
+      channel,
+      remoteHomeDir,
+      defaults,
+    });
+    return { knownHostsMode, defaults, backend, serviceName };
+  }
+
+  async function readRemoteStatus(params: Readonly<{ parsed: RelayRuntimeTaskParams; ssh: SystemTaskSshConnectionConfig }>): Promise<RelayRuntimeStatusSnapshot> {
+    const { knownHostsMode, defaults, backend, serviceName } = await resolveRemoteService(params);
     const statePath = `${defaults.installRoot}/self-host-state.json`;
     const envPath = `${defaults.configDir}/server.env`;
 
@@ -2211,15 +2225,6 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const state = tryParseJsonObject(stateResult.stdout);
     const version = typeof state?.version === 'string' ? state.version : null;
 
-    const backend = resolveServiceBackend({ platform, mode });
-    const serviceName = await resolveRemoteEffectiveServiceName({
-      ssh: params.ssh,
-      knownHostsMode,
-      backend,
-      channel,
-      remoteHomeDir,
-      defaults,
-    });
     const serviceResult = await deps.runRemoteText({
       ssh: params.ssh,
       knownHostsMode,
@@ -2627,7 +2632,6 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         await runLocalLifecycle();
         return;
       }
-      const knownHostsMode: 'app' | 'system' = parsed.target.ssh.knownHostsPath ? 'app' : 'system';
       if (parsed.action === 'activate' || parsed.action === 'quarantine') {
         throw new Error(`The Home’s ${parsed.action} must run through the Happier CLI installed on that computer.`);
       }
@@ -2635,18 +2639,15 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         await uninstallRemote({ parsed, ssh: parsed.target.ssh });
         return;
       }
-      const target = await resolveRemoteTarget(parsed.target.ssh, knownHostsMode);
-      const platform = resolveRemotePlatform({ target });
-      const mode = normalizeMode(parsed.mode);
-      const channel = normalizeChannel(parsed.channel);
-      const defaults = resolveRelayDefaultsForRemote({ platform, channel, mode });
-      const backend = resolveServiceBackend({ platform, mode });
+      const { knownHostsMode, defaults, backend, serviceName } = await resolveRemoteService({
+        parsed, ssh: parsed.target.ssh,
+      });
       const result = await deps.runRemoteText({
         ssh: parsed.target.ssh,
         knownHostsMode,
         remoteCommand: buildRemoteControlCommand({
           backend,
-          serviceName: defaults.serviceName,
+          serviceName,
           action: parsed.action,
         }),
       });
