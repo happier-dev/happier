@@ -63,20 +63,22 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
       if (delay > 0) await sleepWithSignal(delay, signal);
       continue;
     }
-    const queue = result.items.some(item => !item.reviewAttention && item.noticeActivity?.kind !== 'review')
-      ? await readQueue() : undefined;
-    const publishItem = (
+    let queue: ReturnType<typeof readQueue> | undefined;
+    const publishItem = async (
       entryRef: { source: typeof instance.instance.source } & (typeof result.items)[number]['localRef'],
       item: (typeof result.items)[number],
     ) => {
+      signal.throwIfAborted();
+      const noticeActivity = item.reviewAttention ? item.noticeActivity : await buildTriageQueueNoticeActivity(
+        instance, item.resolved, () => queue ??= readQueue(), item.noticeActivity,
+      );
       signal.throwIfAborted();
       return publishTriageAttentionV1({ services: context.services, signal }, {
         entryRef, reason: item.reason, instance, notice: {
           clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention',
           title: item.title, type: item.type, resolved: item.resolved,
           ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
-          ...(!item.reviewAttention && { noticeActivity: buildTriageQueueNoticeActivity(instance, queue, item.noticeActivity) }),
-          ...(item.reviewAttention && item.noticeActivity && { noticeActivity: item.noticeActivity }),
+          ...(noticeActivity && { noticeActivity }),
           page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) },
         },
       });

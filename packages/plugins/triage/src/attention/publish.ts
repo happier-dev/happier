@@ -19,8 +19,8 @@ export async function publishSourceAttention(input: unknown, context: PluginInvo
   const row = await findConfiguredSourceInstanceRow(requireTriageAccountStorage(context).collection(CORPUS_SOURCE_INSTANCES_COLLECTION), parsed.sourceInstanceId, { ...options, accountDataSources: readAccountDataSourceRecordsV1(indexTriageAdmittedSourcesV1([source.caller.contribution])) });
   if (!row || row.value.lifecycle !== CORPUS_SOURCE_INSTANCE_LIFECYCLE.active
     || !configuredSourceInstanceIsOwnedBy(row.value, source.caller.source)) return { v: 1, kind: 'rejected', code: 'source-unavailable' } as const;
-  const noticeActivity = parsed.reviewAttention ? undefined : buildTriageQueueNoticeActivity(
-    row.value.configured, await readTriageAttentionQueue(context),
+  const noticeActivity = parsed.reviewAttention ? undefined : await buildTriageQueueNoticeActivity(
+    row.value.configured, parsed.resolved, () => readTriageAttentionQueue(context),
   );
   context.signal.throwIfAborted();
   const result = await publishTriageAttentionV1(context, { entryRef: parsed.entryRef, reason: parsed.reason, instance: row.value.configured,

@@ -17,6 +17,11 @@ it('publishes source ingress under Triage with the exact destination and resolve
   control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: 'a'.repeat(43),
     sourceQualifiedId: `${fixture.configuredInstance.instance.source.pluginId}/${fixture.configuredInstance.instance.source.localId}`,
     lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1, configured: fixture.configuredInstance }));
+  let holdQueue = false;
+  let finishQueue!: () => void;
+  const queuePending = new Promise<void>(resolve => { finishQueue = resolve; });
+  let queueReadStarted!: () => void;
+  const readingQueue = new Promise<void>(resolve => { queueReadStarted = resolve; });
   const notices: Parameters<PluginInvocationContext['services']['notifications']['send']>[0][] = [];
   const context = { signal: new AbortController().signal, surface: 'plugin',
     plugin: { id: 'happier.triage', version: '0.0.0' },
@@ -24,8 +29,13 @@ it('publishes source ingress under Triage with the exact destination and resolve
     services: { storage: { account: { collection: () => watchableCollections.sourceInstances } },
       targetedContributions: { observeForSelf: () => ({ readCurrent: async () => ({ contributions: [{
         contributor: { pluginId: fixture.configuredInstance.instance.source.pluginId, contributionId: fixture.configuredInstance.instance.source.localId },
-        descriptor: fixture.descriptor,
+        descriptor: { ...fixture.descriptor, kinds: fixture.descriptor.kinds.map(kind => ({ ...kind, task: true })) },
+        operations: { scan: { role: 'scan' } },
       }] }), dispose() {} }) },
+      actions: { executeAdmittedTargetedOperation: async () => {
+        if (holdQueue) { queueReadStarted(); await queuePending; }
+        return { kind: 'complete', observations: [], evidence: { kind: 'walkFinished' } };
+      } },
       notifications: { send: async (notice: typeof notices[number]) => { notices.push(notice); return { deliveries: [], replayed: false }; } },
     },
   } as unknown as PluginInvocationContext;
@@ -38,9 +48,19 @@ it('publishes source ingress under Triage with the exact destination and resolve
       entryRef: fixture.detailInput.observation.entryRef, reason: 'assignment', type: 'update', title: 'Assigned issue', resolved: false, clientRequestId: 'delivery-1' };
     expect(await handler(input, context)).toMatchObject({ kind: 'published' });
     expect(notices[0]).toMatchObject({ page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(input.entryRef) }, resolved: false });
-    expect(await handler({ ...input, resolved: true, clientRequestId: 'delivery-2' }, context)).toMatchObject({ kind: 'published' });
+    holdQueue = true;
+    const pending = handler({ ...input, clientRequestId: 'delivery-pending', entryRef: {
+      ...input.entryRef, entryId: 'another-entry',
+    } }, context);
+    try {
+      await readingQueue;
+      const resolution = handler({ ...input, resolved: true, clientRequestId: 'delivery-2' }, context);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(notices[1]).toMatchObject({ itemId: notices[0]?.itemId, resolved: true });
+      expect(await resolution).toMatchObject({ kind: 'published' });
+    } finally { finishQueue(); await pending; }
     expect(notices[1]).toMatchObject({ itemId: notices[0]?.itemId, resolved: true });
     expect(await handler(input, { ...context, caller: undefined })).toMatchObject({ kind: 'rejected' });
-    expect(notices).toHaveLength(2);
+    expect(notices).toHaveLength(3);
   } finally { await kit.dispose(); }
 });

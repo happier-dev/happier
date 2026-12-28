@@ -47,15 +47,16 @@ export async function readTriageAttentionQueue(
   }
 }
 
-export function buildTriageQueueNoticeActivity(
+export async function buildTriageQueueNoticeActivity(
   instance: TriageConfiguredSourceInstanceV1,
-  queue: TriageQueue | undefined,
+  resolved: boolean,
+  readQueue: () => Promise<TriageQueue | undefined>,
   activity?: NoticeActivity,
-): NoticeActivity {
+): Promise<NoticeActivity> {
   if (activity?.kind === 'review') return activity;
   return {
     kind: 'triage',
     sourceLabel: activity?.sourceLabel ?? readTriageConfiguredSourceDisplayLabelV1(instance),
-    ...queue,
+    ...(resolved ? undefined : await readQueue()),
   };
 }
