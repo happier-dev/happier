@@ -1185,16 +1185,24 @@ export function createClaudeAgentSdkTurnOperations(
         return null;
     }
 
-    async function invalidateRetainedQueryReuse(): Promise<void> {
+    async function invalidateRetainedQueryReuse(reason?: 'terminal_started'): Promise<void> {
         if (adoptedQuery && adoptedQuery === retainedIdleQuery?.query) adoptedQuery = null;
         // disposeQuery is also the existing eligibility witness for a trailing cancellation
         // result. Clear it so an old query cannot become reusable after this setting change.
         disposeQuery = null;
         const retained = retainedIdleQuery;
         retainedIdleQuery = null;
-        // Its background work still runs: the reader closes the process when that has ended.
-        if (retained && waitingTurn?.query !== retained.query
-            && !(retained.attended && providerActivityLedger.hasUnsettledProviderTasks(retained.query))) await retained.query.dispose();
+        // Settings change future launches. Terminal takeover also ends an outstanding handover,
+        // even if an earlier settings update already cleared the query's reuse eligibility.
+        if (reason === 'terminal_started' && waitingTurn) {
+            const waiting = waitingTurn;
+            waitingTurn = null;
+            waiting.settle(false);
+            waiting.query.closePromptSubmissions(new Error('Claude SDK query was retired before the next turn began.'));
+        }
+        // The reader still owns an in-flight handover and any live background work.
+        if (!retained || waitingTurn?.query === retained.query) return;
+        if (!(retained.attended && providerActivityLedger.hasUnsettledProviderTasks(retained.query))) await retained.query.dispose();
     }
 
     /** Retires the Claude started at open while it is still unprompted (a turn never reused it). */
@@ -2347,8 +2355,8 @@ export function createClaudeAgentSdkTurnOperations(
      * as soon as the interrupt is dispatched. Waiting for the provider's trailing interruption
      * result left `waitForProviderTurnCompletion` unsettled and `turnInFlight` latched whenever a
      * wedged CLI never answered, so the session could never accept another prompt. The interrupted
-     * query keeps draining. A runner that adopted a held Agent must keep using that query,
-     * including while the interruption result is still in flight.
+     * query keeps draining. A held Agent or a query with live background work can take the next
+     * prompt through its existing reader while the interruption result is still in flight.
      */
     function settleRequestedCancellation(turnQuery: ClaudeSdkQuery, reason: ClaudeProviderTurnCancelReason): void {
         if (activeQuery !== turnQuery) return;
@@ -2359,7 +2367,8 @@ export function createClaudeAgentSdkTurnOperations(
         publishSteerAvailability();
         lastTurnCompletionFailure = null;
         reconcileProviderTaskRuntimeActivityForCurrentQuery('user-cancelled');
-        if (sessionContext?.agentRuntime.adoptsHeldAgent === true) {
+        if (sessionContext?.agentRuntime.adoptsHeldAgent === true
+            || providerActivityLedger.hasUnsettledProviderTasks(turnQuery)) {
             retainIdleQueryForNextTurn(turnQuery, null, undefined, true);
         }
         publishCancelledTurnTerminal(completion, reason, cancelledTurnId);
@@ -3069,13 +3078,12 @@ export function createClaudeAgentSdkTurnOperations(
                         publishCancelledTerminal(cancellationReason);
                         lastTurnCompletionFailure = null;
                         completion.resolve();
-                        // The local cancellation already ended this turn, so a next prompt may have
-                        // opened a newer query before this trailing result landed. Only the newest
-                        // query may be retained; an already-superseded one is disposed below.
+                        // Only the newest eligible query can be reused. This reader still owns
+                        // any prompt already written to the interrupted process and its live tasks.
                         const hasBackgroundTasks = providerActivityLedger.hasUnsettledProviderTasks(turnQuery);
                         const isAttended = hasBackgroundTasks || causes.hasUnanswered() || waitingTurn?.query === turnQuery;
                         const isRetained = retainIdleQueryForNextTurn(turnQuery, unpublishedLaunchEffort, mcpUsage.readReusableInventory(), isAttended);
-                        if (isRetained && isAttended) {
+                        if (hasBackgroundTasks || waitingTurn?.query === turnQuery || (isRetained && isAttended)) {
                             foregroundCompleted = true;
                             if (hasBackgroundTasks) backgroundQueries.add(turnQuery);
                             continue;
@@ -3480,7 +3488,7 @@ export function createClaudeAgentSdkTurnOperations(
                 preparedLocalHookBinding = null;
                 providerActivityLedger.registerTerminalOwner(binding);
                 // The local terminal Agent owns the conversation now; an earlier SDK Agent never sees what is typed there.
-                await invalidateRetainedQueryReuse();
+                await invalidateRetainedQueryReuse('terminal_started');
                 return;
             }
             if (pending) preparedLocalHookBinding = null;
@@ -3712,6 +3720,9 @@ export function createClaudeAgentSdkTurnOperations(
                     currentTurnId = selfStartedTurn.turnId;
                     throw new Error('Claude Agent SDK turn is already running.');
                 }
+                if (submission.cancelled || runtimeDisposed) {
+                    throw new Error('Claude Agent SDK turn was cancelled before provider submission.');
+                }
                 readLiveRetainedQuery();
                 const retained = retainedIdleQuery;
                 if (retained) {
@@ -3722,8 +3733,11 @@ export function createClaudeAgentSdkTurnOperations(
                             hostTurnId, completion, submission, settle };
                     }) : null;
                     const transportOutcome = await retainedQuery.sendUserMessage(promptContent, nativeUserMessageId);
-                    const outcome = projectPromptTransportOutcome(transportOutcome);
-                    if (outcome.kind === 'rejected_before_effect' && waitingTurn?.submission === submission) waitingTurn = null;
+                    let outcome = projectPromptTransportOutcome(transportOutcome);
+                    if (outcome.kind === 'rejected_before_effect' && waitingTurn?.submission === submission) {
+                        waitingTurn.settle(false);
+                        waitingTurn = null;
+                    }
                     // A retained process emits no new SessionStart. Retry observation after the
                     // write outcome in either mode, independently of Claude opening the turn.
                     const pendingSource = orderedSourceBinding;
@@ -3742,6 +3756,20 @@ export function createClaudeAgentSdkTurnOperations(
                             await retainedQuery.interrupt();
                             settleRequestedCancellation(retainedQuery, submission.cancelled);
                         }
+                        return outcome;
+                    }
+                    if (begun && outcome.kind !== 'rejected_before_effect') {
+                        // The attended reader ended the handover. Never reopen or replay an uncertain write.
+                        if (outcome.kind === 'accepted') {
+                            outcome = projectPromptTransportOutcome({
+                                kind: 'effect_may_have_occurred',
+                                error: new Error('Claude SDK query was retired before the next turn began.'),
+                            });
+                        }
+                        if (pendingSubmission === submission) pendingSubmission = null;
+                        turnInFlight = selfStartedTurn !== null;
+                        publishSteerAvailability();
+                        publishTransportOutcome(outcome, nativeUserMessageId);
                         return outcome;
                     }
                     if (outcome.kind === 'rejected_before_effect' && outcome.code === 'input_stopped_before_read') {
@@ -3769,7 +3797,7 @@ export function createClaudeAgentSdkTurnOperations(
                     // The retained process refused the prompt before any effect (it closed or
                     // exited while idle): retire it and launch a process for this prompt.
                     if (retainedIdleQuery === retained) retainedIdleQuery = null;
-                    await retainedQuery.dispose().catch(() => undefined);
+                    if (disposeQuery === retainedQuery) await retainedQuery.dispose().catch(() => undefined);
                 }
                 const { options, launchEffort } = await buildQueryLaunchOptions(hookPluginDir);
                 if (submission.cancelled || runtimeDisposed) {

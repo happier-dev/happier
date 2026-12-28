@@ -9,7 +9,7 @@ import { resolveClaudeProjectId } from '../../../../../packages/plugins/claude/s
 import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/ui/descriptor';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
-import { openSession, startRun } from './host';
+import { openSession, startRun, withRuntimeObserver } from './host';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
@@ -606,6 +606,67 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('does
       await conversation.dispose();
     }
   });
+});
+
+it.each([['Session', openSession], ['kept Run', startRun]] as const)('keeps a background command across Stop and send in a %s', async (surface, start) => {
+  await withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const cancellations: string[] = [];
+    const completions: string[] = [];
+    const activities: number[] = [];
+    const conversation = await start(withRuntimeObserver(engine, event => {
+      if (event.kind === 'turn-cancelled') cancellations.push(event.turnId);
+      if (event.kind === 'turn-complete') completions.push(event.turnId);
+      if (event.kind === 'runtime-activity-snapshot') activities.push(event.activeCount);
+    }), 'Start the server and keep working.');
+    const inputs = (process: (typeof vendor.processes)[number]) =>
+      process.written.flatMap(row => (row as { type?: string }).type === 'user'
+        ? [row as { uuid: string; message: { content: unknown } }] : []);
+    try {
+      const firstInput = await vi.waitFor(() => {
+        expect(vendor.processes[0] && inputs(vendor.processes[0])).toHaveLength(1);
+        return inputs(vendor.processes[0]!)[0]!;
+      });
+      const process = vendor.processes[0]!;
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const sessionId = vendor.prompts[0]!.conversation;
+      const emit = (frame: object) => process.emit({ session_id: sessionId, uuid: randomUUID(), ...frame });
+      await emit({ type: 'command_lifecycle', state: 'started', command_uuid: firstInput.uuid });
+      await vi.waitFor(() => expect(conversation.working).toBe(true));
+      await emit({ type: 'system', subtype: 'task_started', task_id: 'buvamlv6i', run_id: '0my7jmae8-0537d8e0',
+        description: 'Dev server', is_backgrounded: true, task_type: 'local_bash' });
+      if (surface === 'Session') await vi.waitFor(() => expect(activities.at(-1)).toBe(1));
+      expect(conversation.working).toBe(true);
+      // Leave the interrupted result on the vendor side until the replacement reaches the wire.
+      await vendor.replay!([], true);
+      const next = conversation.sendWhileBusy('Tell me the server address.', 'stop and send');
+      void next.catch(() => undefined);
+      await vi.waitFor(() => expect(cancellations).toHaveLength(1));
+      await vi.waitFor(() => expect(vendor.processes.flatMap(inputs)).toHaveLength(2));
+      expect(vendor.processes).toHaveLength(1);
+      const nextInput = inputs(process)[1]!;
+      expect(JSON.stringify(nextInput.message.content)).toContain('Tell me the server address.');
+      await emit({ type: 'result', subtype: 'error_during_execution', is_error: true, terminal_reason: 'aborted_tools',
+        errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use'],
+        user_message_uuid: firstInput.uuid, queued_turn_count: 1 });
+      await emit({ type: 'command_lifecycle', state: 'started', command_uuid: nextInput.uuid });
+      await next;
+      await emit({ type: 'assistant', parent_tool_use_id: null, user_message_uuid: nextInput.uuid,
+        message: { id: 'server-address', role: 'assistant', content: [{ type: 'text', text: 'Listening on port 3000.' }] } });
+      await emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: 'Listening on port 3000.',
+        user_message_uuid: nextInput.uuid, queued_turn_count: 0 });
+      await vi.waitFor(() => expect(completions).toHaveLength(1));
+      await vi.waitFor(async () => {
+        expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      }, { timeout: 5000 });
+      expect(conversation.shown()).toContain('Listening on port 3000.');
+      if (surface === 'Session') expect(activities.at(-1)).toBe(1);
+      expect(cancellations).toHaveLength(1);
+      expect(vendor.stops).toBe(1);
+      expect(vendor.running).toBe(1);
+      expect(inputs(process)).toHaveLength(2);
+    } finally { await conversation.dispose(); }
+  }, false, {}, false);
 });
 
 it('explains an exhausted Anthropic balance in an ordinary Session', () => withClaudeEngine(async engine => {

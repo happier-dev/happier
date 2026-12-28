@@ -99,9 +99,10 @@ function openClaude(options: Readonly<{ enableSessionWorkState?: boolean }> = {}
 
 /** A turn that leaves this command running. */
 async function runTurnWithCommand(claude: ReturnType<typeof openClaude>, turnId: string, taskId: string): Promise<void> {
+    const prompts = claude.exec.written.filter(value => (value as { type?: string }).type === 'user').length;
     const sent = claude.send(turnId);
     await claude.emit({ type: 'system', subtype: 'init' });
-    await vi.waitFor(() => expect(claude.exec.written.some(value => (value as { type?: string }).type === 'user')).toBe(true));
+    await claude.hasSent(prompts + 1);
     await claude.reachesMessage();
     await sent;
     await claude.startsCommand(taskId);

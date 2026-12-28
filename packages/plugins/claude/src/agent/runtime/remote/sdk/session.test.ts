@@ -2633,6 +2633,205 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
     }
   });
 
+  it.each([
+    'process exit', 'input stopped before dispatch', 'model changed', 'model changed after dispatch',
+    'terminal started while waiting', 'terminal started after model changed', 'background task stopped',
+  ] as const)(
+    'handles %s after interrupting a turn with a background task', async scenario => {
+      const exec = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts: false });
+      const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+        exec: exec.service, sessionHooks: createSessionHooksFixture().service,
+      });
+      const operations = createClaudeAgentSdkProviderOperations({
+        ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+        happierSessionId: 'claude-interrupted-background', initialModelId: 'claude-opus-4-8',
+      });
+      const events: AgentSessionRuntimeEvent[] = [];
+      operations.subscribeCanonicalAgentSessionEvents(event => events.push(event));
+      const providerEvents: Array<{ kind: string; turnId?: string; summary?: unknown }> = [];
+      operations.subscribeProviderEvents(event => providerEvents.push(event));
+      const messages = (process: (typeof exec.processes)[number] | undefined) => process?.written.flatMap(record =>
+        record && typeof record === 'object' && Reflect.get(record, 'type') === 'user'
+          ? [{ uuid: String(Reflect.get(record, 'uuid')) }] : []) ?? [];
+      const background = () => events.findLast(event => event.kind === 'runtime-activity-snapshot');
+      const sessionId = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
+      const taskId = 'background-command';
+      const firstProcess = () => exec.processes[0]!;
+      const emit = (row: object) => firstProcess().emit({ session_id: sessionId, ...row });
+      try {
+        operations.beginProviderTurn('original');
+        const original = operations.sendProviderTurnPrompt('Start the server.');
+        await vi.waitFor(() => expect(messages(firstProcess())).toHaveLength(1));
+        const firstUuid = messages(firstProcess())[0]!.uuid;
+        await emit({ type: 'system', subtype: 'init' });
+        await emit({ type: 'command_lifecycle', state: 'started', command_uuid: firstUuid });
+        await expect(original).resolves.toMatchObject({ kind: 'accepted' });
+        await emit({ type: 'system', subtype: 'task_started', task_id: taskId, task_type: 'local_bash', is_backgrounded: true });
+        await vi.waitFor(() => expect(background()).toMatchObject({ state: 'active', activeCount: 1 }));
+        await expect(operations.cancelProviderTurn('original')).resolves.toBe(true);
+        await expect(operations.waitForProviderTurnCompletion()).resolves.toBeUndefined();
+
+        if (scenario === 'model changed') {
+          await expect(operations.updateProviderConfiguration({ modelId: 'claude-sonnet-4-6' }))
+            .resolves.toEqual({ status: 'applied', timing: 'before_next_prompt' });
+        }
+
+        operations.beginProviderTurn('replacement');
+        const next = operations.sendProviderTurnPrompt('What port is the server on?');
+        if (scenario === 'input stopped before dispatch') {
+          await expect(operations.cancelProviderTurn('replacement')).resolves.toBe(true);
+          await expect(next).resolves.toMatchObject({ kind: 'rejected_before_effect' });
+          expect(exec.processes).toHaveLength(1);
+          expect(messages(firstProcess())).toHaveLength(1);
+          return;
+        }
+        const target = () => exec.processes.at(-1)!;
+        await vi.waitFor(() => {
+          expect(exec.processes).toHaveLength(scenario === 'model changed' ? 2 : 1);
+          expect(messages(target())).toHaveLength(scenario === 'model changed' ? 1 : 2);
+        });
+        const outcome = vi.fn();
+        void next.then(outcome);
+        if (scenario === 'model changed after dispatch' || scenario === 'terminal started after model changed') {
+          // A fallback model is launch configuration, so this update applies to the next query.
+          await expect(operations.updateProviderConfiguration({
+            modelId: 'claude-sonnet-4-6', fallbackModel: 'claude-haiku-4-5',
+          })).resolves.toEqual({ status: 'applied', timing: 'before_next_prompt' });
+        }
+        if (scenario === 'terminal started while waiting' || scenario === 'terminal started after model changed') {
+          const { plan } = await operations.prepareTerminalPresentation();
+          expect(outcome).not.toHaveBeenCalled();
+          await operations.observeTerminalExecution({ kind: 'started', plan });
+          await vi.waitFor(() => expect(outcome).toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 'effect_may_have_occurred' }),
+          ));
+          await emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+            errors: ['Interrupted'], user_message_uuid: firstUuid, queued_turn_count: 1 });
+          await emit({ type: 'system', subtype: 'task_progress', task_id: taskId, task_type: 'local_bash' });
+          expect(exec.processes).toHaveLength(1);
+          expect(messages(firstProcess())).toHaveLength(2);
+          expect(background()).toMatchObject({ state: 'active', activeCount: 1 });
+          await operations.observeTerminalExecution({ kind: 'provider_stopped', plan, exitCode: 0, signal: null });
+          operations.beginProviderTurn('after-terminal');
+          const afterTerminal = operations.sendProviderTurnPrompt('Continue after the terminal.');
+          await vi.waitFor(() => {
+            expect(exec.processes).toHaveLength(2);
+            expect(messages(target())).toHaveLength(1);
+          });
+          expect(messages(firstProcess())).toHaveLength(2);
+          await target().emit({ type: 'command_lifecycle', state: 'started', command_uuid: messages(target())[0]!.uuid, session_id: sessionId });
+          await expect(afterTerminal).resolves.toMatchObject({ kind: 'accepted' });
+          await emit({ type: 'system', subtype: 'task_notification', task_id: taskId, status: 'completed' });
+          await vi.waitFor(() => expect(background()).toMatchObject({ state: 'idle', activeCount: 0 }));
+          return;
+        }
+        if (scenario === 'process exit') {
+          await firstProcess().exitWith({ exitCode: 1, signal: null });
+          await expect(next).resolves.toMatchObject({ kind: 'effect_may_have_occurred' });
+          expect(exec.processes).toHaveLength(1);
+          expect(messages(firstProcess())).toHaveLength(2);
+          return;
+        }
+        if (scenario === 'model changed') {
+          expect(exec.processes).toHaveLength(2);
+          expect(messages(firstProcess())).toHaveLength(1);
+          expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-4-6']));
+          await target().emit({ type: 'command_lifecycle', state: 'started', command_uuid: messages(target())[0]!.uuid, session_id: sessionId });
+          await expect(next).resolves.toMatchObject({ kind: 'accepted' });
+          return;
+        }
+        const nextUuid = messages(firstProcess())[1]!.uuid;
+        if (scenario === 'model changed after dispatch') {
+          await emit({ type: 'system', subtype: 'task_notification', task_id: taskId, status: 'completed' });
+          await vi.waitFor(() => expect(background()).toMatchObject({ state: 'idle', activeCount: 0 }));
+          expect(outcome).not.toHaveBeenCalled();
+        }
+        await emit({ type: 'result', subtype: 'error_during_execution', is_error: true,
+          errors: ['Interrupted'], user_message_uuid: firstUuid, queued_turn_count: 1 });
+        await emit({ type: 'command_lifecycle', state: 'started', command_uuid: nextUuid });
+        await expect(next).resolves.toMatchObject({ kind: 'accepted' });
+        await emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1,
+          result: 'Port 3000.', user_message_uuid: nextUuid, queued_turn_count: 0 });
+        await operations.waitForProviderTurnCompletion();
+        expect(exec.processes).toHaveLength(1);
+        expect(messages(firstProcess())).toEqual([{ uuid: firstUuid }, { uuid: nextUuid }]);
+        expect(providerEvents.filter(event => event.kind === 'turn-cancelled')).toEqual([
+          expect.objectContaining({ turnId: 'original' }),
+        ]);
+        if (scenario === 'model changed after dispatch') {
+          expect(providerEvents.filter(event => event.kind === 'turn-complete' && event.turnId === 'replacement')).toEqual([
+            expect.objectContaining({ summary: expect.objectContaining({ result: 'Port 3000.' }) }),
+          ]);
+          operations.beginProviderTurn('after-model-change');
+          const afterModelChange = operations.sendProviderTurnPrompt('Check it again.');
+          await vi.waitFor(() => {
+            expect(exec.processes).toHaveLength(2);
+            expect(messages(target())).toHaveLength(1);
+          });
+          expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining(['--model', 'claude-sonnet-4-6']));
+          await target().emit({ type: 'command_lifecycle', state: 'started', command_uuid: messages(target())[0]!.uuid, session_id: sessionId });
+          await expect(afterModelChange).resolves.toMatchObject({ kind: 'accepted' });
+          return;
+        }
+
+        const stop = operations.cancelProviderTurn();
+        const stopRequest = await vi.waitFor(() => {
+          const request = firstProcess().written.find(record => (record as { request?: { subtype?: string } }).request?.subtype === 'stop_task');
+          expect(request).toMatchObject({ request: { task_id: taskId } });
+          return request as { request_id: string };
+        });
+        await emit({ type: 'control_response', response: { subtype: 'success', request_id: stopRequest.request_id, response: {} } });
+        await expect(stop).resolves.toBe(true);
+        await emit({ type: 'system', subtype: 'task_notification', task_id: taskId, status: 'stopped' });
+        await vi.waitFor(() => expect(background()).toMatchObject({ state: 'idle', activeCount: 0 }));
+        expect(exec.processes).toHaveLength(1);
+      } finally { await operations.disposeProviderSession(); }
+    },
+  );
+
+  it('continues a held Claude Agent after Stop before the interrupted result', async () => {
+    const exec = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts: false });
+    const spawnClient: typeof exec.service.spawnClient = async (...args) => {
+      const handle = await exec.service.spawnClient(...args);
+      return { ...handle, client: { ...handle.client, heldAgentTurn: Promise.resolve('turn') } };
+    };
+    const fixture = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      exec: { ...exec.service, spawnClient },
+    });
+    const ctx = { ...fixture, agentRuntime: { ...fixture.agentRuntime, adoptsHeldAgent: true } };
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+      happierSessionId: 'claude-held-interrupt',
+    });
+    const events: Array<{ kind: string; turnId?: string }> = [];
+    operations.subscribeProviderEvents(event => events.push(event));
+    try {
+      operations.startHeldAgentAdoption();
+      const originalTurn = await vi.waitFor(() => {
+        const started = events.find(event => event.kind === 'turn-start');
+        expect(started?.turnId).toBeDefined();
+        return started!.turnId!;
+      });
+      const process = exec.processes[0]!;
+      const emit = (row: object) => process.emit({ session_id: '20cfb13d-b6d8-4502-a28a-d54a94962b8c', ...row });
+      await expect(operations.cancelProviderTurn(originalTurn)).resolves.toBe(true);
+      operations.beginProviderTurn('replacement');
+      const next = operations.sendProviderTurnPrompt('Continue on the held Agent.');
+      const input = await vi.waitFor(() => {
+        const record = process.written.find(row => (row as { type?: string }).type === 'user');
+        expect(record).toBeDefined();
+        return record as { uuid: string };
+      });
+      await emit({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['Interrupted'], queued_turn_count: 1 });
+      await emit({ type: 'command_lifecycle', state: 'started', command_uuid: input.uuid });
+      await expect(next).resolves.toMatchObject({ kind: 'accepted' });
+      await emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, user_message_uuid: input.uuid, queued_turn_count: 0 });
+      await operations.waitForProviderTurnCompletion();
+      expect(exec.processes).toHaveLength(1);
+      expect(events.filter(event => event.kind === 'turn-cancelled')).toEqual([expect.objectContaining({ turnId: originalTurn })]);
+    } finally { await operations.disposeProviderSession(); }
+  });
+
   it('keeps projected MCP Ask below the detached workspace-write Run fast allow', async () => {
     const exec = createSdkExecFixture();
     const requestApproval = vi.fn(async () => ({ status: 'declined' as const }));

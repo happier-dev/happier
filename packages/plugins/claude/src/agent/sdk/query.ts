@@ -604,7 +604,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         return await acknowledged;
     }
 
-    private closePromptSubmissions(error: Error): void {
+    /** Retire prompt transport while the process may still report background work. */
+    closePromptSubmissions(error: Error): void {
         this.promptSubmissionClosed ??= error;
         this.promptSettlement.settlePending(error);
         this.settlePromptTransport({

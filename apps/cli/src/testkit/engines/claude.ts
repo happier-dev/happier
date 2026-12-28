@@ -27,6 +27,7 @@ export type ClaudeVendor = SimulatedVendor & {
   readPermissionMode(): string | null;
   readEffectivePermissionMode(): string | null;
   readLivePermissionModes(): readonly string[];
+  readonly processes: ReturnType<typeof createSdkExecFixture>['processes'];
   readSdkLaunchArgs(): readonly string[];
   reachToolBoundary(): Promise<void>;
   runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>, decisionReason?: EditDecisionReason): Promise<void>;
@@ -60,8 +61,9 @@ export const withClaudeEngine = (
   run: (engine: SimulatedEngine & { vendor: ClaudeVendor }) => Promise<void>,
   terminal = false,
   init: Readonly<{ tools?: readonly string[]; mcp_servers?: readonly object[] }> = {},
+  acknowledgePrompts = true,
 ) => withTempDir('happier-engine-claude-', async cwd => {
-  const sdk = createSdkExecFixture();
+  const sdk = createSdkExecFixture({ providerExitOwnership: 'direct', acknowledgePrompts });
   let args: readonly string[] = [];
   let sessionId = '';
   let turnRunning = false;
@@ -244,7 +246,7 @@ export const withClaudeEngine = (
     } } });
   } } }, services: { exec, logger, settings, storage }, sessionOwners, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
-    prompts, steers, get stops() { return stops; }, get running() { return running; },
+    prompts, steers, processes: sdk.processes, get stops() { return stops; }, get running() { return running; },
     readPermissionMode: () => flag(args, '--permission-mode'),
     readSdkLaunchArgs: () => args,
     readEffectivePermissionMode, reachToolBoundary,
