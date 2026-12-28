@@ -80,6 +80,12 @@ export type AccountSettingsSnapshotResolver = ((input?: Readonly<{
   /** Machine-owned Run composition binds its admitted invocation's original
    * private Account holder. Session readers already capture that owner. */
   forInvocation?: (ingress?: import('@/api/rpc/types').RpcHandlerContext) => AccountSettingsSnapshotResolver;
+  /** Provider-only preparation from a Review's admitted, scoped runner inputs. */
+  readScopedRunProvider?: (selection: import('@happier-dev/protocol/providers/selection/v2').PersonalSessionModelRef | undefined,
+    signal?: AbortSignal) => Promise<Readonly<{
+      snapshot: ActiveAccountSettingsSnapshot;
+      grantedSecrets: ReadonlyMap<string, string>;
+    }> | null>;
   /** Transfer an admitted Machine Action's private Account custody into a detached Run. */
   captureForDetachedRun?: (signal?: AbortSignal) => Promise<Readonly<{
     read: AccountSettingsSnapshotResolver;

@@ -1,3 +1,9 @@
+import { createPersonalSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { describeWorkflowStepProviderRefusalV1, selectWorkflowStepProviderV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
+import { createExecutionRunCodedError } from '@/agent/runtime/bridges/executionRun/errors';
 import { isAxiosError } from 'axios';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -12,7 +18,7 @@ import { projectMcpServerCatalogRefreshFailure } from '@/settings/mcp/hydrateMcp
 import { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterReviewKey, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { bindDetachedMcpRequestAuth } from '@/daemon/connectedServices/requestAuth/bindDetachedMcpRequestAuth';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 
@@ -178,6 +184,27 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
         const binding = authorization?.binding;
         const refuseRequester = async () => { throw authorizationChanged('requester_snapshot_unavailable'); };
         if (!requester || !ingress) {
+            const reviewSignIns = readRequesterReviewKey(authorization)?.runSignIns;
+            if (binding?.machineId === machineId && reviewSignIns) {
+                const readScopedRunProvider: NonNullable<AccountSettingsSnapshotResolver['readScopedRunProvider']> = async (ref, signal) => {
+                    signal?.throwIfAborted();
+                    if (disposed || !input.isOwnerCurrent()) throw authorizationChanged('requester_not_current');
+                    const selected = selectWorkflowStepProviderV1(reviewSignIns,
+                        ref && createPersonalSessionModelSelection(ref, 0), { machineId, own: false });
+                    if (!selected) return null;
+                    if (!selected.ok) throw createExecutionRunCodedError(selected.code, describeWorkflowStepProviderRefusalV1(selected));
+                    const scopeKey = runWithServerHttpBaseUrl(input.serverHttpBaseUrl,
+                        () => resolveAccountSettingsScopeKeyForAccount(binding.accountId));
+                    return {
+                        snapshot: projectSelectedProviderSnapshot(selected.provider, {
+                            scopeKey, ownerAccountId: binding.accountId, withoutAccountSignIn: true,
+                        }),
+                        grantedSecrets: new Map(listSelectedProviderSessionGrantsV1(selected.provider)
+                            .map(({ ref, name }) => [ref, selected.keys[name]!])),
+                    };
+                };
+                return Object.assign(() => refuseRequester(), { readScopedRunProvider });
+            }
             if (binding || admission && admission.actorAccountId !== admission.custodianAccountId) return refuseRequester;
             return resolveSnapshot;
         }

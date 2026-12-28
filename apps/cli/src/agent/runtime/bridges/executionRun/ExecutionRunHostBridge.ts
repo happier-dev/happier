@@ -2323,7 +2323,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const broughtAgents = workflow?.credentials.heldWorkflowRun
       ? { accountId: workflow.attribution.accountId, agents: workflow.credentials.heldWorkflowRun.birth.signIns?.ownAgents }
       : starterAuthorization && runSignIns && { accountId: starterAuthorization.binding.accountId, agents: runSignIns.ownAgents };
-    const sentProviders = scope === 'detached' && runSignIns?.providers ? runSignIns : undefined;
+    const sentProviders = scope === 'detached' && starter?.runSignIns?.providers ? starter.runSignIns : undefined;
     const model = (workflow || sentProviders) && opts.modelSelection && createPersonalSessionModelSelection(opts.modelSelection, 0);
     const lentProvider = model && this.machineId
       ? workflow ? selectHeldWorkflowStepProvider(workflow.credentials, model, this.machineId)

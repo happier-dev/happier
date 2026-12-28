@@ -61,7 +61,10 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
     const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
         traceRunPreparationPhase(input.runId, phase, input.signal, work);
     const requesterOperation = broughtProvider?.requesterOperation;
-    const accountSettingsSnapshot = requesterOperation ? null
+    const readScopedRunProvider = input.scope === 'detached' ? resolveAccountSettingsSnapshot?.readScopedRunProvider : undefined;
+    const scopedProvider = readScopedRunProvider
+        ? await trace('account_snapshot', () => readScopedRunProvider(input.selection, input.signal)) : null;
+    const accountSettingsSnapshot = readScopedRunProvider || requesterOperation ? scopedProvider?.snapshot ?? null
         : await trace('account_snapshot', () => resolveAccountSettingsSnapshot?.({ signal: input.signal })) ?? null;
     const selection = input.selection;
     const team = input.teamCredentialModel;
@@ -96,6 +99,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         accountSettingsSnapshot: brought ? brought.readSnapshot() : accountSettingsSnapshot,
         ...(backgroundTaskDirect ? { backgroundTaskDirect } : {}),
         savedSecretOperationContext: brought ?? operation,
+        ...(scopedProvider ? { grantedProviderSecrets: scopedProvider.grantedSecrets } : {}),
     }));
 }
 

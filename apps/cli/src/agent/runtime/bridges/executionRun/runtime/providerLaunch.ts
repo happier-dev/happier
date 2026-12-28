@@ -54,6 +54,7 @@ export type ExecutionRunProviderSelectionInput = Readonly<{
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
     readBackgroundTaskUnavailable?: () => ProviderErrorV1 | null;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
+    grantedProviderSecrets?: ReadonlyMap<string, string>;
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
     resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
@@ -168,6 +169,7 @@ function createExecutionRunProviderPreparation(
                     ?? (operationContext ? () => operationContext.readSnapshot()
                         : () => input.accountSettingsSnapshot ?? null),
                 savedSecretOperationContext: input.savedSecretOperationContext,
+                sessionGrantedSecrets: input.grantedProviderSecrets,
                 runtimeStateStore: createProviderRuntimeStateStore({ happyHomeDir: input.happyHomeDir, machineId }),
                 materializationBaseDir: join(input.happyHomeDir, 'providers', 'materialized'),
                 scope: { kind: 'execution_run', executionRunId: input.runId },
@@ -208,6 +210,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
     readAccountSettingsSnapshot?: () => ActiveAccountSettingsSnapshot | null;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
+    grantedProviderSecrets?: ReadonlyMap<string, string>;
     prepareTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
     resolveManagedPurposeBindingIntent?: ResolveManagedProviderPurposeBindingIntent;
     resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
