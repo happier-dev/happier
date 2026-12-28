@@ -2524,7 +2524,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
           forwarderScriptPath: statuslineForwarderScript,
           port: sessionHookServer.port,
           secretFilePath: statuslineSecretFile,
-          original: resolveClaudeStatuslineOriginalCommand({ env: params.launchEnv }),
+          original: params.settingSources === undefined || params.settingSources.includes('user')
+            ? resolveClaudeStatuslineOriginalCommand({ env: params.launchEnv })
+            : null,
         });
       } catch (error) {
         params.ctx.logger.debug('[ClaudeUnifiedTerminal] statusline overlay resolution failed (statusline forwarding off)', {

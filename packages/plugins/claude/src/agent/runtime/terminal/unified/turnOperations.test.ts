@@ -2697,7 +2697,12 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
       }
     });
 
-    it('merges a secret-free statusline forwarder command into the single --settings overlay and chains the user original', async () => {
+    it.each([
+      { sources: undefined, chainsUserCommand: true },
+      { sources: ['user'] as const, chainsUserCommand: true },
+      { sources: ['project'] as const, chainsUserCommand: false },
+      { sources: [] as const, chainsUserCommand: false },
+    ])('forwards the statusline with setting sources $sources', async ({ sources, chainsUserCommand }) => {
       const terminalHost = createTerminalHostFixture();
       const events = createEventsFixture();
       const sessionHooks = createStatuslineSessionHooksFixture();
@@ -2712,9 +2717,10 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         hostPreference: 'zellij',
         launchEnv: { CLAUDE_CONFIG_DIR: configDir },
         permissionMode: 'default',
+        ...(sources === undefined ? {} : { settingSources: [...sources] }),
       })).operations;
 
-    try {
+      try {
         await runtime.updateSessionRuntimeConfig({ modelId: 'claude-opus-4-8' });
         await runtime.updateSessionRuntimeConfig({ configOption: { id: 'ultracode', value: 'true' } });
         await runtime.startProviderSession();
@@ -2730,14 +2736,14 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         };
         expect(overlay.ultracode).toBe(true);
         expect(overlay.statusLine?.type).toBe('command');
-        expect(overlay.statusLine?.padding).toBe(4);
+        expect(overlay.statusLine?.padding).toBe(chainsUserCommand ? 4 : undefined);
         expect(overlay.statusLine?.command).toContain('statusline_forwarder.cjs');
         expect(overlay.statusLine?.command).toContain('43123');
         expect(overlay.statusLine?.command).toContain('--secret-file "/tmp/hook-secrets/claude-1/session.secret"');
 
         const b64Match = overlay.statusLine?.command.match(/--original-b64 ([A-Za-z0-9+/=]+)/);
-        expect(b64Match).not.toBeNull();
-        expect(Buffer.from(b64Match![1]!, 'base64').toString('utf8')).toBe('my-status --fancy');
+        expect(b64Match?.[1] ? Buffer.from(b64Match[1], 'base64').toString('utf8') : null)
+          .toBe(chainsUserCommand ? 'my-status --fancy' : null);
 
         // S7 hardening carry-over: the plugin never holds the hook secret (the host generates it and
         // hands back only a file path), so it cannot reach Claude's argv.
@@ -2745,6 +2751,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         expect(sessionHooks.startServerOptions[0]).not.toHaveProperty('permissionHookSecret');
       } finally {
         await runtime.resetOrDisposeRuntime().catch(() => undefined);
+        await rm(configDir, { recursive: true, force: true });
       }
     });
 
