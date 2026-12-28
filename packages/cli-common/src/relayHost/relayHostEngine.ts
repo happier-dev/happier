@@ -53,7 +53,7 @@ let resolveSelfHostSqliteAutoMigrateValue!: typeof import('../firstPartyRuntime/
 let renderSelfHostServerEnvTextFromResolvedValues!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').renderSelfHostServerEnvTextFromResolvedValues;
 let resolveConfiguredSelfHostBaseUrl!: typeof import('../firstPartyRuntime/selfHostServerEnv.js').resolveConfiguredSelfHostBaseUrl;
 let createPersonalHomeRuntimeSpec!: typeof import('../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js').createPersonalHomeRuntimeSpec;
-let parsePersonalHomeRuntimePurpose!: typeof import('../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js').parsePersonalHomeRuntimePurpose;
+let resolvePersistedManagedRelayPurpose!: typeof import('../firstPartyRuntime/personalHome/personalHomeRuntimeSpec.js').resolvePersistedManagedRelayPurpose;
 let resolvePersonalHomeRuntimeLayout!: typeof import('../firstPartyRuntime/personalHome/layout.js').resolvePersonalHomeRuntimeLayout;
 let withPersonalHomeOperationLock!: typeof import('../firstPartyRuntime/personalHome/lock.js').withPersonalHomeOperationLock;
 let withPersonalHomeOperationAdmission!: typeof import('../firstPartyRuntime/personalHome/operationAdmission.js').withPersonalHomeOperationAdmission;
@@ -125,7 +125,7 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
       resolveServerLightSqliteDatabaseUrlOptionsFromEnv, resolveSelfHostSqliteAutoMigrateValue,
       renderSelfHostServerEnvTextFromResolvedValues, resolveConfiguredSelfHostBaseUrl,
     } = envMod);
-    ({ createPersonalHomeRuntimeSpec, parsePersonalHomeRuntimePurpose } = purposeMod);
+    ({ createPersonalHomeRuntimeSpec, resolvePersistedManagedRelayPurpose } = purposeMod);
     ({ resolvePersonalHomeRuntimeLayout } = layoutMod);
     ({ withPersonalHomeOperationLock } = lockMod);
     ({ withPersonalHomeOperationAdmission } = admissionMod);
@@ -215,19 +215,6 @@ type RemoteInstaller = (params: Readonly<{
   signal?: AbortSignal;
 }>) => Promise<Readonly<{ binaryPath: string; versionId: string }>>;
 
-function parsePersistedManagedRelayPurpose(value: unknown): ManagedRelayPurpose | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (record.kind === 'generic') return { kind: 'generic' };
-  if (record.kind !== 'personal-home') return undefined;
-  try {
-    const spec = parsePersonalHomeRuntimePurpose(record);
-    return { kind: 'personal-home', canonicalServerUrl: spec.canonicalServerUrl };
-  } catch {
-    return undefined;
-  }
-}
-
 async function readOptionalMutationAuthorityText(path: string): Promise<string> {
   try {
     return await readFile(path, 'utf8');
@@ -241,7 +228,7 @@ async function readPersistedManagedRelayPurpose(defaults: RelayRuntimeDefaults):
   const statePath = join(defaults.installRoot, 'self-host-state.json');
   const stateText = await readOptionalMutationAuthorityText(statePath);
   if (!stateText.trim()) return undefined;
-  return parsePersistedManagedRelayPurpose(tryParseJsonObject(stateText)?.purpose);
+  return resolvePersistedManagedRelayPurpose(tryParseJsonObject(stateText));
 }
 
 async function resolvePersistedLocalPersonalHomeLayout(params: Readonly<{
@@ -308,7 +295,11 @@ export class RelayHostLifecyclePostconditionError extends Error {
 async function assertExplicitPersonalHomeMatchesPreservedConfiguration(params: Readonly<{
   defaults: RelayRuntimeDefaults;
   requested: ManagedRelayPurpose | undefined;
+  persisted: ManagedRelayPurpose | undefined;
+  dataPresent: boolean;
 }>): Promise<void> {
+  if (!params.dataPresent || params.persisted?.kind === 'personal-home'
+    || (params.persisted?.kind === 'generic' && params.requested?.kind !== 'personal-home')) return;
   if (params.requested?.kind !== 'personal-home') {
     throw new PersonalHomeRuntimeClassificationRequiredError();
   }
@@ -1617,7 +1608,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const installed = Boolean(version) || existsSync(installBinaryPath);
     // Installed runtime classification is owner metadata. A caller may request Personal Home
     // facts for an absent runtime, but it must not relabel an already-installed generic Home.
-    const runtimePurpose = parsePersistedManagedRelayPurpose(state?.purpose)
+    const runtimePurpose = resolvePersistedManagedRelayPurpose(state)
       ?? (!installed ? parsed.purpose : undefined);
     const envPath = join(defaults.configDir, 'server.env');
     const envText = existsSync(envPath) ? await readFile(envPath, 'utf8').catch(() => '') : '';
@@ -1719,9 +1710,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       platform: process.platform,
     });
     const preservedHomeDataPresent = await hasMeaningfulPersonalHomeData(mutationLayout);
-    if (preservedHomeDataPresent && !persistedPurpose) {
-      await assertExplicitPersonalHomeMatchesPreservedConfiguration({ defaults, requested: parsed.purpose });
-    }
+    await assertExplicitPersonalHomeMatchesPreservedConfiguration({
+      defaults, requested: parsed.purpose, persisted: persistedPurpose, dataPresent: preservedHomeDataPresent,
+    });
     let purpose = resolveEffectiveLocalMutationPurpose({
       persisted: persistedPurpose,
       requested: parsed.purpose,
@@ -2081,7 +2072,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       homeDir: homedir(),
       platform: process.platform,
     });
-    const personalHomeLayout = purpose?.kind === 'personal-home' || await hasMeaningfulPersonalHomeData(mutationLayout)
+    const personalHomeLayout = purpose?.kind === 'personal-home' || (!persistedPurpose && await hasMeaningfulPersonalHomeData(mutationLayout))
       ? mutationLayout
       : null;
     const serverBinaryName = process.platform === 'win32' ? 'happier-server.exe' : 'happier-server';
@@ -2498,14 +2489,16 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           platform: process.platform,
         });
         const preservedHomeDataPresent = await hasMeaningfulPersonalHomeData(mutationLayout);
-        if (preservedHomeDataPresent && !persistedPurpose && parsed.action !== 'stop' && parsed.action !== 'quarantine') {
-          await assertExplicitPersonalHomeMatchesPreservedConfiguration({ defaults, requested: parsed.purpose });
+        if (parsed.action !== 'stop' && parsed.action !== 'quarantine') {
+          await assertExplicitPersonalHomeMatchesPreservedConfiguration({
+            defaults, requested: parsed.purpose, persisted: persistedPurpose, dataPresent: preservedHomeDataPresent,
+          });
         }
         const purpose = resolveEffectiveLocalMutationPurpose({
           persisted: persistedPurpose,
           requested: parsed.purpose,
         });
-        const personalHomeLayout = purpose?.kind === 'personal-home' || preservedHomeDataPresent
+        const personalHomeLayout = purpose?.kind === 'personal-home' || (!persistedPurpose && preservedHomeDataPresent)
           ? mutationLayout
           : null;
         const runLocalLifecycle = async (): Promise<void> => {

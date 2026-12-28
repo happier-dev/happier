@@ -62,6 +62,15 @@ happier relay host restart
 
 To update, rerun `happier relay host install` to fetch and apply the latest version in that channel.
 
+### Upgrading a 0.2 managed Home to 0.3
+
+1. On the host, use your 0.2 CLI to run `happier relay host stop` with the mode and channel you used to install the Home. Stop any other server process that uses the same database.
+2. While the Home is stopped, make a private filesystem backup of its configuration and data. A default Linux or macOS user install stores both in `~/.happier/self-host`. For a system install, include `/etc/happier` and `/var/lib/happier`. Follow any channel suffix or custom paths in `server.env`. Copy the SQLite database and its sidecar files, stored files, and master secret together. If you configured an external database, back it up with that database's tools as well. Limit access to the backup and store it off the host.
+3. Install the 0.3 CLI and run `happier relay host install` on the same host with the same mode and channel. For example, rerun `happier relay host install --mode system` for a stable system installation. The updater reuses your configuration and data, runs database migrations, and starts the service. Check `happier relay host status` and sign in at the address you used before.
+4. If the upgrade stops, keep the data and recovery files and retry the same command with the 0.3 CLI. Recover forward once the upgrade applies a migration that blocks older server versions.
+
+Happier 0.2 has no `happier home backup` command. The filesystem copy is an operator backup you can restore offline with your original configuration and matching runtime. `happier home restore` expects a Personal Home backup archive.
+
 ### Connecting the CLI to a local relay
 
 After installing a local relay, save or activate its matching profile:

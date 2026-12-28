@@ -147,6 +147,31 @@ export function parsePersonalHomeRuntimePurpose(value: unknown): PersonalHomeRun
   return createPersonalHomeRuntimeSpec({ canonicalServerUrl: String(record.canonicalServerUrl ?? '') });
 }
 
+/** Released and current generic installations can omit purpose from their installer state. */
+export function resolvePersistedManagedRelayPurpose(
+  state: Record<string, unknown> | null,
+): ManagedRelayPurpose | undefined {
+  if (!state) return undefined;
+  const purpose = state.purpose;
+  if (purpose === undefined) {
+    if (typeof state.channel === 'string'
+      && (state.mode === 'user' || state.mode === 'system')
+      && (typeof state.version === 'string' || state.version === null)
+      && typeof state.updatedAt === 'string') {
+      return { kind: 'generic' };
+    }
+    return undefined;
+  }
+  if (!purpose || typeof purpose !== 'object' || Array.isArray(purpose)) return undefined;
+  if ('kind' in purpose && purpose.kind === 'generic') return { kind: 'generic' };
+  try {
+    const { canonicalServerUrl } = parsePersonalHomeRuntimePurpose(purpose);
+    return { kind: 'personal-home', canonicalServerUrl };
+  } catch {
+    return undefined;
+  }
+}
+
 export function assertPersonalHomeEnvironmentKeys(value: unknown): void {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Personal Home environment must be an object');

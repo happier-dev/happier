@@ -42,6 +42,7 @@ import {
     assertPersonalHomeEnvironmentKeys,
     createPersonalHomeRuntimeSpec,
     parsePersonalHomeRuntimePurpose,
+    resolvePersistedManagedRelayPurpose,
     renderPersonalHomeRuntimeEnv,
     type ManagedRelayPurpose,
 } from './personalHome/personalHomeRuntimeSpec.js';
@@ -2334,21 +2335,26 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             try {
                 if (previousServiceDefinitionExisted && previousInstallState.hasRestorableServerBinary) {
                     const restoreEnv = parseEnvText(previousInstallState.previousEnvText ?? '');
-                    const rollbackReceiptNonce = randomUUID();
+                    const previousPurpose = resolvePersistedManagedRelayPurpose(
+                        tryParseJsonObject(previousInstallState.previousStateText ?? ''),
+                    );
+                    const requiresPersonalHomeReceipt = params.purpose?.kind === 'personal-home'
+                        && previousPurpose?.kind !== 'generic';
+                    const rollbackReceiptNonce = requiresPersonalHomeReceipt ? randomUUID() : '';
                     const rollbackDataDir = String(
                         restoreEnv.HAPPIER_SERVER_LIGHT_DATA_DIR
                         ?? restoreEnv.HAPPY_SERVER_LIGHT_DATA_DIR
                         ?? defaults.dataDir,
                     ).trim();
                     const rollbackReceiptPath = join(rollbackDataDir, 'startup-receipt.json');
-                    const restoreServiceEnv = params.purpose?.kind === 'personal-home'
+                    const restoreServiceEnv = requiresPersonalHomeReceipt
                         ? {
                             ...restoreEnv,
                             [SERVER_STARTUP_RECEIPT_PATH_ENV]: rollbackReceiptPath,
                             [SERVER_STARTUP_RECEIPT_NONCE_ENV]: rollbackReceiptNonce,
                         }
                         : restoreEnv;
-                    if (params.purpose?.kind === 'personal-home') {
+                    if (requiresPersonalHomeReceipt) {
                         await rm(rollbackReceiptPath, { force: true });
                     }
                     const restoreSpec = buildRelayRuntimeServiceSpec({
@@ -2393,7 +2399,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                         if (!rollbackHealth.reachable) {
                             throw new Error(`[relay-runtime] previous relay runtime did not become healthy after rollback (${rollbackHealth.url})`);
                         }
-                        if (params.purpose?.kind === 'personal-home') {
+                        if (requiresPersonalHomeReceipt) {
                             const rollbackReceipt = await waitForRelayRuntimeStartupReceipt({
                                 path: rollbackReceiptPath,
                                 nonce: rollbackReceiptNonce,
