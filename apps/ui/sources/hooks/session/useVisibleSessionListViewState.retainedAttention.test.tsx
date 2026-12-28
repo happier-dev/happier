@@ -740,16 +740,18 @@ describe('visible session-list retained attention through real state', () => {
             await flushHookEffects();
             expect(keys()).toEqual(['b', 'a', 'c']);
 
-            // The same published Sessions can remain visible to another Account via sharing.
-            // No optional savedspace context is present to mask the Account lifetime boundary.
-            const shared = [a, b, c].map(session => ({ ...session, access: createSessionAccessFixture('view'), accessLevel: 'view' as const }));
+            // The second Account owns distinct Sessions in the same Projects, so the Project
+            // keys stay comparable across the Account boundary even without a savedspace.
+            const nextSessions = [a, b, c].map(session => createSessionFixture({
+                ...session, id: `u2-${session.id}`, owner: 'u2', access: createSessionAccessFixture('owner'),
+            }));
             const previousAccount = account;
             const nextHttp = createHomeHubArtifactHttpBoundary('u2');
             const nextAccount = await restoreServerAccountForTest({ serverUrl: 'https://retained-attention.test', accountId: 'u2',
                 activation: 'switch', request: async (input, init) => {
                     const path = new URL(String(input)).pathname;
                     if (path === '/v2/sessions') return Response.json(createSessionListSourceFixture({
-                        sessions: shared.map(session => ({ ...createPlainSessionByIdResponseFixture(session).session,
+                        sessions: nextSessions.map(session => ({ ...createPlainSessionByIdResponseFixture(session).session,
                             viewer: currentViewer(1, 1) })),
                         nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
                     }));
@@ -758,13 +760,13 @@ describe('visible session-list retained attention through real state', () => {
                     } }, version: 1 });
                     const bootstrap = createEmptyAccountBootstrapHttpResponse(path, init);
                     if (bootstrap) return bootstrap;
-                    if (path === '/v2/sessions/read-batch' || shared.some(session => path === `/v2/sessions/${session.id}`)) return null;
+                    if (path === '/v2/sessions/read-batch' || nextSessions.some(session => path === `/v2/sessions/${session.id}`)) return null;
                     return nextHttp.request(input, init);
                 } });
             account = { ...nextAccount, dispose: async () => { await nextAccount.dispose(); await previousAccount?.dispose(); } };
             await storage.getState().activateSettingsScope({ serverId, accountId: 'u2' });
             storage.getState().applySettingsLocal({ sessionListLayoutV1: 'projects' });
-            await act(async () => publish(shared));
+            await act(async () => publish(nextSessions));
             await flushHookEffects();
             expect(keys()).toEqual(['c', 'b', 'a']);
         } finally { await hook.unmount(); }
