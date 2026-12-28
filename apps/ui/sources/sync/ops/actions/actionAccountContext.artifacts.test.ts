@@ -1439,6 +1439,52 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(runtimeFetch.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/public-shares')).toBe(false);
         } finally { account.dispose(); storage.setState(previous); }
     });
+    it('says that an encrypted Team Design is waiting for its recipient key', async () => {
+        const previous = storage.getState();
+        const accountId = 'artifact-account';
+        const secret = new Uint8Array(32).fill(24);
+        const { home, currentness } = await prepareArtifactActionHome('https://artifact-team-key.test', 'e2ee', secret);
+        const serverId = home.serverIdentityId ?? home.id;
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(secret, 'base64url') });
+        const artifactId = '11111111-1111-4111-8111-111111111111';
+        const locked = { id: artifactId, owner: { kind: 'team', teamId: 'design-team' }, access: 'view',
+            encryptionMode: 'e2ee', publicAudience: 'none', kindHint: DESIGN_WORK_ARTIFACT_KIND_V1,
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const path = new URL(String(url)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (path === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(currentness);
+            if (path === `/v1/artifacts/${artifactId}`) return json({ error: 'artifact_content_unavailable', reason: 'key_not_held' }, 409);
+            if (path === '/v1/artifacts/read') {
+                const request = JSON.parse(String(init?.body));
+                return createArtifactReadBatchHttpResponse(request, id => request.projection === 'headers'
+                    ? { artifactId: id, ok: true, artifact: locked }
+                    : { artifactId: id, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false });
+            }
+            throw new Error(`Unexpected route ${path}`);
+        });
+        storage.setState({ settingsScope: { serverId, accountId }, artifacts: {} });
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            const failure = await createUiArtifactAction(account)({
+                actionId: 'artifact.get', input: { artifactId }, context: { surface: 'plugin' },
+            });
+            expect.soft(storage.getState().artifacts[artifactId], JSON.stringify(failure)).toMatchObject({
+                isDecrypted: false, access: 'view', availability: { kind: 'locked', reason: 'key_not_held' },
+            });
+            expect.soft(failure).toMatchObject({ ok: false, errorCode: 'content_unavailable', details: { reason: 'key_not_held' } });
+            expect(resolveActionExecutionFailureMessage(failure, t('common.requestFailed')))
+                .toContain(t('artifacts.browser.locked.title'));
+        } finally { account.dispose(); storage.setState(previous); }
+    });
+
     it('tells a Home-managed recipient why a shared encrypted Design or Workflow cannot open', async () => {
         const previous = storage.getState();
         const home = await upsertAndActivateServer({ serverUrl: 'https://artifact-plain-recipient.test', scope: 'tab' });

@@ -151,9 +151,11 @@ export async function mountDesignPage(context: RenderContext) {
         if (!cause) return;
         const current = new AbortController();
         presentation = current;
-        void presentDesignActionFailure(hostApi, cause, AbortSignal.any([signal, current.signal]))?.then(result => {
-            if (!signal.aborted && !current.signal.aborted) status.textContent = readableDesignMessage(result.reason) ?? message ?? fallback;
+        const failureSignal = AbortSignal.any([signal, current.signal]);
+        void presentDesignActionFailure(hostApi, cause, failureSignal)?.then(result => {
+            if (!failureSignal.aborted) status.textContent = readableDesignMessage(result.reason) ?? message ?? fallback;
         }, () => {});
+        return failureSignal;
     }
 
     let pending = false;
@@ -616,7 +618,13 @@ export async function mountDesignPage(context: RenderContext) {
             }
             if (readSignal.aborted) return;
             request.abort();
-            unavailable(error, recover);
+            const failureSignal = unavailable(error, recover);
+            if (failureSignal && isPluginError(error) && error.code === 'content_unavailable'
+                && isRecord(error.details) && error.details.reason === 'key_not_held') {
+                void hostApi.watchResource({ hostRead: 'artifact.get', input: { artifactId, includeContentAvailability: true } }, event => {
+                    if (event.kind === 'invalidated' && !failureSignal.aborted) recover();
+                }, { signal: failureSignal }).catch(() => undefined);
+            }
             return;
         } finally {
             if (openRequest === request) openRequest = undefined;

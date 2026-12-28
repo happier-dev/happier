@@ -9,15 +9,15 @@ import { isArtifactWakeAwaitingClassifiedFeed, subscribeHomeAccountChange } from
 export function createPluginArtifactRevisionHostReadStore({ lifetime }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
 }>): PluginUiResourceStore {
-    const artifactIdFor = (resource: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
+    const artifactInput = (resource: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
         if (typeof resource === 'string' || !('hostRead' in resource) || resource.hostRead !== 'artifact.get') {
             throw Object.assign(new Error('Unsupported Artifact revision read'), { code: 'unsupported_method', retryable: false });
         }
-        return resource.input.artifactId;
+        return resource.input;
     };
     return createPluginUiResourceStore({ accountLifetime: lifetime, client: {
         async readResource(resource, options) {
-            const artifactId = artifactIdFor(resource);
+            const { artifactId, includeContentAvailability } = artifactInput(resource);
             const signal = options?.signal;
             const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
             try {
@@ -26,12 +26,13 @@ export function createPluginArtifactRevisionHostReadStore({ lifetime }: Readonly
                     throw Object.assign(new Error('Artifact revision is unavailable'), { code: 'plugin_resource_not_found', retryable: false });
                 }
                 const revision = ArtifactRevisionV1Schema.parse({ headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion });
-                const bytes = new TextEncoder().encode(JSON.stringify(revision));
+                const value = includeContentAvailability ? { ...revision, contentAvailable: artifact.isDecrypted } : revision;
+                const bytes = new TextEncoder().encode(JSON.stringify(value));
                 return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
             } finally { account.dispose(); }
         },
         async watchResource(resource, listener, options) {
-            const artifactId = artifactIdFor(resource);
+            const { artifactId } = artifactInput(resource);
             const signal = options?.signal;
             if (signal?.aborted) return { dispose() {} };
             const unsubscribe = subscribeHomeAccountChange(event => {

@@ -1723,6 +1723,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     if (admittedReference.hostRead === 'review.get') {
                         const { roundOrdinal: _roundOrdinal, includeWalkthrough: _includeWalkthrough, ...reviewActionInput } = admittedReference.input;
                         actionInput = reviewActionInput;
+                    } else if (admittedReference.hostRead === 'artifact.get') {
+                        actionInput = { artifactId: admittedReference.input.artifactId };
                     }
                     const admission = await preparePluginSurfaceHostRead({
                         action: actionId, input: actionInput,

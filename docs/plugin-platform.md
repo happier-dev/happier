@@ -9656,6 +9656,12 @@ accept the closed host-read reference `{ hostRead: actionId, input }` for
 The quota Resource accepts personal sources. Team credential inputs receive
 `plugin_quota_personal_scope_required` at admission on native and hosted reads
 and watches.
+The Artifact reference accepts `{ artifactId }` and projects the header and body
+version numbers for an admitted Artifact. In 0.3 development source, setting
+`includeContentAvailability: true` adds a bodyless `contentAvailable` boolean
+from the captured Account's existing header reader. The watch uses the scoped
+Artifact change feed, so recipient key delivery can invalidate this projection
+at the same revision. Artifact admission still uses the Artifact ID.
 The Review reference accepts only `{ reviewId }` and borrows the captured Account's
 existing Review detail owner. Its JSON contains the canonical `review` and opened
 `human` projection. Live demand shares the owner's scoped AccountChange observation;

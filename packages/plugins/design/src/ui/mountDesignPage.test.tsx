@@ -7,7 +7,7 @@ import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from 
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginHostedWebArtifactBinaryOperationV1, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
 import { PLUGIN_UI_MOUNTED_RENDER_TRANSPORT_KEY } from '@happier-dev/plugin-sdk/ui/client';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
@@ -69,6 +69,68 @@ it.each(['comment', 'view', 'edit'] as const)('shows the effective Studio contro
     expect(canvas?.hasAttribute('data-readonly')).toBe(access !== 'edit');
     const copy = [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Copy to');
     expect(Boolean(copy)).toBe(access !== 'edit');
+});
+
+it.each(['key_not_held', 'plain_account'] as const)('handles a shared Work refusal for %s', async reason => {
+    const { root, artifact, context, discussions, retry } = studioFixture(1440);
+    const waiting = reason === 'key_not_held';
+    const words = waiting ? 'Waiting for access' : 'Encryption must be turned on';
+    let readable = false;
+    let reads = 0;
+    const watches: { listener: (event: ResourceSubscriptionEvent) => void; signal: AbortSignal }[] = [];
+    await act(() => mountDesignPageFixture({
+        ...context,
+        launchInput: { signedInLink: true },
+        hostApi: {
+            version: () => ({ methods: ['presentActionFailure', 'watchResource'] }),
+            async presentActionFailure() { return { reason: words, nextStep: null, technicalDetails: [] }; },
+            async executeAction(id: string) {
+                if (id === 'artifact.get') {
+                    reads++;
+                    if (!readable) throw new PluginError({
+                        code: waiting ? 'content_unavailable' : 'recipient_key_unavailable', details: { reason },
+                    });
+                    return { artifact: { ...artifact, access: 'view' } };
+                }
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                throw new Error(id);
+            },
+            async watchResource(resource: unknown, listener: (event: ResourceSubscriptionEvent) => void, options: { signal: AbortSignal }) {
+                if (JSON.stringify(resource) === JSON.stringify({ hostRead: 'artifact.get', input: { artifactId: 'work', includeContentAvailability: true } })) {
+                    watches.push({ listener, signal: options.signal });
+                }
+                return { dispose() {} };
+            },
+        },
+    }));
+    expect(root.querySelector('#status')?.textContent).toBe(words);
+    expect(retry.hidden).toBe(false);
+    expect(reads).toBe(1);
+    expect(watches).toHaveLength(waiting ? 1 : 0);
+
+    await act(() => retry.click());
+    expect(root.querySelector('#status')?.textContent).toBe(words);
+    expect(reads).toBe(2);
+    if (!waiting) {
+        expect(watches).toHaveLength(0);
+        return;
+    }
+    const [retired, active] = watches;
+    expect(retired?.signal.aborted).toBe(true);
+    expect(active?.signal.aborted).toBe(false);
+    const invalidated: ResourceSubscriptionEvent = {
+        version: 1, subscriptionId: 'work', kind: 'invalidated', digest: `sha256:${'a'.repeat(64)}`,
+    };
+    await act(() => retired!.listener(invalidated));
+    expect(reads).toBe(2);
+
+    readable = true;
+    await act(() => active!.listener(invalidated));
+    expect(root.querySelector('[data-design-open]')).not.toBeNull();
+    expect(retry.hidden).toBe(true);
+    expect(active?.signal.aborted).toBe(true);
+    expect(reads).toBe(3);
 });
 
 it.each(['work', 'preview', 'signed-in link'] as const)('mounts a full-height phone canvas at 390px for %s', async origin => {

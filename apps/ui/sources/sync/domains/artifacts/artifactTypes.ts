@@ -58,6 +58,12 @@ export type ArtifactLockedListItem = ArtifactHttpLockedListItemV1;
 
 export type ArtifactListItem = Artifact | ArtifactLockedListItem;
 
+type LockedArtifact = Extract<DecryptedArtifact, { isDecrypted: false }>;
+
+export function isArtifactWaitingForAccess(artifact: Pick<LockedArtifact, 'availability' | 'access'>): boolean {
+    return artifact.availability.reason === 'key_not_held' && artifact.access !== 'owner';
+}
+
 /**
  * Decrypted artifact header
  */

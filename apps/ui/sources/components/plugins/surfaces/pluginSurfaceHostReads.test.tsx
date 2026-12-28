@@ -1288,6 +1288,52 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
 
+    it('pushes an admitted Artifact’s key availability change at the same revision', async () => {
+        const artifactId = 'shared-design-system';
+        const bodyVersion = 2;
+        let waiting = true;
+        const { controller, lifetime, native } = await mount(request => {
+            if (request.url.pathname !== '/v1/artifacts/read') return undefined;
+            const artifact = waiting ? {
+                id: artifactId, owner: { kind: 'team', teamId: 'design-team' }, access: 'view', publicAudience: 'none',
+                encryptionMode: 'e2ee', kindHint: 'design_system.v1',
+                availability: { kind: 'locked', reason: 'encryption_material_unavailable' },
+                headerVersion: 1, bodyVersion, seq: 2, createdAt: 1, updatedAt: 2,
+            } : createPlainArtifactHttpFixture({ id: artifactId, title: 'Private Design System',
+                isDecrypted: true, headerVersion: 1, bodyVersion, seq: bodyVersion,
+                createdAt: 1, updatedAt: bodyVersion, rawHeader: { kind: 'design_system.v1', title: 'Private Design System' },
+                body: 'Private system body' }, 'account-a');
+            return createArtifactReadBatchHttpResponse(request.body, id => id === artifactId
+                ? { ok: true, artifactId: id, artifact }
+                : { ok: false, artifactId: id, error: 'artifact_not_found', status: 404, retryable: false });
+        });
+        const frame = hosted(controller);
+        const resource = { hostRead: 'artifact.get', input: { artifactId, includeContentAvailability: true } };
+        const publish = (id: string) => publishHomeAccountChange(lifetime.scope.serverId, [id], { changeKinds: ['artifact'] });
+        const events = () => frame.pushes.flatMap(value => {
+            if (!value || typeof value !== 'object' || !('payload' in value)) return [];
+            const wire = PluginUiHostApiWireEnvelopeV1Schema.safeParse(value.payload);
+            if (!wire.success || wire.data.kind !== 'subscription' || wire.data.subscriptionId !== 'artifact-watch') return [];
+            return [PluginUiResourceSubscriptionEventV1Schema.parse(wire.data.event)];
+        });
+        try {
+            await frame.send({ kind: 'negotiate', apiRange: '*' });
+            const reply = await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: 'artifact-watch',
+                subscriptionId: 'artifact-watch', payload: { resource } });
+            expect(reply.payload, JSON.stringify(reply.payload)).toMatchObject({ kind: 'result' });
+            const reads = () => home!.requests.filter(request => request.url.pathname === '/v1/artifacts/read').length;
+            const baselineReads = reads();
+            publish('another-artifact');
+            await flushHookEffects();
+            expect(reads()).toBe(baselineReads);
+            expect(events()).toEqual([]);
+            waiting = false;
+            publish(artifactId);
+            await expect.poll(events).toMatchObject([{ kind: 'invalidated' }]);
+            expect(reads()).toBe(baselineReads + 1);
+        } finally { frame.dispose(); native.dispose(); }
+    });
+
     it('tells a mounted plugin that this Account’s Discussions changed, without content and not for a read mark', async () => {
         const resource = { hostRead: 'discussion.list', input: { anchorCanvasArtifactId: 'design-work' } } as const;
         const { native, lifetime } = await mount(() => undefined, true, resource);

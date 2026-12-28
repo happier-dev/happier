@@ -73,7 +73,7 @@ import { listArtifactHeadersV1, type ArtifactListPageOptionsV1 } from '@happier-
 import { createArtifactAccessApi, deleteArtifact as deleteArtifactApi, fetchArtifactListPage, fetchArtifactReadBatch, fetchArtifactRevisionHeaders, fetchStorageInventory, trimArtifactRevisions, encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
 import { HappyError } from '@/utils/errors/errors';
 import { projectArtifactOwnerFacts, readArtifactOwnerKey } from '@/sync/domains/artifacts/artifactOwnerAccess';
-import type { Artifact, ArtifactBodyInput, ArtifactHeader, ArtifactLockedListItem, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { isArtifactWaitingForAccess, type Artifact, type ArtifactBodyInput, type ArtifactHeader, type ArtifactLockedListItem, type DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { resolveHomeTarget as resolveCapturedHomeTarget, resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { isActionEffectResult as isEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
@@ -122,7 +122,7 @@ export function readLockedArtifact(error: unknown): Extract<DecryptedArtifact, {
 
 class LockedArtifactError extends Error {
     readonly code: 'content_unavailable' | 'recipient_key_unavailable';
-    readonly details?: Readonly<{ reason: 'plain_account' }>;
+    readonly details?: Readonly<{ reason: 'plain_account' | 'key_not_held' }>;
 
     constructor(readonly artifact: Extract<DecryptedArtifact, { isDecrypted: false }>) {
         const { reason } = artifact.availability;
@@ -130,6 +130,7 @@ class LockedArtifactError extends Error {
         super(code === 'recipient_key_unavailable' ? code : 'Artifact content is unavailable');
         this.code = code;
         if (reason === 'plain_account') this.details = { reason };
+        else if (isArtifactWaitingForAccess(artifact)) this.details = { reason: 'key_not_held' };
     }
 }
 

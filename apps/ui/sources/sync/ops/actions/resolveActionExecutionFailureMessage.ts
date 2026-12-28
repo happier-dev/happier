@@ -17,6 +17,7 @@ import { SESSION_MODEL_CHOICE_BY_OWNER_V1, SESSION_MODEL_NOT_SAVED_V1, SessionMo
 import { SESSION_ROLE_NOT_SAVED_V1 } from '@happier-dev/protocol/prompts/roles/sessionRoleEditV1';
 import { readPluginUiOpenSurfaceFailureReasonV1, type PluginUiActionFailureV1, type PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { readSafeFailureDetails } from '@/utils/errors/actionFailureDetails';
+import { lockedArtifactLine, presentArtifactWaitingForAccess } from '@/components/artifacts/presentLockedArtifact';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -384,6 +385,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === REASONING_EFFORT_NOT_ALLOWED) return t('teams.credentials.share.reasoningEffortNotAllowed');
     const savedSecret = presentStartSavedSecretUnavailable(code, record.details);
     if (savedSecret) return savedSecret;
+    if (code === 'content_unavailable' && reason === 'key_not_held') {
+        return lockedArtifactLine(presentArtifactWaitingForAccess());
+    }
     if (code === 'recipient_key_unavailable' && reason === 'plain_account') {
         return t('artifacts.browser.locked.plainBody');
     }
