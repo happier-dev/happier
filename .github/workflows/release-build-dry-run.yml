@@ -142,3 +142,7 @@ jobs:
           token="$(node -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).token' "$work/signed-in/access.key")"
           curl --silent --show-error --fail-with-body --header "Authorization: Bearer $token" \
             --json '{}' "$home/v1/plugins/availability/intents/list"
+      - name: Update a Home of the released Server (macOS)
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        shell: bash
+        run: node scripts/pipeline/release/verify-released-home-update.mjs "dist/release-assets/server/happier-server-v$CLI_VERSION-$CLI_TARGET.tar.gz" "$CLI_TARGET"
