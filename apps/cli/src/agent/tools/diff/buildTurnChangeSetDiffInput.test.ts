@@ -188,7 +188,7 @@ describe('buildTurnChangeSetDiffInput', () => {
         expect(retained).toMatchObject({ files: [{ file_path: path, unified_diff: unifiedDiff, confidence: 'exact' }] });
 
         const truncated = buildTurnChangeSetDiffInput({ ...params, fileBudgetBytes: 32 });
-        const metadata = readTurnChangeToolMetadataFromToolCall({ name: 'Diff', input: truncated });
+        const metadata = readTurnChangeToolMetadataFromToolCall({ input: truncated });
         expect(metadata).not.toBeNull();
         expect(extractCanonicalDiffFiles(truncated, metadata!)).toMatchObject([
             { filePath: path, truncated: true, stats: { addedLines: 1, removedLines: 1 } },

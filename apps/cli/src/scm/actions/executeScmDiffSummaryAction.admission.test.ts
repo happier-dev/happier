@@ -867,9 +867,9 @@ describe('SCM generation through real host admission', () => {
             if (current) runs.set(runId, { ...current, ...next });
         };
         const send: Parameters<typeof startExecutionRun>[0]['send'] = (runId, params) => sendBackendLongLivedRun({
-            runId, params, runs, controllers, budgetRegistry: null, createRuntime, maxTurns: null,
+            runId, params, runs, controllers, maxTurns: null,
             getNowMs: Date.now, finishRun, sendAcp: async () => {}, parentProvider: 'claude',
-            streamedTranscriptSession: null, writeActivityMarker: async () => {},
+            writeActivityMarker: async () => {},
         });
         const execute = (client: string): Parameters<typeof executeScmDiffSummaryAction>[0]['executeCanonicalAction'] => async (_action, input) => {
             const request = ExecutionRunStartRequestSchema.parse(input);

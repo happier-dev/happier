@@ -834,7 +834,7 @@ describe('executeBoundedBackendRun', () => {
         },
         controllers: new Map([['run-refused', ctrl]]), sendAcp: async () => {},
         parentProvider: 'codex', getNowMs: () => 1, boundedTimeoutMs: null, finishRun,
-        initialInputAdmission: { resolve: () => undefined, reject: rejectAdmission },
+        initialInputAdmission: { resolve: () => undefined, reject: rejectAdmission, checkpointInputWork: async () => {} },
       });
       expect(rejectAdmission).toHaveBeenCalledWith(expect.objectContaining({ executionRunErrorCode: 'input_refused' }));
       expect(rejectAdmission.mock.calls[0]?.[0].message).not.toContain('PRIVATE_BOUNDED_READMISSION_BODY');

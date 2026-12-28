@@ -80,6 +80,7 @@ describe.skipIf(process.platform !== 'linux')('contended settings updates', () =
       '--input-type=module', '-e', writerScript, 'bin/happier.mjs', mode, ...(ownerPid ? [String(ownerPid)] : []),
     ], { env: { ...process.env, HAPPIER_HOME_DIR: home }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
     let stderr = '';
+    if (!child.stderr) throw new Error('Expected the settings writer stderr pipe');
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
     const exited = once(child, 'close').then(([code]) => ({ code, stderr }));
     return {

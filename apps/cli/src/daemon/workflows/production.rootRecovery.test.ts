@@ -219,7 +219,7 @@ describe('Workflow root recovery', () => {
         state: 'completed', result: { kind: 'json', value: { summary: 'Agent answer' } }, consumedWorkflowImageCount: 1 } } } }));
     const reconcileInvocation = createWorkflowInvocationRecoveryObserver({ machineId, credentials: { token: 'token', encryption: null },
       actionExecutor: { execute: async () => { throw new Error('Recovery must observe the original input'); } },
-      nativeActionRuns: { get: nativeGet, stop: async () => { throw new Error('The input has completed'); } } });
+      nativeActionRuns: { get: nativeGet, wait: async () => { throw new Error('The input has completed'); }, stop: async () => { throw new Error('The input has completed'); } } });
     await h.storage.execute({ operation: 'transition', runId, parentAttempt: 0, accountCurrentness: encryption.witness,
       expectedRevision: h.storage.run().revision, state: 'interrupted',
       checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({

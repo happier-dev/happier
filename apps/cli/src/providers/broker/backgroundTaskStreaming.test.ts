@@ -161,7 +161,7 @@ describe('Broker streaming generation', () => {
                   : scenario === 'valid batch' ? [sendCall, { id: 'initial-list', action: list }]
                     : scenario === 'silent after send' ? [sendCall]
                     : [sendCall, invalidCall];
-            const toolResponse = (batch: typeof calls) => [
+            const toolResponse = (batch: ReadonlyArray<{ id: string; action: typeof send | typeof list | typeof malformed }>) => [
                 chat({ tool_calls: batch.map(({ id, action }, index) => ({
                     index, id, type: 'function', function: { name: VOICE_ACTION_FUNCTION_NAME, arguments: JSON.stringify(action) },
                 })) }),

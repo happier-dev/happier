@@ -410,7 +410,7 @@ describe('startExecutionRun', () => {
         runtimeAccountId: 'review-owner', machineId: 'review-machine',
         resolveRunReportPolicy: async () => ({ preset: 'important' }),
         serverId: 'review-owner-home', serverUrl: ownerUrl, sendAcp: async () => {},
-        resolveAccountSettings: async () => (await resolver()).settings, resolveAccountSettingsSnapshot: resolver,
+        resolveAccountSettings: async () => (await resolver())?.settings ?? null, resolveAccountSettingsSnapshot: resolver,
         readPromptCredentials: async () => credentials, executionRunProfileCatalog: buildExecutionRunProfileCatalog([], {
           resolveReviewScmScope: input => resolveReviewScmScope({ ...input, registry: createScmBackendRegistry([]) }),
         }),

@@ -118,7 +118,7 @@ describe('signed exact Execution Run preflight', () => {
     if (!homeRead) throw new Error('Fixture Home adapter is unavailable');
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption/currentness') return { status: 200, ...await accountCurrentness() };
+      if (path === '/v1/account/encryption/currentness') return accountCurrentness();
       if (path === `/v2/sessions/${sessionId}`) {
         return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: 'e2ee' }) } };
       }

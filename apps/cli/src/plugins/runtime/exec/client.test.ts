@@ -176,13 +176,15 @@ describe('A.13p spawned protocol client runtime', () => {
         const { promise: approval, resolve: approve } = Promise.withResolvers<void>();
         const { promise: failure, resolve: fail } = Promise.withResolvers<Error>();
         const replies: unknown[] = [];
-        child.stdin.on('error', () => {});
+        const { stdin, stdout } = child;
+        if (!stdin || !stdout) throw new Error('Expected the child stdin and stdout pipes');
+        stdin.on('error', () => {});
         const protocol = createJsonRpcProcessClient({
-            stdout: child.stdout,
+            stdout,
             write: async (bytes) => {
                 replies.push(JSON.parse(Buffer.from(bytes).toString('utf8')));
                 await new Promise<void>((resolve, reject) => {
-                    child.stdin.write(bytes, (error) => error ? reject(error) : resolve());
+                    stdin.write(bytes, (error) => error ? reject(error) : resolve());
                 });
             },
             onFailure: fail,
@@ -195,7 +197,7 @@ describe('A.13p spawned protocol client runtime', () => {
 
         try {
             await handlerStarted;
-            await new Promise<void>((resolve) => child.stdin.end(resolve));
+            await new Promise<void>((resolve) => stdin.end(resolve));
             approve();
 
             await expect(failure).resolves.toMatchObject({ code: 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR' });

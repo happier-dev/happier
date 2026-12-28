@@ -120,7 +120,7 @@ describe('executionRun intent profile registry', () => {
         id: 'review', intent: 'review', title: 'Review', promptAsset: 'review-prompt', compatibleAgents: ['reviewer'],
         defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
         optionsSchema: { type: 'object', additionalProperties: false, properties: { effort: { type: 'string' } } },
-        optionsInputHints: { fields: [{ path: 'effort', widget: 'text',
+        optionsInputHints: { fields: [{ path: 'effort', widget: 'text', title: 'Effort',
           visibleWhen: { op: 'eq', path: 'reviewRunnerAgent', value: 'acme.runner/main' } }] },
       },
     }], { resolvePromptAssetBlocks: async () => { throw promptRead; } });

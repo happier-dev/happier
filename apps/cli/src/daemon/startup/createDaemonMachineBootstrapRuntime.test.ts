@@ -2411,7 +2411,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         return { data: scheduledRun };
       });
       const warning = vi.spyOn(logger, 'warn');
-      const admittedRuns: { runId: string; settingsVersion?: number; workDepthLimit?: number }[] = [];
+      const admittedRuns: { runId: string; settingsVersion?: number; workDepthLimit?: number | null }[] = [];
       const { startAutomationWorker: startRealWorker } = await vi.importActual<typeof import('../automation/automationWorker')>('../automation/automationWorker');
       automationWorkerMocks.startAutomationWorker.mockImplementationOnce(params => startConnectedAutomationWorker(startRealWorker, params));
       await readOrCreateInstallationIdentity();

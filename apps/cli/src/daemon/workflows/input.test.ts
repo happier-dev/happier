@@ -464,9 +464,11 @@ describe('workflow input materialization', () => {
     const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'restart-when-needed')!;
     const restart = definition.blocks.find(block => block.id === 'restart');
     if (restart?.kind !== 'action' || !restart.onlyWhen) throw new Error('Missing restart condition');
-    const observation = rebootNeeded === undefined ? { status: 'unavailable' } : { status: 'satisfied', rebootNeeded };
     await expect(evaluateWorkflowCondition(restart.onlyWhen, { ...runtime,
-      resolveResult: async () => ({ updates: { observation } }),
+      resolveResult: async () => {
+        const observation: JsonValue = rebootNeeded === undefined ? { status: 'unavailable' } : { status: 'satisfied', rebootNeeded };
+        return { updates: { observation } };
+      },
     })).resolves.toBe(rebootNeeded === true);
   });
   it('retains the source when the stateless move cannot read its destination service identity', async () => {
