@@ -26,8 +26,8 @@ import {
   readDesignWorkDocument,
 } from '../designArtifactReads.js';
 import {
-  breakpointLabel,
   designMarkdownSections,
+  type DesignBreakpointDevice,
 } from '../systems/designSystemsModel.js';
 import {
   designCount,
@@ -460,14 +460,13 @@ export function DesignWorkCoverView(
 
 /** A breakpoint's device, drawn at its width class's proportions (Desktop, Tablet, Phone) in the quiet glyph ink. */
 export function DesignDeviceGlyph(
-  props: Readonly<{ width: number; testID?: string }>,
+  { device, testID }: Readonly<{ device: DesignBreakpointDevice; testID?: string }>,
 ) {
   const theme = usePluginTheme();
-  const device = breakpointLabel(props.width);
   const box =
-    device === 'Desktop'
+    device === 'desktop'
       ? { width: 18, height: 12 }
-      : device === 'Tablet'
+      : device === 'tablet'
         ? { width: 13, height: 16 }
         : { width: 10, height: 16 };
   return (
@@ -475,19 +474,17 @@ export function DesignDeviceGlyph(
       align="center"
       justify="center"
       style={{ width: 20, height: 20 }}
-      {...(props.testID
-        ? { testID: `${props.testID}.${device.toLowerCase()}` }
-        : {})}
+      testID={testID && `${testID}.${device}`}
     >
       <Stack
         style={{
           ...box,
-          borderRadius: device === 'Desktop' ? 2 : 3,
+          borderRadius: device === 'desktop' ? 2 : 3,
           borderWidth: 1.5,
           borderColor: theme.colors.secondaryText,
         }}
       />
-      {device === 'Desktop' ? (
+      {device === 'desktop' ? (
         <Stack
           style={{
             width: 8,

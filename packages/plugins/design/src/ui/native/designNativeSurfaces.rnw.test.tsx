@@ -40,6 +40,7 @@ import * as designCatalog from './designCatalog.js';
 import { renderSurface as renderHome } from './DesignHomeSurface.js';
 import { renderSurface as renderProject } from './ProjectDesignSurface.js';
 import german from '../../i18n/de.json';
+import french from '../../i18n/fr.json';
 import { renderSurface as renderSettings } from './DesignSettingsSurface.js';
 
 (
@@ -2004,6 +2005,21 @@ describe('Project Design tab (native)', () => {
     expect(testIds('design.project.work.hero.cover.frame')).toHaveLength(3);
     expect(view.text()).toContain('Canvas · 4 frames');
     expect(view.calls.filter((call) => call.id === 'artifact.get' && (call.input as { artifactId: string }).artifactId === 'hero')).toHaveLength(1);
+  });
+
+  it('draws distinct breakpoint glyphs next to French device labels', async () => {
+    const view = await mount(renderProject, respond({
+      'projects.sources.read': () => ({ ok: true, source: { ...source, designBreakpoints: [1440, 768, 390] }, canManage: false }),
+    }), { target, locale: 'fr', translations: french });
+    for (const label of ['Ordinateur', 'Tablette', 'Téléphone']) expect(view.text()).toContain(label);
+    const [desktop, tablet, phone] = [1440, 768, 390].map(width => {
+      const glyph = document.querySelector(`[data-testid^="design.project.breakpoint.${width}."]`);
+      const box = getComputedStyle(glyph!.firstElementChild!);
+      return { width: Number.parseFloat(box.width), height: Number.parseFloat(box.height) };
+    });
+    expect.soft(desktop!.width).toBeGreaterThan(desktop!.height);
+    expect.soft(tablet!.height).toBeGreaterThan(tablet!.width);
+    expect.soft(phone!.width).toBeLessThan(tablet!.width);
   });
 
   it('starts the attached System read while Project metadata is still in flight', async () => {

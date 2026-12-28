@@ -399,7 +399,7 @@ function BreakpointsSection({
       {view.chips.map((chip) => (
         <Item
           key={`${chip.width}-${chip.personal}`}
-          icon={<DesignDeviceGlyph width={chip.width} testID={`design.project.breakpoint.${chip.width}`} />}
+          icon={<DesignDeviceGlyph device={chip.device} testID={`design.project.breakpoint.${chip.width}`} />}
           title={`${chip.width}`}
           identifier
           subtitle={chip.personal ? say('plugins.design.ui.yours2', '{label} · yours', { label: chip.label }) : chip.label}
