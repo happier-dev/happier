@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { create as createTar } from 'tar';
 
 import {
   SYSTEM_TASK_PROTOCOL_VERSION,
@@ -2295,6 +2296,23 @@ describe('handleHomeCommand', () => {
     }) });
   });
 
+  it('points status at the interrupted restore recovery for the selected runtime', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const inspection = success('inspect', {
+      ...nonEmptyInspectionData,
+      running: false,
+      restoreRecovery: { status: 'rollback_available', affectedTargets: ['/data/home', '/data/home.rollback'] },
+    });
+    const { deps } = createDeps([homeStatus, inspection]);
+
+    await handleHomeCommand(['status', '--channel', 'preview', '--mode', 'system'], deps);
+
+    const status = output.mock.calls.flat().join('\n');
+    expect(status).toContain('A previous restore was interrupted.');
+    expect(status).toContain('happier home recover-restore --channel preview --mode system');
+    expect(status).not.toContain('Owned erase path');
+  });
+
   it('returns a stable no-op without starting recovery when no restore recovery is needed', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     const { deps, start } = createDeps([homeStatus, nonEmptyInspection]);
@@ -2354,6 +2372,18 @@ describe('handleHomeCommand', () => {
     await handleHomeCommand(['backup'], deps);
 
     expect(output.mock.calls.flat().join('\n')).toMatch(/Home needs attention: true/iu);
+  });
+
+  it('tells the person what their backup contains', async () => {
+    const output = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const backup = success('backup', { path: '/work/backup.tar', sha256: 'abc' });
+    const { deps } = createDeps([homeStatus, backup]);
+
+    await handleHomeCommand(['backup'], deps);
+
+    expect(output.mock.calls.flat().join('\n')).toContain(
+      'It contains readable conversations, Home data, the Home master secret, and trusted-device state.',
+    );
   });
 
   it('rejects home status for a generic managed runtime before starting inspect', async () => {
@@ -2502,6 +2532,68 @@ describe('handleHomeCommand', () => {
         expectedHomeServerIdentityId: 'home-from-backup',
       },
     } });
+  });
+
+  it('installs an absent runtime at the verified backup address and restores its Home identity', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'home-replacement-'));
+    const archivePath = join(root, 'backup.tar');
+    const canonicalServerUrl = 'http://127.0.0.1:41234';
+    const homeServerIdentityId = 'home-from-backup';
+    const output = captureConsoleText();
+    try {
+      const secret = 'fixture-secret';
+      const files = {
+        'configuration/home.env.json': JSON.stringify({
+          homeServerIdentityId,
+          canonicalServerUrl,
+          encryptionStoragePolicy: 'plaintext_only',
+          defaultAccountMode: 'plain',
+          plainAccountSettingsAtRest: 'none',
+          plainAccountCredentialsAtRest: 'none',
+          plainAccountArtifactsAtRest: 'none',
+          anonymousSignupPhase: 'loopback-bootstrap-then-disabled',
+          homeDeviceApprovalRequired: true,
+        }),
+        'database/home.sqlite': 'fixture-database',
+        'secrets/handy-master-secret.txt': secret,
+      };
+      const entries = await Promise.all(Object.entries(files).map(async ([path, data]) => {
+        await mkdir(join(root, path, '..'), { recursive: true });
+        await writeFile(join(root, path), data);
+        return { path, size: Buffer.byteLength(data), sha256: createHash('sha256').update(data).digest('hex') };
+      }));
+      await writeFile(join(root, 'manifest.json'), JSON.stringify({
+        format: 'happier-personal-home-backup', version: 1, createdAt: new Date(0).toISOString(),
+        happierVersion: '0.0.0', schemaVersion: '1', homeServerIdentityId,
+        databaseProvider: 'sqlite', filesProvider: 'local', sourcePlatform: 'linux', sourceRuntimeMode: 'user',
+        masterSecretFingerprint: createHash('sha256').update(secret).digest('hex'), entries,
+      }));
+      await createTar({ cwd: root, file: archivePath }, ['manifest.json', ...Object.keys(files)]);
+      const { deps, start } = createDeps([
+        success('status', { installed: false, dataPresent: false }),
+        success('install', { relayUrl: canonicalServerUrl, mode: 'user' }),
+        success('restore', { outcome: 'restored' }),
+      ]);
+
+      await handleHomeCommand(['restore', archivePath], deps);
+
+      const purpose = { kind: 'personal-home', canonicalServerUrl };
+      expect(start.mock.calls.map(([{ spec }]) => spec.kind)).toEqual([
+        'relay.runtime.status.v1', 'relay.runtime.installOrUpdate.v1', PERSONAL_HOME_SYSTEM_TASK_KINDS.restore,
+      ]);
+      expect(start.mock.calls[1]?.[0].spec.params).toMatchObject({
+        purpose,
+        expectedPersonalHomeState: { installed: false, canonicalServerUrl: null, dataPresent: false },
+      });
+      expect(start.mock.calls[2]?.[0].spec.params).toMatchObject({
+        purpose, expectedHomeServerIdentityId: homeServerIdentityId,
+      });
+      expect(start.mock.calls[2]?.[0].spec.params).not.toHaveProperty('confirmOverwrite');
+      expect(output.text()).toContain(`the backup address ${canonicalServerUrl}`);
+    } finally {
+      output.restore();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps a verified identity mismatch fail-closed even when the destination is empty', async () => {

@@ -2,13 +2,43 @@ import { describe, expect, it, vi } from 'vitest';
 import { readFile, stat } from 'node:fs/promises';
 
 import { createSystemTasksRunner } from '../interactiveTaskKinds.js';
+import { SystemTaskExecutionError } from '../runSystemTask.js';
+import { formatSshCommandFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import type { SystemTaskJsonObject } from '@happier-dev/protocol';
 import {
+  createRemoteSshPersonalHomeRelocationDestination,
   createRemoteSshManageHostTaskKind,
   parseRemotePersonalHomeApprovalInput,
   releaseChannelSwitchDeclinedMessage,
 } from './remoteSshManageHostKind.js';
 import { SERVICE_RECONCILIATION_DECLINED_MESSAGE } from './remoteSshBootstrapMachineKind.js';
+
+it('names the destination move step when SSH fails without output after upload', async () => {
+  const operationId = 'move-operation';
+  const destination = createRemoteSshPersonalHomeRelocationDestination({
+    ssh: { target: 'user@destination.example.test', auth: 'agent' },
+    auth: { mode: 'agent' }, knownHostsMode: 'app', channel: 'stable', mode: 'user',
+    ensureRuntime: async () => {},
+    transferPersonalHomeArchive: async () => {},
+    runPersonalHomeCommand: async ({ args }) => {
+      if (args.includes('--prepare-upload')) return { operationId, uploadLocator: '/tmp/private-upload/archive.tar' };
+      if (args.includes('status')) return { operationId, status: 'absent' };
+      const code = 'ssh_command_failed';
+      throw new SystemTaskExecutionError(code, formatSshCommandFailure(code, {
+        phase: 'ssh.command', stdoutPresent: false, stderrPresent: false,
+      }));
+    },
+  });
+
+  await expect(destination.stage({
+    operationId, archivePath: '/tmp/backup.tar', bundleSha256: 'a'.repeat(64),
+    expectedHomeServerIdentityId: 'home-identity', expectedCanonicalServerUrl: 'http://127.0.0.1:41234',
+    sourceDescriptorRevision: 7, destinationStatus: 'aborted',
+  })).rejects.toMatchObject({
+    code: 'ssh_command_failed',
+    message: expect.stringMatching(/restoring the backup on the destination.*check.*ssh.*free space/iu),
+  });
+});
 
 async function waitForPendingPrompt(
   runner: ReturnType<typeof createSystemTasksRunner>,

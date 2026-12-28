@@ -528,7 +528,7 @@ function taskSpec(
 
 type PersonalHomeOperationLabel = 'Backup' | 'Restore' | 'Erase';
 
-function printSafeFacts(data: SystemTaskJsonValue, operation?: PersonalHomeOperationLabel): void {
+function printSafeFacts(data: SystemTaskJsonValue, operation?: PersonalHomeOperationLabel, recoveryCommand?: string): void {
   if (!isRecord(data)) return;
   const output = createOutputBuilder();
   let factCount = 0;
@@ -543,6 +543,9 @@ function printSafeFacts(data: SystemTaskJsonValue, operation?: PersonalHomeOpera
   };
   add('Path', data.path);
   add('SHA-256', data.sha256);
+  if (operation === 'Backup' && typeof data.path === 'string' && data.path.trim()) {
+    output.line('It contains readable conversations, Home data, the Home master secret, and trusted-device state.');
+  }
   add('Outcome', data.outcome);
   add(operation ? `${operation} error` : 'Operation error', data.error);
   add('Home needs attention', data.homeNeedsAttention);
@@ -567,6 +570,16 @@ function printSafeFacts(data: SystemTaskJsonValue, operation?: PersonalHomeOpera
     for (const path of data.rollbackPaths) add('Rollback retained at', path);
   }
   add('Running', data.running);
+  const recovery = recoveryCommand ? readRestoreRecoveryFacts(data) : null;
+  const recoveryPending = Boolean(recovery?.status && recovery.status !== 'none');
+  if (recovery?.status === 'rollback_available' && recovery.affectedTargets.length > 0) {
+    output.line(`A previous restore was interrupted. Run \`${recoveryCommand}\` to roll it back.`);
+  } else if (recovery?.status === 'finalization_available') {
+    output.line('The last restore completed and cleanup is pending. Run home status again after the Home is reachable.');
+  } else if (recoveryPending) {
+    output.line('An interrupted restore needs manual repair. Keep the retained recovery files.');
+  }
+  if (recoveryPending) factCount += 1;
   add('Identity match', data.identityMatchesCurrentHome);
   add('Destination verified', data.destinationVerified);
   add('Source stopped', data.sourceStopped);
@@ -592,10 +605,12 @@ function printSafeFacts(data: SystemTaskJsonValue, operation?: PersonalHomeOpera
         : data.storage.backupsCount);
     }
     add('Estimated owned bytes', data.storage.estimatedOwnedBytes);
-    add('Erase preview complete', data.storage.estimatedOwnedBytesComplete);
-    add('Erase preview reason', data.storage.estimatedOwnedBytesReason);
-    if (Array.isArray(data.storage.ownedErasePaths)) {
-      for (const path of data.storage.ownedErasePaths) add('Owned erase path', path);
+    if (!recoveryPending) {
+      add('Erase preview complete', data.storage.estimatedOwnedBytesComplete);
+      add('Erase preview reason', data.storage.estimatedOwnedBytesReason);
+      if (Array.isArray(data.storage.ownedErasePaths)) {
+        for (const path of data.storage.ownedErasePaths) add('Owned erase path', path);
+      }
     }
   }
   if (factCount > 0) console.log(output.render());
@@ -1508,7 +1523,8 @@ export async function handleHomeCommand(
     const restoreFailure = getRestoreOutcomeFailure(subcommand, remoteData.personalHome);
     if (!json) {
       printSafeFacts(remoteData.personalHome,
-        subcommand === 'backup' ? 'Backup' : subcommand === 'restore' ? 'Restore' : subcommand === 'erase' ? 'Erase' : undefined);
+        subcommand === 'backup' ? 'Backup' : subcommand === 'restore' ? 'Restore' : subcommand === 'erase' ? 'Erase' : undefined,
+        subcommand === 'status' ? `happier home recover-restore --channel ${runtime.channel} --mode ${runtime.mode} --ssh ${sshFlag.value}` : undefined);
     }
     if (restoreFailure) throw restoreFailure;
     if (json) {
@@ -1610,14 +1626,15 @@ export async function handleHomeCommand(
     visible = true,
     operation?: PersonalHomeOperationLabel,
     projectData?: (data: SystemTaskJsonValue) => SystemTaskJsonValue,
+    recoveryCommand?: string,
   ): Promise<SystemTaskJsonValue> => {
     const data = await runTask({ runner, spec, json, visible, signal, sleep: deps.sleep, onPrompt, projectData });
-    if (visible && !json) printSafeFacts(data, operation);
+    if (visible && !json) printSafeFacts(data, operation, recoveryCommand);
     return data;
   };
   const purposeParams = { runner, signal, sleep: deps.sleep, runtime };
-  // A move asks its destination before anything is installed there.
-  const purpose = subcommand === 'relocation-destination' && args[0] === 'status'
+  // Replacement restores and moves can start on a computer that has only the CLI.
+  const purpose = subcommand === 'restore' || (subcommand === 'relocation-destination' && args[0] === 'status')
     ? await readPersonalHomePurposeIfInstalled(purposeParams)
     : await readPersonalHomePurpose(purposeParams);
 
@@ -1767,13 +1784,34 @@ export async function handleHomeCommand(
     }
     throw new Error('Usage: happier home relocation-destination <stage|status|commit|abort> --operation-id ID ... --json');
   }
+  if (!purpose && subcommand === 'restore') {
+    if (args.length !== 1) throw new Error('Usage: happier home restore PATH [--yes]');
+    const archivePath = requirePath(args[0], 'backup archive path', deps);
+    const { withVerifiedPersonalHomeRestoreArchive } = await import('@happier-dev/cli-common/firstPartyRuntime');
+    await withVerifiedPersonalHomeRestoreArchive(archivePath, async (backup) => {
+      if (!backup.canonicalServerUrl) {
+        throw Object.assign(new Error('The backup has no Home address for a replacement installation.'), { code: 'invalid_backup_manifest' });
+      }
+      const restoredPurpose = { kind: 'personal-home', canonicalServerUrl: backup.canonicalServerUrl } as const;
+      if (!json) console.log(`Make the backup address ${backup.canonicalServerUrl} reachable on this computer so your devices can reconnect.`);
+      await run(taskSpec('relay.runtime.installOrUpdate.v1', restoredPurpose, runtime, {
+        expectedPersonalHomeState: { installed: false, canonicalServerUrl: null, dataPresent: false },
+      }), false);
+      const result = await run(taskSpec(PERSONAL_HOME_SYSTEM_TASK_KINDS.restore, restoredPurpose, runtime, {
+        archivePath: backup.archivePath,
+        expectedHomeServerIdentityId: backup.homeServerIdentityId,
+      }), true, 'Restore');
+      reportLocalRestoreOutcome(subcommand, result, json);
+    });
+    return;
+  }
   if (!purpose) throw purposeNotPersonalHome();
 
   if (subcommand === 'status') {
     if (args.length > 0) throw new Error(`Unknown home status arguments: ${args.join(' ')}`);
     await run(taskSpec(PERSONAL_HOME_SYSTEM_TASK_KINDS.inspect, purpose, runtime), true, undefined, (data) => (
       isRecord(data) ? { ...data, purpose } : data
-    ));
+    ), `happier home recover-restore --channel ${runtime.channel} --mode ${runtime.mode}`);
     return;
   }
 

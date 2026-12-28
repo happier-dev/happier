@@ -19,7 +19,7 @@ import { createPersonalHomeBackup, listPersonalHomeBackupArchives } from './back
 import { createPersonalHomeArchive, PERSONAL_HOME_BACKUP_QUICK_INSPECTION_MAX_MANIFEST_BYTES, verifyPersonalHomeArchive } from './archive.js';
 import { resolvePersonalHomeRuntimeLayout, type PersonalHomeRuntimeLayout } from './layout.js';
 import { fingerprintMasterSecret, serializePersonalHomeManifest, type PersonalHomeBackupManifestV1 } from './manifest.js';
-import { inspectPersonalHomeRestoreRecovery } from './restore.js';
+import { hasInitializedPersonalHome, inspectPersonalHomeRestoreRecovery } from './restore.js';
 import { createPersonalHomeRestorePointWithLease, openPersonalHomeRestorePointWithLease } from './restorePoint.js';
 import { acquirePersonalHomeOperationLock } from './lock.js';
 import { assertPersonalHomeBootAdmission } from './bootAdmission.js';
@@ -477,6 +477,21 @@ describe('PersonalHomeOperations facade', () => {
     }
   });
 
+  it('keeps status readable and the data protected when the database is damaged', async () => {
+    const { root, layout } = await fixture('damaged-database');
+    try {
+      const { deps } = makeDeps(layout);
+      const ops = createPersonalHomeOperations({
+        ...deps,
+        readDataCountsFromDatabase: async () => { throw new Error('file is not a database'); },
+      });
+      await expect(ops.inspect()).resolves.toMatchObject({ restoreRecovery: { status: 'none' } });
+      await expect(hasInitializedPersonalHome(layout, async () => { throw new Error('file is not a database'); })).resolves.toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['private', 'both'] as const)('restores a backup missing %s file roots and discards the destination files', { timeout: 60_000 }, async (missing) => {
     const source = await fixture('missing-roots-source');
     const destination = await fixture('missing-roots-destination');
@@ -751,6 +766,41 @@ describe('PersonalHomeOperations facade', () => {
         cause: expect.objectContaining({ code: 'operation_cancelled' }),
       });
       await expect(readFile(destination.layout.databasePath, 'utf8')).resolves.toBe('sqlite-fixture');
+    } finally {
+      await rm(source.root, { recursive: true, force: true });
+      await rm(destination.root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores into an installed runtime before it belongs to a Home, then refuses another identity', async () => {
+    const source = await fixture('replacement-source');
+    const destination = await fixture('replacement-destination');
+    try {
+      const backup = await createPersonalHomeOperations(makeDeps(source.layout).deps).backup();
+      await writeFile(destination.layout.databasePath, 'new-runtime-database');
+      const { deps } = makeDeps(destination.layout, {
+        readIdentity: async (layout) => {
+          const database = await readFile(layout.databasePath, 'utf8');
+          const homeServerIdentityId = database === 'sqlite-fixture' ? 'home-identity' : database;
+          return { homeServerIdentityId, schemaVersion: '1' };
+        },
+        readDataCountsFromDatabase: async (_layout, path) => ({
+          accountCount: (await readFile(path, 'utf8')) === 'new-runtime-database' ? 0 : 1,
+          sessionCount: 0,
+        }),
+      });
+      const operations = createPersonalHomeOperations(deps);
+      await expect(operations.inspect()).resolves.toMatchObject({ storage: { destinationEmpty: true } });
+      await expect(operations.verifyBackup({ archivePath: backup.path })).resolves.toMatchObject({ identityMatchesCurrentHome: 'unknown' });
+      await expect(operations.restore({ archivePath: backup.path, expectedHomeServerIdentityId: 'home-identity' }))
+        .resolves.toMatchObject({ outcome: 'restored', manifest: { homeServerIdentityId: 'home-identity' } });
+      await expect(operations.inspect()).resolves.toMatchObject({ storage: { destinationEmpty: false } });
+      await expect(readFile(destination.layout.databasePath, 'utf8')).resolves.toBe('sqlite-fixture');
+
+      await writeFile(destination.layout.databasePath, 'existing-other-home');
+      await expect(operations.restore({ archivePath: backup.path, confirmOverwrite: true }))
+        .rejects.toMatchObject({ code: 'identity_mismatch' });
+      await expect(readFile(destination.layout.databasePath, 'utf8')).resolves.toBe('existing-other-home');
     } finally {
       await rm(source.root, { recursive: true, force: true });
       await rm(destination.root, { recursive: true, force: true });

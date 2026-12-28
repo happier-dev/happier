@@ -28,7 +28,7 @@ import { removePathDurably, replacePersonalHomeFileDurably, syncPersonalHomeFile
 import {
   assertRestoredPersonalHomeAllowlistedFilesReadable,
   finalizePersonalHomeRestoreWithLease,
-  hasMeaningfulPersonalHomeData,
+  hasInitializedPersonalHome,
   inspectPersonalHomeRestoreRecovery,
   PersonalHomeRestoreError,
   recoverPersonalHomeRestoreWithLease,
@@ -453,12 +453,8 @@ export async function createCanonicalPersonalHomeOperations(params: Readonly<{
   });
 }
 
-/** Installing the runtime already creates a database, a secret and file folders. They belong to
- * somebody once an Account exists; until then a moved Home may take their place. */
 async function holdsSomebodysHome(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
-  if (!(await hasMeaningfulPersonalHomeData(layout))) return false;
-  const database = await lstat(layout.databasePath).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
-  return database === null || (await readPersonalHomeDataCountsFromSqlite(layout.databasePath)).accountCount > 0;
+  return hasInitializedPersonalHome(layout, readPersonalHomeDataCountsFromSqlite);
 }
 
 /** Composes the destination-local relocation authority from the same canonical

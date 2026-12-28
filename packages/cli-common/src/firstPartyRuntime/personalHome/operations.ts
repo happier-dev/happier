@@ -28,7 +28,7 @@ import type { PersonalHomeRelocationDestinationOwner } from './relocationDestina
 import {
   inspectPersonalHomeRestoreRecovery,
   finalizePersonalHomeRestoreWithLease,
-  hasMeaningfulPersonalHomeData,
+  hasInitializedPersonalHome,
   personalHomeRestoreJournalExists,
   reconcilePersonalHomeRestoreWithLease,
   recoverPersonalHomeRestoreWithLease,
@@ -315,6 +315,10 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
     );
   }
   const healthCheck = deps.lifecycle.healthCheck;
+  const readDataCounts = deps.readDataCountsFromDatabase;
+  const destinationHasHome = (layout: PersonalHomeRuntimeLayout) => hasInitializedPersonalHome(layout,
+    readDataCounts && ((databasePath) => readDataCounts(layout, databasePath)),
+  );
   const readHappierVersion = async (): Promise<string> => deps.readHappierVersion ? deps.readHappierVersion() : deps.happierVersion ?? 'unknown';
   const checkCancelled = (context: PersonalHomeOperationContext): void => {
     if (context.signal?.aborted) throw new PersonalHomeOperationsError('operation_cancelled', 'Personal Home operation was cancelled before mutation.');
@@ -528,7 +532,7 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
       inspectPersonalHomeRestoreRecovery(layout).catch((): PersonalHomeRestoreRecoveryFacts => ({ status: 'ambiguous', affectedTargets: [] })),
       inspectPersonalHomeRelocationSourceRecovery(layout.dataDir),
       estimateOwnedBytes(ownedErasePaths, () => checkCancelled(context)),
-      hasMeaningfulPersonalHomeData(layout),
+      destinationHasHome(layout),
     ]);
     const currentPurpose = await deps.readPurpose();
     assertPersonalHomePurpose(currentPurpose);
@@ -584,7 +588,7 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
       input.progress?.('verifying_archive');
       const inspection = await inspectPersonalHomeArchive(input.archivePath);
       const manifest = inspection.manifest;
-      const identity = await readIdentityOrNull(layout);
+      const identity = await destinationHasHome(layout) ? await readIdentityOrNull(layout) : null;
       return {
       manifest,
       archiveBytes: inspection.archiveBytes,
@@ -599,8 +603,8 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
     input.progress?.('validating_archive');
     return withStableLayoutLease('restore', input, async (layout) => {
       if (!deps.isSchemaSupported || !deps.migrateStagedDatabase || !deps.readIdentityFromDatabase || !deps.readDataCountsFromDatabase || !deps.inspectConfigurationStorage || !deps.attestActivatedHome || !deps.finalizeConfiguration) throw new PersonalHomeOperationsError('restore_unavailable', 'Personal Home restore schema, migration, identity, data-count, authenticated readiness, configuration storage, and finalization owners are unavailable.');
-      const destinationHasData = await hasMeaningfulPersonalHomeData(layout);
-      const identity = await readIdentityOrNull(layout);
+      const destinationHasData = await destinationHasHome(layout);
+      const identity = destinationHasData ? await readIdentityOrNull(layout) : null;
       if (destinationHasData && !identity) {
         throw new PersonalHomeOperationsError('identity_unavailable', 'Existing Personal Home data cannot be restored because its stored identity is unavailable.');
       }
@@ -614,7 +618,7 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
         ? { expectedHomeServerIdentityId }
         : {}),
       isSchemaSupported: (schemaVersion: string) => deps.isSchemaSupported!(layout, schemaVersion),
-      confirmOverwrite: input.confirmOverwrite === true,
+      confirmOverwrite: !destinationHasData || input.confirmOverwrite === true,
       stopHome: async () => { input.progress?.('stopping_home'); await deps.lifecycle.stop(); },
       startHome: async () => { input.progress?.('starting_home'); await deps.lifecycle.start(); },
       ...(healthCheck ? { healthCheck: async () => { input.progress?.('health_check'); return healthCheck(); } } : {}),

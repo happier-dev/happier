@@ -542,6 +542,26 @@ describe('Personal Home backup and restore owner', () => {
     }
   });
 
+  it('reports a half-copied backup as incomplete', async () => {
+    const { root, layout } = await fixture();
+    try {
+      await writeFile(layout.databasePath, Buffer.alloc(32 * 1024));
+      const backup = await createPersonalHomeBackup({
+        layout, outputPath: join(layout.backupsDir, 'complete.tar'), stagingDir: join(root, 'staging'),
+        homeServerIdentityId: 'home-identity', schemaVersion: '1', happierVersion: '0', configuration: {}, sqlite: sqliteOk,
+      });
+      const archive = await readFile(backup.path);
+      const truncated = join(root, 'incomplete.tar');
+      await writeFile(truncated, archive.subarray(0, Math.floor(archive.length / 2)));
+      await expect(verifyPersonalHomeArchive(truncated)).rejects.toMatchObject({
+        code: 'resource_limit',
+        message: expect.stringMatching(/backup file is incomplete/i),
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('rejects archive entry counts and extracted bytes beyond measured destination capacity before extraction', async () => {
     const { root, layout } = await fixture();
     try {

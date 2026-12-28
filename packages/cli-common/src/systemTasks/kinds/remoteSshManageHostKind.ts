@@ -195,6 +195,16 @@ function sanitizeRelocationTransferError(error: unknown, uploadLocator: string):
   return new Error(sanitizedMessage || 'Personal Home relocation archive transfer failed.');
 }
 
+function explainSilentRelocationSshFailure(error: unknown, step: string): unknown {
+  if (!(error instanceof SystemTaskExecutionError) || error.code !== 'ssh_command_failed'
+    || !/; exitStatus unknown[;)]/u.test(error.message)
+    || /; (?:stdout|stderr)Present true\b/u.test(error.message)) return error;
+  return new SystemTaskExecutionError(error.code,
+    `${error.message} The move stopped while ${step}. Check that you can sign in to the destination over SSH and that its Home storage has free space.`,
+    { cause: error, details: error.details },
+  );
+}
+
 /** One SSH destination protocol adapter shared by CLI and bootstrap hosts. */
 export function createRemoteSshPersonalHomeRelocationDestination(params: Readonly<{
   ssh: SystemTaskSshConnectionConfig;
@@ -206,7 +216,7 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
   transferPersonalHomeArchive: NonNullable<RemoteSshManageHostDeps['transferPersonalHomeArchive']>;
   ensureRuntime(purpose: Readonly<{ kind: 'personal-home'; canonicalServerUrl: string }>, signal?: AbortSignal): Promise<void>;
 }>): PersonalHomeRelocationDestinationOwner {
-  const destinationCommand = async (args: readonly string[], signal?: AbortSignal) => await params.runPersonalHomeCommand({
+  const destinationCommand = async (step: string, args: readonly string[], signal?: AbortSignal) => await params.runPersonalHomeCommand({
     ssh: params.ssh,
     auth: params.auth,
     knownHostsMode: params.knownHostsMode,
@@ -215,14 +225,14 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
     args: ['home', 'relocation-destination', ...args, '--json', '--channel', params.channel, '--mode', params.mode],
     resultContract: 'task',
     ...(signal ? { signal } : {}),
-  });
-  const remoteCommand = async (args: readonly string[], operationId: string, signal?: AbortSignal) => parsePersonalHomeRelocationDestinationFacts(
-    await destinationCommand(args, signal),
+  }).catch((error: unknown) => { throw explainSilentRelocationSshFailure(error, step); });
+  const remoteCommand = async (step: string, args: readonly string[], operationId: string, signal?: AbortSignal) => parsePersonalHomeRelocationDestinationFacts(
+    await destinationCommand(step, args, signal),
     operationId,
   );
   const status = async (operationId: string) => {
     assertRelocationOperationId(operationId);
-    return await remoteCommand(['status', '--operation-id', operationId], operationId);
+    return await remoteCommand('checking the destination move status', ['status', '--operation-id', operationId], operationId);
   };
 
   return Object.freeze({
@@ -250,7 +260,7 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
           args: ['relay', 'host', 'status', '--json', '--channel', params.channel, '--mode', params.mode],
           resultContract: 'json',
           ...(input.signal ? { signal: input.signal } : {}),
-        });
+        }).catch((error: unknown) => { throw explainSilentRelocationSshFailure(error, 'checking the installed runtime on the destination'); });
         const status = runtime.data;
         if (runtime.ok !== true || runtime.kind !== 'relay_host_status'
           || !status || typeof status !== 'object' || Array.isArray(status)
@@ -258,11 +268,12 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
           throw new SystemTaskExecutionError('invalid_cli_response', 'Remote runtime status did not confirm whether the runtime is installed.');
         }
         if (!status.installed || !('relayUrl' in status) || status.relayUrl !== input.expectedCanonicalServerUrl) {
-          await params.ensureRuntime({ kind: 'personal-home', canonicalServerUrl: input.expectedCanonicalServerUrl }, input.signal);
+          await params.ensureRuntime({ kind: 'personal-home', canonicalServerUrl: input.expectedCanonicalServerUrl }, input.signal)
+            .catch((error: unknown) => { throw explainSilentRelocationSshFailure(error, 'installing the Home runtime on the destination'); });
         }
       }
       input.signal?.throwIfAborted();
-      const upload = parseRelocationUpload(await destinationCommand([
+      const upload = parseRelocationUpload(await destinationCommand('preparing the backup upload on the destination', [
         'stage', '--operation-id', input.operationId, '--prepare-upload',
       ], input.signal), input.operationId);
       let stagedFacts: PersonalHomeRelocationDestinationFacts | undefined;
@@ -279,10 +290,12 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
             ...(input.signal ? { signal: input.signal } : {}),
           });
         } catch (transferError) {
-          const sanitizedTransferError = sanitizeRelocationTransferError(transferError, upload.uploadLocator);
+          const sanitizedTransferError = sanitizeRelocationTransferError(
+            explainSilentRelocationSshFailure(transferError, 'uploading the backup to the destination'), upload.uploadLocator,
+          );
           let cleanupConfirmed = false;
           try {
-            const aborted = await remoteCommand(['abort', '--operation-id', input.operationId], input.operationId);
+            const aborted = await remoteCommand('clearing the destination upload', ['abort', '--operation-id', input.operationId], input.operationId);
             cleanupConfirmed = (aborted.status === 'absent' || aborted.status === 'aborted')
               && aborted.transferCleanupNeedsAttention !== true;
           } catch {
@@ -292,7 +305,7 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
           throw sanitizedTransferError;
         }
         try {
-          const facts = await remoteCommand([
+          const facts = await remoteCommand('restoring the backup on the destination', [
             'stage',
             '--operation-id', input.operationId,
             '--bundle-sha256', input.bundleSha256,
@@ -333,14 +346,14 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
     commit: async (input) => {
       assertRelocationOperationId(input.operationId);
       const publishedDescriptor = HomeConnectionDescriptorV1Schema.parse(input.publishedDescriptor);
-      return await remoteCommand([
+      return await remoteCommand('activating the restored Home on the destination', [
         'commit', '--operation-id', input.operationId,
         '--published-descriptor-json', JSON.stringify(publishedDescriptor),
       ], input.operationId) as PersonalHomeRelocationDestinationFacts;
     },
     abort: async (operationId) => {
       assertRelocationOperationId(operationId);
-      return await remoteCommand(['abort', '--operation-id', operationId], operationId);
+      return await remoteCommand('releasing the destination Home', ['abort', '--operation-id', operationId], operationId);
     },
   });
 }

@@ -65,6 +65,20 @@ const exists = async (path: string): Promise<boolean> => lstat(path).then(() => 
   throw error;
 });
 export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> { for (const path of [layout.databasePath, layout.publicFilesDir, layout.privateFilesDir, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath]) if (await exists(path)) return true; return false; }
+
+/** Runtime installation creates data files and a secret before the first Account exists. */
+export async function hasInitializedPersonalHome(
+  layout: PersonalHomeRuntimeLayout,
+  readDataCounts?: (databasePath: string) => Promise<Readonly<{ accountCount: number }>>,
+): Promise<boolean> {
+  if (!(await hasMeaningfulPersonalHomeData(layout))) return false;
+  if (!readDataCounts) return true;
+  const database = await lstat(layout.databasePath).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  if (database === null) return true;
+  // A damaged database still holds somebody's data.
+  const counts = await readDataCounts(layout.databasePath).catch(() => null);
+  return counts === null || counts.accountCount > 0;
+}
 function assertPlausiblePersonalHomeDataCounts(counts: Readonly<{ accountCount: number; sessionCount: number }>): void {
   if (!Number.isSafeInteger(counts.accountCount) || counts.accountCount < 1) {
     throw new PersonalHomeRestoreError('restore_failed', 'Restored Personal Home account count is not plausible.');

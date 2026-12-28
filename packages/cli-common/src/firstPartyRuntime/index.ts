@@ -301,7 +301,7 @@ export {
   PersonalHomeRelocationDestinationError,
 } from './personalHome/relocationDestination.js';
 export type { PersonalHomeRelocationDestinationMaintenanceAdmission } from './personalHome/relocationDestination.js';
-export { PersonalHomeArchiveError } from './personalHome/archive.js';
+export { PersonalHomeArchiveError, withVerifiedPersonalHomeRestoreArchive } from './personalHome/archive.js';
 export { PersonalHomeRestoreError } from './personalHome/restore.js';
 export {
   parsePersonalHomeAuthenticatedReadiness,
