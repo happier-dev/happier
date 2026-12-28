@@ -171,6 +171,33 @@ describe('Session Git opens resources through the host decision', () => {
         expect(reopened.findByTestId('git-pull-request-form-body')?.props.value).toBe('Unpublished body');
     });
 
+    it('opens a new form on the next branch while PR Details stays mounted', async () => {
+        const { GitPullRequestSection } = await import('./pullRequest/GitPullRequestSection');
+        const { SessionScmPullRequestDetailsView } = await import('./pullRequest/SessionScmPullRequestDetailsView');
+        const { requestGitPullRequestForm } = await import('./pullRequest/gitPullRequestFormState');
+        snapshot = { ...snapshot, pullRequestStatus: { ...snapshot.pullRequestStatus!, openPullRequest: null } };
+        storage.getState().updateSessionProjectScmSnapshot('s1', snapshot, runtime.serverId);
+        storage.getState().applySettingsLocal({ scmPullRequestPlacement: 'details' });
+        const view = () => <runtime.Wrapper>
+            <GitPullRequestSection sessionId="s1" serverId={runtime.serverId} scopeId="session:s1" snapshot={snapshot} machineReachable />
+            <SessionScmPullRequestDetailsView sessionId="s1" serverId={runtime.serverId} onCloseTab={() => {}} />
+        </runtime.Wrapper>;
+        const screen = await renderScreen(view());
+        await act(async () => screen.changeTextByTestId('git-pull-request-form-body', 'Published description'));
+        await screen.pressByTestIdAsync('git-pull-request-form-create');
+        await vi.waitFor(() => expect(screen.findByTestId('git-pull-request-form:details')).toBeNull());
+        snapshot = { ...snapshot, branch: { ...snapshot.branch, head: 'next-topic' },
+            pullRequestStatus: { ...snapshot.pullRequestStatus!, headBranch: 'next-topic' } };
+        await act(async () => {
+            storage.getState().updateSessionProjectScmSnapshot('s1', snapshot, runtime.serverId);
+            requestGitPullRequestForm('s1', runtime.serverId);
+        });
+        await screen.update(view());
+        expect(screen.findByTestId('git-pull-request-pointer')).not.toBeNull();
+        expect(screen.findByTestId('git-pull-request-form:details')).not.toBeNull();
+        expect(screen.findByTestId('git-pull-request-form-body')?.props.value).toBe('');
+    });
+
     it('keeps the PR section out of unrelated pane publications and still opens Details', async () => {
         const { GitPullRequestSection } = await import('./pullRequest/GitPullRequestSection');
         const { closeGitPullRequestForm, moveGitPullRequestForm } = await import('./pullRequest/gitPullRequestFormState');
