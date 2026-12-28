@@ -44,7 +44,7 @@ import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, typ
 
 import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { usageCostBasisChipStyles } from './usageBodyReadingRoom';
-import { UsageWidgetPageAuthorityContext, useUsageAccountSetting } from './usageWidgetPageContext';
+import { UsageWidgetPageAuthorityContext, useUsageAccountSetting, useUsageAccountSettingRead } from './usageWidgetPageContext';
 
 type RateField = 'input' | 'output' | 'cacheRead' | 'cacheWrite';
 const RATE_FIELDS: readonly RateField[] = [
@@ -76,7 +76,8 @@ const USAGE_MODEL_PRICES_SHEET_MAX_HEIGHT_PX = 640;
  * re-prices at query time; reported and invoiced money never change.
  */
 export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }>) {
-  const overrides = useUsageAccountSetting('usageModelPriceOverridesV1');
+  // Every edit saves the whole price map, so rows wait for the first read and Save waits for a current one.
+  const { shown: overrides, value: readOverrides, status, retry } = useUsageAccountSettingRead('usageModelPriceOverridesV1');
   const [refreshedCatalog, setRefreshedCatalog] = React.useState<UsageModelPriceCatalog>();
   // The opening commit draws only the rows the sheet can show; the rest follow in React's deferred, interruptible render,
   // so the sheet's entrance never waits on rows below its fold, and no row the reader can see is ever a placeholder (R138).
@@ -92,18 +93,21 @@ export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResult
       <UsagePriceProvenance provenance={model.provenance} onCatalog={setRefreshedCatalog}
         serverId={props.serverId} testID={`${props.testID}.provenance`} />
       {/* A read that recorded no model yet: say where models come from, so Refresh is not read as the way to get them. */}
-      {rows.length === 0 && props.slice.accounting ? <View style={rowInset}>
+      {rows.length === 0 && readOverrides !== null && props.slice.accounting ? <View style={rowInset}>
         <SurfaceStateCard testID={`${props.testID}.empty`} kind="empty" layout="inline"
           title={t('usage.board.page.pricesEmptyTitle')} reason={t('usage.board.page.pricesEmptyReason')} />
       </View> : null}
-      <View style={styles.rows}>
-        {rows.slice(0, mounted).map((row, index) => <UsageModelPriceRow key={row.modelId!} row={row} overrides={overrides}
+      {status === 'failed' || readOverrides === null ? <ItemLoadStateRows testID={`${props.testID}.settings`}
+        rows={Math.max(1, Math.min(rows.length, firstScreen))} lines={2} showDivider={false} accessibilityLabel={t('usage.board.page.pricesTitle')}
+        state={status === 'failed' ? { kind: 'failed', reason: t('common.requestFailed'), onRetry: retry } : { kind: 'loading' }} /> : null}
+      {readOverrides === null ? null : <View style={styles.rows}>
+        {rows.slice(0, mounted).map((row, index) => <UsageModelPriceRow key={row.modelId!} row={row} overrides={overrides} writable={status === 'ready'}
           mappingTargets={model.mappingTargets} serverId={props.serverId} last={index === rows.length - 1}
           testID={`${props.testID}.model.${row.modelId}`} />)}
         {/* Below the fold until the deferred render lands: the rows' room is held so the sheet never resizes. */}
         {mounted < rows.length ? <ItemLoadStateRows testID={`${props.testID}.rowsBelowFold`} state={{ kind: 'loading' }}
           rows={rows.length - mounted} lines={2} showDivider={false} accessibilityLabel={t('usage.board.page.pricesTitle')} /> : null}
-      </View>
+      </View>}
     </View>
   );
 }
@@ -328,6 +332,8 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
   props: Readonly<{
     row: UsagePriceEditorRow;
     overrides: UsageModelPriceOverridesV1;
+    /** False while the saved prices could not be read again: what was typed stays, and nothing is saved. */
+    writable: boolean;
     mappingTargets: readonly string[];
     serverId: string;
     last: boolean;
@@ -343,6 +349,7 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
     title: `${usageDimensionLabel('model', modelId)}: ${t(expanded ? 'usage.showLess' : 'common.details')}`,
     invoke: () => { setExpanded(value => !value); return true; } }], { foregroundOverlay: true });
   const write = async (override: UsageModelPriceOverridesV1[string] | null, invocation?: CurrentUiContextCommandInvocation) => {
+    if (!props.writable) return;
     setBusy(true);
     try {
       const intent = createUsageModelPriceSettingsIntent(props.overrides, {
@@ -400,6 +407,7 @@ const UsageModelPriceRow = React.memo(function UsageModelPriceRow(
         modelId={modelId}
         mappingTargets={props.mappingTargets}
         busy={busy}
+        writable={props.writable}
         testID={props.testID}
         onCancel={() => setExpanded(false)}
         onMap={async (target, invocation) => {
@@ -425,6 +433,7 @@ function UsageModelPriceFields(
     modelId: string;
     mappingTargets: readonly string[];
     busy: boolean;
+    writable: boolean;
     testID: string;
     onCancel: () => void;
     onMap: (target: string, invocation?: CurrentUiContextCommandInvocation) => void | Promise<void>;
@@ -502,7 +511,7 @@ function UsageModelPriceFields(
         <UsageModelPriceMapChip
           modelId={props.modelId}
           targets={props.mappingTargets}
-          disabled={props.busy}
+          disabled={props.busy || !props.writable}
           onChoose={props.onMap}
           testID={`${props.testID}.map`}
         />
@@ -511,7 +520,7 @@ function UsageModelPriceFields(
             size="small"
             display="inverted"
             title={t('usage.board.page.priceReset')}
-            disabled={props.busy}
+            disabled={props.busy || !props.writable}
             testID={`${props.testID}.reset`}
             onPress={props.onReset}
           />
@@ -528,7 +537,7 @@ function UsageModelPriceFields(
         <RoundButton
           size="small"
           title={t('usage.board.page.priceSave')}
-          disabled={!valid || props.busy}
+          disabled={!valid || props.busy || !props.writable}
           loading={props.busy}
           testID={`${props.testID}.save`}
           onPress={() => {
