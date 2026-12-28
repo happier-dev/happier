@@ -63,7 +63,7 @@ import { DiscussionSecondOpinionStartInputV1Schema } from '@happier-dev/protocol
 import { DiscussionInitialParticipantsV1Schema, DiscussionParticipantsListResponseV1Schema, type DiscussionInitialParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/protocol/actions/executor/discussionSecondOpinion';
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
-import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
+import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
     DiscussionExactMessagesResponseV1Schema, type DiscussionAttentionQueryV1, type DiscussionExactMessagesRequestV1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionOpenedMessageV1, DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -351,22 +351,24 @@ async function openSummary(options: AdapterOptions, row: DiscussionSummaryV1, se
     workClass: CryptoWorkerWorkClass = 'interactive', openedKey?: ResourceDataKey | null) {
     const key = openedKey === undefined ? await resourceKey(options, row, workClass) : openedKey;
     const storedContext = resourceStoredContentContext(key);
-    const { titleContent: _titleContent, firstMessage, newestOpenCanvasProposal, taskKey: _taskKey, artifactKey: _artifactKey, ...projection } = row;
+    const { titleContent: _titleContent, firstMessage, newestOpenCanvasProposal, currentDocProposal, taskKey: _taskKey, artifactKey: _artifactKey, ...projection } = row;
     const openScopedMessage = (message?: DiscussionMessageV1 | null) => message && row.keyReadiness
         ? openMessage(serverId, key, message) : Promise.resolve(null);
     const openedFirst = openScopedMessage(firstMessage);
-    const [title, latestOpened, openedFirstMessage, openedCanvasProposal] = await Promise.all([
+    const [title, latestOpened, openedFirstMessage, openedCanvasProposal, openedDocProposal] = await Promise.all([
         openTitle(key, row.id, row.titleContent),
         row.latestMessage.content === undefined || hasProtectedDiscussionActionContextV1(context)
             ? Promise.resolve(null)
             : openSessionStoredContent(storedContext, row.latestMessage.content),
         openedFirst,
         newestOpenCanvasProposal?.id === firstMessage?.id ? openedFirst : openScopedMessage(newestOpenCanvasProposal),
+        currentDocProposal?.id === firstMessage?.id ? openedFirst : openScopedMessage(currentDocProposal),
     ]);
     const latestContent = latestOpened?.status === 'ready' ? DiscussionMessageContentV1StoredSchema.safeParse(latestOpened.value) : null;
     return DiscussionOpenedSummaryV1Schema.parse({ ...projection, title: title?.title ?? null,
         ...(firstMessage === undefined ? {} : { firstMessage: openedFirstMessage }),
         ...(newestOpenCanvasProposal === undefined ? {} : { newestOpenCanvasProposal: openedCanvasProposal }),
+        ...(currentDocProposal === undefined ? {} : { currentDocProposal: openedDocProposal }),
         latestMessage: { ...row.latestMessage, ...(row.latestMessage.content === undefined ? {}
             : { content: latestContent?.success ? latestContent.data : null }) } });
 }
@@ -718,7 +720,8 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 && listRead.creationLocalId === undefined && listRead.anchorTask === undefined;
             const payload = byteUpload ? await requestDiscussionAttachmentUpload(dispatchOptions, byteUpload.metadata, byteUpload.segments, signal)
                 : await readJson(dispatchOptions, actionId, input, signal, body,
-                    archiveDemand ? DISCUSSION_LIST_ARCHIVE_ACCEPT_V1
+                    listRead?.anchorDocArtifactId !== undefined ? DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1
+                        : archiveDemand ? DISCUSSION_LIST_ARCHIVE_ACCEPT_V1
                         : messageRead ? DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 : undefined);
             assertCurrent();
             if (actionId === 'discussion.settings.get' || actionId === 'discussion.settings.set') {

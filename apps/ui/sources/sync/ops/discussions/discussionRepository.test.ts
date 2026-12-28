@@ -1435,6 +1435,28 @@ describe('Discussion repository', () => {
         expect(repository.getSnapshot().threads['discussion-a']!.messages.some(row => row.seq === 60)).toBe(true);
     });
 
+    it('keeps a Doc thread’s current suggestion after an exact read of that Discussion', async () => {
+        const id = 'discussion-a';
+        const root = storedProposalMessage(id, 1);
+        const target = root.content.v.proposal.target;
+        const suggestion = { ...storedProposalMessage(id, 2), docEditProposalDispositionV1: { state: 'open' as const } };
+        const row = { ...storedSummary(id), messageSeq: 2, anchor: { kind: 'doc' as const, doc: { ref: target.ref, revision: target.revision } } };
+        const firstMessage = { ...storedMessage(id, 1), content: { t: 'plain' as const, v: { kind: 'doc_passage_comment' as const,
+            passage: target, content: { v: 1, parts: [{ t: 'text', text: 'A passage comment' }] } } } };
+        const repository = createDiscussionRepository({ scope, address, client: httpClient(async path =>
+            new URL(path, 'https://home.invalid').pathname === '/v1/discussions'
+                ? response({ discussions: [{ ...row, firstMessage, currentDocProposal: suggestion }], nextCursor: null })
+                : response({ discussion: { ...row, messageSeq: 3 } })) });
+        const release = repository.mount({ anchorDocArtifactId: 'doc-a' });
+        const listed = () => repository.getSnapshot().anchors;
+        try {
+            await repository.refreshDocList('doc-a');
+            expect(Object.values(listed())[0]?.lists.active.items[0]?.currentDocProposal?.id).toBe('message-2');
+            await repository.refreshSummary(id);
+            expect(Object.values(listed())[0]?.lists.active.items[0]).toMatchObject({ messageSeq: 3, currentDocProposal: { id: 'message-2' } });
+        } finally { release(); repository.clear(); }
+    });
+
     it('catches up every new history row after an exact focus ahead of the loaded tail', async () => {
         const { repository, requests, rows } = docRootHistory('comment');
         await repository.refreshDiscussion('discussion-a');

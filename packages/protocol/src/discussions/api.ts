@@ -114,6 +114,7 @@ export const DISCUSSION_HTTP_PATHS_V1 = Object.freeze({
   recipientEnvelopes: '/v1/discussions/:discussionId/data-key/envelopes',
 } as const);
 
+export const DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1 = 'application/vnd.happier.discussion-list-doc-proposal+json';
 export const DISCUSSION_LIST_ARCHIVE_ACCEPT_V1 = 'application/vnd.happier.discussion-list-archive+json';
 
 export const DiscussionReadBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({

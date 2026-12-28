@@ -2,7 +2,7 @@ import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, Discussio
 import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionSummaryV1, DiscussionMessageV1 } from '@happier-dev/protocol/discussions/models';
-import { discussionArtifactSource, validateDiscussionDocContentSource, type DiscussionArtifactSource } from './docPassages';
+import { discussionArtifactSource, readCurrentDiscussionDocProposalsInTx, validateDiscussionDocContentSource, type DiscussionArtifactSource } from './docPassages';
 import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscussionQuoteReadabilityInTx, resolveDiscussionQuoteSourcesInTx, type DiscussionQuoteSource } from './quoteReadAdmission';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
@@ -56,6 +56,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
     viewerAccountId: string; authentication: SessionAccessAuthentication;
     discussions: readonly DiscussionRow[]; contexts: ReadonlyMap<string, DiscussionContext>;
     artifactAnchor?: ArtifactAnchorSelection;
+    includeCurrentDocProposal?: boolean;
     docSourceAdmissions?: DiscussionDocSourceAdmissions;
     messageAdmissions?: Map<string, AdmittedDiscussionMessageRow>;
     messages?: readonly DiscussionMessageRow[];
@@ -66,6 +67,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
 }>): Promise<DiscussionResult<DiscussionSummaryV1[]>> {
     const firstMessages = new Map<string, DiscussionMessageV1 | null>();
     const newestOpenCanvasProposals = new Map<string, DiscussionMessageV1 | null>();
+    const docArtifactId = input.includeCurrentDocProposal && input.artifactAnchor?.kind === 'doc' ? input.artifactAnchor.artifactId : undefined;
+    const currentDocProposals = new Map<string, DiscussionMessageV1 | null>();
     const includeCanvasProposal = input.artifactAnchor?.kind === 'canvas';
     const unavailableLatestContent = new Set<string>();
     const docSourceAdmissions: DiscussionDocSourceAdmissions = input.docSourceAdmissions ?? new Map();
@@ -116,7 +119,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
                 const rows = proposal && proposal.id !== root.id ? [root, proposal] : [root];
                 scopedMessages.push({ discussionId: discussion.id, context, rows, discussion });
             }
-            // Scoped summaries disclose the admitted root and, for Canvas, its open proposal.
+            // Scoped summaries disclose the admitted root and the selected proposal for that artifact.
             continue;
         }
         if (current.latestMessageMuted) continue;
@@ -132,6 +135,27 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         if (source && !docSourceAdmissions.get(discussionQuoteSourceKey(source))!.ok) unavailableLatestContent.add(discussionId);
     }
     if (scopedMessages.length) {
+        const currentDocIds = new Map<string, string>();
+        if (docArtifactId !== undefined) {
+            const selected = await readCurrentDiscussionDocProposalsInTx(tx, scopedMessages.map(group => group.discussionId));
+            if (!selected.ok) return selected;
+            const extraIds: string[] = [];
+            for (const group of scopedMessages) {
+                const proposal = selected.value.get(group.discussionId)?.get(docArtifactId);
+                if (!proposal) continue;
+                currentDocIds.set(group.discussionId, proposal.id);
+                if (group.rows[0]?.id !== proposal.id) extraIds.push(proposal.id);
+            }
+            const byDiscussion = new Map<string, DiscussionMessageRow>();
+            for (const ids of portableQueryChunks({ values: extraIds, bindingsPerValue: 1 })) {
+                const rows = await tx.discussionMessage.findMany({ where: { id: { in: [...ids] } }, select: DISCUSSION_MESSAGE_SELECT });
+                for (const row of rows) byDiscussion.set(row.discussionId, row);
+            }
+            for (const [index, group] of scopedMessages.entries()) {
+                const proposal = byDiscussion.get(group.discussionId);
+                if (proposal) scopedMessages[index] = { ...group, rows: [...group.rows, proposal] };
+            }
+        }
         const readable = await projectReadableMessageGroupsInTx(tx, { actorAccountId: input.viewerAccountId,
             authentication: input.authentication, groups: scopedMessages, unavailableDocSources: 'omit', docSourceAdmissions, messageAdmissions });
         if (!readable.ok && readable.error !== 'discussion_content_unavailable' && readable.error !== 'discussion_access_forbidden') return readable;
@@ -140,6 +164,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
             firstMessages.set(discussionId, messages.find(message => message.id === rows[0]!.id) ?? null);
             const proposalId = facts.get(discussionId)?.newestOpenCanvasProposal?.id;
             if (proposalId) newestOpenCanvasProposals.set(discussionId, messages.find(message => message.id === proposalId) ?? null);
+            const docProposalId = currentDocIds.get(discussionId);
+            if (docProposalId) currentDocProposals.set(discussionId, messages.find(message => message.id === docProposalId) ?? null);
         }
     }
     const actorAudiences = new Map([...input.contexts].flatMap(([discussionId, context]) => context.audienceAccountIds
@@ -182,6 +208,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
                 throughItem: context.throughItem }) });
         if (input.artifactAnchor === undefined) return summary;
         return { ...summary, firstMessage: firstMessages.get(discussion.id)!,
+            ...(docArtifactId === undefined ? {} : { currentDocProposal: currentDocProposals.get(discussion.id) ?? null }),
             ...(includeCanvasProposal && discussion.archivedAt === null
                 ? { newestOpenCanvasProposal: newestOpenCanvasProposals.get(discussion.id) ?? null } : {}) };
     }));
@@ -506,7 +533,7 @@ async function listExactTaskDiscussionInTx(tx: Tx, input: Reader & Readonly<{ an
     return projected.ok ? discussionSuccess({ discussions: projected.value, nextCursor: null }) : projected;
 }
 
-export async function listDiscussions(input: Reader & Readonly<DiscussionListQueryV1 & { includeArchivedExistence?: boolean }>): Promise<DiscussionResult<DiscussionListResponseV1>> {
+export async function listDiscussions(input: Reader & Readonly<DiscussionListQueryV1 & { includeArchivedExistence?: boolean; includeCurrentDocProposal?: boolean }>): Promise<DiscussionResult<DiscussionListResponseV1>> {
     if (input.anchorTask !== undefined) {
         const anchorTask = input.anchorTask;
         return inReadSnapshot(tx => listExactTaskDiscussionInTx(tx, { ...input, anchorTask }));
@@ -639,7 +666,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                 if (selected.length > 0) {
                     const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions: selected, docSourceAdmissions,
                         viewerAccountId: input.actorAccountId, authentication: input.authentication, artifactAnchor,
-                        filterLatestByDeliveryMute: directOnly, readDeliveryMutes });
+                        includeCurrentDocProposal: input.includeCurrentDocProposal, filterLatestByDeliveryMute: directOnly, readDeliveryMutes });
                     if (!projected.ok) return projected;
                     discussions.push(...projected.value.map(row => scope?.ok
                         ? { ...row, sharedWithTeamScope: scope.shareScopes.get(row.id) } : row));

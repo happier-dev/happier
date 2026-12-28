@@ -780,8 +780,11 @@ export function createDiscussionRepository(options: Readonly<{
             const previous = index < 0 ? undefined : items[index];
             if (index >= 0) items.splice(index, 1);
             if (admitted && withinLoadedWindow) {
-                const projected = docScoped && row.firstMessage === undefined && existing?.firstMessage !== undefined
+                const withRoot = docScoped && row.firstMessage === undefined && existing?.firstMessage !== undefined
                     ? { ...row, firstMessage: existing.firstMessage } : row;
+                // Only the Doc list names its current suggestion; an exact read of the Discussion leaves it as listed.
+                const projected = docScoped && row.currentDocProposal === undefined && existing?.currentDocProposal !== undefined
+                    ? { ...withRoot, currentDocProposal: existing.currentDocProposal } : withRoot;
                 const reordered = !previous || previous.latestMessage.createdAt !== row.latestMessage.createdAt;
                 const position = reordered ? items.findIndex(item => row.latestMessage.createdAt > item.latestMessage.createdAt
                     || row.latestMessage.createdAt === item.latestMessage.createdAt && row.id > item.id) : index;

@@ -10,6 +10,8 @@ import { mayInjectResourceContextInTx, type ContextDisclosureResource } from '@/
 import { readArtifactForCallerInTx, resolveArtifactAudienceInTx } from '@/app/artifacts/artifactAccessService';
 import { artifactContextStorageAdapter } from '@/app/artifacts/artifactContextInjection';
 import type { Tx } from '@/storage/inTx';
+import { getActivePrismaRuntime } from '@/storage/db';
+import { selectCurrentDocEditProposalsV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 import { getDbProviderFromEnv, prismaRuntime as sql } from '@/storage/prisma';
@@ -19,6 +21,32 @@ import { discussionJsonText, discussionSqlName as name } from './readSql';
 export type DiscussionDocSource = DiscussionDocPassageReplyTargetV1['doc'];
 export type DiscussionArtifactSource = (DiscussionDocSource & { kind?: never })
     | (DiscussionCanvasNodeReplyTargetV1['canvas'] & { kind: 'canvas' });
+
+/** Suggestions on one Doc replace each other, including when a later one is settled. */
+export function isDiscussionDocSource(source: DiscussionArtifactSource | null | undefined): source is DiscussionDocSource {
+    return source != null && source.kind !== 'canvas';
+}
+
+export async function readCurrentDiscussionDocProposalsInTx(tx: Tx, discussionIds: readonly string[]) {
+    const rows = new Map<string, { id: string; seq: number; replyTargetV1: unknown }[]>();
+    for (const discussionId of discussionIds) rows.set(discussionId, []);
+    for (const ids of portableQueryChunks({ values: discussionIds, bindingsPerValue: 1 })) {
+        const proposals = await tx.discussionMessage.findMany({
+            where: { discussionId: { in: [...ids] }, docEditProposalDispositionV1: { not: getActivePrismaRuntime().DbNull } },
+            select: { id: true, discussionId: true, seq: true, replyTargetV1: true },
+        });
+        for (const proposal of proposals) rows.get(proposal.discussionId)!.push(proposal);
+    }
+    const sources = await resolveDiscussionDocSourcesBatchInTx(tx, [...rows].map(([discussionId, messages]) => ({ discussionId, messages })));
+    if (!sources.ok) return sources;
+    return discussionSuccess(new Map([...rows].map(([discussionId, messages]) => {
+        const proposals = messages.flatMap(({ id, seq }) => {
+            const source = sources.value.get(discussionId)?.get(id);
+            return isDiscussionDocSource(source) ? [{ id, seq, docArtifactId: source.ref.artifactId }] : [];
+        });
+        return [discussionId, selectCurrentDocEditProposalsV1(proposals, row => row.docArtifactId)] as const;
+    })));
+}
 
 export function discussionArtifactSource(target?: DiscussionReplyTargetV1 | null): DiscussionArtifactSource | null {
     if (target?.kind === 'doc_passage') return target.doc;

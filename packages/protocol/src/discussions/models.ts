@@ -123,6 +123,8 @@ export const DiscussionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   latestMessage: DiscussionLatestMessageV1Schema,
   /** Present on artifact-scoped lists; null is a known admission/key refusal. */
   firstMessage: z.optional(z.nullable(DiscussionMessageV1Schema)),
+  /** Negotiated on Doc lists; includes a settled suggestion so an older one cannot reappear. */
+  currentDocProposal: z.optional(z.nullable(DiscussionMessageV1Schema)),
   /** Present on active Canvas lists; null means there is no readable open proposal. */
   newestOpenCanvasProposal: z.optional(z.nullable(DiscussionMessageV1Schema)),
   messageSeq: SequenceSchema,

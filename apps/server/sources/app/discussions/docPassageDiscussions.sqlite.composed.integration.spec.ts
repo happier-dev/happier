@@ -6,7 +6,7 @@ import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
@@ -634,9 +634,10 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
     });
 
-    it('asks for a decision on the latest suggestion only, so accepting it leaves nothing to decide', async () => {
-        const { owner, passage, request } = await fixture();
-        const created = await createDiscussion({ authentication, actorAccountId: owner.id, request });
+    it('projects only the current Doc suggestion and keeps its settled disposition', async () => {
+        const { owner, reader, doc, passage, request } = await fixture();
+        const created = await createDiscussion({ authentication, actorAccountId: owner.id,
+            request: { ...request, anchor: { kind: 'doc', doc } } });
         if (!created.ok) throw new Error(created.error);
         const discussionId = created.value.discussion.id;
         const suggest = async (after: string) => {
@@ -655,14 +656,53 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             return read.value.discussions.flatMap(entry => entry.occurrences)
                 .filter(occurrence => occurrence.type === 'decision').map(occurrence => occurrence.message.id);
         };
+        const readScoped = async () => {
+            const listed = await listDiscussions({ authentication, actorAccountId: owner.id,
+                anchorDocArtifactId: passage.ref.artifactId, includeCurrentDocProposal: true });
+            if (!listed.ok) throw new Error(listed.error);
+            return listed.value.discussions.find(row => row.id === discussionId);
+        };
         const older = await suggest('once more');
         expect(await decisions()).toEqual([older.id]);
+        expect(await readScoped()).toMatchObject({ firstMessage: { id: created.value.firstMessage.id },
+            currentDocProposal: { id: older.id, docEditProposalDispositionV1: { state: 'open' } } });
         const newer = await suggest('one more time');
         expect(await decisions()).toEqual([newer.id]);
         expect(await decideArtifactEditProposal({ authentication, actorAccountId: owner.id,
             proposalRef: createDiscussionMessageRefV1({ serverId: 'test-home', discussionId }, newer),
             expectedRevision: passage.revision, decision: 'decline' })).toMatchObject({ ok: true });
         expect(await decisions()).toEqual([]);
+        expect(await readScoped()).toMatchObject({
+            currentDocProposal: { id: newer.id, docEditProposalDispositionV1: { state: 'declined' } } });
+        const fresh = await suggest('one more pass');
+        expect(await readScoped()).toMatchObject({
+            currentDocProposal: { id: fresh.id, docEditProposalDispositionV1: { state: 'open' } } });
+
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        app.decorate('authenticate', async (incoming: FastifyRequest) => {
+            incoming.userId = incoming.headers.authorization === 'Bearer reader' ? reader.id : owner.id;
+            incoming.authAuthority = 'present_user';
+            incoming.authTokenKind = 'account';
+        });
+        registerDiscussionRoutes(app);
+        const url = `/v1/discussions?anchorDocArtifactId=${passage.ref.artifactId}`;
+        const headers = { accept: DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1 };
+        try {
+            const legacy = await app.inject({ method: 'GET', url });
+            expect(legacy.statusCode).toBe(200);
+            expect(legacy.json().discussions[0]).not.toHaveProperty('currentDocProposal');
+            const supported = await app.inject({ method: 'GET', url, headers });
+            expect(supported.statusCode).toBe(200);
+            expect(supported.headers.vary).toBe('Accept');
+            expect(DiscussionListResponseV1Schema.parse(supported.json()).discussions[0]?.currentDocProposal?.id).toBe(fresh.id);
+            const outsider = await app.inject({ method: 'GET', url, headers: { ...headers, authorization: 'Bearer reader' } });
+            expect(outsider.statusCode).toBe(200);
+            expect(outsider.json().discussions).toEqual([]);
+        } finally {
+            await app.close();
+        }
     });
 
     it('never calls a person\'s own replaced suggestion unread, while another reader still sees it', async () => {

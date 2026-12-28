@@ -1,5 +1,5 @@
 import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_NOT_TRACKED_CODE_V1, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema, DiscussionErrorResponseV1Schema, DiscussionListQueryV1Schema, DiscussionListResponseV1Schema, DiscussionMessagesQueryV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionPostResponseV1Schema, DiscussionReadRequestV1Schema, DiscussionReadResponseV1Schema, DiscussionRenameRequestV1Schema, DiscussionRouteDiscussionParamsV1Schema } from '@happier-dev/protocol/discussions/api';
-import { DiscussionReactionErrorResponseV1Schema, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionReactionErrorResponseV1Schema, DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1, DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, DiscussionExactMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 
 import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverFeatureGate";
@@ -211,6 +211,7 @@ export function registerDiscussionRoutes(app: Fastify) {
         const result = await listDiscussions({
             actorAccountId: request.userId,
             includeArchivedExistence: request.headers.accept === DISCUSSION_LIST_ARCHIVE_ACCEPT_V1,
+            includeCurrentDocProposal: request.headers.accept === DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1,
             ...(request.query.scope === undefined ? {} : { scope: request.query.scope }),
             ...(request.query.state === undefined ? {} : { state: request.query.state }),
             ...(request.query.cursor === undefined ? {} : { cursor: request.query.cursor }),
@@ -227,6 +228,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        reply.header('Vary', 'Accept');
         return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 
