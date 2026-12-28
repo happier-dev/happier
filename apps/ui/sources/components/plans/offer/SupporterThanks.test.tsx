@@ -7,12 +7,13 @@ import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { t } from '@/text';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
 import { SupporterThanks } from './SupporterThanks';
 
-const native = vi.hoisted(() => ({ appState: 'active', appStateListeners: new Set<(state: string) => void>(), cancelledAnimations: 0 }));
+const native = vi.hoisted(() => ({ appState: 'active', appStateListeners: new Set<(state: string) => void>(), continuousAnimations: 0 }));
 
-// The host's foreground state is the native AppState, driven here so the resting float can be seen to stop.
+// The host's foreground state is the native AppState, driven here to exercise the pass after background and resume.
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     AppState: {
         get currentState() { return native.appState; },
@@ -37,9 +38,9 @@ vi.mock('react-native-safe-area-context', async () =>
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
     const base = createReanimatedModuleMock({ settleTimingCallbacks: true });
-    return { ...base, cancelAnimation: (value: never) => {
-        native.cancelledAnimations += 1;
-        return (base.cancelAnimation as (target: never) => void)(value);
+    return { ...base, withRepeat: (value: unknown, repeats: number) => {
+        if (repeats < 0) native.continuousAnimations += 1;
+        return base.withRepeat(value);
     } };
 });
 
@@ -138,22 +139,26 @@ describe('SupporterThanks', () => {
         expect(published.getTextContent()).toContain(t('planSurface.thanksPublicProfileRingHint'));
     });
 
-    it('stops the resting float while nobody is looking', async () => {
+    it.each([false, true])('reveals the pass and leaves it at rest through resume (reduced motion: %s)', async (reducedMotion) => {
+        setReducedMotionPreferenceOverride(reducedMotion);
+        const resting = native.continuousAnimations;
         const screen = await renderScreen(
             <SupporterThanks identity={IDENTITY} ring onRingChange={vi.fn()} error={null} onDone={vi.fn()} />,
         );
-        await wait(1_500);
-        const resting = native.cancelledAnimations;
         try {
-            await act(async () => {
-                native.appState = 'background';
-                for (const listener of native.appStateListeners) listener('background');
-            });
-            expect(native.cancelledAnimations).toBeGreaterThan(resting);
+            await wait(1_500);
+            expect(screen.root.find((node) => node.props.accessibilityRole === 'image').props.accessibilityLabel).toContain('0042');
+            for (const appState of ['background', 'active']) {
+                await act(async () => {
+                    native.appState = appState;
+                    for (const listener of native.appStateListeners) listener(appState);
+                });
+            }
+            expect(native.continuousAnimations - resting).toBe(0);
         } finally {
             native.appState = 'active';
-            for (const listener of native.appStateListeners) listener('active');
             await screen.unmount();
+            setReducedMotionPreferenceOverride(null);
         }
     });
 });
