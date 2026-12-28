@@ -1056,7 +1056,7 @@ function renderProjectOpenOutcome(props: ProjectOpenOutcomeProps): React.ReactEl
                     const title = `${provider.displayName} · ${t('session.usageLimitRecovery.rateLimitedTitle')}`;
                     return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"
                         title={time === undefined ? title : t('connectedServices.errors.quotaRefreshRetryAt', { error: `${title}.`, time })}
-                        description={time === undefined ? t('providerEndpointFailure.rateLimited') : undefined}
+                        description={time === undefined ? t('session.providerEndpointFailure.rateLimited') : undefined}
                         details={[result.code]} />;
                 }
                 return <AttentionBanner testID="projects.open.refused" tone="danger" announce="alert"

@@ -936,6 +936,23 @@ describe('Project Open rendered choices', () => {
         expect(banner?.props.details).toContain('REMOTE_RATE_LIMITED');
         expect(banner?.props.action?.label).toBe(connect ? t('files.sourceControlOperations.update.publishRepository.remediation.connectGitHub') : undefined);
     });
+    it('names the hosting service and says to try again when it gives no time for a rate limit', async () => {
+        const draftId = '00000000-0000-4000-8000-000000000081';
+        await seedOpenDraft(draftId);
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
+        const write = (patch: Parameters<typeof writeProjectOpenDraft>[0]['patch']) =>
+            writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch });
+        write({ selection: { serverId: 'home', source: { kind: 'source', id: 'source', revision: 1, defaultRef: 'main',
+            selector: { provider: { id: 'forge', kind: 'gitlab', displayName: 'Company GitLab', baseUrl: 'https://gitlab.test' },
+                repository: { nameWithOwner: 'group/repo', cloneUrl: 'https://gitlab.test/group/repo' }, protocol: 'https' } } } });
+        const screen = await renderScreen(<ProjectOpenScreen />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
+        await act(async () => { write({ result: { kind: 'refused', code: 'REMOTE_RATE_LIMITED', remediation: { kind: 'retry' } } }); });
+        const banner = screen.findAllByType(AttentionBanner).find(node => node.props.testID === 'projects.open.refused');
+        expect(banner?.props.title).toContain('Company GitLab');
+        expect(banner?.props.description).toBe(t('session.providerEndpointFailure.rateLimited'));
+    });
     it('selects a Machine and renders the named Use group without materializing a checkout', async () => {
         // The platform, router and applied Home are boundaries; the store, draft,
         // controller, chooser and shared radio-group presentation stay real.

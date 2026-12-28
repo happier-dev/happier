@@ -367,7 +367,7 @@ function StepOptionRow(props: Readonly<{
 }
 
 /** A row's value that opens its editor in the same surface ("Always ›", "Verdict, reason ›"). */
-function StepOptionPushValue(props: Readonly<{ label: string; value: string; onPress: () => void; testID: string }>): React.ReactElement {
+function StepOptionPushValue(props: Readonly<{ label: string; value: string; onPress: (() => void) | undefined; testID: string }>): React.ReactElement {
     const { theme } = useUnistyles();
     return (
         <HappierPressable
