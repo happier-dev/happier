@@ -168,7 +168,7 @@ it('lands in the selected file of a tall inline diff before the code mark mounts
             for (const anchor of fileAnchors) {
                 const node = document.createElement('div');
                 node.dataset.testid = anchor.props.testID;
-                const viewer = anchor.findAll(descendant => descendant.type === 'DiffViewer' && descendant.props.scrollToLineId === line)[0];
+                const viewer = anchor.findAll(descendant => String(descendant.type) === 'DiffViewer' && descendant.props.scrollToLineId === line)[0];
                 vi.spyOn(node, 'getBoundingClientRect').mockReturnValue(rect(viewer ? fileTop : 650, 450));
                 item.append(node);
             }

@@ -163,7 +163,7 @@ async function withNativeSurface<T>(api: TiptapWebViewApi, body: string, exercis
     const requestDoc = (replacement?: Parameters<NonNullable<MarkdownEditorSurfaceRef['replaceDocumentIfCurrent']>>[0]) => {
         const requestId = String(messages.length);
         runtime.onEnvelope({ v: 1, type: 'requestDoc', payload: { requestId, replacement } });
-        const payload = messages.findLast(({ type }) => type === 'docSnapshot')?.payload;
+        const payload = messages.filter(({ type }) => type === 'docSnapshot').at(-1)?.payload;
         if (typeof payload !== 'object' || !payload || !('requestId' in payload) || payload.requestId !== requestId
             || !('doc' in payload) || typeof payload.doc !== 'string') throw new Error('WebView did not return a document snapshot');
         return { doc: payload.doc, replacement: 'replacement' in payload ? payload.replacement : undefined };
@@ -181,7 +181,7 @@ async function withNativeSurface<T>(api: TiptapWebViewApi, body: string, exercis
             undo: async () => { runtime.onEnvelope({ v: 1, type: 'text.command', payload: { command: 'undo' } }); },
             echo: async (doc) => { runtime.onEnvelope({ v: 1, type: 'setDoc', payload: { doc } }); },
             lastChange: () => {
-                const payload = messages.findLast(({ type }) => type === 'docChanged')?.payload;
+                const payload = messages.filter(({ type }) => type === 'docChanged').at(-1)?.payload;
                 return typeof payload === 'object' && payload && 'doc' in payload && typeof payload.doc === 'string'
                     ? payload.doc : undefined;
             },
@@ -229,7 +229,7 @@ const platforms = [
 
 describe.each(platforms)('rich Markdown ($name)', ({ withSurface, htmlRoundTrip }) => {
     it.each(cases)('%s [%s]', async (_name, outcome, fixture, expectedFixture) => {
-        const original = fixture.includes('{{edit}}') ? fixture.replace('{{edit}}', editable) : editable + '\n\n' + fixture;
+        const original = fixture!.includes('{{edit}}') ? fixture!.replace('{{edit}}', editable) : editable + '\n\n' + fixture;
         const expected = expectedFixture?.replace('{{edit}}', edited) ?? original.replace(editable, edited);
         const { frontmatter, body } = extractFrontMatter(original);
         const { before, after } = await withSurface(body, async ({ editor, read, lastChange }) => {

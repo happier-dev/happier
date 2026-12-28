@@ -3224,7 +3224,7 @@ describe('ProjectScriptsBody with thousands of found scripts', () => {
 
   it.each([['phone', 'section:scripts', 'section:scripts'], ['desktop', 'script', 'scripts']] as const)('opens a project file with many scripts a page at a time (%s)', async (device, row, list) => {
     const names = Array.from({ length: 128 }, (_, index) => `task-${index}`);
-    shared.device = device;
+    shared.device = device === 'phone' ? device : null;
     shared.inspection = {
       definition: presentDefinition({ version: 1, scripts: Object.fromEntries(names.map(name => [name, { source: { kind: 'command', command: name } }])) }),
       detection, importCandidates: [],

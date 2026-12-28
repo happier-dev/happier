@@ -323,7 +323,10 @@ describe('ChatList cold reload', () => {
             }
 
             // The session has hydrated, but its visible rows may reach the renderer much later.
-            const loadTargetWindow = vi.fn(async () => ({ status: 'retryable_error' as const, targetPresent: false }));
+            const loadTargetWindow = vi.fn(async () => ({
+                status: 'retryable_error' as const, targetPresent: false, windowId: 'reload', targetSeq: 13,
+                rawSeqs: [], appliedSeqs: [], olderCursor: null, newerCursor: null, hasMoreOlder: null, hasMoreNewer: null,
+            }));
             const source = createTestSessionTranscriptSource({
                 sessionId: session.id, messages: delayMs === 0 ? messages : [],
                 history: { loadTargetWindow },
@@ -396,7 +399,7 @@ describe('ChatList cold reload', () => {
                         chatListHarnessState.legendListState = { ...measuredState, contentLength: 2990 };
                     }
                     const props = chatListHarnessState.legendListProps as LegendListProps<{ id: string }>;
-                    expect(props.data.some((item) => item.id === resolveTranscriptMessageItemId(wanted))).toBe(true);
+                    expect(props.data!.some((item) => item.id === resolveTranscriptMessageItemId(wanted))).toBe(true);
                     await act(async () => {
                         props.onLoad?.({ elapsedTimeInMs: 0 });
                         await vi.advanceTimersByTimeAsync(48);

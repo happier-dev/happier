@@ -1037,9 +1037,9 @@ describe('useWorkspaceFileEditorState autosave', () => {
     });
 
     it.each([
-        ['raw', 'keeps dirty typing local to the Markdown leaf across its publication cadence'],
-        ['rich', 'preserves a dirty Rich workspace file when the feature is switched off'],
-    ] as const)('%s mode %s', async (mode) => {
+        { mode: 'raw', detail: 'keeps dirty typing local to the Markdown leaf across its publication cadence' },
+        { mode: 'rich', detail: 'preserves a dirty Rich workspace file when the feature is switched off' },
+    ] as const)('$mode mode $detail', async ({ mode }) => {
         const { MarkdownCodeEditorField } = await import('@/components/ui/markdown/editor/MarkdownCodeEditorField');
         const { MarkdownEditModeMenu } = await import('@/components/ui/markdown/editorChrome/MarkdownEditModeMenu');
         const { loadAccountSettings, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
