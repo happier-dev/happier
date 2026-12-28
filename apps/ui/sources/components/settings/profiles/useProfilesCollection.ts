@@ -1,7 +1,7 @@
 import { useAiLaunchProfiles } from '@/sync/store/useAiLaunchProfiles';
 import { useProfileCatalogSelection } from '@/sync/store/useProfileCatalog';
 import { refreshProfileCatalog } from '@/sync/engine/settings/profileCatalogEngine';
-import { getProfileCatalogSnapshot, type ProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
+import type { ProfileCatalogSnapshot } from '@/sync/store/settings/profileCatalogSnapshot';
 import { useProviderSettings } from '@/providers/hooks/useProviderSettings';
 import * as React from 'react';
 import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
@@ -170,12 +170,8 @@ export function useProfilesCollection(): ProfilesCollection {
     /** The admitted Profile Action owns the user's confirmation policy. */
     const requestDelete = React.useCallback(async (profile: Readonly<{ id: string; name: string }>, operation?: Pick<UiActionOperation, 'confirmed'>): Promise<boolean> => {
         const reviewed = launchProfiles.find(entry => entry.id === profile.id);
-        const artifact = reviewed?.artifactId ? getProfileCatalogSnapshot(scope)?.artifactsById.get(reviewed.artifactId) : undefined;
-        const revision = artifact?.owner?.kind === 'team'
-            ? reviewed?.revision && { artifactId: artifact.artifactId, expectedArtifactRevision: reviewed.revision }
-            : reviewed?.profileRecordRevision;
         try {
-            const result = await deleteAiLaunchProfile(profile.id, revision, operation);
+            const result = await deleteAiLaunchProfile(profile.id, reviewed, operation);
             if (result.status === 'updated' && result.authoringMemoryCleanup) {
                 Modal.alert(t('common.error'), result.authoringMemoryCleanup.reason);
             }
@@ -185,7 +181,7 @@ export function useProfilesCollection(): ProfilesCollection {
             return false;
         }
         return true;
-    }, [deleteAiLaunchProfile, launchProfiles, scope]);
+    }, [deleteAiLaunchProfile, launchProfiles]);
 
     const openSecretModal = React.useCallback((profile: AIBackendProfile, envVarName?: string) => {
         const requiredSecretNames = getRequiredSecretEnvVarNames(profile);

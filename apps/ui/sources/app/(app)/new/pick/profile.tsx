@@ -430,6 +430,7 @@ export default React.memo(function ProfilePickerScreen() {
     }, [openProfileCreate]);
 
     const handleDeleteProfile = React.useCallback((profile: AIBackendProfile) => {
+        const reviewed = profiles.find(entry => entry.id === profile.id);
         Modal.alert(
             t('profiles.delete.title'),
             t('profiles.delete.message', { name: profile.name }),
@@ -440,7 +441,7 @@ export default React.memo(function ProfilePickerScreen() {
                     style: 'destructive',
                     onPress: async () => {
                         try {
-                            await deleteAiLaunchProfile(profile.id);
+                            await deleteAiLaunchProfile(profile.id, reviewed, { confirmed: true });
                             if (selectedId === profile.id) setParamsOnPreviousAndClose({ profileId: '' });
                         } catch (error) {
                             Modal.alert(
@@ -452,7 +453,7 @@ export default React.memo(function ProfilePickerScreen() {
                 },
             ],
         );
-    }, [deleteAiLaunchProfile, selectedId, setParamsOnPreviousAndClose]);
+    }, [deleteAiLaunchProfile, profiles, selectedId, setParamsOnPreviousAndClose]);
 
     const handleBackPress = React.useCallback(() => {
         navigation.goBack();

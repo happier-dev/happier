@@ -15,8 +15,8 @@ import { settingsDefaults, settingsParse } from '../domains/settings/settings';
 import type { VoiceSettings } from '../domains/settings/voiceSettings';
 import { voiceSettingsEditRegistry } from '@/voice/settings/voiceSettingsEdit';
 import { captureConversationLanguagePreferenceOwner } from '@/voice/settings/language/conversationLanguage';
-import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
-import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import { isLaunchProfileV2, type AiLaunchProfile, type AiLaunchProfileSourceV1 } from '@happier-dev/protocol/profiles/read';
+import { getProfileCatalogSnapshot } from './settings/profileCatalogSnapshot';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -266,19 +266,26 @@ export function useProfileFavoriteIdsMutable(): [Settings['favoriteProfiles'],
   return [favorites, replace];
 }
 
-type ReviewedProfileDeletion = number | Readonly<{ artifactId: string; expectedArtifactRevision: ArtifactRevisionV1 }>;
+type ReviewedProfileDeletion = number | Pick<AiLaunchProfileSourceV1, 'profileRecordRevision' | 'artifactId' | 'revision'>;
 
 export function useDeleteAiLaunchProfile(options?: ProfileActionExecutionOptions): (profileId: string, reviewed?: ReviewedProfileDeletion,
   operation?: Pick<UiActionOperation, 'confirmed'>) => Promise<ProfileRemovalResult> {
+  const focusedScope = useAccountSettingsScope();
+  const scope = options?.scope === undefined ? focusedScope : options.scope;
   const execute = useProfileActionExecute(options);
   return React.useCallback(async (profileId: string, reviewed?: ReviewedProfileDeletion, operation?: Pick<UiActionOperation, 'confirmed'>) => {
-    if (reviewed === undefined) throw new Error('profile_review_unavailable');
-    const input = typeof reviewed === 'number' ? { id: profileId, expectedRevision: reviewed } : { id: profileId, ...reviewed };
+    const source = typeof reviewed === 'object' ? reviewed : undefined;
+    const artifact = source?.artifactId ? getProfileCatalogSnapshot(scope)?.artifactsById.get(source.artifactId) : undefined;
+    const expectedRevision = typeof reviewed === 'number' ? reviewed : source?.profileRecordRevision;
+    const input = artifact?.owner?.kind === 'team'
+      ? source?.revision && { id: profileId, artifactId: artifact.artifactId, expectedArtifactRevision: source.revision }
+      : expectedRevision === undefined ? undefined : { id: profileId, expectedRevision };
+    if (!input) throw new Error('profile_review_unavailable');
     const result = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.delete'].parse(
       await execute({ actionId: 'launch_profiles.delete', input }, operation));
     requireUpdatedProfileOperation(result);
     return result;
-  }, [execute]);
+  }, [execute, scope]);
 }
 
 export function requireUpdatedProfileOperation(result: ProfileOperationResult | ProfileBuiltinEnabledResultV1 | ProfileRemovalResult): void {
