@@ -752,16 +752,18 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const askAgentForThread = useCallback((source?: DesignCommentThread['source']) =>
     source === 'link' ? props.onAskLinkReviewAgent ?? props.onAskAgent : props.onAskAgent,
   [props.onAskAgent, props.onAskLinkReviewAgent]);
+  const commentForThread = useCallback((source?: DesignCommentThread['source']) =>
+    collaboration || source === 'link' ? props.onComment : undefined, [collaboration, props.onComment]);
   const openThread = useCallback((threadId: string | null, frameId: string, nodeId: string, at: { x: number; y: number } | null, placementKey?: string, wantsAgent = canEditWork || !threadId) => {
     const source = threadId ? props.comments?.find(candidate => candidate.id === threadId)?.source : undefined;
-    const audience = chooseFeedbackAudience(wantsAgent, Boolean(askAgentForThread(source)), Boolean(props.onComment));
+    const audience = chooseFeedbackAudience(wantsAgent, Boolean(askAgentForThread(source)), Boolean(commentForThread(source)));
     setThread(current => {
       if (current && current.threadId === threadId && current.frameId === frameId && current.nodeId === nodeId) {
         return { ...current, at, placementKey };
       }
       return { threadId, frameId, nodeId, at, placementKey, audience, composerKey: (current?.composerKey ?? 0) + 1 };
     });
-  }, [askAgentForThread, canEditWork, props.comments, props.onComment]);
+  }, [askAgentForThread, canEditWork, commentForThread, props.comments]);
 
   const placements = useMemo(
     () => playing && playFrameId
@@ -1603,6 +1605,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         duplicate: onDuplicateLayers,
         remove: onDeleteLayers,
         mask: onMaskLayer,
+        ...(!collaboration && props.onAskAgent && chrome !== 'touch' ? {
+          askAgent: (frameId: string, nodeId: string) => askAboutSelection(frameId, nodeId),
+        } : {}),
         ...(props.library?.save ? { saveToLibrary: (frameId: string, nodeId: string, name: string) =>
           setLibrarySheet(previous => ({ id: (previous?.id ?? 0) + 1, open: true, source: { frameId, nodeId, name } })) } : {}),
       } : undefined}
@@ -1712,6 +1717,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
 
   const openedThread = thread?.threadId ? comments.find((candidate) => candidate.id === thread.threadId) ?? null : null;
   const askThreadAgent = askAgentForThread(openedThread?.source);
+  const commentOnThread = commentForThread(openedThread?.source);
+  function askAboutSelection(frameId: string, nodeId: string) {
+    const existing = collaboration ? comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId) : undefined;
+    openThread(existing?.id ?? null, frameId, nodeId, null, undefined, true);
+  }
   const threadFrame = thread ? work.frames[thread.frameId] : undefined;
   const threadLayer = thread && threadFrame ? designLayerName(threadFrame, thread.nodeId) : say('plugins.design.ui.layer', 'Layer');
   const threadWhere = thread ? `${work.nodes[thread.frameId]?.title ?? say('plugins.design.ui.frame', 'Frame')} › ${threadLayer}` : '';
@@ -1736,7 +1746,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       placement={chrome === 'touch' ? 'sheet' : 'anchored'}
       style={chrome === 'touch' ? {} : thread.at ? { left: `max(8px, min(${thread.at.x + 12}px, calc(100% - 348px)))`, top: `max(8px, min(${thread.at.y}px, calc(100% - 440px)))` } : { right: 16, top: 16 }}
       {...(askThreadAgent ? { tell: { inSession: props.tellsThisSession === true } } : {})}
-      canComment={Boolean(props.onComment)}
+      canComment={Boolean(commentOnThread)}
       expressionHost={props.expressionHost}
       itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}
       draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.threadId)}
@@ -1744,9 +1754,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onReply={async (draft, itemEncryptionMode, linkReplyTo) => {
         const target = { frameId: thread.frameId, nodeId: thread.nodeId };
         const parent = openedThread?.parent ?? null;
-        return linkReplyTo !== undefined ? props.onComment?.(target, draft, parent, undefined, linkReplyTo)
-          : itemEncryptionMode === undefined ? props.onComment?.(target, draft, parent)
-          : props.onComment?.(target, draft, parent, itemEncryptionMode);
+        return linkReplyTo !== undefined ? commentOnThread?.(target, draft, parent, undefined, linkReplyTo)
+          : itemEncryptionMode === undefined ? commentOnThread?.(target, draft, parent)
+          : commentOnThread?.(target, draft, parent, itemEncryptionMode);
       }}
       onThreadCreated={threadId => setThread(current => current === thread ? { ...current, threadId } : current)}
       {...(openedThread?.reviewNote && props.onRefineNote ? { onRefineNote: () => props.onRefineNote?.(openedThread) } : {})}
@@ -1975,11 +1985,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const openMore = canExport || props.onDuplicate || props.history || share || props.onRegenerate || figmaInput || libraryBehind || checkoutRefresh
       || showComments || props.checkout?.onOpenFile || undo || redo
       ? () => setSheet('more') : undefined;
-    function askAboutSelection(frameId: string, nodeId: string) {
-      const existing = comments.find(comment => !comment.resolved && comment.frameId === frameId && comment.nodeId === nodeId);
-      const threadId = existing?.id ?? null;
-      openThread(threadId, frameId, nodeId, null, undefined, true);
-    }
     return renderEditor(
       <>
         <DesignStylesheet css={DESIGN_EDITOR_CSS + DESIGN_EDITOR_PARTS_CSS + DESIGN_COLLABORATION_CSS + DESIGN_EFFECTS_CSS + DESIGN_EXPORT_CSS + DESIGN_LIBRARY_CSS + DESIGN_INSERT_CSS + DESIGN_LAYOUT_CSS} />
@@ -4004,6 +4009,7 @@ type LayersBodyProps = {
     remove: () => void;
     mask: (frameId: string, layerId: string, use: boolean) => void;
     saveToLibrary?: (frameId: string, layerId: string, name: string) => void;
+    askAgent?: (frameId: string, layerId: string) => void;
   }>;
   headerAction: ReactNode;
 };
@@ -4271,6 +4277,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
                   : canUseDesignLayerAsMask(tree, layerId) ? () => layerActions.mask(row.frameId, layerId, true) : undefined,
                 releaseMask: masking ? () => layerActions.mask(row.frameId, layerId, false) : undefined,
                 saveToLibrary: layerActions.saveToLibrary ? () => layerActions.saveToLibrary!(row.frameId, layerId, row.name) : undefined,
+                askAgent: layerActions.askAgent ? () => layerActions.askAgent!(row.frameId, layerId) : undefined,
               };
             })() : undefined}
             move={dragHandlers(index)}

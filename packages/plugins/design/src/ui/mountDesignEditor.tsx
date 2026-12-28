@@ -1510,8 +1510,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   async function tellAgent(target: { frameId: string; nodeId: string }, note: string): Promise<DesignCommentSubmissionResult | undefined> {
     if (input.signal.aborted) return;
     try {
+      const saved = repo ? await savedWork({ leaveRetryVisible: true }) : undefined;
+      const frame = saved?.work.frames[target.frameId];
+      const pin = saved?.exportTarget;
+      if (repo && (!pin || !('repoSaveBasis' in pin))) return { accepted: false };
+      if (pin && 'repoSaveBasis' in pin && (!frame || !Object.hasOwn(frame.layerTree.nodes, target.nodeId))) {
+        throw new Error(say('plugins.design.ui.theSelectedFrameIsNo', 'The selected frame is no longer in the design.'));
+      }
       const result = await tellDesignAgent(input.executeAction, { serverId: input.serverId,
-        ...(input.sessionId ? { sessionId: input.sessionId } : {}), title, work, target: nodeRef(target), note }, options);
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}), title, work: saved?.work ?? work,
+        target: pin && 'repoSaveBasis' in pin && frame ? { ...target, ...pin, frameRevision: frame.frameRevision,
+          viewportId: frame.viewportId, modeId: frame.modeId } : nodeRef(target), note }, options);
       if (!root || input.signal.aborted) return;
       input.onStatus(result.handoff.outcome);
       return result;
@@ -2999,6 +3008,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } : {})}
           {...(linkReviewDemand.openLinkReview ? { onModerateComment: moderateLinkComment } : {})}
           {...(repo && linkReviewDemand.openLinkReview && input.hostApi ? { onAskLinkReviewAgent: askAgent } : {})}
+          {...(repo && input.hostApi && !input.frozenPreview ? { onAskAgent: askAgent, tellsThisSession: Boolean(input.sessionId) } : {})}
           {...(artifact ? {
             onResolveThread: resolveThread,
             ...(input.hostApi ? { onAskAgent: askAgent, tellsThisSession: Boolean(input.sessionId) } : {}),

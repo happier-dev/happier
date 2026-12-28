@@ -8,6 +8,7 @@ import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { FlowSheet } from '@happier-dev/plugin-ui';
 import { PluginUiProvider } from '@happier-dev/plugin-ui/advanced';
 
+import type { DesignRepoRef, DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { buildDesignCommentParts, DESIGN_COLLABORATION_CSS, DesignCommentPopover, designCommentInputText,
   type DesignCommentExpressionHost, type DesignCommentInput, type DesignCommentSubmissionResult } from './editor/designCollaboration.js';
@@ -22,6 +23,9 @@ import { say } from './designText.js';
 
 type ExecuteAction = (actionId: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
 type FeedbackTarget = Readonly<{ frameId: string; nodeId: string }>;
+type RepoFeedbackTarget = FeedbackTarget & Readonly<{
+  ref: DesignRepoRef; repoSaveBasis: DesignRepoSaveBasis; frameRevision: number; viewportId?: string; modeId?: string;
+}>;
 
 /** A layer of a frame, pinned to the exact revision it was seen at (`CanvasNodeRefV1`). */
 export function designCanvasNodeRef(work: DesignWorkV1, basis: Readonly<{ ref: CanvasNodeRefV1['ref']; revision: ArtifactRevisionV1 }>,
@@ -35,21 +39,27 @@ export function designCanvasNodeRef(work: DesignWorkV1, basis: Readonly<{ ref: C
 
 /** Feedback for the agent through the Session's input handoff: sent to this Session, or opened as a draft in a new one. */
 export async function tellDesignAgent(executeAction: ExecuteAction, feedback: Readonly<{
-  serverId: string; sessionId?: string; title: string; work: DesignWorkV1; target: CanvasNodeRefV1; note: string;
+  serverId: string; sessionId?: string; title: string; work: DesignWorkV1; target: CanvasNodeRefV1 | RepoFeedbackTarget; note: string;
 }>, options: { signal: AbortSignal }) {
   const { serverId, sessionId, title, work, target, note } = feedback;
   const frame = work.frames[target.frameId];
   const location = frame ? designLayerName(frame, target.nodeId) : say('plugins.design.ui.canvas', 'Canvas');
+  const artifact = 'baseRevision' in target;
+  const selection = {
+    ref: target.ref,
+    ...(artifact ? { expectedRevision: target.baseRevision } : { repoSaveBasis: target.repoSaveBasis }),
+    frameId: target.frameId, expectedFrameRevision: target.frameRevision, nodeIds: [target.nodeId],
+    ...(target.viewportId ? { viewportId: target.viewportId } : {}), ...(target.modeId ? { modeId: target.modeId } : {}),
+  };
   const handoff = readDesignHandoff(await executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
     v: 1,
     ...(sessionId
       ? { sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId, sessionId }] } }, delivery: 'send' }
       : { sessionChoice: { kind: 'new' }, newSession: { kind: 'new', seed: { currentUiContext: designUiContext({
-          title, reference: target.ref, revision: target.baseRevision.bodyVersion, detail: { target } }) } }, delivery: 'compose' }),
+          title, reference: target.ref, revision: artifact ? target.baseRevision.bodyVersion : target.repoSaveBasis,
+          detail: artifact ? { target } : selection }) } }, delivery: 'compose' }),
     input: { text: `Feedback on "${title}", ${location}: ${note}`,
-      ...(sessionId ? { attachments: [designSelectionAttachment({ ref: target.ref, expectedRevision: target.baseRevision, frameId: target.frameId,
-        expectedFrameRevision: target.frameRevision, nodeIds: [target.nodeId],
-        ...(target.viewportId ? { viewportId: target.viewportId } : {}), ...(target.modeId ? { modeId: target.modeId } : {}) })] } : {}) },
+      ...(sessionId || !artifact ? { attachments: [designSelectionAttachment(selection)] } : {}) },
     idempotencyKey: `design-feedback:${globalThis.crypto.randomUUID()}`,
   }, options));
   return { accepted: handoff.delivered && (handoff.newDraftOpened === true || handoff.sendResult !== undefined), handoff };

@@ -18,6 +18,7 @@ export type DesignLayerRowActions = {
   useAsMask?: () => void;
   releaseMask?: () => void;
   saveToLibrary?: () => void;
+  askAgent?: () => void;
 };
 
 /** Resolve the current selection only after opening the menu has selected its row. */
@@ -26,6 +27,7 @@ function choices(actions: DesignLayerRowActions): ReadonlyArray<readonly [string
   const lock = designSelectionLock(frame, selection);
   const target = designGroupingTarget(frame.layerTree, selection);
   return [
+    ...(actions.askAgent ? [[say('plugins.design.ui.askTheAgentAboutThis', 'Ask the agent about this'), 'sparkle', actions.askAgent, null] as const] : []),
     [say('plugins.design.ui.useAsMask', 'Use as mask'), 'mask', actions.useAsMask, '⌃⌘M'],
     [say('plugins.design.ui.releaseMask', 'Release mask'), 'unmask', actions.releaseMask, null],
     ...(actions.saveToLibrary ? [[say('plugins.design.ui.saveToLibrary', 'Save to library…'), 'books', actions.saveToLibrary, null] as const] : []),

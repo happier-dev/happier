@@ -3904,6 +3904,42 @@ it('saves separately attributed imported collections as separate Asset Packs', a
   expect(packs.map(pack => pack.items.length)).toEqual([1, 1]);
 });
 
+it('tells the current Session about a fresh repository selection with its saved pin and no Comment choice', async () => {
+  const studio = await mountStudio({ width: 390, fileViewer: { owner: 'session', checkout: REPO },
+    async workAction(id) {
+      if (id === DESIGN_ACTION_IDS.read) return repoOpen(repoWork('Pricing', 7), '2');
+      if (id === 'session.input.handoff') return { kind: 'cancelled' };
+      throw new Error(id);
+    },
+  });
+  const layer = repoHeadline(studio.root);
+  await act(async () => {
+    for (const type of ['pointerdown', 'pointerup']) {
+      layer.dispatchEvent(new MouseEvent(type, { bubbles: true, composed: true, button: 0,
+        buttons: type === 'pointerdown' ? 1 : 0, clientX: 20, clientY: 20, altKey: true }));
+    }
+  });
+  expect(studio.root.querySelector('.dce-tquick')).toBeTruthy();
+  await act(async () => button(studio.root, 'Ask agent').click());
+  const thread = studio.root.querySelector<HTMLElement>('.dce-thread')!;
+  expect(thread.textContent).not.toContain('Comment on design');
+  const composer = thread.querySelector('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(composer, 'Show the annual total.');
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button(thread, 'Send').click());
+  expect(studio.executeAction).toHaveBeenCalledWith('session.input.handoff', expect.objectContaining({
+    sessionChoice: { kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId: 'home', sessionId: 'session' }] } },
+    delivery: 'send',
+    input: { text: expect.stringContaining('Show the annual total.'), attachments: [{
+      value: expect.objectContaining({ value: expect.objectContaining({ ref: REPO, repoSaveBasis: repoBasis('2'),
+        frameId: FRAME, expectedFrameRevision: 7, nodeIds: ['headline'] }) }),
+      attachmentLocalId: expect.any(String),
+    }] },
+  }), expect.anything());
+});
+
 it.each([1440, 390])('imports a repository folder into a Home Design at %ipx after choosing a checkout', async width => {
   const checkout = { serverId: 'home', workspaceId: 'chosen-workspace', machineId: 'chosen-machine', rootPath: '/work/chosen' };
   const selectActionInput = vi.fn<PluginUiHostApi['selectActionInput']>()
