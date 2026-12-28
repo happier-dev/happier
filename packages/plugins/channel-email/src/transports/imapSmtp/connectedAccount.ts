@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, type ConnectedAccountAuthenticationContext,
   type ConnectedAccountAuthCompletionResult, type ConnectedAccountHealthResult,
   type ConnectedAccountManualCompletion, type ConnectedAccountReadContext,
@@ -182,7 +183,8 @@ async function authenticate(
   return { ...config, auth: { user: config.mailbox, accessToken } };
 }
 
-function diagnostic(code: string) { return { code, severity: 'error' as const, message: 'The mailbox could not be authenticated. Check its settings and credentials.' }; }
+const authenticationFailureMessage = 'The mailbox could not be authenticated. Check its settings and credentials.';
+function diagnostic(code: string) { return { code, severity: 'error' as const, message: authenticationFailureMessage }; }
 function rejected(error: unknown): boolean {
   return error instanceof EmailCredentialError ? error.reason !== 'network'
     : Boolean(error && typeof error === 'object' && (
@@ -260,7 +262,15 @@ export const imapSmtpConnectedAccountRuntime: ConnectedAccountRuntime = {
     const needsAccount = request.keys.includes(IMAP_SMTP_ENVIRONMENT_KEY);
     const needsResendKey = request.keys.includes(RESEND_API_KEY_ENVIRONMENT_KEY);
     const [account, resendKey] = await Promise.all([
-      needsAccount ? readAccount(context, signal) : Promise.resolve(undefined),
+      needsAccount ? readAccount(context, signal).catch((error: unknown) => {
+        signal.throwIfAborted();
+        if (!(error instanceof EmailCredentialError) || !rejected(error)) throw error;
+        throw new PluginError({
+          code: 'connected_service_credential_reconnect_required',
+          message: authenticationFailureMessage,
+          retryable: false,
+        }, { cause: error });
+      }) : Promise.resolve(undefined),
       needsResendKey ? context.credentials.get(RESEND_API_KEY_FIELD, { signal }) : Promise.resolve(undefined),
     ]);
     if (account !== undefined) {

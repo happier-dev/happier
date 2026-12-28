@@ -136,6 +136,9 @@ policy before proceeding. See [Microsoft's SMTP AUTH guidance](https://learn.mic
    submission uses STARTTLS; do not select port 465 for it. See
    [Microsoft's client submission settings](https://learn.microsoft.com/en-us/exchange/mail-flow-best-practices/how-to-set-up-a-multifunction-device-or-application-to-send-email-using-microsoft-365-or-office-365).
 
+If Microsoft refuses the saved credentials, reconnect the mailbox's Connected
+Account. Temporary token service failures and throttling can be retried.
+
 ## Verify the sender before routing
 
 An address in a router group is necessary but insufficient: the email core must
