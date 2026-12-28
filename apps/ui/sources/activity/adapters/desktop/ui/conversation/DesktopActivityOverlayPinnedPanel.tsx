@@ -127,6 +127,7 @@ export function DesktopActivityOverlayPinnedPanel(
       onRetryDraft={draft.retry}
       initialFocusRef={props.initialFocusRef}
       onDraftChange={onDraftChange}
+      prepareDraftClear={draft.prepareClear}
       onSend={send}
       onBack={props.onBack}
       onUnpin={props.onUnpin}

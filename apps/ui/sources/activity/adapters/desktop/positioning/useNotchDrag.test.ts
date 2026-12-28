@@ -18,7 +18,7 @@ handle.hasPointerCapture = vi.fn();
 
 function pointer(screenX: number, screenY: number, pointerId = 1): NotchDragPointerEvent {
     return { button: 0, isPrimary: true, pointerId, screenX, screenY, currentTarget: handle,
-        preventDefault: vi.fn(), stopPropagation: vi.fn() };
+        preventDefault: vi.fn() };
 }
 async function frame() {
     const scheduled = [...frames.values()];
@@ -72,9 +72,7 @@ describe('notch movement at the native IPC boundary', () => {
         expect(commands.filter(args => args?.commit === true)).toHaveLength(1);
         expect(handle.setPointerCapture).toHaveBeenCalledWith(1);
         expect(handle.releasePointerCapture).toHaveBeenCalledWith(1);
-        const click = { preventDefault: vi.fn(), stopPropagation: vi.fn() };
-        hook.getCurrent().onClickCapture(click);
-        expect(click.preventDefault).toHaveBeenCalledOnce();
+        expect(hook.getCurrent().isClickSuppressed()).toBe(true);
         expect(frames.size).toBe(0);
     });
 
@@ -84,9 +82,7 @@ describe('notch movement at the native IPC boundary', () => {
         hook.getCurrent().onPointerMove(pointer(100 + gestureTokens.slopPx, 300));
         hook.getCurrent().onPointerUp(pointer(100 + gestureTokens.slopPx, 300));
         await frame();
-        const click = { preventDefault: vi.fn(), stopPropagation: vi.fn() };
-        hook.getCurrent().onClickCapture(click);
-        expect(click.preventDefault).not.toHaveBeenCalled();
+        expect(hook.getCurrent().isClickSuppressed()).toBe(false);
         expect(moves()).toEqual([]);
     });
 

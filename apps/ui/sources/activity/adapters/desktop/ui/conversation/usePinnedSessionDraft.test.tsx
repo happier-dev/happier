@@ -26,6 +26,7 @@ const ipc = vi.hoisted(() => ({
     text: string;
     expectedRevision: number;
     settle: (revision: number) => void;
+    conflict: (currentRevision: number) => void;
     refuse: () => void;
     fail: () => void;
     invalidate: () => void;
@@ -60,6 +61,8 @@ vi.mock('../../runtime/desktopActivityOverlayActions', () => ({
         expectedRevision: transaction.expectedRevision,
         settle: (revision) =>
           resolve({ ok: true, result: { status: 'applied', revision } }),
+        conflict: (currentRevision) =>
+          resolve({ ok: true, result: { status: 'conflict', currentRevision } }),
         refuse: () => resolve({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }),
         fail: () => reject(Object.assign(new Error('IPC disconnected'), { code: 'ipc_disconnected' })),
         invalidate: () => resolve({ ok: true, result: { invalid: true } }),
@@ -185,18 +188,16 @@ describe('usePinnedSessionDraft', () => {
     await draft.push(original.sessionId, 1, '');
     await draft.type('send this reply');
     // A send already in flight retains this callback when its composer unmounts on retarget.
-    const clearSentDraft = draft.handle.draft!.setText;
+    const clearSentDraft = draft.handle.draft!.prepareClear(draft.handle.draft!.text)!;
 
     await act(async () => draft.handle.retarget(next));
     await flushHookEffects();
     await draft.push(next.sessionId, 4, 'saved next reply');
     await draft.type('keep the newest next reply');
-    let stillCurrent = true;
-    await act(async () => { stillCurrent = clearSentDraft(''); });
+    await act(async () => { clearSentDraft(); });
 
     expect(draft.handle.draft!.text).toBe('keep the newest next reply');
     expect(draft.handle.draft!.textRef.current).toBe('keep the newest next reply');
-    expect(stillCurrent).toBe(false);
     await draft.settle(0, 2);
     expect(ipc.writes.map(({ sessionId, text }) => ({ sessionId, text }))).toEqual([
       { sessionId: original.sessionId, text: 'send this reply' },
@@ -214,7 +215,7 @@ describe('usePinnedSessionDraft', () => {
     const draft = await renderDraft(original);
     await draft.push(original.sessionId, 1, '');
     await draft.type('send this saved reply');
-    const clearSentDraft = draft.handle.draft!.setText;
+    const clearSentDraft = draft.handle.draft!.prepareClear(draft.handle.draft!.text)!;
     await draft.settle(0, 2);
 
     // The saved writer is now idle, so retarget cleanup retires it before Send settles.
@@ -222,13 +223,11 @@ describe('usePinnedSessionDraft', () => {
     await flushHookEffects();
     await draft.push(next.sessionId, 4, 'saved next reply');
     await draft.type('keep the newest next reply');
-    let stillCurrent = true;
-    await act(async () => { stillCurrent = clearSentDraft(''); });
+    await act(async () => { clearSentDraft(); });
     await flushHookEffects();
 
     expect(draft.handle.draft!.text).toBe('keep the newest next reply');
     expect(draft.handle.draft!.textRef.current).toBe('keep the newest next reply');
-    expect(stillCurrent).toBe(false);
     await draft.settle(1, 5);
     expect(ipc.writes.map(({ sessionId, text, expectedRevision }) => ({ sessionId, text, expectedRevision }))).toEqual([
       { sessionId: original.sessionId, text: 'send this saved reply', expectedRevision: 1 },
@@ -236,6 +235,23 @@ describe('usePinnedSessionDraft', () => {
       { sessionId: original.sessionId, text: '', expectedRevision: 2 },
     ]);
     await draft.settle(2, 3);
+  });
+
+  it('keeps the owner draft when an older write conflicts after send acceptance', async () => {
+    ipc.writes = [];
+    const target = { ...flake, sessionId: 'send-with-conflicting-write' };
+    const draft = await renderDraft(target);
+    await draft.push(target.sessionId, 1, '');
+    await draft.type('partial input');
+    await draft.type('submitted reply');
+    const clearSentDraft = draft.handle.draft!.prepareClear('submitted reply')!;
+    await act(async () => clearSentDraft());
+
+    await draft.push(target.sessionId, 2, 'written elsewhere');
+    await act(async () => ipc.writes[0]!.conflict(2));
+
+    expect(draft.handle.draft!.text).toBe('written elsewhere');
+    expect(ipc.writes).toHaveLength(1);
   });
 
   it.each([
