@@ -72,6 +72,8 @@ import type {
     PluginAccountStorageScope,
 } from '@happier-dev/plugin-sdk/storage';
 
+import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
@@ -358,7 +360,10 @@ function dataError(
  */
 function readHomeScopeRefusal(error: unknown): PluginError | null {
     if (!(error instanceof SignedHomeAuthorizationHttpError) || error.code === 'action_forbidden') return null;
-    const { failure } = error;
+    return toAccountDataRefusal(error.failure);
+}
+
+function toAccountDataRefusal(failure: ActionExecuteFailure): PluginError {
     return new PluginError({ code: failure.errorCode, message: failure.error, effectAttempted: false,
         ...(failure.details === undefined ? {} : { details: normalizeStrictJsonValue(failure.details) }),
         ...(failure.failureCause === undefined ? {} : { failureCause: failure.failureCause }) });
@@ -1145,6 +1150,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             } catch (error) {
                 await assertBoundCurrent(lifecycle, operationSignal);
                 if (isPluginError(error)) throw error;
+                if (isActionExecuteFailure(error)) throw toAccountDataRefusal(error);
                 throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account encryption currentness request failed', true);
             }
         };
