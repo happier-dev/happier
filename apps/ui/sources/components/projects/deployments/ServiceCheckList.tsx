@@ -390,8 +390,8 @@ function ServiceCheckListBody(
       accessibilityLabel: (row) => {
         const facts = factsOf(row);
         const { title, status, valueText, ruleText } = facts;
-        const result = staleOf(row)
-          ? [checkStaleStateLabel(facts) ?? serviceCheckStatusWord('notChecked')]
+        const result = !serviceCheckEnabled(row) ? [t(`${k}.paused`)]
+          : staleOf(row) ? [checkStaleStateLabel(facts) ?? serviceCheckStatusWord('notChecked')]
           : [serviceCheckStatusWord(status), valueText, ruleText];
         return [title, ...result,
           row.kind === 'sharedCheck' ? sharedServiceCheckMeta(row) : null].filter(Boolean).join(', ');

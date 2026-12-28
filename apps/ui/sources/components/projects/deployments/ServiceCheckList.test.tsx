@@ -148,6 +148,34 @@ it('shows and announces a stale check while its observing Machine is offline, an
   expect(rowLabel()).toContain('Passing, 142 ms');
 });
 
+it('announces Paused before a retained passing result and announces stale when resumed offline', async () => {
+  const observer = createMachineFixture({ id: 'observer-paused', active: true, activeAt: Date.now(),
+    presenceProtocolVersion: 1, storageMode: 'plain' });
+  const scope = await account.restore({ machines: [observer] });
+  const watched = {
+    ...(row('ok', 'billing.acme.dev/health', results('up', 142)) as object), scope,
+    definitionFacts: { kind: 'available', observerMachineId: observer.id,
+      checks: [{ checkId: 'ok', name: 'HTTP', targetLabel: 'billing.acme.dev/health', titleTarget: null, periodMs: 60_000, domainId: null }] },
+  };
+  const page = (enabled: boolean) => <ServiceCheckList testID="monitoring.checks"
+    rows={[{ ...watched, native: { ...(watched as { native?: object }).native, enabled } } as never]}
+    scope={scope} selection={SELECTION} accessibilityLabel="Checks" />;
+  const screen = await renderScreen(page(true));
+  try {
+    const label = () => screen.findHostByTestId('services.checks.row.a-ok.t-ok')?.props.accessibilityLabel;
+    expect(label()).toContain('Passing');
+    await screen.update(page(false));
+    expect.soft(label()).toContain('Paused');
+    expect.soft(label()).not.toContain('Passing');
+    await act(async () => storage.getState().applyMachineActivityUpdates([{ id: observer.id, active: false, activeAt: Date.now() + 1 }],
+      { sourceServerId: scope.serverId, sourceAccountId: scope.accountId }));
+    expect.soft(label()).toContain('Paused');
+    await screen.update(page(true));
+    expect(label()).toContain('Not checked since');
+    expect(label()).not.toContain('Passing');
+  } finally { await screen.unmount(); }
+});
+
 // MONITOR-ACCEPT-1116 F9: Services → Checks (no sections) leads with what fails, as lab A1 does.
 it('lists a failing check before healthy ones without sections', async () => {
   const rows = [row('ok', 'billing.acme.dev/health', results('up', 142)), row('down', 'n8n.acme.dev', results('down', 900))];
