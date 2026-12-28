@@ -892,7 +892,9 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         const carryAccessOver = async (database: string, owner: string): Promise<readonly string[]> => {
             const before = await readAccess(destination.database);
             const administrators = new Set(before.roles.filter(entry => entry.administrator).map(entry => entry.name));
-            const owners = [...new Set(before.rights.flatMap(right => right.prefix || !right.owner || administrators.has(right.owner) ? [] : [right.owner]))];
+            // Owning a type alone never made a login an owner of the data.
+            const owners = [...new Set(before.rights.flatMap(right => right.prefix || right.holder.startsWith('TYPE ') || !right.owner
+                || administrators.has(right.owner) ? [] : [right.owner]))];
             const databaseOwner = before.rights.find(right => right.holder === 'DATABASE')?.owner;
             // One restored owner holds everything, so only the login that owned it all may act as that owner. Tables of
             // an extension don't count: an administrator has to install those.

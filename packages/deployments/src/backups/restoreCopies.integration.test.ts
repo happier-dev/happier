@@ -76,10 +76,14 @@ it.skipIf(!existsSync(join(binaries, 'initdb'))).each(['app', 'postgres'])('rest
     };
     try {
         if (app !== 'postgres') query(`CREATE DATABASE ${app}`);
-        query('CREATE ROLE reader LOGIN');
-        query("CREATE TABLE notes(value text); INSERT INTO notes VALUES ('wrong backup'); GRANT SELECT ON notes TO reader", app);
+        query('CREATE ROLE reader LOGIN; CREATE ROLE migrator LOGIN');
+        query(`CREATE TABLE notes(value text); INSERT INTO notes VALUES ('wrong backup'); GRANT SELECT ON notes TO reader;
+            CREATE TYPE public.status AS ENUM ('ready', 'sent');
+            CREATE DOMAIN public.ordinary AS text;`, app);
         query(`REVOKE CONNECT ON DATABASE ${app} FROM PUBLIC; GRANT CONNECT ON DATABASE ${app} TO reader; ALTER DATABASE ${app} SET app.tenant = 'ours'`);
         const wrong = dump();
+        query(`GRANT CONNECT ON DATABASE ${app} TO migrator; REVOKE USAGE ON TYPE public.status FROM PUBLIC;
+            GRANT USAGE ON TYPE public.status TO migrator; ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;`, app);
         query("UPDATE notes SET value = 'saved first'", app);
         const safety = dump();
         // Same shape of name, no mark: from before Happier marked its copies, or somebody else's.
@@ -104,6 +108,11 @@ it.skipIf(!existsSync(join(binaries, 'initdb'))).each(['app', 'postgres'])('rest
         expect(notes(app)).toBe('wrong backup');
         // The login that could read before still can, and the database keeps its settings.
         expect(query("SELECT value || current_setting('app.tenant') FROM notes", app, 'reader')).toBe('wrong backupours');
+        expect(query(`SELECT has_type_privilege('migrator', 'public.status', 'USAGE'),
+            has_type_privilege('reader', 'public.status', 'USAGE'), has_type_privilege('reader', 'public.ordinary', 'USAGE')`, app))
+            .toBe('t|f|t');
+        expect(query("SELECT has_type_privilege('reader', 'public.ordinary', 'USAGE WITH GRANT OPTION')", app)).toBe('f');
+        query('CREATE TEMP TABLE derived(status public.status)', app, 'migrator');
         // Another database with the same owner and even the copy's own mark is still not that copy.
         const owner = query(`SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '${app}'`);
         const mark = query("SELECT shobj_description(oid, 'pg_database') FROM pg_database WHERE datname = 'happier_1_old'");

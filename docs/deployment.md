@@ -5385,10 +5385,12 @@ activation every login gets what it has in the replaced database, including
 rights taken from `PUBLIC` and default privileges. `packages/databases`
 `postgresql/accessRights.ts` owns that rule for a linked database too. Objects of the
 two databases are matched by kind, schema and name, functions also by argument types.
+This includes the effective privileges on user-defined types.
 The restricted staging role stays the owner. Only the login that owned the replaced
 database may act as that owner; when an administrator owns the database but no table in
-it (an extension's don't count), the only ordinary login that owned anything there. `evidence.accessNotRestored` names every other
-former owner, tables whose row level security or row policies differ, and every right
+it (an extension's don't count), the only ordinary login that owned anything there
+besides types. A login that owned only a type may use it again but no longer owns it.
+`evidence.accessNotRestored` names every other former owner of tables or functions, tables whose row level security or row policies differ, and every right
 the database refused. The settings saved for the replaced database (`ALTER DATABASE ... SET`,
 such as `search_path`, and `ALTER ROLE ... IN DATABASE ... SET`) are in no backup, so they come along
 the same way and a refused one is named there too. A linked database is restored in place and keeps its own.

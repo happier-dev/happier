@@ -41,6 +41,9 @@ it('keeps every login’s access when a backup without access rights replaces th
             CREATE TABLE orders(id serial PRIMARY KEY, note text, price int);
             INSERT INTO orders(note, price) VALUES ('kept', 1);
             CREATE VIEW recent AS SELECT id FROM orders;
+            CREATE TYPE public.status AS ENUM ('ready', 'sent');
+            CREATE DOMAIN public.ordinary AS text;
+            ALTER DEFAULT PRIVILEGES REVOKE USAGE ON TYPES FROM PUBLIC;
             CREATE SCHEMA "Report's";
             CREATE TABLE "Report's"."Daily ""sum"""(id int);
             CREATE FUNCTION secret(a int, OUT b int) LANGUAGE sql SECURITY DEFINER AS 'SELECT 7';
@@ -59,6 +62,8 @@ it('keeps every login’s access when a backup without access rights replaces th
         // The rights of this moment, not those of the backup, are the ones to keep.
         await admin.query(`
             REVOKE SELECT ON orders FROM former;
+            REVOKE USAGE ON TYPE public.status FROM PUBLIC;
+            GRANT USAGE ON TYPE public.status TO shop_app;
             GRANT SELECT, INSERT, UPDATE ON orders TO shop_app WITH GRANT OPTION;
             GRANT USAGE ON SEQUENCE orders_id_seq TO shop_app;
             GRANT SELECT (id, note) ON orders TO shop_reader;
@@ -91,6 +96,8 @@ it('keeps every login’s access when a backup without access rights replaces th
                 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'Report''s') AND c.relkind IN ('r', 'v', 'S') AND c.relname <> 'tenants'
             UNION ALL SELECT 'schema ' || nspname, nspacl::text, pg_get_userbyid(nspowner), NULL FROM pg_namespace WHERE nspname IN ('public', 'Report''s')
             UNION ALL SELECT 'function', proacl::text, pg_get_userbyid(proowner), NULL FROM pg_proc WHERE proname = 'secret'
+            UNION ALL SELECT typname, COALESCE(typacl, acldefault('T', typowner))::text, pg_get_userbyid(typowner), NULL
+                FROM pg_type WHERE typnamespace = 'public'::regnamespace AND typname IN ('status', 'ordinary')
             UNION ALL SELECT 'default ' || defaclnamespace::regnamespace, defaclacl::text, pg_get_userbyid(defaclrole), NULL FROM pg_default_acl
             ORDER BY 1`)).rows;
         const sorted = (rows: Awaited<ReturnType<typeof rights>>) => rows.map(row => ({ ...row,
@@ -108,6 +115,9 @@ it('keeps every login’s access when a backup without access rights replaces th
         expect((await reader.query('SELECT owner FROM notes')).rows).toHaveLength(2);
 
         expect(sorted(await rights())).toEqual(before);
+        await app.query('CREATE TEMP TABLE derived(status public.status); DROP TABLE derived');
+        await expect(reader.query('CREATE TEMP TABLE derived(status public.status)')).rejects.toMatchObject({ code: '42501' });
+        await reader.query('CREATE TEMP TABLE control(value public.ordinary); DROP TABLE control');
         expect((await app.query("INSERT INTO orders(note, price) VALUES ('new', 3) RETURNING (SELECT count(*)::int FROM orders) AS before")).rows)
             .toEqual([{ before: 1 }]);
         expect((await app.query('SELECT secret(1)')).rows).toEqual([{ secret: 7 }]);
