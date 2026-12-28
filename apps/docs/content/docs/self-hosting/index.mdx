@@ -13,8 +13,8 @@ Your clients and machines then point at your URL — say `https://api.example.co
 Most production self-hosts need at least:
 
 - `HANDY_MASTER_SECRET` — required.
-- `HAPPIER_CANONICAL_SERVER_URL` — stable server identity and authentication audience.
-- `HAPPIER_PUBLIC_SERVER_URL` — optional reachable ingress used by QR/deep links and public callbacks.
+- `HAPPIER_CANONICAL_SERVER_URL` — deployment override for stable identity and authentication audience. Without a deployment address, the Home keeps the first public HTTPS address an administrator saves under **Administration > Reach**.
+- `HAPPIER_PUBLIC_SERVER_URL` — reachable ingress for QR/deep links and public callbacks. The deployment’s public URL supplies the sign-in address when the canonical variable is unset.
 - `HAPPIER_WEBAPP_URL` — when you host the web client yourself, or use OAuth return-to.
 - the env for your chosen storage backend (`DATABASE_URL`, `S3_*`, and so on).
 

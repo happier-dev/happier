@@ -51,7 +51,7 @@ const UNAVAILABLE_REASON_TEXT_KEY = {
  */
 export function describeMachineAddCommandUnavailable(target: UnavailableSetupHandoffTarget, overSsh = false): string {
     if (overSsh && 'reason' in target && target.reason === 'payload_not_shared') return t('addFlows.commandPayloadNotSharedOverSsh');
-    return 'reason' in target ? t(UNAVAILABLE_REASON_TEXT_KEY[target.reason]) : t('managedMachines.creation.homeNotGuestReachable');
+    return 'reason' in target ? t(UNAVAILABLE_REASON_TEXT_KEY[target.reason]) : t('homeGovernance.reach.noAddress');
 }
 export type MachineAddHomeTarget = Readonly<{
     descriptor: HomeConnectionDescriptorV1 | null;

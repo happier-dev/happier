@@ -22,6 +22,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
 import { Item } from '@/components/ui/lists/Item';
+import { HomeSignInAddressSetup } from '@/components/settings/home/governance/HomeSignInAddressSetup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Typography } from '@/constants/Typography';
@@ -88,7 +89,7 @@ import { describeManagedLifecycleState, describeManagedNativePower, resolveManag
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, isAssignedManagedController, readManagedDeletionController, type ManagedCreationContext } from './managedCreationPresentation';
+import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, readManagedStartRefusalCode, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, isAssignedManagedController, readManagedDeletionController, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
 import { describeMachineSignInRefusal } from '@/components/inbox/cards/MachineSignInConfirm';
@@ -133,7 +134,7 @@ type SectionProps = Readonly<{
     staleRead?: Readonly<{ retry: () => void }>;
     onDenied: (code: string) => void;
 }>;
-type FullSectionProps = Omit<SectionProps, 'machine'> & Readonly<{ machine: ManagedMachineFullV1 }>;
+type FullSectionProps = Omit<SectionProps, 'machine'> & Readonly<{ machine: ManagedMachineFullV1; startRefusalRecovery: React.ReactNode }>;
 
 /**
  * One mounted detail consumer for pre-enrollment and ordinary enrolled Machine pages (lab `m-detail`):
@@ -155,10 +156,14 @@ function controllerRequired(name: string | null | undefined): string {
 
 export function ManagedMachineSections(props: SectionProps) {
     const { machine } = props;
-    if (!isManagedOpaquePresetMachineV1(machine)) return <ManagedMachineFullSections {...props} machine={machine} />;
+    const startRefusalRecovery = readManagedStartRefusalCode(machine) === 'home_sign_in_address_missing'
+        ? <SectionContentRow continuesRow><HomeSignInAddressSetup scope={props.binding?.scope} /></SectionContentRow>
+        : null;
+    if (!isManagedOpaquePresetMachineV1(machine)) return <ManagedMachineFullSections {...props} machine={machine} startRefusalRecovery={startRefusalRecovery} />;
     if (machine.allocation === 'confirmed-absent') {
         return <ItemGroup>
             <ManagedMachineStateRow state={managedCreationState(machine)} ended mark={null} handlers={{}} testID="managed-machine.progress" />
+            {startRefusalRecovery}
         </ItemGroup>;
     }
     return <SurfaceStateCard testID="managed-machine.private-content-state" kind="unavailable"
@@ -1123,7 +1128,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 title={t('approvals.title')} description={t('approvals.status.open')}
                 action={approvalAction} />
             : null}
-        <ManagedCreationProgress machine={machine} operation={operation} setupRecovery={setupRecovery} recoveryFailure={failure?.placement === 'recovery' ? failureCard : undefined} provider={providerName}
+        <ManagedCreationProgress machine={machine} startRefusalRecovery={props.startRefusalRecovery} operation={operation} setupRecovery={setupRecovery} recoveryFailure={failure?.placement === 'recovery' ? failureCard : undefined} provider={providerName}
             hasCheckFailure={attached && failure?.placement === 'check'}
             enrolledMachine={creationContext.enrolledMachine} asleepWake={creationContext.asleepWake} title={machineName}
             startWaiting={creationContext.startWaiting} deleteRefusal={connectionRemoved ?? describeManagedProviderUnreachable(deleteOperationErrorCode)}

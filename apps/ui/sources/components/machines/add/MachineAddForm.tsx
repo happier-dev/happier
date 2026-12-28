@@ -339,13 +339,13 @@ function MachineAddPane(props: Readonly<{
     // The notice pairs with its remedy (patterns: prerequisites lead there): the Home's address, and pairing
     // as Another machine wherever pairing still works.
     const needsAddress = flow.commandUnavailableNeedsHomeAddress;
-    const commandUnavailable = <AttentionBanner testID={`${testID}.homeUnavailable`} tone="warning"
-        title={flow.commandUnavailableMessage ?? t('managedMachines.creation.homeNotGuestReachable')}
+    const commandUnavailable = flow.commandUnavailableMessage ? <AttentionBanner testID={`${testID}.homeUnavailable`} tone="warning"
+        title={flow.commandUnavailableMessage}
         details={flow.commandUnavailableDetails}
         action={needsAddress ? { label: t('homeGovernance.reach.setAddress'), testID: `${testID}.homeUnavailable.setAddress`,
             onPress: () => router.push(homeAdministrationReachPath(flow.serverId) as never) } : null}
         secondaryAction={pairingCarries && pathId !== 'anotherComputer' ? { label: t('addFlows.useAnotherMachine'),
-            testID: `${testID}.homeUnavailable.anotherMachine`, onPress: () => flow.choosePath('anotherComputer') } : null} />;
+            testID: `${testID}.homeUnavailable.anotherMachine`, onPress: () => flow.choosePath('anotherComputer') } : null} /> : null;
     if (flow.remoteHomeUnavailable && !flow.run && !pairingShown) {
         return <PaneSection onPage={onPage}>
             {commandUnavailable}

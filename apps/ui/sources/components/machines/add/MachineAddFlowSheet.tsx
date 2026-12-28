@@ -569,15 +569,12 @@ function MachineAddCommandBody(
     props.purpose === 'session'
       ? `${systems} · ${t('addFlows.messageStaysInComposer')}`
       : systems;
-  const unavailable = (
+  const unavailable = flow.commandUnavailableMessage ? (
     <AttentionBanner
       testID={`${testID}.homeUnavailable`}
       tone="warning"
       placement="inline"
-      title={
-        flow.commandUnavailableMessage ??
-        t('managedMachines.creation.homeNotGuestReachable')
-      }
+      title={flow.commandUnavailableMessage}
       details={flow.commandUnavailableDetails}
       // Only the Home's install archive is out of reach: the Home link the message names still joins.
       action={
@@ -590,7 +587,7 @@ function MachineAddCommandBody(
           : null
       }
     />
-  );
+  ) : null;
   const hint = (
     <View style={styles.hint}>
       {flow.detectedOs ? (

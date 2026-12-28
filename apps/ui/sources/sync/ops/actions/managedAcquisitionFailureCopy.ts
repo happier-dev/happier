@@ -70,6 +70,7 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         case 'native_resource_absent': return t('session.startFailure.cause.managed_not_found');
         case 'child_unavailable': return t('errors.machineStopped');
         case 'enrollment_retired': return t('session.startFailure.cause.enrollment_retired');
+        case 'home_sign_in_address_missing':
         case 'preset_limit_reached':
         case VERCEL_RESOURCE_STOPPED_CODE: return resolveSystemTaskFailureMessage({ code }) ?? null;
         default: return null;

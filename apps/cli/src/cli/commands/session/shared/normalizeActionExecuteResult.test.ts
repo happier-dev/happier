@@ -111,6 +111,14 @@ it('preserves the concurrent computer refusal and tells the requester what to do
 });
 
 describe('CLI Action failure presentation', () => {
+  it('carries a missing Home sign-in address through the Action refusal with Reach recovery', () => {
+    const code = 'home_sign_in_address_missing';
+    const failure = normalizeActionExecuteResult({ ok: false, errorCode: code, error: code });
+    if (failure.ok) throw new Error('Expected the Home to refuse');
+    expect(projectCliActionFailure(failure)).toMatchObject({ code });
+    expect(formatCliActionFailureText(undefined, failure)).toMatch(/administrator.*Administration > Reach/);
+  });
+
   it('reports the Setup exit consistently for Start and Move', () => {
     const actionId = 'localServices.launcher.start';
     const reasonCode = 'project_setup_step_failed';

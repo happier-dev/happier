@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { db } from "@/storage/db";
+import { setHomeSettings } from "@/app/home/settings/homeSettings";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { redeemHomeClaimCode } from "./homeClaimCode";
@@ -260,6 +261,44 @@ describe("SQLite maintenance command stdout", () => {
 
         expect(run.status, run.stderr).toBe(0);
         expect(JSON.parse(run.stdout)).toMatchObject({ authenticated: true, accountCount: 1 });
+    }, ENTRYPOINT_TIMEOUT_MS);
+
+    it("materializes a stopped Home with a saved sign-in address and current HTTPS ingress", async () => {
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined });
+        try {
+            const ownerAccountId = await createAccount({ homeRole: "owner" });
+            const signInAddress = "https://first.example.test";
+            const publicAddress = "https://current.example.test";
+            await expect(setHomeSettings({
+                actorAccountId: ownerAccountId,
+                write: { expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: signInAddress } },
+            })).resolves.toMatchObject({ status: "applied" });
+            await expect(setHomeSettings({
+                actorAccountId: ownerAccountId,
+                write: { expectedRevision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: publicAddress } },
+            })).resolves.toMatchObject({ status: "applied" });
+
+            const run = runEntrypoint("./sources/main.light.ts", [
+                "--materialize-iroh-endpoint-descriptor",
+                "--source-descriptor-revision=7",
+            ], {
+                HAPPIER_CANONICAL_SERVER_URL: undefined,
+                HAPPIER_PUBLIC_SERVER_URL: undefined,
+                HAPPIER_IROH_RELAY_POLICY: "disabled",
+            });
+
+            expect(run.status, run.stderr).toBe(0);
+            expect(JSON.parse(run.stdout), run.stdout).toMatchObject({
+                status: "ready",
+                connectionDescriptor: {
+                    canonicalServerUrl: signInAddress,
+                    endpoints: expect.arrayContaining([{ kind: "https", url: publicAddress }]),
+                },
+            });
+        } finally {
+            await db.homeSettings.deleteMany({});
+            harness.resetEnv();
+        }
     }, ENTRYPOINT_TIMEOUT_MS);
 
     it("prints only JSON for a stopped endpoint materialization refusal", () => {

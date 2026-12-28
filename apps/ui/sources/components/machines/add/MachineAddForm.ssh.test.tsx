@@ -349,15 +349,27 @@ describe('Over SSH', () => {
     await screen.unmount();
   });
   it.each(['anotherComputer', 'ssh'] as const)('explains a controller-only Home before offering the %s journey', async initialPath => {
-    await harness.addHome({ name: 'Local Home', serverUrl: 'http://happier-agent-qa-unified-work-dev.localhost:3009',
+    const serverId = await harness.addHome({ name: 'Local Home', serverUrl: 'http://happier-agent-qa-unified-work-dev.localhost:3009',
       serverIdentityId: 'srv_local_home', accountId: 'owner' });
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+      serverIdentity: { serverIdentityId: 'srv_local_home' },
+      guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
+    } });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
     const { MachineAddForm } = await import('./MachineAddForm');
     const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
       <MachineAddForm layout="panel" initialPath={initialPath} testID="form"
         onClose={() => {}} onStartSession={() => {}} />
     </InjectedAuthProvider>);
-    await waitForHomeGovernance(() => expect(byId(screen, `${PANE}.homeUnavailable`).length).toBeGreaterThan(0));
+    const { t } = await import('@/text');
+    await waitForHomeGovernance(() => expect(byId(screen, `${PANE}.homeUnavailable`)[0]?.props.details)
+      .toEqual(['home_not_guest_reachable']));
+    expect(byId(screen, `${PANE}.homeUnavailable`)[0]?.props.title).toBe(t('homeGovernance.reach.noAddress'));
     expect(byId(screen, `${PANE}.command`)).toHaveLength(0);
     expect(byId(screen, `${PANE}.start`)).toHaveLength(0);
     expect(byId(screen, `${PANE}.pairing-steps`)).toHaveLength(0);

@@ -49,6 +49,7 @@ import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/t
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -92,7 +93,7 @@ const { Modal } = await import('@/modal');
 const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCloud');
 const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
 const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
-const { adoptHomeProfile, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { AccountTriggersSection } = await import('@/components/workflows/triggers/AccountTriggersSection');
 const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
@@ -971,8 +972,14 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         await act(async () => { toggle()!.props.onValueChange(true); });
         await vi.waitFor(() => expect(toggle()?.props.value).toBe(true));
         const url = 'https://hosted-trigger-arm.example';
-        await adoptHomeProfile({ source: 'account-directory', descriptorAuthority: 'current_connection_observation', descriptor: {
-            v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] } });
+        harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: {
+            ...createRootLayoutFeaturesResponse({
+                features: { workflows: { enabled: true, hostedEscrow: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: url } },
+            }),
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url,
+                revision: 1, endpoints: [{ kind: 'https', url }] },
+        } });
         const ids: string[] = [];
         for (let index = 0; index < count; index += 1) {
             const added = await addWorkflowTrigger({ target: { kind: 'inline', definition: createWorkflowDefinitionFixture({
@@ -1864,10 +1871,21 @@ describe('saving an unattended trigger held by Happier', () => {
             await row.pressByTestIdAsync('custody-allow');
             await vi.waitFor(() => expect(home.settings.readAllow()).toBe(true));
 
-            await expect(addWorkflowTrigger(request(once)), 'the Home publishes no address').rejects.toMatchObject({ rawCode: 'home_not_guest_reachable' });
+            const missing = await addWorkflowTrigger(request(once)).then(() => null, (error: unknown) => error);
+            expect(resolveWorkflowProblemPresentation(missing)).toMatchObject({
+                code: 'home_sign_in_address_missing', message: t('managedMachines.creation.homeSignInAddressAdministrator'),
+            });
             const url = 'https://hosted-trigger-arm.example';
-            await adoptHomeProfile({ source: 'account-directory', descriptorAuthority: 'current_connection_observation', descriptor: {
-                v: 1, homeServerIdentityId: homeId, canonicalServerUrl: url, revision: 1, endpoints: [{ kind: 'https', url }] } });
+            const features = createRootLayoutFeaturesResponse({
+                features: { workflows: { enabled: true, hostedEscrow: { enabled: true } } },
+                capabilities: { serverIdentity: { serverIdentityId: homeId }, server: { canonicalServerUrl: url } },
+            });
+            harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: features });
+            // A Home that names a fixed address but does not publish an endpoint has given no reachability result.
+            await expect(addWorkflowTrigger(request(once))).rejects.toMatchObject({ rawCode: 'admission_unavailable' });
+            const descriptor = { v: 1 as const, homeServerIdentityId: homeId, canonicalServerUrl: url,
+                revision: 1, endpoints: [{ kind: 'https' as const, url }] };
+            harness.answer(home.serverId, 'GET /v1/features/authenticated', { body: { ...features, homeConnectionDescriptor: descriptor } });
             // Its Broker doesn't take the Workflow. The Home then saves nothing, and the person reads which service it was.
             const refusal = { status: 409, body: { ok: false, errorCode: 'automation_broker_unavailable', error: 'automation_broker_unavailable' } };
             const expectBrokerRefusal = (error: unknown) => expect(resolveWorkflowProblemPresentation(error)).toMatchObject({
@@ -1887,7 +1905,7 @@ describe('saving an unattended trigger held by Happier', () => {
                 return grant.brokerArm;
             });
             expect(first).toMatchObject({ homeId, accountId, presetId, trigger: once, automationId: added.set.automationId, templateVersion: 1,
-                accountSigningPublicKey: home.accountSigningPublicKey, home: { homeServerIdentityId: homeId },
+                accountSigningPublicKey: home.accountSigningPublicKey, home: descriptor,
                 // What the person signs: whose computer and how large. Its name and setup stay sealed.
                 funding: home.content.funding });
             expect(second).toMatchObject({ trigger: schedule });

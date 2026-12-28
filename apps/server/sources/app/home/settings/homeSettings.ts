@@ -1,5 +1,6 @@
 import * as privacyKit from "privacy-kit";
 import { IrohError } from "@happier-dev/iroh-native/node";
+import { classifyHomeHttpHostname } from "@happier-dev/protocol/auth/homeApplicationOriginV1";
 import type { HomeAuthenticationPolicyReadV1, HomeMtlsMappingReviewV1, HomeSettingEntryV1, HomeSettingsInvalidErrorV1, HomeSettingsProjectionV1, HomeSettingsSetInputV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_CERTIFICATE_SETTING_KEYS, HOME_STORAGE_POLICY_KEY, isHomeGovernanceSettingKey } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
@@ -42,7 +43,7 @@ import {
     readHomeIrohEndpointConfigFromEnv,
 } from "@/app/iroh/homeIrohEndpointConfig";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
-import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
+import { normalizeHttpUrl, resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
 import { encryptString } from "@/modules/encrypt";
 import { SERVER_SAMPLE_MASTER_SECRET_CODE, usesPublishedSampleMasterSecret } from "@/modules/serverMasterSecretSetup";
@@ -79,6 +80,7 @@ export {
     type HomeSettingsRecord,
 };
 import { applyCommittedDiagnosticsFlags } from "./authDiagnosticsFlag";
+import { FIXED_HOME_SIGN_IN_ADDRESS_KEY } from "./homeConfigProvenance";
 
 /**
  * The persisted Home settings (plan `2026-09-26-home-owner-console` §3.1 "Persisted Home settings").
@@ -493,6 +495,35 @@ async function writeHomeSettingsRevisionInTx(
     return updated.count === 1;
 }
 
+function saveFirstHomeSignInAddress(
+    values: Record<string, unknown>, candidate: unknown, deploymentEnv: ServerConfigEnv,
+): string | undefined {
+    if (hasOwn(values, FIXED_HOME_SIGN_IN_ADDRESS_KEY) || typeof candidate !== "string"
+        || readServerConfigRaw(deploymentEnv, SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL)
+        || readServerConfigRaw(deploymentEnv, SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL)) return undefined;
+
+    const address = normalizeHttpUrl(candidate);
+    if (!address) return undefined;
+    const url = new URL(address);
+    const host = url.hostname.replace(/\.$/u, "");
+    if (url.protocol !== "https:" || !["tailnet", null].includes(classifyHomeHttpHostname(host))
+        || host.endsWith(".internal") || host === "home.arpa" || host.endsWith(".home.arpa")
+        || host === "0.0.0.0" || host === "[::]") return undefined;
+
+    values[FIXED_HOME_SIGN_IN_ADDRESS_KEY] = address;
+    return address;
+}
+
+export async function backfillHomeSignInAddressAtStartup(deploymentEnv: ServerConfigEnv): Promise<void> {
+    await inTx(async (tx) => {
+        await lockHomeSettingsRowInTx(tx);
+        const { revision, values: stored } = await readHomeSettingsInTx(tx);
+        const values = { ...stored };
+        if (!saveFirstHomeSignInAddress(values, stored[SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key], deploymentEnv)) return;
+        await writeHomeSettingsRevisionInTx(tx, revision, { values });
+    });
+}
+
 /** Record the already-active configuration with the first certificate link in its Serializable transaction. */
 export async function recordFirstMtlsMappingInTx(
     tx: Tx,
@@ -597,6 +628,12 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
     }
 
+    const firstSignInAddress = discard ? undefined : saveFirstHomeSignInAddress(
+        values, validation.values[SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key], readHomeDeploymentEnv(),
+    );
+    if (firstSignInAddress) {
+        changes.push({ secret: false, key: SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL.key, from: null, to: firstSignInAddress });
+    }
     if (changes.length === 0) {
         if (write.mtlsMappingConfirmation !== undefined || write.mtlsMappingCursor !== undefined) {
             return { status: "revision_conflict" };
@@ -758,6 +795,7 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
             .some(decision => decision.featureId === "workflows" && decision.state === "enabled");
         if (!previouslyEnabled) afterTx(tx, emitAutomationScheduleWake);
     }
+    if (firstSignInAddress) return { status: "applied", projection, publicAddressChanged: true };
     if (changes.some(({ key }) => key === SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key)) {
         const origin = { base: readRuntimeHomeBaseEnv() ?? process.env, policyValues: {}, openedSecrets: {} };
         const previousAddress = resolveConfiguredPublicServerUrl(composeLiveHomeConfigEnv({ ...origin, settingsValues: current.values }, registry));

@@ -3,21 +3,29 @@ import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTar
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
-import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
+import { HomeConnectionDescriptorPublicationUnavailableError, readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import type { HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
+import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 
-/** The Home's own identity and the address at which its computers reach it. */
-export async function readHostedHomeAddress(env: NodeJS.ProcessEnv) {
+/** The Home identity and its published transports for a hosted computer. */
+export async function readHostedHomeConnectionDescriptor(env: NodeJS.ProcessEnv) {
     const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
-    const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({
-        env: await readHomeConfigEnv(env),
-        continuityStore,
-    });
-    const applicationUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor, 'remote');
-    if (!applicationUrl) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
+    if (!continuityStore) throw new HomeConnectionDescriptorPublicationUnavailableError();
+    const homeEnv = await readHomeConfigEnv(env);
+    const descriptor = await readRequiredAuthenticatedHomeConnectionDescriptor({ env: homeEnv, continuityStore });
+    if (descriptor) return descriptor;
+    if (!resolveConfiguredCanonicalServerUrl(homeEnv)) throw new ManagedMachineNativeRefusal('home_sign_in_address_missing');
+    throw new ManagedMachineNativeRefusal('target_unavailable');
+}
+
+/** The HTTPS entry point for hosted computers that need an application URL. */
+export async function readHostedHomeAddress(env: NodeJS.ProcessEnv) {
+    const descriptor = await readHostedHomeConnectionDescriptor(env);
+    const applicationUrl = resolveDescriptorApplicationOrigin(descriptor, 'remote');
+    if (!applicationUrl) throw new ManagedMachineNativeRefusal('target_unavailable');
     return { descriptor, applicationUrl };
 }
 

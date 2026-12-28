@@ -47,6 +47,7 @@ function InstallationRow(props: Readonly<{
 /** Only durable allocation/enrollment observations; task stages are supplied by their operation owner. */
 export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachineFullV1; handlers?: ManagedLifecycleHandlers;
     provider?: string;
+    startRefusalRecovery?: React.ReactNode;
     providerAvailable?: boolean;
     /** The provider's mark, so the resource row reads as what it is. */
     mark?: React.ReactNode;
@@ -283,6 +284,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
                     && machine.allocation !== 'confirmed-absent' && (machine.allocation === 'may-exist' || machine.cleanup)
                     ? { consequence: t('managedMachines.creation.mayBill') } : {})}
                 ended={machine.allocation === 'confirmed-absent'} testID="managed-machine.progress" />
+            {props.startRefusalRecovery}
             {/* Without an operation to report, the install is a step of this same resource, not a second copy of its row. */}
             {installationRetryOnly && !failure ? <Item title={recoveryLine ?? t('managedMachines.creation.install')}
                 subtitle={recoveryHelp ?? undefined} subtitleLines={0} mode="info" showChevron={false}

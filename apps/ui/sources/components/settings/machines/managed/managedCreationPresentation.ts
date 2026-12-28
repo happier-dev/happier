@@ -211,11 +211,16 @@ function describeUnendedManagedMachine(machine: Partial<Pick<ManagedMachineReadS
         : describeManagedAcquisitionRefusal(code) ?? t('managedMachines.creation.computerKeyUnavailable');
 }
 
+export function readManagedStartRefusalCode(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId'>>): string | undefined {
+    // A machine that joined may have worked since; how its creation went says nothing about why it is off now.
+    return machine.startRefusal ?? (machine.enrolledMachineId ? undefined : machine.homeCreation?.errorCode);
+}
+
 /** Why the Home could not start this machine, or never got it ready: in the app's words, never as a code. */
 function managedStartRefusal(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId' | 'launch'>>, provider?: string): string | undefined {
-    // A machine that joined may have worked since; how its creation went says nothing about why it is off now.
-    const code = machine.startRefusal ?? (machine.enrolledMachineId ? undefined : machine.homeCreation?.errorCode);
+    const code = readManagedStartRefusalCode(machine);
     if (code === undefined || code === 'creation_canceled') return undefined;
+    if (code === 'home_sign_in_address_missing') return t('managedMachines.creation.homeSignInAddressMissing');
     if (code === 'computer_key_unavailable') return describeManagedComputerKeyUnavailable(machine, provider);
     return describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code })
         ?? t('managedMachines.creation.startFailed', { name: machine.launch?.name ?? t('common.machine') });

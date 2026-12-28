@@ -203,6 +203,57 @@ describe("Home settings routes", () => {
         }
     });
 
+    it("keeps the first eligible Reach address across competing saves, edits and Reset", async () => {
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "");
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const save = (expectedRevision: number, values: Record<string, string | null>) => post(
+            app, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token,
+            { expectedRevision, values },
+        );
+        let revision = 0;
+        for (const address of ["https://localhost", "https://127.0.0.1", "https://[::1]",
+            "https://192.168.10.1", "https://home.local", "https://100.64.0.1"]) {
+            const response = await save(revision, { HAPPIER_PUBLIC_SERVER_URL: address });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json().entries).toContainEqual(expect.objectContaining({
+                key: "HAPPIER_CANONICAL_SERVER_URL", value: null,
+            }));
+            revision = response.json().revision;
+        }
+        const addresses = ["https://first.tailnet.ts.net/home", "https://second.tailnet.ts.net/home"];
+        const results = await Promise.all(addresses.map(address => save(revision, { HAPPIER_PUBLIC_SERVER_URL: address })));
+        expect(results.map(response => response.statusCode).sort()).toEqual([200, 409]);
+        const winner = results.findIndex(response => response.statusCode === 200);
+        const fixed = addresses[winner]!;
+        const switched = addresses[1 - winner]!;
+        const signInRow = expect.objectContaining({
+            key: "HAPPIER_CANONICAL_SERVER_URL", value: fixed, source: "home", fixed: true, editable: "bootstrap",
+        });
+        expect(results[winner]!.json().entries).toContainEqual(signInRow);
+        const changed = await save(revision + 1, { HAPPIER_PUBLIC_SERVER_URL: switched });
+        expect(changed.statusCode, changed.body).toBe(200);
+        expect(changed.json().entries).toEqual(expect.arrayContaining([signInRow, expect.objectContaining({
+            key: "HAPPIER_PUBLIC_SERVER_URL", value: switched,
+        })]));
+        const forced = await save(revision + 2, { HAPPIER_CANONICAL_SERVER_URL: switched });
+        expect(forced.statusCode, forced.body).toBe(400);
+        const reset = await save(revision + 2, { HAPPIER_PUBLIC_SERVER_URL: null });
+        expect(reset.statusCode, reset.body).toBe(200);
+        expect(reset.json().entries).toContainEqual(signInRow);
+
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://deployment.example.test");
+        const read = () => post(app, homeDomainActionPathForMethod("home.settings.get", "POST"), owner.token, {});
+        expect((await read()).json().entries).toContainEqual(expect.objectContaining({
+            key: "HAPPIER_CANONICAL_SERVER_URL", value: "https://deployment.example.test", source: "deployment",
+        }));
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://canonical.example.test");
+        expect((await read()).json().entries).toContainEqual(expect.objectContaining({
+            key: "HAPPIER_CANONICAL_SERVER_URL", value: "https://canonical.example.test", source: "deployment",
+        }));
+    });
+
     it.each(["commits", "fails"] as const)("projects the saved public address when descriptor publication %s", async (publication) => {
         vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", "srv_testHomePublicAddress");
         vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", "https://identity.example.test");

@@ -45,7 +45,7 @@ export type ManagedRunPresentation =
        * The owner's typed failure as a sentence, empty when the failed step above is all that is known; its code or
        * diagnostic, said once, behind Technical details.
        */
-      failure: Readonly<{ cause: string; details?: string }> | null;
+      failure: Readonly<{ cause: string; details?: string; recovery?: React.ReactNode }> | null;
       /** A fact the person must know with it ("Keep Happier open until … joins", which text is sent), with its glyph. */
       note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' | 'pencil-simple' | 'clock' }>;
       busy: boolean;
@@ -149,6 +149,7 @@ function ManagedRunSurface(
                 {run.failure.cause}
               </Text>
             ) : null}
+            {run.failure.recovery}
             {run.failure.details ? (
               // The cause's own small toggle (the lab's Show log), not a counted row of a section the card sits in.
               <ItemGroupRowPositionBoundary>

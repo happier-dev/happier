@@ -4,7 +4,8 @@ import { dirname, join } from 'node:path';
 import { createServerAddressComparableKey, createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
 import { resolveBuildDefaultProfile, resolveDefaultWebappUrl, type BuildDefaultProfile } from '@happier-dev/cli-common/happierCloud';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import {
   assertOrganizationPolicyEndpointAllowed,
   type OrganizationPolicyLoadResult,
@@ -17,10 +18,15 @@ import { projectServerProfileObservation, readSavedProfileObservations, resolveO
 import { resolveCliHomeStoragePaths } from './homeStoragePaths';
 import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 
-type PersistedServerProfile = Readonly<{
-  id: string;
+type ServerProfileApplicationRoute = Readonly<{
   serverUrl: string;
-  localServerUrl?: string;
+  localServerUrl?: string | null;
+  homeConnectionDescriptor?: HomeConnectionDescriptorV1;
+  homeConnectionDescriptorAuthority?: 'advisory' | 'exact';
+}>;
+
+type PersistedServerProfile = ServerProfileApplicationRoute & Readonly<{
+  id: string;
   pairingServerUrl?: string;
   webappUrl: string;
   clientCertificate?: unknown;
@@ -60,7 +66,8 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
       const { serverUrl, localServerUrl } = resolveObservedServerProfileUrls(server, homeConnectionDescriptor.data, normalizeUrl);
       if (!sid || !serverUrl || !webappUrl) continue;
       // Exact descriptors project the Home's current URL over the address saved for this profile.
-      const pairingServerUrl = homeConnectionDescriptor.success && server.homeConnectionDescriptorAuthority !== 'advisory'
+      const exactDescriptor = server.homeConnectionDescriptorAuthority !== 'advisory' ? homeConnectionDescriptor.data : undefined;
+      const pairingServerUrl = exactDescriptor
         ? normalizeUrl(value.serverUrl)
         : '';
 
@@ -68,6 +75,7 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
         id: sid,
         serverUrl,
         ...(localServerUrl ? { localServerUrl } : {}),
+        ...(exactDescriptor ? { homeConnectionDescriptor: exactDescriptor } : {}),
         ...(pairingServerUrl ? { pairingServerUrl } : {}),
         webappUrl,
         clientCertificate: value.clientCertificate,
@@ -93,7 +101,7 @@ function normalizeServerUrl(url: string): string {
 }
 
 export function resolveServerProfileApiUrl(
-  profile: Readonly<{ serverUrl: string; localServerUrl?: string | null }>,
+  profile: ServerProfileApplicationRoute,
   target?: Pick<ResolvedHomeTarget, 'canonicalAuthUrl' | 'applicationUrl'>,
 ): string {
   const localServerUrl = normalizeServerUrl(profile.localServerUrl ?? '');
@@ -105,7 +113,11 @@ export function resolveServerProfileApiUrl(
       ? localServerUrl
       : normalizeServerUrl(target.applicationUrl);
   }
-  return localServerUrl || normalizeServerUrl(profile.serverUrl);
+  if (localServerUrl) return localServerUrl;
+  // An exact observation can supply the HTTPS route while the sign-in address stays fixed.
+  const descriptor = profile.homeConnectionDescriptorAuthority !== 'advisory' ? profile.homeConnectionDescriptor : undefined;
+  const announcedUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor);
+  return announcedUrl?.startsWith('https://') ? announcedUrl : normalizeServerUrl(profile.serverUrl);
 }
 
 function safeCreateComparableServerUrlKey(url: string | null | undefined): string {

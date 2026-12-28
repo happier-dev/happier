@@ -43,6 +43,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
+import { HomeSignInAddressSetup } from '@/components/settings/home/governance/HomeSignInAddressSetup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -1529,15 +1530,18 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : error.code === 'machine_setup_conflict' ? t('machinePresets.setup.itemConflict')
         : error.during === 'create' ? describeManagedCreationFailureCode({ code: error.code }) ?? t('managedMachines.options.createFailed')
         : error.during === 'save' ? t('managedMachines.options.saveFailed') : t('managedMachines.options.error') : '';
+    const addressMissing = error?.code === 'home_sign_in_address_missing';
+    const errorTitle = addressMissing ? t('managedMachines.creation.homeSignInAddressMissing') : error?.reason ?? errorOperation;
     const errorContent = error && !(poolUnavailableAtReview && error.during === 'read') ? <>
         {/* A read retries its read; a refused Create or Save is retried from the receipt's own action, which stays in view.
             A flow step says it as the cause block under its fields (lab o-fail): the owner's cause over what is kept, its
             way on in the footer (the sheet's title already says what failed). */}
         <SurfaceStateCard kind="error" size="line" {...flowFailure
-            ? { lineLayout: 'cause' as const, title: error.reason ?? errorOperation,
+            ? { lineLayout: 'cause' as const, title: errorTitle,
                 reason: props.startsSession ? t('managedOneOff.messageKept') : undefined }
-            : { title: error.reason ?? errorOperation, ...(errorRecovery ? { action: errorRecovery } : {}) }}
+            : { title: errorTitle, ...(errorRecovery ? { action: errorRecovery } : {}) }}
             diagnosticCode={error.code === 'conflict' || error.code === 'machine_setup_conflict' ? undefined : error.code} diagnosticDetail={error.diagnosticDetail} testID="managed-config.error" />
+        {addressMissing ? <SectionContentRow continuesRow><HomeSignInAddressSetup scope={activeBinding?.scope} /></SectionContentRow> : null}
         {repairRows(failurePrerequisites, refusalTarget, flowFailure ? undefined : openRepairAccount)}
     </> : null;
     const errorNotice = errorContent ? <ItemGroup>{errorContent}</ItemGroup> : null;

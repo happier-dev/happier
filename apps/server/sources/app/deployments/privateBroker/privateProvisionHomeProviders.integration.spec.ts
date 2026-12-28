@@ -52,7 +52,9 @@ afterEach(async () => {
 async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; broker: readonly string[] }>,
     alter: (arm: PrivateProvisionBrokerArmV1) => object = arm => arm, funding: PrivateProvisionBrokerArmV1['funding'] = { kind: 'home', size: 'small' },
     schedule?: Parameters<typeof createSignedArm>[0]['schedule'], firstDueAt = Date.now() - 1_000,
-    { maxLeaseSeconds = 3_600, credits = 10_000 }: Readonly<{ maxLeaseSeconds?: number; credits?: number }> = {}) {
+    { maxLeaseSeconds = 3_600, credits = 10_000, homeDescriptor }: Readonly<{
+        maxLeaseSeconds?: number; credits?: number; homeDescriptor?: PrivateProvisionBrokerArmV1['home'];
+    }> = {}) {
     const home = await createLightSqliteHarness({ tempDirPrefix: 'private-home-providers-', initAuth: true, initEncrypt: true,
         env: { ...homeGuestCliEnv(), ...computeProviderSettings(lists.home, 'boat'), HAPPIER_SERVER_IDENTITY_ID: homeId,
             HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }), HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
@@ -64,7 +66,7 @@ async function openHomeAndBroker(lists: Readonly<{ home: readonly string[]; brok
     const wrapping = await createXWingDraft11Recipient(new Uint8Array(randomBytes(32)));
     const key = { keyId: 'wrap-key', publicKey: wrapping.publicKey, privateKey: wrapping.secretKey };
     const { arm, scheduledFor, runId, managedId } = await createSignedArm({ brokerId, homeId, accountId, ...key, recoverySecret,
-        funding, schedule, scheduledAt: firstDueAt, maxLeaseSeconds });
+        funding, schedule, scheduledAt: firstDueAt, maxLeaseSeconds, ...(homeDescriptor ? { change: { home: homeDescriptor } } : {}) });
 
     const storage = await createBrokerTestDatabase();
     closing.push(() => storage.close());
@@ -240,6 +242,17 @@ it('gets the computer from the next provider when the first one made nothing, an
     expect(vendor.calls.map(({ call }) => call)).toContain(`DELETE /api/v1/sandboxes/${sandboxId}`);
     expect(new Set(vendor.calls.map(({ key }) => key))).toEqual(new Set(['key-of-second']));
 }, 120_000);
+
+it('returns a preflight refusal when the signed Home descriptor only offers localhost', async () => {
+    const { askBrokerToProvision, scheduledFor } = await openHomeAndBroker({ home: ['first'], broker: ['first'] },
+        undefined, undefined, undefined, undefined, { homeDescriptor: {
+            v: 1, revision: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://localhost',
+            endpoints: [{ kind: 'https', url: 'https://localhost' }],
+        } });
+    const answer = await askBrokerToProvision(scheduledFor, Date.now() + 10 * 60_000);
+    expect(answer.statusCode, answer.body).toBe(409);
+    expect(answer.json()).toMatchObject({ errorCode: 'target_unavailable' });
+}, 90_000);
 
 const providerUnavailableRefusal = { state: 'nothing_made', code: 'provider_unavailable' };
 

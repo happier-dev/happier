@@ -6,7 +6,7 @@ import type { HomeComputeMachineV1, HomeComputeReadV1 } from '@happier-dev/proto
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { accountDisplayProfileFixture, homeGovernanceProjectionFixture, homePlansFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { accountDisplayProfileFixture, homeGovernanceProjectionFixture, homePlansFixture, homeSettingEntryFixture, homeSettingsProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
@@ -57,6 +57,7 @@ async function openHome(options: Readonly<{ role?: 'owner' | 'admin'; paid?: boo
         const plans = homePlansFixture({ planIds: ['pro'] });
         harness.answer(serverId, '/v1/plans', { body: { ...plans, plans: plans.plans.map((plan) => ({ ...plan, prices: [] })) } });
     }
+    harness.answer(serverId, '/v1/home/settings/get', { body: homeSettingsProjectionFixture() });
     const projection = homeGovernanceProjectionFixture();
     harness.answer(serverId, '/v1/home/governance/get', { body: options.role === 'admin'
         ? { ...projection, viewer: { ...projection.viewer, homeRole: 'admin' }, capabilities: { ...projection.capabilities, manageHomeSettings: false } } : projection });
@@ -123,6 +124,27 @@ beforeEach(async () => {
 afterEach(() => { device.type = 'desktop'; standardCleanup(); });
 
 describe('Cloud computers', () => {
+    it('links the provider policy to Reach until the Home saves its first sign-in address', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const settingsPath = '/v1/home/settings/get';
+        const signInAddress = homeSettingEntryFixture('HAPPIER_CANONICAL_SERVER_URL', { editable: 'bootstrap', apply: 'restart' });
+        harness.answer(home.serverId, settingsPath, { body: homeSettingsProjectionFixture({ entries: [signInAddress] }) });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-sign-in-address-setup');
+        expect(page.getTextContent()).toContain('managedMachines.creation.homeSignInAddressSetPublic');
+        await page.pressByTestIdAsync('home-sign-in-address-setup');
+        expect(routerBoundary.push).toHaveBeenCalledWith(`/settings/home/${home.serverId}/reach`);
+        harness.answer(home.serverId, settingsPath, { body: homeSettingsProjectionFixture({ revision: 4, entries: [
+            { ...signInAddress, source: 'home', fixed: true, value: 'https://acme.example' },
+        ] }) });
+        await act(async () => {
+            publishHomeAccountChangeWake(home.serverId, {
+                t: 'account-change', changeKinds: ['account'], entityIds: [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            }, 'socket');
+        });
+        await waitForHomeGovernance(() => expect(ids(page)).not.toContain('home-sign-in-address-setup'));
+    });
+
     it('sets and clears the daily limit with unrated providers and no suggested amount', async () => {
         const home = await openHome({ read: { providers: twoProviders() } });
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);

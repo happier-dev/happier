@@ -40,13 +40,14 @@ const SET_ORDER = 'compute.providers.order';
 type ReorderExecute = EntityFlatReorderBinding['execute'];
 
 /** What the owner's providers do now and cost this month, then the providers in the order they are tried (lab b3, d1). */
-export function ComputeProviders(props: Readonly<{ owner: ComputeOwner; read: ComputeRead }>) {
+export function ComputeProviders(props: Readonly<{ owner: ComputeOwner; read: ComputeRead; startOrderRecovery?: React.ReactNode }>) {
   const { owner, read } = props;
   const { scope, testID } = owner;
   const surfaceId = `${testID}-providers`;
   const disabled = !owner.canChange;
   const phone = useDeviceType() === 'phone';
   const totals = computeTotals(read);
+  const startOrderDescription = t('homeGovernance.compute.startOrderBody');
   const items = React.useMemo(() => read.providers.map(({ entry }) => ({ id: entry.id, title: computeProviderName(read, entry.id) })), [read]);
   const execute = useEventCallback(async (effect: Parameters<ReorderExecute>[0]): Promise<Awaited<ReturnType<ReorderExecute>>> => {
     const order = effect.actionId === SET_ORDER && effect.input && typeof effect.input === 'object' && 'order' in effect.input ? effect.input.order : null;
@@ -92,7 +93,12 @@ export function ComputeProviders(props: Readonly<{ owner: ComputeOwner; read: Co
           ]}
         />
       </ItemGroup>
-      <ItemGroup title={t('homeGovernance.compute.startOrder')} description={t('homeGovernance.compute.startOrderBody')}>
+      <ItemGroup
+        title={t('homeGovernance.compute.startOrder')}
+        description={props.startOrderRecovery
+          ? <>{startOrderDescription}{'\n'}{props.startOrderRecovery}</>
+          : startOrderDescription}
+      >
         <EntityFlatReorderList binding={binding} testID={`${testID}-order`} alwaysOrganizing>
           {read.providers.map((row, index) => (
             <ProviderRow

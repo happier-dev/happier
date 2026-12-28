@@ -3,10 +3,13 @@ import { type ServerConfigApply, type ServerConfigEditable, type ServerConfigEnt
 import { type HomeSettingDeclarationV1 } from '@happier-dev/protocol/home/governance';
 import { HOME_CERTIFICATE_SETTING_KEYS } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
+
+import { resolveConfiguredCanonicalServerUrl, resolveDeploymentCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { SERVER_CONFIG_REGISTRY } from '@/config/serverConfigRegistry';
 import { readServerConfigRuntimeValue, resolveServerConfigRuntimeDefault } from '@/config/serverConfigRuntimeDefaults';
 
-import { stampHomeConfigValues } from './homeConfigProvenance';
+import { FIXED_HOME_SIGN_IN_ADDRESS, FIXED_HOME_SIGN_IN_ADDRESS_KEY, stampHomeConfigValues } from './homeConfigProvenance';
 import { type StartupHomeEnv, type StartupHomeSettingIgnoredReason } from './startupHomeEnv';
 
 /**
@@ -222,7 +225,8 @@ export function buildHomeConfigEnv(
     }
     const recordedSource = recordedSettings?.[HOME_CERTIFICATE_SETTING_KEYS.identitySource];
     const recordedFormat = recordedSettings?.[HOME_CERTIFICATE_SETTING_KEYS.forwardedFormat];
-    if (!filled && recordedSource === undefined && recordedFormat === undefined) return env;
+    const signInAddress = (recordedSettings ?? persisted)[FIXED_HOME_SIGN_IN_ADDRESS_KEY];
+    if (!filled && recordedSource === undefined && recordedFormat === undefined && signInAddress === undefined) return env;
     const overrides: Record<PropertyKey, unknown> = {};
     if (env !== process.env) {
         for (const sym of Object.getOwnPropertySymbols(env)) {
@@ -238,6 +242,7 @@ export function buildHomeConfigEnv(
     }
     if (typeof recordedSource === 'string') overrides[RECORDED_CERTIFICATE_SOURCE] = recordedSource;
     if (typeof recordedFormat === 'string') overrides[RECORDED_CERTIFICATE_FORMAT] = recordedFormat;
+    if (typeof signInAddress === 'string') overrides[FIXED_HOME_SIGN_IN_ADDRESS] = signInAddress;
     stampHomeConfigValues(overrides as Record<string, string | undefined>, sources);
     return createReadOnlyEnvOverlay(env, Object.freeze(overrides));
 }
@@ -343,6 +348,12 @@ function appliedAtStart(
     return { value, pending: JSON.stringify(value) !== JSON.stringify(current.value), ...reason };
 }
 
+function projectHomeSignInAddress(env: ServerConfigEnv): ResolvedHomeSetting {
+    const value = resolveConfiguredCanonicalServerUrl(env);
+    if (!value) return { value: null, source: 'default', fixed: false };
+    return { value, source: resolveDeploymentCanonicalServerUrl(env) ? 'deployment' : 'home', fixed: true };
+}
+
 export type HomeSettingDeclaration = HomeSettingDeclarationV1;
 
 /** The wire bounds are a fresh mutable copy: the registry's `values` list is readonly and frozen. */
@@ -397,7 +408,9 @@ export function projectHomeSettings(params: Readonly<{
     const runtimeEnv = params.runtimeEnv ?? buildHomeConfigEnv(params.startup?.env ?? params.env, params.persisted, registry);
     // `internal` entries are server-written markers, not settings: never projected (plan §3.14, r4).
     return Object.values(registry).filter(isProjectedEntry).map((entry): HomeSettingProjection => {
-        const resolved = entry.sensitivity === 'secret' ? undefined : resolveHomeSetting(entry, params.env, params.persisted, runtimeEnv);
+        const isSignInAddress = entry.key === SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL.key;
+        const resolved = isSignInAddress ? projectHomeSignInAddress(runtimeEnv)
+            : entry.sensitivity === 'secret' ? undefined : resolveHomeSetting(entry, params.env, params.persisted, runtimeEnv);
         const fallback = !resolved ? undefined : resolved.source === 'default' ? resolved.value ?? undefined : resolveServerConfigRuntimeDefault(entry, runtimeEnv);
         const base = {
             key: entry.key,
@@ -427,7 +440,7 @@ export function projectHomeSettings(params: Readonly<{
                 secretSet: fixed || homeSet,
             };
         }
-        if (!params.startup || entry.apply !== 'restart') return row;
+        if (isSignInAddress || !params.startup || entry.apply !== 'restart') return row;
         return { ...row, applied: appliedAtStart(entry, params.startup, row, params.persistedRestartSecrets ?? {}, params.runtimeEnv) };
     });
 }

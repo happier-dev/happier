@@ -706,9 +706,7 @@ async function runEnsure(params: EnsureHomeIrohEndpointParams, admittedEpoch: nu
         return failed('invalid_iroh_config', error);
     }
 
-    // (2) The stable canonical Home auth audience. This is configured through
-    // HAPPIER_CANONICAL_SERVER_URL, with a bounded explicit legacy public-URL
-    // fallback — never PUBLIC_URL, the loopback listener, or a client runtime origin.
+    // (2) The same fixed Home sign-in audience used by authentication.
     const canonicalServerUrl = resolveConfiguredCanonicalServerUrl(env);
     if (!canonicalServerUrl) {
         return failed('canonical_server_url_missing');

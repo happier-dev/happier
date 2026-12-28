@@ -150,6 +150,17 @@ describe('buildNewSessionScreenVariantModel', () => {
         expect(stale?.kind === 'run' && stale.steps.some(step => step.state === 'running')).toBe(false);
     });
 
+    it('tells a member how their Home can enable a refused Start', async () => {
+        const run = buildVariant(false, { selection, acquisition: null, select: vi.fn(),
+            progress: { kind: 'failed', code: 'home_sign_in_address_missing' } }).managedRun;
+        const screen = await renderRun(run);
+        try {
+            expect(screen.getTextContent()).toContain(t('managedMachines.creation.homeSignInAddressMissing'));
+            expect(screen.getTextContent()).toContain(t('managedMachines.creation.homeSignInAddressAdministrator'));
+            expect(screen.getTextContent()).not.toContain(t('managedMachines.creation.homeNotGuestReachable'));
+        } finally { await screen.unmount(); }
+    });
+
     it('projects Set up after the machine joined from the durable stage', () => {
         const run = buildVariant(false, {
             selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },

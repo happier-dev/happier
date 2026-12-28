@@ -14,6 +14,11 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createHomeKeySignIn, signHomeKeyChallenge } from "@/testkit/homeKeySignIn";
 import { createInferredTailscaleAddress } from "@/testkit/inferredTailscaleAddress";
 import { registerKeyChallengeAuthRoute } from "./registerKeyChallengeAuthRoute";
+import { registerAuthPingRoute } from "./registerAuthPingRoute";
+import { enableAuthentication } from "../../utils/enableAuthentication";
+import { registerHomeSettingsRoutes } from "../home/homeSettingsRoutes";
+import { homeDomainActionPathForMethod } from "../actions/homeDomainActionRoute";
+import { createDisabledAuthEmailDelivery } from "@/app/auth/email/authEmailAdapters";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
@@ -1145,22 +1150,44 @@ describe("registerKeyChallengeAuthRoute (lazy auth init) (integration)", () => {
         }
     });
 
-    it("refuses a challenge issued before the Home got its address", async () => {
-        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "" });
+    it("keeps existing tokens and requires a fresh key challenge when Reach saves the first sign-in address", async () => {
+        harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined });
         const app = createTestApp();
+        enableAuthentication(app);
+        registerAuthPingRoute(app);
         registerKeyChallengeAuthRoute(app);
+        registerHomeSettingsRoutes(app, { authEmailDelivery: createDisabledAuthEmailDelivery() });
         await app.ready();
         try {
             const signing = tweetnacl.sign.keyPair();
             await db.account.create({ data: {
-                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain",
+                publicKey: privacyKit.encodeHex(ownedBytes(signing.publicKey)), encryptionMode: "plain", homeRole: "owner",
             } });
-            const payload = await createHomeKeySignIn(app, { signing });
-            harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: "https://server-a.example.test" });
-            const response = await app.inject({ method: "POST", url: "/v1/auth", payload });
-            expect(response.statusCode).toBe(401);
+            const redeem = (payload: object) => app.inject({ method: "POST", url: "/v1/auth", payload });
+            const signedIn = await redeem(await createHomeKeySignIn(app, { signing }));
+            expect(signedIn.statusCode).toBe(200);
+            const headers = { authorization: `Bearer ${signedIn.json().token}` };
+            const ping = () => app.inject({ method: "GET", url: "/v1/auth/ping", headers });
+            expect((await ping()).statusCode).toBe(200);
+            const open = await createHomeKeySignIn(app, { signing });
+
+            const address = "https://server-a.example.test";
+            const saved = await app.inject({
+                method: "POST", url: homeDomainActionPathForMethod("home.settings.set", "POST"), headers,
+                payload: { expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: address } },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect((await ping()).statusCode).toBe(200);
+            expect((await redeem(open)).statusCode).toBe(401);
+
+            const issued = await app.inject({ method: "POST", url: "/v1/auth/challenge", payload: {} });
+            expect(issued.statusCode, issued.body).toBe(200);
+            const challenge = issued.json() as KeyChallengeV2IssueResponse;
+            expect(challenge.audience.origin).toBe(address);
+            expect((await redeem(signHomeKeyChallenge(challenge, { signing }))).statusCode).toBe(200);
         } finally {
             await app.close();
+            await db.homeSettings.deleteMany({});
             harness.resetEnv();
         }
     });

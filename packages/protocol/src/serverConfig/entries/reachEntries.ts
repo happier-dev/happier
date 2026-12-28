@@ -4,8 +4,9 @@ import { ACCOUNT_DIRECTORY_MAX_LABEL_UTF8_BYTES } from '../../auth/accountDirect
 /**
  * Public, canonical and web-app addresses and how they are inferred (plan §3.2).
  *
- * The canonical server URL is the authentication audience; changing the public or web-app address
- * never changes it (invariant I1). The Iroh relay keys are read by the Iroh endpoint through the shared relay
+ * The sign-in audience uses the deployment’s canonical URL, then its public URL, then the first eligible
+ * saved Reach address (invariant I1). Later Reach edits and web-app changes leave it in place. The Iroh
+ * relay keys are read by the Iroh endpoint through the shared relay
  * configuration (`packages/iroh-native`), at endpoint start.
  */
 
@@ -60,10 +61,10 @@ export const REACH_SERVER_CONFIG = defineServerConfigRegistry({
         editable: 'bootstrap',
         section: 'reach',
         group: 'addresses',
-        description: 'Stable identity address of this server used as the sign-in audience; changing it signs every device out. When unset: an explicitly set public address.',
+        description: 'Stable server identity and sign-in audience. When unset: the deployment public address, then the first eligible address saved in Reach.',
         docs: 'self-hosting/env#getting-started-required-vs-recommended',
         readOnlyReason: 'invariant',
-        reason: 'The sign-in audience of every credential; the console never changes it.',
+        reason: 'The fixed address used for sign-in.',
     },
     HAPPIER_WEBAPP_OAUTH_RETURN_URL_BASE: {
         type: 'url',

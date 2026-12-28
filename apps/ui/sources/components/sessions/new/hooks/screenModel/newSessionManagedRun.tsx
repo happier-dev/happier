@@ -4,6 +4,7 @@ import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/
 
 import type { ManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
+import { HomeSignInAddressSetup } from '@/components/settings/home/governance/HomeSignInAddressSetup';
 import { readManagedHomeCreationProgress, selectManagedMachineCreationRetryAction } from '@/components/settings/machines/managed/managedMachineCreation';
 import {
   isManagedCreationInterrupted,
@@ -199,14 +200,18 @@ export function presentNewSessionManagedRun(
     const stoppedByPerson = progress.kind === 'failed' && progress.stoppedByPerson === true;
     const needsAnotherMachine = progress.kind === 'failed' && (progress.code === 'insufficient_credits'
       || progress.code === 'request_conflict' && selection.selection.kind === 'preset' && !progress.managedId && !made);
-    const cause = left ? [...new Set([...(stoppedByPerson || !run.failure.cause ? [] : [run.failure.cause]), left])].join(' ') : run.failure.cause;
+    const addressMissing = run.failureCode === 'home_sign_in_address_missing';
+    const primaryCause = addressMissing ? t('managedMachines.creation.homeSignInAddressMissing') : run.failure.cause;
+    const cause = left ? [...new Set([...(stoppedByPerson || !primaryCause ? [] : [primaryCause]), left])].join(' ') : primaryCause;
     return {
       kind: 'run',
       title: run.title,
       mark,
       steps: run.steps,
       activeStepStartedAtMs: null,
-      failure: { cause, ...(details ? { details } : {}) },
+      failure: { cause, ...(details ? { details } : {}),
+        ...(addressMissing ? { recovery: <HomeSignInAddressSetup scope={draft.targetScope} /> } : {}),
+      },
       ...note,
       busy: false,
       // What failed is the Delete, so that is what Retry repeats.

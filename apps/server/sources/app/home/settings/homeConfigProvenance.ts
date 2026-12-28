@@ -8,7 +8,7 @@ import { readStartupHomeEnv } from './startupHomeEnv';
  *
  * Readers keep reading an env-like object, so an overlay value is indistinguishable from an
  * operator's value by its text alone. The few decisions that must tell them apart — above all the
- * sign-in audience, which may fall back only to an address the deployment set explicitly (I1) — ask
+ * sign-in audience, which distinguishes deployment addresses and the fixed Home address (I1) — ask
  * here. The overlay owner stamps each value it fills; a stamp travels with object spreads (it is an
  * enumerable symbol key, which spreads copy and env iteration, JSON and child-process environments
  * ignore) and applies only while the key still holds the stamped text, so a copy that overwrites the
@@ -19,6 +19,14 @@ export type HomeConfigValueSource = 'deployment' | 'home' | 'inferred';
 
 type StampedSource = Exclude<HomeConfigValueSource, 'deployment'>;
 type Stamps = Readonly<Record<string, Readonly<{ value: string; source: StampedSource }>>>;
+
+/** Server-owned entry in HomeSettings.values. It is not a writable setting or an env key. */
+export const FIXED_HOME_SIGN_IN_ADDRESS_KEY = 'fixedHomeSignInAddress';
+export const FIXED_HOME_SIGN_IN_ADDRESS: unique symbol = Symbol('happier.fixedHomeSignInAddress');
+
+export function readFixedHomeSignInAddress(env: ServerConfigEnv): string | undefined {
+    return (env as ServerConfigEnv & { readonly [FIXED_HOME_SIGN_IN_ADDRESS]?: string })[FIXED_HOME_SIGN_IN_ADDRESS];
+}
 
 const HOME_CONFIG_PROVENANCE: unique symbol = Symbol('happier.homeConfigProvenance');
 

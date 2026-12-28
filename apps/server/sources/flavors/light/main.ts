@@ -125,11 +125,13 @@ export async function runLightServerMain(argv: readonly string[] = process.argv.
             { materializeHomeIrohEndpointDescriptor },
             { createHomeConnectionDescriptorContinuityStoreForServer },
             { reserveRelocatedHomeConnectionDescriptor },
+            { readHomeConfigEnv },
             { initDbSqlite, shutdownDbClient },
         ] = await Promise.all([
             import('@/app/iroh/homeIrohEndpoint'),
             import('@/app/features/homeConnectionDescriptorContinuity'),
             import('@/app/features/homeConnectionDescriptorPublication'),
+            import('@/app/home/settings/homeSettings'),
             import('@/storage/db'),
         ]);
         await initDbSqlite();
@@ -138,13 +140,14 @@ export async function runLightServerMain(argv: readonly string[] = process.argv.
             if (!continuityStore) {
                 throw new Error('Personal Home descriptor continuity is unavailable');
             }
+            const env = await readHomeConfigEnv();
             const materialized = await materializeHomeIrohEndpointDescriptor({
-                env: process.env,
+                env,
                 continuityStore,
             });
             if (materialized.status === 'failed') return materialized;
             const connectionDescriptor = await reserveRelocatedHomeConnectionDescriptor({
-                env: process.env,
+                env,
                 continuityStore,
                 minimumOuterRevisionExclusive: sourceDescriptorRevision,
                 irohEndpoint: materialized.status === 'ready' ? materialized.endpoint : null,

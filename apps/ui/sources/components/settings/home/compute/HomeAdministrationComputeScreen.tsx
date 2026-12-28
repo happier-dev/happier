@@ -1,5 +1,6 @@
 import * as React from 'react';
-import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeComputeReadV1, HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
+import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
 import { ComputeLimitRow } from '@/components/settings/compute/ComputeLimitRow';
 import { ComputeMachines } from '@/components/settings/compute/ComputeMachines';
@@ -8,10 +9,12 @@ import { computeTotals } from '@/components/settings/compute/computePresentation
 import { ComputeProviders } from '@/components/settings/compute/ComputeProviders';
 import { ComputeStateNotices } from '@/components/settings/compute/ComputeStateNotices';
 import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
+import { HomeSignInAddressSetup } from '@/components/settings/home/governance/HomeSignInAddressSetup';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useHomeSettingsSelection } from '@/hooks/home/useHomeSettingsWithCompanion';
 import { t } from '@/text';
 
 import { HomeComputeAccessTab } from './HomeComputeAccessTab';
@@ -96,16 +99,22 @@ function ComputeTabs(props: Readonly<{ context: HomeAdministrationContext; owner
       </ItemGroup>
       {tab === 'running' ? <ComputeMachines owner={owner} read={read} />
         : tab === 'access' ? <HomeComputeAccessTab context={context} owner={owner} read={read} />
-          : <ProvidersTab owner={owner} read={read} />}
+          : <ProvidersTab context={context} owner={owner} read={read} />}
     </>
   );
 }
 
-function ProvidersTab(props: Readonly<{ owner: HomeComputeOwner; read: HomeComputeReadV1 }>) {
-  const { owner, read } = props;
+function isHomeSignInAddressMissing(settings: HomeSettingsProjectionV1): boolean {
+  const entry = settings.entries.find(({ key }) => key === SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL.key);
+  return entry?.value === null;
+}
+
+function ProvidersTab(props: Readonly<{ context: HomeAdministrationContext; owner: HomeComputeOwner; read: HomeComputeReadV1 }>) {
+  const { context, owner, read } = props;
+  const { settings: signInAddressMissing } = useHomeSettingsSelection(context.scope, true, isHomeSignInAddressMissing);
   return (
     <>
-      <ComputeProviders owner={owner} read={read} />
+      <ComputeProviders owner={owner} read={read} startOrderRecovery={signInAddressMissing ? <HomeSignInAddressSetup scope={context.scope} /> : undefined} />
       <ItemGroup>
         <ComputeLimitRow
           testID="home-compute-daily-spend"

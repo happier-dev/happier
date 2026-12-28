@@ -1204,6 +1204,37 @@ describe('managed Machine detail', () => {
             expect(screen.findByTestId('managed-machine.controller.pending')).toBeNull();
         } finally { await screen.unmount(); }
     });
+    it('shows the Home address recovery after an admitted computer fails before enrollment', async () => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-no-address.test', scope: 'tab' });
+        const homeId = 'srv_managed_no_address';
+        const accountId = 'member';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, {
+            token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        });
+        const machine: ManagedMachineFullV1 = { id: 'without-address', homeId, custodianAccountId: accountId,
+            launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            allocation: 'confirmed-absent', creationState: 'canceled', desired: 'delete', desiredWhen: 'now', intentRevision: 2,
+            homeCreation: { errorCode: 'home_sign_in_address_missing' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        setRuntimeFetch(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (path === '/v1/machines/managed/actions/get') return Response.json(machine);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
+        await publishMachineInventoryForTest({ serverId, accountId }, []);
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id} arrival
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        try {
+            await flushHookEffects({ cycles: 30 });
+            expect(screen.findByTestId('managed-machine.progress')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('managedMachines.creation.homeSignInAddressMissing'));
+            expect(screen.getTextContent()).toContain(t('managedMachines.creation.homeSignInAddressAdministrator'));
+        } finally { await screen.unmount(); }
+    });
     it('cancels a request no provider got at Home while its controller is offline', async () => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-offline-cancel.test', scope: 'tab' });
         const homeId = 'srv_managed_offline_cancel';

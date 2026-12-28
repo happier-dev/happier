@@ -22,6 +22,7 @@ import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happi
 import { CONCURRENT_COMPUTER_LIMIT_REACHED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { SESSION_ROLE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/roles/roleActionIdsV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
+import { WORKFLOW_OPERATION_PROBLEM_COPY_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
 import { configuration } from '@/configuration';
 import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
@@ -113,6 +114,7 @@ export function resolveActionFailureMessage(
     && (!message || message === errorCode)) return 'This is turned off under Settings → Actions, so nothing was done.';
   if (errorCode === 'server_unreachable' && (!message || message === errorCode)) return 'Home could not be reached. Try again when Home is available.';
   if (errorCode === 'project_setup_step_failed' && (!message || message === errorCode)) return 'A project Setup step failed.';
+  if (errorCode === 'home_sign_in_address_missing') return WORKFLOW_OPERATION_PROBLEM_COPY_V1[errorCode].text;
   if (errorCode === 'home_mtls_mapping_review') return describeCertificateMappingReview(details) ?? message;
   if (errorCode === CONCURRENT_COMPUTER_LIMIT_REACHED) {
     return 'You’ve reached the limit for cloud computers running at the same time. Stop one and try again.';

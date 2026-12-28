@@ -256,6 +256,7 @@ export function presentManagedCreationRun(
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
     activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
+    failureCode: described.failed && !settled && !setupFailed ? code : undefined,
     failure: described.failed && cause !== null ? { cause, ...(stoppedAtStep ? { stoppedAtStep } : {}), ...(diagnostic && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: diagnostic } : {}) } : null,
     line: settled ? settled.title : described.failed ? t('managedMachines.creation.startFailedQueued')
       : described.stopping ? t('runs.stop.stoppingLabel')

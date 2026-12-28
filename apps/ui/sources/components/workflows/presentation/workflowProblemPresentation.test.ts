@@ -219,6 +219,19 @@ describe('workflowProblemPresentation', () => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })?.message).not.toBe('errors.operationFailed');
     });
 
+    it('preserves the missing Home sign-in address on an immediate refusal and a failed Run', () => {
+        const code = 'home_sign_in_address_missing';
+        const failure = WorkflowActionFailureV1Schema.parse(normalizeWorkflowActionThrownError(
+            createActionExecuteFailureError({ ok: false, errorCode: code, error: 'private diagnostics', effectAttempted: false }),
+            undefined, true, 'workflow.run.start',
+        ));
+        const error = new WorkflowActionError({ message: failure.error, rawCode: failure.errorCode, failure });
+        for (const problem of [resolveWorkflowProblemPresentation(error, 'start'),
+            resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: code })]) {
+            expect(problem).toMatchObject({ code, message: 'managedMachines.creation.homeSignInAddressAdministrator' });
+        }
+    });
+
     it('says that the setup failed when the new computer never got as far as the Run', () => {
         const failed = new WorkflowActionError({ message: 'machine_setup_setup_failed', rawCode: 'machine_setup_setup_failed' });
         expect(resolveWorkflowProblemPresentation(failed, 'start').message).toBe('workflows.problem.machineSetupFailed');

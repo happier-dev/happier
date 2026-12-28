@@ -1,4 +1,5 @@
 import { reloadConfiguration } from '@/configuration';
+import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { wantsJson, printJsonEnvelope } from '@/cli/output/jsonEnvelope';
 import { definitionList, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
 import type { RelayRuntimeTaskChannel } from '@happier-dev/cli-common/systemTasks';
@@ -160,7 +161,7 @@ function applyRelayProfileEnv(profile: ServerProfile): () => void {
 
   process.env.HAPPIER_ACTIVE_SERVER_ID = profile.id;
   process.env.HAPPIER_PUBLIC_SERVER_URL = profile.serverUrl;
-  process.env.HAPPIER_SERVER_URL = profile.localServerUrl ?? profile.serverUrl;
+  process.env.HAPPIER_SERVER_URL = resolveServerProfileApiUrl(profile);
   process.env.HAPPIER_WEBAPP_URL = profile.webappUrl;
   if (profile.localServerUrl) {
     process.env.HAPPIER_LOCAL_SERVER_URL = profile.localServerUrl;

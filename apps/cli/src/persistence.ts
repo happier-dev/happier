@@ -23,7 +23,7 @@ import type { AccountE2eeCustody } from '@happier-dev/sync-client'
 import { dirname, join } from 'node:path'
 import { resolveDefaultWebappUrl } from '@happier-dev/cli-common/happierCloud';
 import { configuration } from './configuration';
-import { matchesServerProfileAddress, readActiveServerFromSettingsFile } from './configuration/serverSelection';
+import { matchesServerProfileAddress, readActiveServerFromSettingsFile, resolveServerProfileApiUrl } from './configuration/serverSelection';
 import { bindStoredCredentialRecoveryHistory } from './api/client/storedCredentialRecoveryHistory';
 import { readSettingsFileSnapshot, readSettingsFileSnapshotSync, type SettingsFileSnapshot } from './configuration/settingsFileSnapshot';
 import { resolveCliApiToken } from './auth/cliApiToken';
@@ -1291,8 +1291,8 @@ async function readStoredProfileCredentialFile(
       && credentials.encryption.type !== 'dataKey' && credentials.encryption.recoveryLocator
       && readAccountE2eeCustody(credentials) === 'active' && isMachineCliSignIn(credentials)) {
       const active = serverId === configuration.activeServerId;
-      const profile = active ? undefined : (await readSettings()).servers?.[serverId];
-      const origin = active ? configuration.apiServerUrl : profile?.localServerUrl ?? profile?.serverUrl;
+      const profile = active ? undefined : (await readSettingsWithServerProfileObservations()).servers?.[serverId];
+      const origin = active ? configuration.apiServerUrl : profile && resolveServerProfileApiUrl(profile);
       if (origin) {
         bindStoredCredentialRecoveryHistory(credentials, async () => {
           const { resolveStoredProfileHttpBaseUrl } = await import('./api/client/serverHttpBaseUrl');

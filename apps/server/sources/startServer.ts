@@ -393,6 +393,12 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
         // of those keys below. An invalid stored value is ignored with a logged reason.
         // Stored restart secrets are sealed with the at-rest key, so it is ready before they are read.
         await initEncrypt();
+        try {
+            const { backfillHomeSignInAddressAtStartup } = await import('@/app/home/settings/homeSettings');
+            await backfillHomeSignInAddressAtStartup(deploymentEnv);
+        } catch (error) {
+            log({ module: 'home-settings', level: 'warn', err: error }, 'Could not save the existing Reach address as the Home sign-in address');
+        }
         applyStartupHomeEnvToProcess(await loadStartupHomeEnv({
             env: deploymentEnv,
             readStored: () => readStoredHomeSettingsForStartup(),

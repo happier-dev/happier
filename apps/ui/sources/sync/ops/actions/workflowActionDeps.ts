@@ -56,7 +56,7 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
-import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { getServerFeaturesSnapshot, observeAuthenticatedServerFeaturesFresh } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { isServerFeaturesProbeRetryable } from '@/sync/api/capabilities/serverFeaturesProbeRetryability';
 import { isExplicitlyRetryableError, readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
@@ -76,7 +76,7 @@ import {
 } from '@/sync/api/automations/apiAutomations';
 import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption, resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
-import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { setHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
 import { readTrustedProvisionBroker, registerProvisionArm, withdrawProvisionArm } from '@/sync/ops/settings/provisionBroker';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -789,10 +789,20 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const recipientProjection = selectAdmittedMachinePresetReadProjectionV1(preset, account.accountId);
             if (typeof recipientProjection === 'string') return null;
 
-            const serverProfile = getServerProfileById(account.serverId);
-            const home = serverProfile && buildHomeConnectionDescriptorForProfile(serverProfile);
-            // The new computer finds this Home by the address the Home publishes. Without one it could never report back.
-            if (!home) throw Object.assign(new Error('home_not_guest_reachable'), { code: 'home_not_guest_reachable' });
+            const observation = await observeAuthenticatedServerFeaturesFresh({
+                request: (path, init, options) => account.request(path, { ...init, signal }, options),
+            });
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            if (observation.status !== 'ready' || observation.serverIdentityId !== homeId) {
+                throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+            }
+            const home = observation.features.homeConnectionDescriptor;
+            if (!home || home.homeServerIdentityId !== homeId) {
+                const code = !home && !observation.features.capabilities.server.canonicalServerUrl
+                    ? 'home_sign_in_address_missing' : 'admission_unavailable';
+                throw Object.assign(new Error(code), { code });
+            }
             const broker = await readTrustedProvisionBroker(account, signal);
             if (!broker) {
                 await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);

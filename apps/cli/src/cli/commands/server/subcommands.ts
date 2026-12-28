@@ -4,6 +4,7 @@ import { HomeApplicationOriginV1Schema, isHomeApplicationTransportDowngrade } fr
 import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 
 import { configuration, reloadConfiguration } from '@/configuration';
+import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import {
   addServerProfile,
   describeNoActiveHome,
@@ -553,7 +554,7 @@ async function cmdTest(args: string[], selection?: EphemeralResolvedServerSelect
   const nonFlagArgs = args.filter((a) => !String(a).startsWith('-'));
   const identifier = String(nonFlagArgs[0] ?? '').trim() || selection?.homeTarget.profileId;
   const profile = identifier ? await getServerProfile(identifier) : selection ?? await getActiveServerProfile();
-  const url = parseApplicationUrl(profile.localServerUrl ?? profile.serverUrl);
+  const url = parseApplicationUrl(resolveServerProfileApiUrl(profile, 'homeTarget' in profile ? profile.homeTarget : undefined));
   const trial = await prepareHomeCertificateTrial(url, 'clientCertificate' in profile ? profile.clientCertificate : undefined, { savedFiles: true });
   const result = await probeServerVersion(url, trial?.fetch).finally(() =>
     trial?.close().catch(() => logger.warn('Failed to release the Home connection trial.')),

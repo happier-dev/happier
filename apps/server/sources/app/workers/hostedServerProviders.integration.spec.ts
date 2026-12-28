@@ -3,15 +3,20 @@ import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessW
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowOperationProblemCopyV1, WorkflowOperationErrorCodeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { readAutomationRunClaimExclusionsInTx } from '@/app/automations/automationRunClaimEligibility';
 import { Prisma } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { EventEmitter } from 'node:events';
-import { writeFile } from 'node:fs/promises';
+import { lookup } from 'node:dns';
+import { EventEmitter, once } from 'node:events';
+import { readFile, writeFile } from 'node:fs/promises';
+import { request as httpsRequest } from 'node:https';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
+import { parseHomeTargetInput, resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -40,6 +45,8 @@ import { observeSqliteRequests, pauseSqliteRequest, selectsField } from '@/testk
 import { startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
 import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 import { createHostedSshServers } from './hostedServerSsh.testkit';
+import type { HostedGuestRegistrationTransport } from './hostedPlainGuest.testkit';
+import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { createCloudRunPreset } from './hostedServerProviders.testkit';
 import { createHostedServerProviderWeb, hostedServerProviders, type HostedServerProviderName } from './hostedServerProviderWeb.testkit';
 import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
@@ -47,6 +54,11 @@ import { hostedMachineProvisionerTargets } from './hostedMachineProvisionerTarge
 import { auth } from '@/app/auth/auth';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { registerHomeSettingsRoutes } from '@/app/api/routes/home/homeSettingsRoutes';
+import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { plainPrivateLabel } from '@/testkit/privateLabelFixture';
 
@@ -314,7 +326,7 @@ it.each(['start', 'delete', 'run'] as const)('lets a newer %s through while the 
 
 /** The whole way: the provider's web address and the SSH programs are stand-ins, everything between them is real. */
 async function openServerJourney(name: HostedServerProviderName, options: Readonly<{ loseCreateAnswer?: boolean;
-    retention?: Parameters<typeof createCloudRunPreset>[2]['retention'] }> = {}) {
+    retention?: Parameters<typeof createCloudRunPreset>[2]['retention']; sendGuestRegistration?: HostedGuestRegistrationTransport }> = {}) {
     const addresses = new Map<string, number>();
     const web = createHostedServerProviderWeb(name, token, {
         address: server => { const address = `192.0.2.${server.id % 250}`; addresses.set(address, server.id); return address; },
@@ -328,7 +340,7 @@ async function openServerJourney(name: HostedServerProviderName, options: Readon
         },
     });
     web.state.loseCreateAnswer = options.loseCreateAnswer === true;
-    const ssh = await createHostedSshServers(homeId, address => web.servers.get(addresses.get(address) ?? 0));
+    const ssh = await createHostedSshServers(homeId, address => web.servers.get(addresses.get(address) ?? 0), options.sendGuestRegistration);
     const archivePath = join(ssh.directory, 'cli.tar.gz');
     const archive = Buffer.from('the package of this Home');
     await writeFile(archivePath, archive);
@@ -336,8 +348,10 @@ async function openServerJourney(name: HostedServerProviderName, options: Readon
         { target: { os: 'linux', arch: 'x64' }, sha256: createHash('sha256').update(archive).digest('hex'), archivePath }] }) });
     const preset = await createCloudRunPreset(homeId, name, { token, retention: options.retention ?? { kind: 'until-delete' } });
     const onError = vi.fn();
-    const request: typeof fetch = async (url, init) => String(url).startsWith('https://home.example.test/')
-        ? new Response(archive) : await web.fetch(url, init);
+    const request: typeof fetch = async (url, init) => {
+        const requestedUrl = new URL(url instanceof Request ? url.url : url);
+        return requestedUrl.hostname === 'home.example.test' ? new Response(archive) : await web.fetch(url, init);
+    };
     const startWorker = () => startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: request, onError, fallbackPollMs: 50 });
     const runState = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, errorCode: true, revision: true, assignments: { select: { machineId: true } } } });
     return { web, ssh, preset, onError, request, startWorker, runState,
@@ -1072,6 +1086,144 @@ async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>)
     return { ...journey, account, person, signIn, post, press, joined, agentStart,
         shown: async (managedId: string) => (await post(person, managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId })).body };
 }
+
+it('carries a missing Home sign-in address to the person and the Workflow without creating a server', async () => {
+    delete process.env.HAPPIER_CANONICAL_SERVER_URL;
+    delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+    const { person, web, ssh, preset, startWorker, runState, press, computers, shown } = await openPress();
+    const worker = startWorker();
+    try {
+        expect((await press({ start: false })).status).toBe(200);
+        const run = await preset.admitRun();
+        worker.wake();
+        await vi.waitFor(async () => {
+            expect(await runState(run.id)).toMatchObject({ state: 'failed' });
+        }, { timeout: 10_000 });
+        await vi.waitFor(async () => {
+            const [computer] = await computers();
+            expect((await shown(computer!.id)).machine.homeCreation).toEqual({ errorCode: 'home_sign_in_address_missing' });
+        }, { timeout: 3_000 });
+        await withAuthenticatedTestApp(registerWorkflowRunStorageRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+                payload: { operation: 'get', runId: run.id },
+                headers: { authorization: `Bearer ${person}`, 'x-happier-account-stored-content-protocol': '4' } });
+            expect(response.statusCode).toBe(422);
+            expect(response.json()).toMatchObject({ error: 'home_sign_in_address_missing' });
+        }, { authentication: 'real' });
+        expect(await runState(run.id)).toMatchObject({ errorCode: 'home_sign_in_address_missing' });
+        expect(web.creates()).toBe(0);
+        expect(ssh.steps).toEqual([]);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 40_000);
+
+it('publishes the Home address saved in Reach and starts a server for a Run with it', async () => {
+    delete process.env.HAPPIER_CANONICAL_SERVER_URL;
+    delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+    const { web, ssh, preset, signIn, startWorker, placed } = await openPress();
+    onTestFinished(() => ssh.close());
+    const owner = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+    const authorization = `Bearer ${await signIn(owner.id)}`;
+    const homeConnectionDescriptorContinuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
+    const address = 'https://home.example.test';
+    await withAuthenticatedTestApp(app => {
+        registerHomeSettingsRoutes(app, { homeConnectionDescriptorContinuityStore,
+            authEmailDelivery: { isReady: async () => false, deliver: async () => { throw new Error('No mail in this journey'); } } });
+        featuresRoutes(app, { homeConnectionDescriptorContinuityStore });
+    }, async app => {
+        const readDescriptor = () => app.inject({ method: 'GET', url: '/v1/features/authenticated', headers: { authorization } });
+        expect((await readDescriptor()).json().homeConnectionDescriptor).toBeUndefined();
+        const saved = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('home.settings.set', 'POST'),
+            headers: { authorization }, payload: { expectedRevision: 0, values: { HAPPIER_PUBLIC_SERVER_URL: address } } });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const features = await readDescriptor();
+        expect(features.statusCode, features.body).toBe(200);
+        expect(features.json().homeConnectionDescriptor).toMatchObject({
+            homeServerIdentityId: homeId, canonicalServerUrl: address, endpoints: [{ kind: 'https', url: address }],
+        });
+    }, { authentication: 'real' });
+    const worker = startWorker();
+    try {
+        const run = await preset.admitRun();
+        worker.wake();
+        expect(await placed(run.id)).toBeTruthy();
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); }
+}, 40_000);
+
+it('enrolls a new hosted computer through moved HTTPS Reach after its fixed sign-in address goes offline', async () => {
+    delete process.env.HAPPIER_CANONICAL_SERVER_URL;
+    delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+    const hostname = 'home.example.test';
+    const tls = await createEphemeralTlsServerFixture({ additionalDnsNames: [hostname] });
+    onTestFinished(() => tls.cleanup());
+    const [ca, cert, key] = await Promise.all([tls.caCertificatePath, tls.leafCertificatePath, tls.privateKeyPath].map(path => readFile(path)));
+    const listening = createServer().listen(0, '127.0.0.1');
+    await once(listening, 'listening');
+    const closeOldEndpoint = () => new Promise<void>((resolve, reject) => listening.close(error => error ? reject(error) : resolve()));
+    onTestFinished(async () => { if (listening.listening) await closeOldEndpoint(); });
+    const oldEndpoint = listening.address();
+    if (!oldEndpoint || typeof oldEndpoint === 'string') throw new Error('Expected the old address to bind a TCP port');
+    const signInAddress = `https://${hostname}:${oldEndpoint.port}`;
+    const requestHome = (url: URL, init?: { headers: Record<string, string>; payload: Record<string, unknown> }) =>
+        new Promise<{ statusCode: number; body: string }>((resolve, reject) => {
+            const upload = init ? JSON.stringify(init.payload) : undefined;
+            // Stub DNS only. Use a real TLS handshake and validate the certificate for the published hostname.
+            const request = httpsRequest(url, { ca, lookup: (_host, options, callback) => lookup('127.0.0.1', options, callback),
+                ...(init ? { method: 'POST', headers: { ...init.headers, 'content-type': 'application/json', 'content-length': Buffer.byteLength(upload!) } } : {}) },
+            response => {
+                const chunks: Buffer[] = [];
+                response.on('data', chunk => chunks.push(chunk));
+                response.on('error', reject);
+                response.on('end', () => resolve({ statusCode: response.statusCode!, body: Buffer.concat(chunks).toString('utf8') }));
+            });
+            request.on('error', reject);
+            request.end(upload);
+        });
+    const enrolledAt: string[] = [];
+    const journey = await openServerJourney('hetzner', { sendGuestRegistration: async ({ homeTarget, headers, payload }) => {
+        const input = parseHomeTargetInput(homeTarget);
+        if (input.kind !== 'descriptor') throw new Error('Expected the Home descriptor from hosted enrollment');
+        const { applicationUrl } = resolveHomeTargetFromDescriptor(input);
+        const response = await requestHome(new URL('/v1/machines', applicationUrl), { headers, payload });
+        if (response.statusCode === 200) enrolledAt.push(applicationUrl);
+        return response;
+    } });
+    onTestFinished(() => journey.ssh.close());
+    const owner = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+    const ownerToken = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+    const headers = { authorization: `Bearer ${ownerToken}` };
+    const homeConnectionDescriptorContinuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
+    await withAuthenticatedTestApp(app => {
+        registerHomeSettingsRoutes(app, { homeConnectionDescriptorContinuityStore,
+            authEmailDelivery: { isReady: async () => false, deliver: async () => { throw new Error('No mail in this journey'); } } });
+        featuresRoutes(app, { homeConnectionDescriptorContinuityStore });
+        machinesRoutes(app);
+    }, async app => {
+        const bound = await app.listen({ host: '127.0.0.1', port: 0 });
+        const reachAddress = `https://${hostname}:${new URL(bound).port}`;
+        const save = (address: string, expectedRevision: number) => app.inject({ method: 'POST',
+            url: homeDomainActionPathForMethod('home.settings.set', 'POST'), headers,
+            payload: { expectedRevision, values: { HAPPIER_PUBLIC_SERVER_URL: address } } });
+        const first = await save(signInAddress, 0);
+        expect(first.statusCode, first.body).toBe(200);
+        const moved = await save(reachAddress, first.json().revision);
+        expect(moved.statusCode, moved.body).toBe(200);
+        const features = await app.inject({ method: 'GET', url: '/v1/features/authenticated', headers });
+        expect(features.json().homeConnectionDescriptor).toMatchObject({
+            canonicalServerUrl: signInAddress, endpoints: [{ kind: 'https', url: reachAddress }],
+        });
+        await closeOldEndpoint();
+        await expect(requestHome(new URL(signInAddress))).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+        const worker = journey.startWorker();
+        try {
+            const run = await journey.preset.admitRun();
+            worker.wake();
+            expect(await journey.placed(run.id)).toBeTruthy();
+            expect(enrolledAt).toEqual([reachAddress]);
+            expect(journey.web.creates()).toBe(1);
+        } finally { await worker.stop(); }
+    }, { authentication: 'real', https: { cert, key } });
+}, 40_000);
 
 it.each(['scheduled Run', 'person’s Create'] as const)('ends a %s as soon as the guest cannot reach Home', async entry => {
     // The guest has spent its enrollment budget. The Home's later start deadline stays in the future.

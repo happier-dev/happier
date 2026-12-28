@@ -7,7 +7,7 @@ import { createManagedBootstrapSshKeyPair, readManagedBootstrapSshPublicKey } fr
 import { createMachineSetupEffectPlan, type MachineSetupStepObservationV1 } from '@happier-dev/cli-common/machineSetup';
 import { MachineEffectInternalRequestSchema } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { randomBytes } from 'node:crypto';
-import { createHostedPlainGuest } from './hostedPlainGuest.testkit';
+import { createHostedPlainGuest, type HostedGuestRegistrationTransport } from './hostedPlainGuest.testkit';
 
 type SshRequest = Readonly<{ program: 'ssh' | 'ssh-keyscan' | 'scp'; args: readonly string[]; files: readonly string[]; stdin: string }>;
 type SshAnswer = Readonly<{ status: number; stdout?: string; stderr?: string }>;
@@ -51,7 +51,8 @@ fetch('http://127.0.0.1:${address.port}', { method: 'POST', body: JSON.stringify
 }
 
 /** Debian servers as the provider makes them: reachable over SSH with the keys from their creation, and nothing else. */
-export async function createHostedSshServers(homeId: string, find: (address: string) => Readonly<{ id: number; userData: string; power: 'on' | 'off' }> | undefined) {
+export async function createHostedSshServers(homeId: string, find: (address: string) => Readonly<{ id: number; userData: string; power: 'on' | 'off' }> | undefined,
+    sendGuestRegistration?: HostedGuestRegistrationTransport) {
     const guests = new Map<number, ReturnType<typeof createHostedPlainGuest> & { service: boolean }>();
     const state = {
         /** Answers the host key scan with another server's key. */
@@ -69,7 +70,7 @@ export async function createHostedSshServers(homeId: string, find: (address: str
     const guestOf = (id: number) => {
         const known = guests.get(id);
         if (known) return known;
-        const made = { ...createHostedPlainGuest(homeId), service: false };
+        const made = { ...createHostedPlainGuest(homeId, undefined, undefined, sendGuestRegistration), service: false };
         guests.set(id, made);
         return made;
     };

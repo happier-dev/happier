@@ -6201,7 +6201,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         temporaryComputerLaunch,
         managedMachineDraft: { selection: managedMachineSelection, acquisition: managedMachineAcquisition,
             onAcquisitionChange: onManagedMachineAcquisitionChange,
-            select: selectManagedMachine, progress: managedMachineCreationProgress,
+            select: selectManagedMachine, progress: managedMachineCreationProgress, targetScope: temporaryComputerTargetScope,
             retryCreation: retryManagedMachineCreation, changeMachine: changeManagedMachine, editSettings: editManagedMachineSettings,
             ...(retainedManagedMachine ? { retainedMachine: { machine: retainedManagedMachine.machine } } : {}),
             retrySetup: retryManagedMachineSetup, continueWithoutSetup: continueWithoutManagedMachineSetup,

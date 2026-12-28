@@ -122,7 +122,7 @@ const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: "invalid_input" | "feature_disabled" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
+    constructor(readonly code: "invalid_input" | "feature_disabled" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required" | "home_sign_in_address_missing" | typeof WORKFLOW_PR_HEAD_UNAVAILABLE_V1,
         readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1) {
         super(code);
         this.name = "WorkflowRunServiceError";
@@ -1716,7 +1716,8 @@ function refuseExactPreExecutionFailure(
     // Exact owner reads return the admitted failure detail independently of the list projection.
     if (accountId !== keyCensus.ownerAccountId || row.state !== 'failed'
         || row.workflowAcceptedSnapshotEnvelope !== null || row.automationId === null) return;
-    if (row.errorCode === 'recipient_key_unavailable' || row.errorCode === WORKFLOW_PR_HEAD_UNAVAILABLE_V1) {
+    if (row.errorCode === 'recipient_key_unavailable' || row.errorCode === WORKFLOW_PR_HEAD_UNAVAILABLE_V1
+        || row.errorCode === 'home_sign_in_address_missing') {
         throw new WorkflowRunServiceError(row.errorCode);
     }
     if (!isAutomationRunPreExecutionFailureDetailCodeV1(row.errorCode)) return;

@@ -30,7 +30,14 @@ export function answerPlatformProbe(command: string): string | undefined {
  * The `happier` command inside a provider's sandbox, the process boundary of the hosted worker specs. It registers through
  * the real Machine route with the sign-in Home handed over, and comes online only after `daemon start`.
  */
-export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.keyPair(), realFacts?: MachineInstallationPublicFactsV1) {
+export type HostedGuestRegistrationTransport = (request: Readonly<{
+    homeTarget: unknown;
+    headers: Record<string, string>;
+    payload: Record<string, unknown>;
+}>) => Promise<Readonly<{ statusCode: number; body: string }>>;
+
+export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.keyPair(), realFacts?: MachineInstallationPublicFactsV1,
+    sendRegistration?: HostedGuestRegistrationTransport) {
     const facts = realFacts ?? { installationId: randomUUID(), installationEd25519Pk: encodeBase64(keys.publicKey, 'base64url'),
         installationXWingPk: encodeBase64(new Uint8Array(1216).fill(7), 'base64url') };
     const commands: string[] = [];
@@ -54,19 +61,26 @@ export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.key
         const { token, machineId } = registration;
         const accountId = (await auth.verifyTokenForRoute(token))?.userId;
         if (!accountId) throw new Error('Home handed over an unusable sign-in');
-        await withAuthenticatedTestApp(machinesRoutes, async app => {
-            const response = await app.inject({ method: 'POST', url: '/v1/machines', headers: { authorization: `Bearer ${token}`,
-                'x-happier-account-stored-content-protocol': '2' }, payload: {
-                id: machineId, metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
-                    homeDir: '/root', happyHomeDir: '/root/.happier' }),
-                dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: facts.installationId,
-                installationPublicKey: encodeBase64(keys.publicKey, 'base64url'), installationXWingPublicKey: facts.installationXWingPk,
-                installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1, accountId, machineId,
-                    installationId: facts.installationId, installationXWingPublicKey: facts.installationXWingPk } }),
-                managedEnrollment: input.managedEnrollment,
-            } });
+        const headers = { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '2' };
+        const payload = {
+            id: machineId, metadata: encodePlainMachineStoredContent({ host: 'guest', platform: 'linux', happyCliVersion: 'test',
+                homeDir: '/root', happyHomeDir: '/root/.happier' }),
+            dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId: facts.installationId,
+            installationPublicKey: encodeBase64(keys.publicKey, 'base64url'), installationXWingPublicKey: facts.installationXWingPk,
+            installationProof: signMachineInstallationProof({ privateKey: keys.secretKey, payload: { version: 1, accountId, machineId,
+                installationId: facts.installationId, installationXWingPublicKey: facts.installationXWingPk } }),
+            managedEnrollment: input.managedEnrollment,
+        };
+        function requireRegistration(response: Readonly<{ statusCode: number; body: string }>) {
             if (response.statusCode !== 200) throw new Error(`Guest registration refused: ${response.statusCode} ${response.body}`);
-        }, { authentication: 'real' });
+        }
+        if (sendRegistration) {
+            requireRegistration(await sendRegistration({ homeTarget: input.homeTarget, headers, payload }));
+        } else {
+            await withAuthenticatedTestApp(machinesRoutes, async app => {
+                requireRegistration(await app.inject({ method: 'POST', url: '/v1/machines', headers, payload }));
+            }, { authentication: 'real' });
+        }
         registered = { machineId, token };
         return enrolled(machineId, 'hostedPlain');
     }

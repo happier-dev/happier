@@ -21,6 +21,7 @@ import { adoptServerProfileHomeConnectionDescriptor, getServerProfile, setServer
 import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { captureConsoleLogAndMuteStdout } from '@/testkit/logger/captureOutput';
 import { createFileHomeConnectionDescriptorContinuityStore, createHomeConnectionDescriptorContentKey } from '../../../../server/sources/app/features/homeConnectionDescriptorContinuity';
 import { readHomeConnectionDescriptor, resetHomeConnectionDescriptorRevisionOwnerForTests } from '../../../../server/sources/app/features/homeConnectionDescriptorPublication';
@@ -198,6 +199,79 @@ describe('Home endpoint publication → server set → daemon launch', () => {
   afterEach(() => {
     launches.length = 0;
     resetHomeConnectionDescriptorRevisionOwnerForTests();
+  });
+
+  it('connects from a newly saved profile when the fixed sign-in address is closed and Reach moved', async () => {
+    await withTempDir('happier-cli-home-reach-move-', async homeDir => {
+      const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+        'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
+      const output = captureConsoleLogAndMuteStdout();
+      const previousExitCode = process.exitCode;
+      const trustedCas = getCACertificates('default');
+      const fixture = await createEphemeralTlsServerFixture();
+      const endpoint = createHttpsServer({
+        key: await readFile(fixture.privateKeyPath),
+        cert: await readFile(fixture.leafCertificatePath),
+      }, (request, response) => {
+        if (request.url !== '/health') {
+          response.writeHead(404).end();
+          return;
+        }
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ version: '1.2.3' }));
+      });
+      try {
+        await new Promise<void>(resolve => endpoint.listen(0, '127.0.0.1', resolve));
+        const address = endpoint.address();
+        if (!address || typeof address === 'string') throw new Error('HTTPS Reach fixture did not bind');
+        const reachUrl = `https://127.0.0.1:${address.port}`;
+        const fixedUrl = `https://127.0.0.1:${await reserveEphemeralPort()}`;
+        env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
+          HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined,
+          NO_PROXY: '127.0.0.1' });
+        setDefaultCACertificates([...trustedCas, await readFile(fixture.caCertificatePath, 'utf8')]);
+        reloadConfiguration();
+        await expect(fetchWithConfiguredHomeTransport(`${fixedUrl}/health`)).rejects.toMatchObject({
+          cause: { code: 'ECONNREFUSED' },
+        });
+
+        const continuityStore = createFileHomeConnectionDescriptorContinuityStore(join(homeDir, 'server', 'home.descriptor.json'));
+        const publish = (publicUrl: string) => readHomeConnectionDescriptor({
+          env: { HAPPIER_SERVER_IDENTITY_ID: 'srv_home_reach_move',
+            HAPPIER_CANONICAL_SERVER_URL: fixedUrl, HAPPIER_PUBLIC_SERVER_URL: publicUrl },
+          continuityStore, visibility: 'authenticated',
+          resolveIrohEndpointState: () => ({ status: 'not-composed', snapshot: null, failureReason: null }),
+        });
+        expect(await publish(fixedUrl)).toMatchObject({
+          canonicalServerUrl: fixedUrl, endpoints: [{ kind: 'https', url: fixedUrl }],
+        });
+        const descriptor = await publish(reachUrl);
+        expect(descriptor).toMatchObject({
+          canonicalServerUrl: fixedUrl, endpoints: [{ kind: 'https', url: reachUrl }],
+        });
+        if (!descriptor) throw new Error('Missing published Home descriptor');
+        await adoptServerProfileHomeConnectionDescriptor({ descriptor, observation: 'exact', use: true });
+
+        // A later CLI process reads the saved profile without any one-command overrides.
+        reloadConfiguration();
+        expect(configuration.serverUrl).toBe(fixedUrl);
+        await handleServerCommand(['test', '--json']);
+        expect(JSON.parse(output.logs.join('\n'))).toMatchObject({
+          ok: true, kind: 'server_test', data: { ok: true, url: `${reachUrl}/health`, version: '1.2.3' },
+        });
+        const response = await fetchWithConfiguredHomeTransport(`${resolveServerHttpBaseUrl()}/health`);
+        await expect(response.json()).resolves.toEqual({ version: '1.2.3' });
+      } finally {
+        setDefaultCACertificates(trustedCas);
+        output.restore();
+        process.exitCode = previousExitCode;
+        env.restore();
+        reloadConfiguration();
+        endpoint.closeAllConnections();
+        await new Promise(resolve => endpoint.close(resolve));
+        await fixture.cleanup();
+      }
+    });
   });
 
   it('names the certificate options when an HTTPS gateway refuses a computer that brings none', async () => {

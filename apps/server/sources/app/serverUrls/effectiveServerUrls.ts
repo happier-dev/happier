@@ -4,7 +4,7 @@ import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HAPPIER_HOSTED_WEBAPP_URL_V1 } from '@happier-dev/protocol/server/urls/hostedWebappUrl';
 
-import { readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvenance";
+import { readFixedHomeSignInAddress, readHomeConfigValueSource } from "@/app/home/settings/homeConfigProvenance";
 
 import { resolveUiConfig } from "../api/uiConfig";
 
@@ -40,23 +40,26 @@ export function buildPublicHomeUrl(publicServerUrl: string, routePath: string): 
     return url;
 }
 
-export function resolveConfiguredCanonicalServerUrl(env: ServerConfigEnv): string | undefined {
-    const configured = normalizeHttpUrl(readServerConfig(env, SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL) ?? "");
-    if (configured) return configured;
-
-    // Bounded 0.3 transition: historical deployments used the explicitly
-    // configured public URL as both profile identity and ingress. Only the
-    // deployment's own value qualifies: an address the owner stored or the
-    // hosting computer inferred is mutable ingress and never becomes the
-    // sign-in audience (invariant I1).
-    if (readHomeConfigValueSource(env, SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key) !== "deployment") {
-        return undefined;
+/** Deployment identity also governs Cloud classification. */
+export function resolveDeploymentCanonicalServerUrl(env: ServerConfigEnv): string | undefined {
+    if (readHomeConfigValueSource(env, SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL.key) === "deployment") {
+        const configured = normalizeHttpUrl(readServerConfig(env, SERVER_CONFIG.HAPPIER_CANONICAL_SERVER_URL) ?? "");
+        if (configured) return configured;
     }
-    return resolveConfiguredPublicServerUrl(env);
+
+    // Bounded 0.3 transition for deployments that historically used one address for sign-in and ingress.
+    if (readHomeConfigValueSource(env, SERVER_CONFIG.HAPPIER_PUBLIC_SERVER_URL.key) === "deployment") {
+        return resolveConfiguredPublicServerUrl(env);
+    }
+    return undefined;
+}
+
+export function resolveConfiguredCanonicalServerUrl(env: ServerConfigEnv): string | undefined {
+    return resolveDeploymentCanonicalServerUrl(env) ?? readFixedHomeSignInAddress(env);
 }
 
 export function isHappierCloudDeployment(env: NodeJS.ProcessEnv): boolean {
-    return isHappierCloudServerUrl(resolveConfiguredCanonicalServerUrl(env) ?? '');
+    return isHappierCloudServerUrl(resolveDeploymentCanonicalServerUrl(env) ?? '');
 }
 
 export function resolveConfiguredPublicServerUrl(env: ServerConfigEnv): string | undefined {

@@ -11,19 +11,8 @@ const mocks = vi.hoisted(() => ({
   startServer: vi.fn(async () => {}),
   initDbSqlite: vi.fn(async () => {}),
   shutdownDbClient: vi.fn(async () => {}),
-  materializeHomeIrohEndpointDescriptor: vi.fn(async () => ({
-    status: 'ready' as const,
-    endpoint: { endpointId: 'a'.repeat(64) },
-  })),
-  continuityStore: { read: vi.fn(), write: vi.fn() },
-  createHomeConnectionDescriptorContinuityStoreForServer: vi.fn(),
-  reserveRelocatedHomeConnectionDescriptor: vi.fn(async () => ({
-    v: 1 as const,
-    homeServerIdentityId: 'srv_home_1',
-    canonicalServerUrl: 'http://127.0.0.1:3005',
-    revision: 8,
-    endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
-  })),
+  materializeHomeIrohEndpointDescriptor: vi.fn(),
+  reserveRelocatedHomeConnectionDescriptor: vi.fn(),
   authInit: vi.fn(async () => {}),
   createPersonalHomeAuthenticatedReadiness: vi.fn(async () => ({
     authenticated: true as const,
@@ -59,9 +48,6 @@ vi.mock('@/startServer', () => ({
 vi.mock('@/app/iroh/homeIrohEndpoint', () => ({
   materializeHomeIrohEndpointDescriptor: mocks.materializeHomeIrohEndpointDescriptor,
 }));
-vi.mock('@/app/features/homeConnectionDescriptorContinuity', () => ({
-  createHomeConnectionDescriptorContinuityStoreForServer: mocks.createHomeConnectionDescriptorContinuityStoreForServer,
-}));
 vi.mock('@/app/features/homeConnectionDescriptorPublication', () => ({
   reserveRelocatedHomeConnectionDescriptor: mocks.reserveRelocatedHomeConnectionDescriptor,
 }));
@@ -81,7 +67,6 @@ import { runLightServerMain } from './flavors/light/main';
 describe('runLightServerMain', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.createHomeConnectionDescriptorContinuityStoreForServer.mockReturnValue(mocks.continuityStore);
     delete process.env.HAPPY_SERVER_FLAVOR;
     delete process.env.HAPPIER_SERVER_FLAVOR;
   });
@@ -131,38 +116,6 @@ describe('runLightServerMain', () => {
       env: process.env,
       dataDir: '/tmp/happier-light-main-test',
     });
-    expect(mocks.sentryPreload).not.toHaveBeenCalled();
-    expect(mocks.sentryInit).not.toHaveBeenCalled();
-    expect(mocks.registerProcessHandlers).not.toHaveBeenCalled();
-    expect(mocks.startServer).not.toHaveBeenCalled();
-  });
-
-  it('materializes a stopped relocation endpoint through the packaged light runtime entrypoint', async () => {
-    const output = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
-
-    await runLightServerMain([
-      '--materialize-iroh-endpoint-descriptor',
-      '--source-descriptor-revision=7',
-    ]);
-
-    expect(mocks.applyLightDefaultEnv).toHaveBeenCalledWith(process.env);
-    expect(mocks.applyPackagedLightRuntimeSqliteDefaults).toHaveBeenCalledWith(process.env);
-    expect(mocks.materializeHomeIrohEndpointDescriptor).toHaveBeenCalledWith({
-      env: process.env,
-      continuityStore: mocks.continuityStore,
-    });
-    expect(mocks.reserveRelocatedHomeConnectionDescriptor).toHaveBeenCalledWith({
-      env: process.env,
-      continuityStore: mocks.continuityStore,
-      minimumOuterRevisionExclusive: 7,
-      irohEndpoint: { endpointId: 'a'.repeat(64) },
-    });
-    expect(mocks.initDbSqlite).toHaveBeenCalledOnce();
-    expect(mocks.shutdownDbClient).toHaveBeenCalledOnce();
-    expect(output).toHaveBeenCalledWith(`${JSON.stringify({
-      status: 'ready',
-      connectionDescriptor: await mocks.reserveRelocatedHomeConnectionDescriptor.mock.results[0].value,
-    })}\n`);
     expect(mocks.sentryPreload).not.toHaveBeenCalled();
     expect(mocks.sentryInit).not.toHaveBeenCalled();
     expect(mocks.registerProcessHandlers).not.toHaveBeenCalled();

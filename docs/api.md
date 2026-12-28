@@ -884,12 +884,15 @@ proof. What a client refuses depends on what it already knows about the Home:
   stored 0.2 sign-in, quiet renewal, the repair of a missing content key and a
   computer's upgrade. A proof for the Account directory always names an address.
   The client refuses the null when the Home's current
-  feature answer reports `capabilities.server.canonicalServerUrl`. An address
-  that Tailscale inferred, the client connected to or a profile saved does not
-  count, so it can appear, change or go away between two sign-ins. Nothing in the
-  proof names the address the person selected, so a dishonest Home could pass on
-  a sign-in to a Home without an address while it happens. Setting
-  `HAPPIER_CANONICAL_SERVER_URL` closes that.
+  feature answer reports `capabilities.server.canonicalServerUrl`. Home sign-in
+  invariant I1 uses the deployment’s canonical URL, then its public URL, then the
+  first eligible public HTTPS URL an administrator saves under Administration > Reach.
+  The Home stores that URL once with the settings revision. Later ingress changes,
+  addresses inferred by the hosting computer, and addresses saved in a client
+  profile cannot move the sign-in audience. Startup keeps a previously saved eligible
+  Reach address when no deployment override exists. An existing Account token
+  remains valid. A challenge opened before the address was fixed needs a new attempt.
+  With no sign-in address, a dishonest Home could pass on a sign-in while it happens.
 - Identity pinning itself stays trust-on-first-use in the feature probe, and a
   later identity change for the same address is refused rather than relearned.
 

@@ -16,6 +16,7 @@ import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } fro
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { ComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionInstructionsAuthoringResult } from '@/sync/ops/promptLibrary/sessionInstructions';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
@@ -55,6 +56,7 @@ export type NewSessionManagedMachineDraftModel = Readonly<{
     creationScope?: 'session' | 'task';
     select: (draft: ManagedMachineSelectionDraft, serverId?: string, options?: import('../components/machineSelection/managedMachineSelection').ManagedMachineUseOptions) => void;
     progress: ManagedMachineCreationProgress;
+    targetScope?: ServerAccountScope | null;
     /** The retained resource row while no operation reports for it (its stages, or Setup interrupted). */
     retainedMachine?: Readonly<{ machine: ManagedMachineV1 }>;
     /** Installs the kept computer again, where sending again does not find that out itself. */

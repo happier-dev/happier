@@ -51,9 +51,6 @@ import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
 import type { MachineAutomationRunSecretGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { runRemoteHomeEnrollmentFlow, type HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
-import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
-import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
-import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import {
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
@@ -67,7 +64,7 @@ import {
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { findHostedGuestUpdate, startHostedGuest, updateHostedGuest } from './hostedGuestUpdate';
-import { openHostedServerGuest, readHostedHomeAddress } from './hostedServerGuest';
+import { openHostedServerGuest, readHostedHomeAddress, readHostedHomeConnectionDescriptor } from './hostedServerGuest';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -2199,12 +2196,8 @@ export function startHostedPresetWorker(options: Readonly<{
             });
             if (enrollment.nativeRegistration && enrollment.nativeRegistrationIntentRevision !== undefined) {
                 if (!nativeExecutor) throw new ManagedMachineError('provider_unavailable');
-                const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
-                const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({
-                    env: await readHomeConfigEnv(),
-                    continuityStore,
-                });
-                if (descriptor?.homeServerIdentityId !== homeId) throw new ManagedMachineError('admission_unavailable');
+                const descriptor = await readHostedHomeConnectionDescriptor(process.env);
+                if (descriptor.homeServerIdentityId !== homeId) throw new ManagedMachineError('admission_unavailable');
                 await runHostedGuestBootstrap({
                     executor: nativeExecutor, service, homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
                     managedEnrollment: { homeId, managedId: enrollment.managedId, requestId: job.requestId,

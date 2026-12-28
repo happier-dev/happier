@@ -37,6 +37,9 @@ export function resolveSystemTaskFailureMessage(
     error: Readonly<{ code?: string | null; message?: string | null; details?: ActionOperationFailureV1['details'] }>,
 ): string | undefined {
     const code = readManagedBootstrapReasonV1(error.code ?? undefined)?.code ?? error.code;
+    if (code === 'home_sign_in_address_missing') {
+        return [t('managedMachines.creation.homeSignInAddressMissing'), t('managedMachines.creation.homeSignInAddressAdministrator')].join(' ');
+    }
     if (isMachineLimitRefusal(error)) return `${t('session.usageLimitRecovery.banner.title')} · ${t('planSurface.quotaLive.machines')}`;
     const sshFailure = resolveSshSignInFailureCopy(code, error.message);
     if (sshFailure) return sshFailure;

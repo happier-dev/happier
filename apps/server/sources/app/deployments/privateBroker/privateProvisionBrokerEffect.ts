@@ -65,7 +65,7 @@ function describeGuest(arm: PrivateProvisionBrokerArmV1, launch: HomeComputerLau
         guestCli: readServerGuestCliIdentity(),
         async readHomeUrl() {
             const url = resolveDescriptorApplicationOrigin(arm.home, 'remote');
-            if (!url) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
+            if (!url) throw new ManagedMachineNativeRefusal('target_unavailable');
             return url;
         },
     };

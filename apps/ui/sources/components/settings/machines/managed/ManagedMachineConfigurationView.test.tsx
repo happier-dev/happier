@@ -4747,6 +4747,25 @@ describe('mounted managed configurator', () => {
       });
     } finally { await screen.unmount(); }
   });
+  it('tells a member how their Home can enable Add computer', async () => {
+    const screen = await mountAddRoute('acquire-without-sign-in-address');
+    const { t } = await import('@/text');
+    harness.answer(route.params.serverId!, 'POST /v1/actions/machines.managed.acquire', { select: value => {
+      const { envelope: request } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
+      return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: request.requestId,
+        execution: { ok: false, errorCode: 'home_sign_in_address_missing', error: 'home_sign_in_address_missing' } } };
+    } });
+    try {
+      await waitForHomeGovernance(() => expect(createDisabled(screen)).toBe(false));
+      await screen.pressByTestIdAsync('managed-config.create');
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId('managed-config.error')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.homeSignInAddressMissing'));
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.homeSignInAddressAdministrator'));
+      });
+    } finally { await screen.unmount(); }
+  });
+
   it('says why the machine could not be created before its technical details', async () => {
     const screen = await mountAddRoute('acquire-without-install-files');
     const { t } = await import('@/text');

@@ -34,8 +34,10 @@ export const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'automation_broker_not_set_up',
   // Another Team member's computer creates the Preset's computers, and it starts no Workflow for this Account by itself.
   'placement_preset_managed_by_other_member',
-  // The Home publishes no address, so a computer made for an unattended Workflow could never reach it.
+  // The new computer could not reach the Home.
   'home_not_guest_reachable',
+  // The Home has no fixed sign-in address for the new computer.
+  'home_sign_in_address_missing',
   // The Account has not let its Home hold encrypted Workflows, or that setting could not be read.
   'automation_hosted_escrow_not_enabled', 'automation_hosted_escrow_unavailable',
   // This Home has no storage sealing keyring, so it cannot hold encrypted Workflows for anyone.
