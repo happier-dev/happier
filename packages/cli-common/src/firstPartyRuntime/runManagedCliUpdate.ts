@@ -340,12 +340,15 @@ async function activateAndProve(input: Readonly<{
    */
   const rollBack = async (failure: unknown): Promise<ManagedCliUpdateResult> => {
     const reason = `Happier CLI ${targetVersion} did not start on this machine (${describeError(failure)})`;
+    const restoreError = await restoreActivationStateAfterUpdate(snapshot).then(() => null, (error: unknown) => error);
     if (!previousVersion) {
-      const message = `${reason}, and no previous version was installed to restore.`;
+      if (restoreError === null) await discardActivationStateSnapshot(snapshot);
+      const message = restoreError === null
+        ? `${reason}, and no previous version was installed to restore.`
+        : `${reason}, and restoring the pre-update installation state failed: ${describeError(restoreError)}`;
       await record({ targetVersion, outcome: 'failed', message });
       return { outcome: 'failed', previousVersion, targetVersion, message };
     }
-    const restoreError = await restoreActivationStateAfterUpdate(snapshot).then(() => null, (error: unknown) => error);
     const restartError = restart
       ? await restart({ expectedVersion: previousVersion, phase: 'restored' }).then(() => null, (error: unknown) => error)
       : null;

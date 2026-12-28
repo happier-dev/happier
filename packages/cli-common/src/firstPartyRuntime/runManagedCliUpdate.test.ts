@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   installVersionedPayload,
@@ -14,6 +14,11 @@ import {
   runManagedCliUpdate,
   watchLastCliUpdateResult,
 } from './index.js';
+
+vi.mock(import('node:fs/promises'), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, symlink: vi.fn(fs.symlink) };
+});
 
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 if (!originalPlatformDescriptor) throw new Error('process.platform descriptor is required for this test');
@@ -53,9 +58,10 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
 
   beforeEach(async () => {
     homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-update-tx-'));
-    env = { ...process.env, HAPPIER_HOME_DIR: homeDir };
+    env = { ...process.env, HAPPIER_HOME_DIR: homeDir, HAPPIER_FIRST_PARTY_INSTALL_HOME: homeDir };
   });
   afterEach(async () => {
+    vi.mocked(symlink).mockReset();
     await rm(homeDir, { recursive: true, force: true });
   });
 
@@ -160,6 +166,45 @@ describe('runManagedCliUpdate — the one CLI update transaction', () => {
       });
     });
   }
+
+  it('retries a first dev update after the payload is promoted but its shim cannot be written', async () => {
+    await withPlatform('linux', async () => {
+      await installInitial('1.0.0');
+      const channel = 'publicdev';
+      const targetVersion = '2.0.0-dev.1';
+      const layout = resolveFirstPartyInstallLayout({ componentId: 'happier-cli', channel, processEnv: env });
+      const devShim = join(layout.shimDir, 'hdev');
+      const stableShim = join(layout.shimDir, 'happier');
+      const defaultChannelPath = resolveDefaultManagedReleaseChannelStatePath({ processEnv: env });
+      const defaultChannelBefore = await readFile(defaultChannelPath, 'utf8');
+      const update = () => runManagedCliUpdate({
+        channel, processEnv: env, preparePayload: prepareFrom(targetVersion),
+        readVersion: readFixtureVersion, restartServiceDaemon: null,
+        onProgress: ({ phase }) => {
+          if (phase === 'finalizing') {
+            vi.mocked(symlink).mockRejectedValueOnce(new Error('Cannot write the dev shim'));
+          }
+        },
+      });
+
+      expect(await update()).toMatchObject({
+        outcome: 'failed', previousVersion: null, targetVersion,
+        message: expect.stringContaining('Cannot write the dev shim'),
+      });
+      expect(vi.mocked(symlink)).toHaveBeenLastCalledWith(expect.any(String), devShim);
+      expect(existsSync(devShim)).toBe(false);
+      const afterFailure = await readInstalledVersionMarkers(layout);
+      vi.mocked(symlink).mockReset();
+      await expect(runManagedCliUpdate({
+        channel, processEnv: env, preparePayload: prepareFrom(targetVersion),
+        readVersion: readFixtureVersion, restartServiceDaemon: null,
+      })).resolves.toMatchObject({ outcome: 'succeeded' });
+      expect(await readFixtureVersion(devShim)).toBe(targetVersion);
+      expect(afterFailure).toEqual({ currentVersionId: null, previousVersionId: null });
+      expect(await readFixtureVersion(stableShim)).toBe('1.0.0');
+      expect(await readFile(defaultChannelPath, 'utf8')).toBe(defaultChannelBefore);
+    });
+  });
 
   it('reclaims an install lock its holder abandoned (stale by the lock owner\'s rule)', async () => {
     await installInitial('1.0.0');
