@@ -859,6 +859,9 @@ async function initializeVoiceAgentHandleWithAccount(
                 const isNotFound = code === 'execution_run_not_found';
                 const isNotAllowed = code === 'execution_run_not_allowed' && !requiresPersistentHiddenVoiceTranscript();
 
+                if (code === 'AGENT_RESUME_PROVIDER_STATE_MISSING' && shouldUseProviderResume() && resolveReplaySeedRequest()) {
+                    return await startOnce({ existingRunId: null, resumeWhenInactive: false, resumeHandle: null });
+                }
                 if (canRetryFreshStart && isNotFound) {
                     if (shouldUseProviderResume()) {
                         if (!startResumeHandle && !fallbackToReplay) throw error;

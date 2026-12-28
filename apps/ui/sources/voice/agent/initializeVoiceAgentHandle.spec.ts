@@ -671,6 +671,8 @@ describe('initializeVoiceAgentHandle', () => {
         { source: 'binding', read: 'wake after LIST' },
         { source: 'binding', read: 'turn acquisition failure' },
         { source: 'binding', read: 'ensure refusal' },
+        { source: 'binding', read: 'provider state missing' },
+        { source: 'binding', read: 'provider state missing with replay disabled' },
         { source: 'binding', read: 'read failure after ensure' },
         { source: 'binding', read: 'ephemeral' },
         { source: 'binding', read: 'missing' },
@@ -693,6 +695,7 @@ describe('initializeVoiceAgentHandle', () => {
                 providers: {
                 ...voice.providers, local_conversation: { schemaVersion: 1, config: { ...local, agent: {
                     ...local.agent, resumabilityMode: 'provider_resume',
+                    providerResume: { fallbackToReplay: read !== 'provider state missing with replay disabled' },
                     transcript: { persistenceMode: read === 'read failure after ensure' ? 'ephemeral' : 'persistent' },
                 } } },
             } } }, current.settings) },
@@ -778,6 +781,24 @@ describe('initializeVoiceAgentHandle', () => {
                 await transport.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
                 expect(transport.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID)?.voiceAgentId).toBe(run.runId);
                 expect(ensuredRuns).toEqual([{ sessionId: carrierId, runId: run.runId, resume: true }]);
+            } else if (read === 'provider state missing' || read === 'provider state missing with replay disabled') {
+                refusedEnsureCode = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
+                if (read === 'provider state missing') {
+                    start.mockResolvedValueOnce({ ok: true, runId: 'replayed-voice-run', created: true });
+                    expect((await initialize()).voiceAgentId).toBe('replayed-voice-run');
+                    expect(startedSessions).toEqual([carrierId]);
+                    expect(admittedStart()).toMatchObject({
+                        replay: { kind: 'voice_session.v1', previousSessionId: carrierId, transcriptEpoch: 0 },
+                    });
+                    expect(admittedStart().resumeHandle).toBeUndefined();
+                    expect(readBinding()?.runId).toBe('replayed-voice-run');
+                } else {
+                    await expect(initialize()).rejects.toMatchObject({ rpcErrorCode: 'AGENT_RESUME_PROVIDER_STATE_MISSING' });
+                    expect(startedSessions).toEqual([]);
+                    expect(readBinding()).toEqual(binding);
+                }
+                expect(ensuredRuns).toEqual([{ sessionId: carrierId, runId: run.runId, resume: true }]);
+                expect(sessionExecutionRunStop).not.toHaveBeenCalled();
             } else if (read === 'ensure refusal' || read === 'read failure after ensure') {
                 if (read === 'ensure refusal') refusedEnsureCode = 'execution_run_not_allowed';
                 else {

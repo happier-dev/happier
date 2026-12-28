@@ -121,9 +121,26 @@ describe('direct-media provider-state carrier discovery', () => {
     expect(discovered).toBe('history');
   });
 
-  it('returns empty without creating when lookup has no exact carrier or hydration is unavailable', async () => {
+  it('reports an unresolved carrier read and can find it when opened again', async () => {
+    const history = carrierSession({ id: 'history' });
+    await installCandidates([history]);
+    http.answer(homeId, '/v2/sessions/history', { status: 503, body: { error: 'server_unavailable' } });
+    await expect(discover()).rejects.toMatchObject({
+      cause: { kind: 'retryable_failure', errorCode: 'http_error', sessionId: 'history' },
+    });
+    await installCandidates([history]);
+    await expect(discover()).resolves.toBe('history');
+  });
+
+  it('continues past an unresolved candidate when a later carrier is available', async () => {
+    await installCandidates([carrierSession({ id: 'unavailable' }), carrierSession({ id: 'history' })]);
+    http.answer(homeId, '/v2/sessions/unavailable', { status: 503, body: { error: 'server_unavailable' } });
+    await expect(discover()).resolves.toBe('history');
+  });
+
+  it('returns empty without creating when the carrier is confirmed missing', async () => {
     await installCandidates([carrierSession({ id: 'history' })]);
-    http.answer(homeId, '/v2/sessions/history', { status: 404, body: { error: 'not_found' } });
+    http.answer(homeId, '/v2/sessions/history', { status: 404, body: { error: 'Session not found' } });
     expect(await discover()).toBeNull();
     expect(http.requestsFor('/v1/sessions/history/messages')).toEqual([]);
     expect(http.requestsFor('/v1/sessions').some(request =>

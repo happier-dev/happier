@@ -965,7 +965,7 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     }
   });
 
-  it('forgets persisted history-carrier metadata before any Voice attempt after a fresh composition', async () => {
+  it('retries a failed history read before forgetting persisted xAI state and reopening Voice', async () => {
     await environment.installSettings(true);
     environment.installProviderConversationMetadata(XAI_HISTORY_SESSION_ID, 'conv-from-prior-process');
     const directTargetSessionId = 'direct-target-with-independent-state';
@@ -995,6 +995,19 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     voiceSessionBindingStore.getState().unbind(XAI_HISTORY_SESSION_ID);
 
     try {
+      answerHome = (path, init) => path === `/v2/sessions/${XAI_HISTORY_SESSION_ID}`
+        && (init?.method ?? 'GET') === 'GET' ? Response.json({}, { status: 503 }) : null;
+      await expect(performVoiceAdapterRuntimeAction(
+        'happier.voice.xai/realtime-grok',
+        'forget_provider_conversation',
+      )).resolves.toEqual({ status: 'failed', code: 'voice_runtime_action_failed' });
+      expect(readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID),
+        'happier.voice.xai/realtime-grok',
+      )).toMatchObject({ conversationId: 'conv-from-prior-process' });
+      expect(patchSessionMetadata).not.toHaveBeenCalled();
+
+      answerHome = null;
       await expect(performVoiceAdapterRuntimeAction(
         'happier.voice.xai/realtime-grok',
         'forget_provider_conversation',
@@ -1012,6 +1025,9 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(providerFetch).not.toHaveBeenCalled();
       expect(FakeWebSocket.instances).toHaveLength(0);
       expect(composed.providerFetch).not.toHaveBeenCalled();
+
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      expect(new URL(FakeWebSocket.instances[0]!.url).searchParams.has('conversation_id')).toBe(false);
     } finally {
       await composed.runtime.dispose();
       composed.hostLease.revoke();
