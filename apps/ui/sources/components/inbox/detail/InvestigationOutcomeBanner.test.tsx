@@ -91,6 +91,17 @@ describe('Investigation outcome banner', () => {
     );
   });
 
+  it('shows the Machine reload cause and repair on an investigation refusal', async () => {
+    const screen = await render({ kind: 'unavailable', code: 'SOURCE_RUNTIME_RELOAD_REQUIRED' });
+    expect(screen.getTextContent()).toContain('session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED');
+    expect(screen.getTextContent()).toContain('workflows.recovery.reloadSourceRuntime');
+    await screen.unmount();
+
+    const unknown = await render({ kind: 'unavailable', code: 'unrecognizedInvestigationRefusal' });
+    expect(unknown.getTextContent()).toContain('common.requestFailed');
+    expect(unknown.getTextContent()).not.toContain('workflows.recovery.reloadSourceRuntime');
+  });
+
   it('keeps the set-up step for a catalog that answered with no investigation', async () => {
     const screen = await render({ kind: 'unavailable', code: 'configuredActionUnavailable', recovery: 'configure' });
     expect(screen.getTextContent()).toContain(

@@ -46,7 +46,7 @@ import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/mac
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
-import { presentExecutionRunStartupUnavailable, presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunStartupUnavailable, presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, presentSessionStartupFailureRecovery, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { presentStartSavedSecretUnavailable, readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage, type SessionSpawnFailureCodePlacement } from './sessionSpawnFailurePresentation';
@@ -699,6 +699,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     if (code === 'session_runner_unavailable') return t('errors.sessionRunnerUnavailable');
     const runStartupUnavailable = presentExecutionRunStartupUnavailable(code);
     if (runStartupUnavailable) return runStartupUnavailable;
+    const startupRecovery = presentSessionStartupFailureRecovery([code]);
+    if (startupRecovery) return startupRecovery.message;
     // A Home or Machine answer the reader could not parse; the code alone says nothing to a person.
     if (code === 'invalid_response') return t('errors.unreadableReply');
     // A read of the Home that got no answer: a lost connection, or a Home that is down behind its proxy.

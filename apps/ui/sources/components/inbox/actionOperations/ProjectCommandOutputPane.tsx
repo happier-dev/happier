@@ -156,7 +156,7 @@ export const ProjectCommandOutputPane = React.memo(
           {...(page ? { sizing: hugsOutput ? 'content' as const : 'fill' as const } : {})}
           toolbarActionsStart={
             <>
-            {attachment.kind === 'projectCommand' ? (
+            {attachment.kind === 'projectCommand' && !props.terminalId ? (
               <IconButton
                 testID="project-command-output.copy"
                 iconName="copy"

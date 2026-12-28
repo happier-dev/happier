@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import type { FailureAgentActionsReadResult } from '@/hooks/inbox/accountNoticeInvestigation';
 import type { HealthNoticeInvestigationOutcome } from './healthNoticeInvestigation';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -127,6 +128,36 @@ describe('Inbox notice detail', () => {
         subject={{ kind: 'service', machineId: 'machine-1', service: null, open: true, investigable: false }} />,
     );
     expect(screen.getTextContent()).toContain('inbox.work.healthNotice.where');
+  });
+
+  it('holds Investigate pending, shows catalog refusals and retries before starting a configured action', async () => {
+    let finishRead: (answer: FailureAgentActionsReadResult) => void = () => {};
+    const readAgentActions = vi.fn(() => new Promise<FailureAgentActionsReadResult>(resolve => { finishRead = resolve; }));
+    const launch = vi.fn(async () => ({ kind: 'started' as const }));
+    const line = 'investigation.agentActions.unavailable';
+    const screen = await renderScreen(
+      <InboxNoticeDetail title="Service health check failed" body={null} source={null} createdAt={Date.now()}
+        serverId="home-a" onDismiss={async () => {}}
+        subject={{ kind: 'service', machineId: 'machine-1', service: 'api', open: true, investigable: true }}
+        investigation={{ readAgentActions, launch }} />,
+    );
+    expect(screen.findAllByType(AgentActionButton)[0]?.props.pending).toBe(true);
+    await act(async () => { finishRead({ kind: 'unavailable', code: 'plugin_surface_client_action_unavailable' }); });
+    expect(screen.findAllByType(AgentActionButton)).toHaveLength(0);
+    await screen.pressByTestIdAsync(`${line}-details-toggle`);
+    expect(screen.getTextContent()).toContain('plugin_surface_client_action_unavailable');
+    await screen.pressByTestIdAsync(`${line}-action`);
+    await act(async () => { finishRead([]); });
+    expect(screen.findAllByType(AgentActionButton)).toHaveLength(0);
+    expect(screen.getTextContent()).toContain('inbox.work.healthNotice.agentActionsNotConfigured');
+    expect(launch).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync(`${line}-action`);
+    await act(async () => { finishRead([{ actionId: 'read-health', label: 'Read health', launchMode: 'start', startable: true }]); });
+    const [configured] = screen.findAllByType(AgentActionButton);
+    expect(configured?.props.title).toBe('Read health');
+    expect(configured?.props.pending).toBe(false);
+    await act(async () => { configured?.props.onLaunch('start'); });
+    expect(launch).toHaveBeenCalledOnce();
   });
 
   it('shows the typed refusal when the Session exists but its input was rejected', async () => {

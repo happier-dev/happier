@@ -111,7 +111,7 @@ describe('Project command output with a docked terminal', () => {
       domainRef: { kind: 'projectCommand', purpose: 'script', serverId: 'home', machineId: 'machine',
         workspaceRefId: 'workspace', cwd: '/repo', terminalId: 'pty-1' } },
   };
-  const render = async (host = true, openInTerminal = true, owner?: 'wait' | 'script' | 'setup') => {
+  const render = async (host = true, openInTerminal = true, owner?: 'wait' | 'script' | 'setup', terminalId?: string) => {
     viewportWidth = openInTerminal ? 1200 : 390;
     const serverId = await homes.addHome({ name: 'Project Home', serverUrl: 'https://project-output.test', accountId: 'account' });
     storage.getState().activateProfileScope({ serverId, accountId: 'account' });
@@ -166,7 +166,7 @@ describe('Project command output with a docked terminal', () => {
       }
       if (owner === 'script') return <ProjectScriptRow testID="script" workspace={{ serverId, workspaceId: 'workspace', machineId: 'machine', rootPath: '/repo' }}
         name="test" command="exit 1" badge={null} portable={false} operation={operation} idleText="" pending={false} failureCode={null} compact={false} onRun={() => {}} />;
-      return <ProjectCommandOutputPane operation={operation} title="test"
+      return <ProjectCommandOutputPane operation={operation} title="test" terminalId={terminalId}
         onOpenInTerminal={output.opensInTerminal ? () => {} : undefined} onOpenDetail={() => {}} />;
     }
     const screen = await renderScreen(<AppPaneProvider>
@@ -217,6 +217,19 @@ describe('Project command output with a docked terminal', () => {
     await act(async () => { expect(await openThroughAction(false)).toBe(false); });
     expect(Modal.show).not.toHaveBeenCalled();
     await screen.unmount();
+  });
+
+  it('offers operation Copy only when the pane follows the operation attachment', async () => {
+    const { screen: earlierStep } = await render(false, true, undefined, 'pty-earlier-step');
+    await vi.waitFor(() => expect(rpc.mock.calls.some(([request]) => (
+      request.method === RPC_METHODS.DAEMON_TERMINAL_STREAM_READ_BYTES && request.payload.terminalId === 'pty-earlier-step'
+    ))).toBe(true));
+    expect(earlierStep.findByTestId('project-command-output.copy')).toBeNull();
+    await earlierStep.unmount();
+
+    const { screen: operation } = await render(false);
+    expect(operation.findByTestId('project-command-output.copy')).not.toBeNull();
+    await operation.unmount();
   });
 
   it('mounts the PTY inline when the host tab does not show it', async () => {
