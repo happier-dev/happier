@@ -22,6 +22,7 @@ export type TranscriptViewportAnchorResolvableItem = Readonly<{
     kind?: unknown;
     messageId?: unknown;
     seq?: unknown;
+    groupId?: unknown;
     thinkingGroupMessageIds?: unknown;
     toolMessageId?: unknown;
     toolMessageIds?: unknown;
@@ -98,6 +99,18 @@ export function resolveTranscriptViewportAnchorIndex(params: Readonly<{
     ));
     if (itemIndex >= 0) return itemIndex;
 
+    const recoveredIndex = recoverAnchorIndex(params);
+    if (recoveredIndex == null) return null;
+    // A group's caps borrow its first tool's message, and a reload renames the group.
+    // The recorded offset belongs to the cap, so return to the same cap of the found group.
+    const cap = /#(?:header|expand|footer)$/.exec(params.anchor.itemId)?.[0];
+    const groupId = params.items[recoveredIndex]?.groupId;
+    if (!cap || typeof groupId !== 'string') return recoveredIndex;
+    const capIndex = params.items.findIndex((item) => item.id === `${groupId}${cap}`);
+    return capIndex >= 0 ? capIndex : recoveredIndex;
+}
+
+function recoverAnchorIndex(params: Parameters<typeof resolveTranscriptViewportAnchorIndex>[0]): number | null {
     const messageId = typeof params.anchor.messageId === 'string' && params.anchor.messageId.length > 0
         ? params.anchor.messageId
         : null;
