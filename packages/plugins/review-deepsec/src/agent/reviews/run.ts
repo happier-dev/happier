@@ -15,7 +15,7 @@ import { resolveDeepSecExecutable } from './executable.js';
 import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
 import type { DeepSecProviderRoute } from '../providerBinding.js';
 import { parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
-import { readDeepSecIncompleteCoverage } from './tempFiles.js';
+import { readDeepSecCoverage } from './tempFiles.js';
 import { DEEPSEC_SCOPE_FAILED } from './scopePreflight.js';
 
 export type DeepSecTempFileRequest = Readonly<{
@@ -52,7 +52,11 @@ export type DeepSecTempFiles = Readonly<{
 type DeepSecUsageEvent = Extract<AgentFiniteExecutionRunProgressEvent, { kind: 'usage-observed' }>;
 type DeepSecUsageUnavailable = 'not_reported' | 'unavailable';
 
-export type DeepSecReviewRunResult = Readonly<{ usageUnavailable?: DeepSecUsageUnavailable; incompletePaths?: readonly string[] }> & (
+export type DeepSecReviewRunResult = Readonly<{
+  usageUnavailable?: DeepSecUsageUnavailable;
+  incompletePaths?: readonly string[];
+  limitedCoverage?: Readonly<{ reviewed: number; total: number }>;
+}> & (
   | Readonly<{
       status: 'completed';
       result: PluginProcessResult;
@@ -101,6 +105,7 @@ export type RunDeepSecReviewParams = Readonly<{
   model?: string;
   thinkingLevel?: DeepSecThinkingLevel;
   concurrency?: number;
+  limit?: number;
   folder?: string;
   agentCli?: 'claude' | 'codex';
   readiness?: Readonly<{
@@ -437,6 +442,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       model: params.model,
       thinkingLevel: params.thinkingLevel,
       concurrency: params.concurrency,
+      limit: params.limit,
       folder: params.folder,
       agentCli: params.agentCli,
       rootPath: params.cwd,
@@ -454,7 +460,10 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         : { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'), result: exportResult, usageUnavailable };
     }
     const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
-    const incompletePaths = await readDeepSecIncompleteCoverage(join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files'));
+    const coverage = await readDeepSecCoverage(
+      join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files'),
+      audit && params.limit !== undefined ? { folder: params.folder } : undefined,
+    );
     if (processFailed) {
       if (!audit && exportedEntries.length === 0) {
         return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable };
@@ -466,10 +475,10 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         result: processResult,
         exportedEntries,
         usageUnavailable,
-        incompletePaths,
+        ...coverage,
       };
     }
-    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable, incompletePaths };
+    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable, ...coverage };
   } finally {
     try { await params.tempFiles.cleanup(); }
     catch { params.onCleanupFailure?.(); }

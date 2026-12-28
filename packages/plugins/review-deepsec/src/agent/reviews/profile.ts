@@ -37,6 +37,13 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
     metadata: { reviewScopes, reviewDefaultScopes: reviewScopes, reviewCostConsentOption: 'confirmedCostWarning', reviewCostConsentText: deepSecCostConsentText, savedReviewImport: true },
     optionsInputHints: { fields: [
       { path: 'concurrency', title: { key: 'bundledPlugins.reviewDeepsec.text.parallelBatches', fallback: 'Parallel batches' }, widget: 'integer' as const },
+      ...(repositoryAudit ? [{
+        path: 'limit',
+        title: { key: 'deepSec.options.limit.title', fallback: 'First N files' },
+        description: { key: 'deepSec.options.limit.description', fallback: 'Review at most this many files from the scan.' },
+        unsetLabel: { key: 'deepSec.options.limit.unset', fallback: 'All files' },
+        widget: 'integer' as const,
+      }] : []),
       ...(repositoryAudit ? [{ path: 'folder', title: { key: 'bundledPlugins.reviewDeepsec.text.folder', fallback: 'Folder' }, widget: 'text' as const }] : []),
       {
         path: 'thinkingLevel', title: { key: 'bundledPlugins.shared.reasoningEffort', fallback: 'Reasoning effort' }, widget: 'select' as const,
@@ -48,7 +55,10 @@ export function createDeepSecReviewExecutionProfile(kind: DeepSecReviewProfileKi
       additionalProperties: false as const,
       properties: {
         concurrency: { type: 'integer' as const, minimum: 1, title: 'Parallel batches' },
-        ...(repositoryAudit ? { folder: { type: 'string' as const, minLength: 1, title: 'Folder' } } : {}),
+        ...(repositoryAudit ? {
+          folder: { type: 'string' as const, minLength: 1, title: 'Folder' },
+          limit: { type: 'integer' as const, minimum: 1, title: 'First N files', description: 'Review at most this many files from the scan. Leave blank to review all files.' },
+        } : {}),
         mode: { type: 'string' as const, enum: [...DEEPSEC_REVIEW_MODES], title: 'Review scope' },
         profileId: { type: 'string' as const, enum: [DEEPSEC_REVIEW_PROFILE_ID, DEEPSEC_SECURITY_AUDIT_PROFILE_ID] },
         thinkingLevel: { type: 'string' as const, enum: [...DEEPSEC_THINKING_LEVELS], title: 'Reasoning effort' },

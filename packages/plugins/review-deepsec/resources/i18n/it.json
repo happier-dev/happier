@@ -1,0 +1,5 @@
+{
+  "deepSec.options.limit.title": "Primi N file",
+  "deepSec.options.limit.description": "Esamina al massimo questo numero di file rilevati.",
+  "deepSec.options.limit.unset": "Tutti i file"
+}

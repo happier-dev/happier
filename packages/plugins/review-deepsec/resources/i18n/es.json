@@ -1,0 +1,5 @@
+{
+  "deepSec.options.limit.title": "Primeros N archivos",
+  "deepSec.options.limit.description": "Revisa como máximo esta cantidad de archivos del análisis.",
+  "deepSec.options.limit.unset": "Todos los archivos"
+}

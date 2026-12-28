@@ -154,6 +154,10 @@ what to do. A repository audit reads the repository or the selected folder.
 DeepSec 2.3.12's native `--diff` selects filenames and then reads current root
 files, so that flag alone cannot review arbitrary captured endpoint bytes.
 
+For an audit, set **First N files** to bound how many files from the scan
+DeepSec investigates. Leave it blank to consider every file in the scan. When
+DeepSec has reviewed fewer files, the Review reports how many it covered.
+
 ## What Happier can drive
 
 - **Provider model selection** is available for development review Runs under the restrictions above, not as a general DeepSec Session model picker.

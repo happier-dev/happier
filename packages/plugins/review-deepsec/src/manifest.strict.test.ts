@@ -12,7 +12,10 @@ describe('DeepSec strict plugin manifest', () => {
       expect(profile.optionsInputHints?.fields).toEqual([
         { path: 'concurrency', title: expect.objectContaining({ fallback: 'Parallel batches' }), widget: 'integer' },
         ...(profile.id === 'repository-security-audit'
-          ? [{ path: 'folder', title: expect.objectContaining({ fallback: 'Folder' }), widget: 'text' }] : []), {
+          ? [
+            expect.objectContaining({ path: 'limit', widget: 'integer', unsetLabel: expect.objectContaining({ fallback: 'All files' }) }),
+            { path: 'folder', title: expect.objectContaining({ fallback: 'Folder' }), widget: 'text' },
+          ] : []), {
         path: 'thinkingLevel', title: expect.objectContaining({ fallback: 'Reasoning effort' }), widget: 'select',
         options: DEEPSEC_THINKING_LEVELS.map(value => ({ value, label: expect.objectContaining({ fallback: value }) })),
       }]);

@@ -1,0 +1,5 @@
+{
+  "deepSec.options.limit.title": "前 N 个文件",
+  "deepSec.options.limit.description": "最多审查扫描发现的这么多个文件。",
+  "deepSec.options.limit.unset": "所有文件"
+}

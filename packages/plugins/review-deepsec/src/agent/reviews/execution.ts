@@ -43,6 +43,7 @@ type NormalizedDeepSecStart = Readonly<{
   agentCli?: DeepSecAgentCli | null;
   thinkingLevel?: DeepSecThinkingLevel;
   concurrency?: number;
+  limit?: number;
   folder?: string;
   projectId?: string;
   workspaceId?: string;
@@ -124,6 +125,7 @@ function normalizeDeepSecStart(params: Readonly<{
     mode,
     instructions: readString(reviewInput.instructions),
     concurrency: typeof engineConfig.concurrency === 'number' ? engineConfig.concurrency : undefined,
+    limit: typeof engineConfig.limit === 'number' ? engineConfig.limit : undefined,
     folder: mode === 'repository_security_audit' ? readString(engineConfig.folder) : undefined,
     ...(scmScope ? { scmScope } : {}),
     confirmedCostWarning:
@@ -248,13 +250,16 @@ function createOutput(params: Readonly<{
   const coverageNotice = !incompletePaths ? undefined
     : incompletePaths.length === 0 ? 'DeepSec did not fully read some files.'
       : `DeepSec did not fully read ${incompletePaths.length === 1 ? '1 file' : `${incompletePaths.length} files`}: ${incompletePaths.map(markdownCode).join(', ')}`;
+  const limitedCoverage = params.runResult.limitedCoverage;
+  const limitedCoverageNotice = limitedCoverage
+    ? `DeepSec reviewed ${limitedCoverage.reviewed} of ${limitedCoverage.total} files from the scan.` : undefined;
   const output: ReviewFindingsV2 = {
     runRef: {
       runId: params.runId,
       callId: `deepsec:${params.runId}`,
       backendId: 'deepsec',
     },
-    reviewOutcome: params.runResult.status === 'completed' ? (params.folder || incompletePaths ? 'partial' : 'complete')
+    reviewOutcome: params.runResult.status === 'completed' ? (params.folder || incompletePaths || limitedCoverage ? 'partial' : 'complete')
       : params.runResult.status === 'partial' ? 'partial' : 'failed',
     summary: readiness
       ? 'DeepSec review readiness failed.'
@@ -263,7 +268,7 @@ function createOutput(params: Readonly<{
         : partialDiagnostics
           ? `DeepSec reported ${findingCount(count)} before it stopped early.`
           : `DeepSec reported ${findingCount(count)}.`,
-    overviewMarkdown: [overviewMarkdown, coverageNotice, usageNotice].filter(Boolean).join('\n\n'),
+    overviewMarkdown: [overviewMarkdown, limitedCoverageNotice, coverageNotice, usageNotice].filter(Boolean).join('\n\n'),
     findings: [...params.findings],
     questions: [],
     assumptions: [],
@@ -306,7 +311,7 @@ function createOutput(params: Readonly<{
         : failureDiagnostics
           ? { diagnostics: failureDiagnostics }
           : {}),
-    ...(params.runResult.status === 'partial' || incompletePaths
+    ...(params.runResult.status === 'partial' || incompletePaths || limitedCoverage
       ? { limits: { findingsTruncated: true, patchesTruncated: false } }
       : {}),
   };
@@ -436,6 +441,7 @@ function createRuntime(
         preferredExecutablePath: startInput.preferredExecutablePath,
         thinkingLevel: startInput.thinkingLevel,
         concurrency: startInput.concurrency,
+        limit: startInput.limit,
         folder: startInput.folder,
         agentCli: agentCli === 'both' ? 'codex' : agentCli ?? undefined,
         exec: context.services.exec,

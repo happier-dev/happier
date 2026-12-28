@@ -1,0 +1,5 @@
+{
+  "deepSec.options.limit.title": "Pierwsze N plików",
+  "deepSec.options.limit.description": "Sprawdza co najwyżej tyle plików ze skanowania.",
+  "deepSec.options.limit.unset": "Wszystkie pliki"
+}

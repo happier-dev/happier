@@ -32,6 +32,7 @@ export type DeepSecCommandInput = Readonly<{
   model?: string;
   thinkingLevel?: DeepSecThinkingLevel;
   concurrency?: number;
+  limit?: number;
   folder?: string;
   agentCli?: 'claude' | 'codex';
   rootPath?: string;
@@ -79,6 +80,7 @@ export function buildDeepSecCommand(input: DeepSecCommandInput): readonly string
 function buildProcessCommand(input: DeepSecCommandInput): readonly string[] {
   const command = ['process', ...PROJECT_ARGS, ...(input.rootPath ? ['--root', input.rootPath] : [])];
   if (input.mode === 'repository_security_audit_process') {
+    if (input.limit !== undefined) command.push('--limit', String(input.limit));
     if (input.folder === undefined) return command;
     const folder = normalizeSafeOutputPath(input.folder);
     if (!folder) throw new Error('DeepSec requires a folder path relative to the repository.');

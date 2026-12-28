@@ -811,6 +811,48 @@ describe('activate', () => {
     expect(serialized).not.toContain('/private/deepsec/workspace/token.log');
   });
 
+  it.each([undefined, 2])('passes the audit file limit and reports reduced coverage (%s)', async limit => {
+    const fixture = createRuntimeContext({
+      async run(request) {
+        if (request.args?.[0] !== 'process') return runEmptyReview(request);
+        const data = request.env?.DEEPSEC_DATA_ROOT;
+        if (!data) throw new Error('Expected the native review data root');
+        const files = join(data, 'happier-review', 'files');
+        await mkdir(files, { recursive: true });
+        const limitIndex = request.args.indexOf('--limit');
+        const analyzed = limitIndex < 0 ? 3 : Number(request.args[limitIndex + 1]);
+        for (const index of [1, 2, 3]) {
+          await writeFile(join(files, `${index}.json`), JSON.stringify({
+            filePath: `src/file-${index}.ts`,
+            status: index <= analyzed ? 'analyzed' : 'pending',
+            analysisHistory: index <= analyzed ? [{ phase: 'process' }] : [],
+          }));
+        }
+        return processResult();
+      },
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const request = createOpenRequest({ mode: 'repository_security_audit', profileLocalId: 'repository-security-audit' });
+    const opened = await runtime.executionRuns?.open({
+      ...request,
+      input: { ...request.input, structuredInput: { ...request.input.structuredInput,
+        engines: { deepsec: { confirmedCostWarning: true, ...(limit === undefined ? {} : { limit }) } } } },
+    }, fixture.context);
+    if (!opened) throw new Error('Expected native DeepSec execution run');
+    try {
+      const events = await watchToTerminal(opened);
+      const review = readStructuredOutput(events);
+      expect(events.at(-1)?.kind).toBe('run-complete');
+      if (limit === undefined) {
+        expect(fixture.run.mock.calls.find(([call]) => call.args?.[0] === 'process')?.[0].args).not.toContain('--limit');
+        expect(review.reviewOutcome).toBe('complete');
+      } else {
+        expect(review.reviewOutcome).toBe('partial');
+        expect(review.overviewMarkdown).toMatch(/2 of 3/);
+      }
+    } finally { await opened.dispose(); }
+  });
+
   it('selects repository audit mode from the canonical execution-run profile', async () => {
     expect(PLUGIN_MANIFEST.contributes?.executionRunProfiles?.find(profile => profile.id === 'repository-security-audit')?.defaults.retention)
       .toBe('ephemeral');

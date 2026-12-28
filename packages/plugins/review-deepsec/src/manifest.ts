@@ -13,6 +13,9 @@ const createDeepSecRuntime: AgentRuntimeFactory = () => Object.freeze({
   executionRuns: createDeepSecExecutionRunFactory(),
 });
 
+const locales = ['en', 'ca', 'de', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const;
+const translations = locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
+
 export const DEEPSEC_PLUGIN = definePlugin({
   id: 'happier.review.deepsec',
   version: '0.0.0',
@@ -86,7 +89,11 @@ export const DEEPSEC_PLUGIN = definePlugin({
     review: createDeepSecReviewExecutionProfile('review'),
     'repository-security-audit': createDeepSecReviewExecutionProfile('repository_security_audit'),
   },
+  ui: { translations },
   resources: {
+    ...Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
+      kind: 'asset' as const, path: `resources/i18n/${locale}.json`, contentType: 'application/json',
+    }])),
     'review-prompt-resource': {
       kind: 'prompt',
       path: './resources/review-prompt.md',

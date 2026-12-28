@@ -1,0 +1,5 @@
+{
+  "deepSec.options.limit.title": "Primers N fitxers",
+  "deepSec.options.limit.description": "Revisa com a màxim aquest nombre de fitxers detectats.",
+  "deepSec.options.limit.unset": "Tots els fitxers"
+}

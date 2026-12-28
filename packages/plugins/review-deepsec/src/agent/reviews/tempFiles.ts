@@ -41,7 +41,13 @@ export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
 }
 
 /** DeepSec stores the batch's coverage report on each analyzed file, even files with no findings. */
-export async function readDeepSecIncompleteCoverage(directory: string): Promise<readonly string[] | undefined> {
+export async function readDeepSecCoverage(directory: string, limitedScope?: Readonly<{ folder?: string }>): Promise<{
+  incompletePaths?: readonly string[];
+  limitedCoverage?: Readonly<{ reviewed: number; total: number }>;
+}> {
+  let total = 0;
+  let reviewed = 0;
+  const folder = limitedScope?.folder && normalizeSafeOutputPath(limitedScope.folder);
   const skippedPaths = new Set<string>();
   let incomplete = false;
   async function visit(path: string): Promise<void> {
@@ -61,7 +67,13 @@ export async function readDeepSecIncompleteCoverage(directory: string): Promise<
           if (error instanceof SyntaxError) continue;
           throw error;
         }
-        const history = record(data)?.analysisHistory;
+        const fileRecord = record(data);
+        const filePath = fileRecord?.filePath;
+        if (limitedScope && typeof filePath === 'string' && (!folder || filePath.startsWith(`${folder}/`))) {
+          total += 1;
+          if (fileRecord?.status === 'analyzed') reviewed += 1;
+        }
+        const history = fileRecord?.analysisHistory;
         if (!Array.isArray(history)) continue;
         const latest = history.map(record).filter(analysis => analysis && analysis.phase !== 'revalidate').at(-1);
         const refusal = record(latest?.refusal);
@@ -76,5 +88,8 @@ export async function readDeepSecIncompleteCoverage(directory: string): Promise<
     }
   }
   await visit(directory);
-  return incomplete || skippedPaths.size ? [...skippedPaths].sort() : undefined;
+  return {
+    ...(incomplete || skippedPaths.size ? { incompletePaths: [...skippedPaths].sort() } : {}),
+    ...(limitedScope && reviewed < total ? { limitedCoverage: { reviewed, total } } : {}),
+  };
 }

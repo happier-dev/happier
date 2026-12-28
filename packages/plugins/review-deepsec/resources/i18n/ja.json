@@ -1,0 +1,5 @@
+{
+  "deepSec.options.limit.title": "先頭 N 件のファイル",
+  "deepSec.options.limit.description": "スキャンで検出したファイルのうち、指定した件数までレビューします。",
+  "deepSec.options.limit.unset": "すべてのファイル"
+}

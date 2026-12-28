@@ -1,0 +1,5 @@
+{
+  "deepSec.options.limit.title": "Первые N файлов",
+  "deepSec.options.limit.description": "Проверяет не более указанного числа файлов, найденных при сканировании.",
+  "deepSec.options.limit.unset": "Все файлы"
+}
