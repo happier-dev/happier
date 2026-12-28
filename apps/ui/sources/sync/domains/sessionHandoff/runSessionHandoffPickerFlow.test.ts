@@ -180,11 +180,15 @@ describe('runSessionHandoffPickerFlow', () => {
         expect(showRequestFailureMock).toHaveBeenCalledWith(expect.objectContaining({ ok: false, errorCode: 'controller_unavailable' }));
         expect(progressArgs.onRetry).toBeTypeOf('function');
         effects.length = 0;
+        showRequestFailureMock.mockClear();
         const retryFrontDoor = vi.spyOn(frontDoor, 'createFrontDoorActionExecute').mockReturnValue(managedExecute);
         try {
             progressArgs.onRetry!();
-            // The retained acquisition resumes: it reads the same managed machine again, never acquires a second one.
-            await vi.waitFor(() => expect(effects).toEqual(['machines.managed.get', 'action.operations.get', 'machines.managed.get']));
+            // Retry reads the retained acquisition. Home has confirmed that creation ended.
+            await vi.waitFor(() => expect(showRequestFailureMock).toHaveBeenCalledWith(
+                expect.objectContaining({ ok: false, errorCode: 'enrollment_retired' }),
+            ));
+            expect(effects).toEqual(['machines.managed.get']);
         } finally {
             retryFrontDoor.mockRestore();
         }
