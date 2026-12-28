@@ -61,6 +61,24 @@ describe('EmbedAppearanceSection colours', () => {
         expect(next?.config.style?.mode).toBe('system');
     });
 
+    it('keeps invalid color text in its edited mode until reset', async () => {
+        const { EmbedAppearanceSection } = await import('./EmbedAppearanceSection');
+        const onChange = vi.fn<(next: EmbedDraft) => void>();
+        const draft: EmbedDraft = { ...DEFAULT_EMBED_DRAFT, config: { ...DEFAULT_EMBED_DRAFT.config, style: { v: 1, mode: 'system' } } };
+        const screen = await renderScreen(<EmbedAppearanceSection draft={draft} onChange={onChange} />);
+        await screen.pressByTestIdAsync('settings-embed-colors-header');
+        await act(async () => { screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', 'hotpink'); });
+        expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).not.toBeNull();
+        expect(onChange).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('settings-embed-colors-mode:dark');
+        expect(screen.findByTestId('settings-theme-color-error-dark-background.canvas')).toBeNull();
+        await screen.pressByTestIdAsync('settings-embed-colors-mode:light');
+        expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('hotpink');
+        await screen.pressByTestIdAsync('settings-theme-color-reset-light-background.canvas');
+        expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).toBeNull();
+    });
+
     it('shows each colour row its value in the edited mode', async () => {
         const { EmbedAppearanceSection } = await import('./EmbedAppearanceSection');
         const draft: EmbedDraft = { ...DEFAULT_EMBED_DRAFT, config: { ...DEFAULT_EMBED_DRAFT.config,

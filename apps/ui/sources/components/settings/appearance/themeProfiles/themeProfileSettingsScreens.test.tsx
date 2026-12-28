@@ -1249,9 +1249,8 @@ describe('Theme profile editor', () => {
         expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('#123456');
     });
 
-    it('rejects invalid colors and preserves the last valid preview value', async () => {
-        setThemeProfiles({ activeProfileIds: { light: 'ocean', dark: null }, profiles: [baseProfile('ocean')] });
-        const screen = await renderEditorScreen('ocean');
+    it('keeps invalid color text after leaving Colors and preserves the last valid preview value', async () => {
+        const screen = await renderEditorScreen('new');
 
         await act(async () => {
             screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', '#123456');
@@ -1260,6 +1259,23 @@ describe('Theme profile editor', () => {
 
         expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).not.toBeNull();
         expect(flattenTestStyle(screen.findByTestId('settings-theme-color-swatch-light-background.canvas')?.props.style).backgroundColor).toBe('#123456');
+        expect(screen.findByTestId('settings-theme-profile-save')?.props.accessibilityState?.disabled).toBe(true);
+
+        await screen.pressByTestIdAsync('settings-theme-profile-view:style');
+        await screen.pressByTestIdAsync('settings-theme-profile-view:colors');
+
+        expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('hotpink');
+        expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).not.toBeNull();
+        expect(flattenTestStyle(screen.findByTestId('settings-theme-color-swatch-light-background.canvas')?.props.style).backgroundColor).toBe('#123456');
+        await act(async () => { screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', '#654321'); });
+        expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).toBeNull();
+        expect(screen.findByTestId('settings-theme-profile-save')?.props.accessibilityState?.disabled).not.toBe(true);
+
+        await act(async () => { screen.changeTextByTestId('settings-theme-color-input-light-background.canvas', ''); });
+        expect(screen.findByTestId('settings-theme-color-input-light-background.canvas')?.props.value).toBe('');
+        await screen.pressByTestIdAsync('settings-theme-color-reset-light-background.canvas');
+        expect(screen.findByTestId('settings-theme-color-error-light-background.canvas')).toBeNull();
+        expect(screen.findByTestId('settings-theme-profile-save')?.props.accessibilityState?.disabled).not.toBe(true);
     });
 
     it('resets a token override to its fallback value', async () => {

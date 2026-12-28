@@ -18,6 +18,8 @@ export const ThemeColorPicker = React.memo(function ThemeColorPicker(props: Read
     value: string;
     onChange: (value: string) => void;
     onValidityChange?: (isValid: boolean) => void;
+    invalidText?: string;
+    onInvalidTextChange?: (text: string | undefined) => void;
     inputTestID?: string;
     previewTestID?: string;
     pickerTestID?: string;
@@ -40,11 +42,12 @@ export const ThemeColorPicker = React.memo(function ThemeColorPicker(props: Read
     const allowAlpha = props.allowAlpha !== false;
     const commit = React.useCallback((nextValue: string) => {
         if (props.disabled) return;
-        setTextValue(nextValue);
+        if (!props.onInvalidTextChange) setTextValue(nextValue);
         const committed = allowAlpha
             ? (isValidThemeProfileColorValue(nextValue) ? nextValue.trim() : null)
             : normalizeOpaqueThemeHexColor(nextValue);
         props.onValidityChange?.(committed !== null);
+        props.onInvalidTextChange?.(committed === null ? nextValue : undefined);
         if (committed !== null) {
             props.onChange(committed);
         }
@@ -122,7 +125,7 @@ export const ThemeColorPicker = React.memo(function ThemeColorPicker(props: Read
             </HappierPressable>
             <TextInput
                 testID={props.inputTestID}
-                value={textValue}
+                value={props.onInvalidTextChange ? props.invalidText ?? props.value : textValue}
                 onChangeText={commit}
                 onFocus={() => {
                     if (!props.disabled && !props.inline) setOpen(true);

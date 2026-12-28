@@ -208,7 +208,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
     }, [isNewProfile, router]);
     const [colorQuery, setColorQuery] = React.useState('');
     const codeEditorRef = React.useRef<CodeEditorHandle>(null);
-    const [invalidByToken, setInvalidByToken] = React.useState<Readonly<Record<string, boolean>>>({});
+    const [invalidByToken, setInvalidByToken] = React.useState<Readonly<Partial<Record<string, string>>>>({});
 
     const profileDisplayName = builtInDefinition && !isNewProfile ? t(builtInDefinition.translationKey) : draft?.name;
     const assetAppearance = React.useMemo(() => (
@@ -216,7 +216,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
     ), [draft, mode]);
     const groups = React.useMemo(() => buildThemeProfileTokenGroups(), []);
     const recentColors = React.useMemo(() => (draft ? getThemeProfileRecentColors(draft) : []), [draft]);
-    const hasInvalidColor = Object.values(invalidByToken).some(Boolean);
+    const hasInvalidColor = Object.keys(invalidByToken).length > 0;
     const hasInvalidProfileName = !readonly && draft ? sanitizeThemeProfileName(draft.name) === null : false;
     const saveDisabled = hasInvalidColor || hasInvalidProfileName;
 
@@ -285,16 +285,22 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
         setDraft((current) => current ? updateThemeProfileDraftColor(current, mode, tokenId, value, nowThemeProfileTimestamp()) : current);
     }, [mode, readonly]);
 
-    const updateInvalid = React.useCallback((tokenId: string, invalid: boolean) => {
+    const updateInvalid = React.useCallback((tokenId: string, text: string | undefined) => {
         if (readonly) return;
-        setInvalidByToken((current) => ({ ...current, [`${mode}:${tokenId}`]: invalid }));
+        const key = `${mode}:${tokenId}`;
+        setInvalidByToken((current) => {
+            if (current[key] === text) return current;
+            if (text !== undefined) return { ...current, [key]: text };
+            const { [key]: _removed, ...rest } = current;
+            return rest;
+        });
     }, [mode, readonly]);
 
     const resetToken = React.useCallback((tokenId: string) => {
         if (readonly) return;
-        setInvalidByToken((current) => ({ ...current, [`${mode}:${tokenId}`]: false }));
+        updateInvalid(tokenId, undefined);
         setDraft((current) => current ? resetThemeProfileDraftToken(current, mode, tokenId, nowThemeProfileTimestamp()) : current);
-    }, [mode, readonly]);
+    }, [mode, readonly, updateInvalid]);
 
     const resetMode = React.useCallback(() => {
         if (readonly || !draft) return;
@@ -404,7 +410,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
     }, [assetAppearance, readonly]);
     const resetSeed = React.useCallback((seed: 'canvas' | 'accent') => {
         if (readonly) return;
-        setInvalidByToken((current) => ({ ...current, [`${mode}:seed:${seed}`]: false }));
+        updateInvalid(`seed:${seed}`, undefined);
         setDraft((current) => {
             if (!current?.seeds) return current;
             const base = resolveThemeProfile({ mode: assetAppearance, profile: { ...current, seeds: undefined } }).colors;
@@ -414,7 +420,7 @@ function ThemeProfileEditorDraft({ profileId, previewRef, startFrom, requestedVi
             const { seeds: _previous, ...rest } = current;
             return unchanged ? { ...rest, updatedAt: nowThemeProfileTimestamp() } : { ...current, seeds, updatedAt: nowThemeProfileTimestamp() };
         });
-    }, [assetAppearance, mode, readonly]);
+    }, [assetAppearance, readonly, updateInvalid]);
     const updateRadius = React.useCallback((radius: ThemeRadiusScaleName) => {
         if (readonly) return;
         setDraft((current) => current ? { ...current, style: { ...current.style, radius }, updatedAt: nowThemeProfileTimestamp() } : current);

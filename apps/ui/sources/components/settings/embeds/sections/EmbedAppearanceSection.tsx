@@ -77,7 +77,7 @@ function CornerPreview(props: Readonly<{ radius: ThemeRadiusScaleName }>) {
 
 const EmbedColorsDisclosure = React.memo(function EmbedColorsDisclosure(props: EmbedDraftSectionProps) {
     const [expanded, setExpanded] = React.useState(false);
-    const [invalid, setInvalid] = React.useState<ReadonlySet<string>>(() => new Set());
+    const [invalid, setInvalid] = React.useState<ReadonlyMap<string, string>>(() => new Map());
     const style = props.draft.config.style ?? EMPTY_STYLE;
     // Colours are kept per mode. A fixed mode opens on its own colours; System edits either.
     const [editedMode, setEditedMode] = React.useState<ThemeProfileMode>(() => (style.mode === 'dark' ? 'dark' : 'light'));
@@ -92,6 +92,14 @@ const EmbedColorsDisclosure = React.memo(function EmbedColorsDisclosure(props: E
         else current[tokenId] = value;
         withStyle(props, { colors: { ...style.colors, [mode]: current } });
     };
+    const updateInvalid = (tokenId: string, text: string | undefined) => setInvalid((current) => {
+        const field = `${mode}:${tokenId}`;
+        if (current.get(field) === text) return current;
+        const next = new Map(current);
+        if (text === undefined) next.delete(field);
+        else next.set(field, text);
+        return next;
+    });
     return (
         <ExpandableItem
             testID="settings-embed-colors"
@@ -131,16 +139,14 @@ const EmbedColorsDisclosure = React.memo(function EmbedColorsDisclosure(props: E
                             contrastFix={resolved[token.id]!.contrast.fix}
                             mode={mode}
                             token={token}
-                            invalid={invalid.has(token.id)}
+                            invalidText={invalid.get(`${mode}:${token.id}`)}
                             recentColors={[]}
-                            onChange={(tokenId, value) => setColor(tokenId, value)}
-                            onInvalidChange={(tokenId, isInvalid) => setInvalid((current) => {
-                                const next = new Set(current);
-                                if (isInvalid) next.add(tokenId);
-                                else next.delete(tokenId);
-                                return next;
-                            })}
-                            onReset={(tokenId) => setColor(tokenId, null)}
+                            onChange={setColor}
+                            onInvalidChange={updateInvalid}
+                            onReset={(tokenId) => {
+                                updateInvalid(tokenId, undefined);
+                                setColor(tokenId, null);
+                            }}
                         />
                     ))}
                 </React.Fragment>

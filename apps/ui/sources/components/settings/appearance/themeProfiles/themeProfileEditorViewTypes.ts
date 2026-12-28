@@ -86,7 +86,7 @@ export type ThemeProfileEditorViewProps = Readonly<{
     resolvedDraft: ResolvedThemeProfileEditorDraft;
     mode: ThemeProfileMode;
     groups: readonly ThemeEditorColorGroup[];
-    invalidByToken: Readonly<Record<string, boolean>>;
+    invalidByToken: Readonly<Partial<Record<string, string>>>;
     recentColors: readonly string[];
     query: string;
     onQueryChange: (query: string) => void;
@@ -95,7 +95,7 @@ export type ThemeProfileEditorViewProps = Readonly<{
     /** Named paint roles returned by the picker; the existing rows offer each choice. */
     pickedTokenIds?: readonly string[];
     onChange: (tokenId: string, value: string) => void;
-    onInvalidChange: (tokenId: string, invalid: boolean) => void;
+    onInvalidChange: (tokenId: string, text: string | undefined) => void;
     onReset: (tokenId: string) => void;
   }>;
   preview: ThemeLibraryPreview;
