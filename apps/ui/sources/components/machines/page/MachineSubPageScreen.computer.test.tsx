@@ -3,6 +3,7 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { COMPUTER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -90,19 +91,23 @@ it.each(['owner', 'manage', 'use'] as const)('opens Computer from the Machine pa
         machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' } });
     probe.rpc.mockImplementation(async request => {
         if (request.method === RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE || request.method === RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE) {
+            if (request.payload.actionId === COMPUTER_RECORDING_ACTION_IDS_V1.list) return { protocolVersion: 1, result: { recordings: [] } };
             return { protocolVersion: 1, result: { consentGranted: false, approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } } };
         }
         return new Promise(() => {});
     });
     const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}><MachineSubPageScreen /></AuthProvider>);
     onTestFinished(() => screen.unmount());
-    await vi.waitFor(() => expect(probe.rpc.mock.calls.some(([request]) => request.payload?.actionId === 'computer.target.get')).toBe(true));
-    const computer = probe.rpc.mock.calls.map(([request]) => request).filter(request => request.payload?.actionId?.startsWith('computer.'));
-    expect(computer).toHaveLength(1);
-    expect(computer[0]).toMatchObject({ machineId: machine.id, serverId, method: role === 'use'
-        ? RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE : RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE,
-        payload: { actionId: 'computer.target.get', input: { machineId: machine.id } } });
-    expect(computer[0].payload.sessionId).toBeUndefined();
+    await vi.waitFor(() => {
+        const computer = probe.rpc.mock.calls.map(([request]) => request).filter(request => request.payload?.actionId?.startsWith('computer.'));
+        const target = computer.find(request => request.payload.actionId === 'computer.target.get');
+        const recordings = computer.find(request => request.payload.actionId === COMPUTER_RECORDING_ACTION_IDS_V1.list);
+        expect(target).toMatchObject({ machineId: machine.id, serverId, method: role === 'use'
+            ? RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE : RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE,
+            payload: { input: { machineId: machine.id } } });
+        expect(recordings).toMatchObject({ machineId: machine.id, serverId, payload: { input: { machineId: machine.id } } });
+        expect(computer.map(request => request.payload.sessionId)).toEqual(computer.map(() => undefined));
+    });
     expect(screen.findByTestId('machine-computer-screen')).not.toBeNull();
 });
 

@@ -6,7 +6,8 @@ import type { MachineServiceAdoptResultV1 } from '@happier-dev/protocol/actions/
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { t } from '@/text';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -141,6 +142,12 @@ it('keeps a partial adoption in its own words and continues it with Try again', 
 });
 
 it('leads a watched Compose project\'s page with Adopt and says what watching cannot do, never for a deployed one', async () => {
+  await publishMachineInventoryForTest({ serverId, accountId: 'adopt-owner' }, [
+    createMachineFixture({ id: machineId, activeAt: Date.now(), access: {
+      custodian: { accountId: 'adopt-owner', displayName: 'Owner' },
+      role: 'manage', resourceMode: 'plain', accessState: 'ready',
+    } }),
+  ]);
   machineTransport.rpc.mockImplementation(async ({ method }: { method: string }) =>
     method === RPC_METHODS.MACHINES_SERVICE_DETAIL ? { kind: 'service', service: row() } : { kind: 'unavailable', reason: 'machine_unreachable' });
   const page = (service: ReturnType<typeof row>) => (
@@ -153,6 +160,7 @@ it('leads a watched Compose project\'s page with Adopt and says what watching ca
   const screen = await renderScreen(page(row()));
   await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-adopt')).not.toBeNull());
   expect(screen.getTextContent()).toContain(t('machineServices.adopt.watchedNote', { service: 'analytics' }));
+  await screen.unmount();
   const deployed = await renderScreen(page(row({ authority: 'project', environmentId: 'env', watchId: undefined, watchRevision: undefined,
     nativeInstance: undefined })));
   await vi.waitFor(() => expect(deployed.findHostByTestId('machine-service-page')).not.toBeNull());

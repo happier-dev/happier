@@ -2055,19 +2055,13 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const { resolveActionsSettingsV1FromState } = await import('@/sync/domains/settings/actionsSettings');
     const { DeploymentActionInputSchemasV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
     const { createPreviewEnrollmentForHost } = await import('../../../../../cli/src/deployments/previewEnrollment');
-    const { normalizePluginManifestV2 } = await import('../../../../../cli/src/plugins/manifest/normalize');
-    const { projectLoadedPluginContributes } = await import('../../../../../cli/src/plugins/projection/registry/fullProjection');
+    const { resolveBuiltInContributions } = await import('../../../../../cli/src/plugins/projection/registry/resolveBuiltInContributions');
     const { createResolvedContributionRegistry } = await import('../../../../../cli/src/plugins/projection/registry/createResolvedContributionRegistry');
     const { createPluginRuntimeOccurrenceId } = await import('../../../../../cli/src/plugins/runtime/runtimeSlots');
-    const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/scm-github/src/manifest');
-    const { GITHUB_CONNECTED_ACCOUNT_SERVICE } = await import('../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
-    const manifest = normalizePluginManifestV2(PLUGIN_MANIFEST);
+    const { GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_PLUGIN_ID } = await import('../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
     const contributes = createResolvedContributionRegistry({
-      ...projectLoadedPluginContributes({ loadResult: { loadedPlugins: [{ pluginId: manifest.id, manifest, pluginRootPath: '/github',
-        manifestPath: '/github/plugin.json', daemonEntryPath: '/github/daemon.js', devDaemonEntryPath: null,
-        sourceSpec: { kind: 'package', locator: manifest.id, trustPolicy: 'local_trusted', installPolicy: 'copy' } }], diagnosticsByPluginId: {} },
-      provenance: 'external' }),
-      occurrenceIdsByPluginId: { [manifest.id]: createPluginRuntimeOccurrenceId(manifest.id) },
+      ...resolveBuiltInContributions({ pluginIds: [GITHUB_PLUGIN_ID] }),
+      occurrenceIdsByPluginId: { [GITHUB_PLUGIN_ID]: createPluginRuntimeOccurrenceId(GITHUB_PLUGIN_ID) },
     });
     const watcherAccount = { service: GITHUB_CONNECTED_ACCOUNT_SERVICE, accountId: 'fixture-github' };
     let connected = false;

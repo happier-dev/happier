@@ -8714,7 +8714,12 @@ describe('createPublicAcpSession', () => {
     });
   });
 
-  it.each(['completion-retry', 'completion-error-retry', 'request-retry', 'request-reset'] as const)('retains ACP provider limit evidence through canonical Session issue classification (%s)', async failurePath => {
+  it.each([
+    ['completion-retry', 'agent_status_error'],
+    ['completion-error-retry', 'agent_status_error'],
+    ['request-retry', 'usage_limit'],
+    ['request-reset', 'usage_limit'],
+  ] as const)('retains ACP provider limit evidence through canonical Session issue classification (%s)', async (failurePath, issueSource) => {
     await withTempDir('happier-public-acp-limit-evidence-', async dir => {
       const fixture = createFixture(dir, failurePath.startsWith('completion') ? 'extension-completion' : 'provider-limit-' + failurePath);
       const session = await createPublicAcpSession({ kind: 'create', sessionId: 'host-limit-evidence', cwd: dir }, {
@@ -8736,7 +8741,7 @@ describe('createPublicAcpSession', () => {
         const failure = events.find(event => event.kind === 'turn-failed' || event.kind === 'input-rejected');
         if (!failure || (failure.kind !== 'turn-failed' && failure.kind !== 'input-rejected')) throw new Error('Expected provider failure evidence');
         const issue = classifyPrimarySessionRuntimeIssue({ provider: 'grok', cause: 'session_error', error: failure.diagnostic });
-        expect(issue).toMatchObject({ source: 'usage_limit', usageLimit: { limitCategory: 'rate_limit',
+        expect(issue).toMatchObject({ source: issueSource, usageLimit: { limitCategory: 'rate_limit',
           ...(failurePath === 'request-reset' ? { resetAtMs: 1900000000000 } : { resetAtMs: null, retryAfterMs: 120000 }),
         } });
         expect(JSON.stringify(issue)).not.toContain('private-provider-token');
@@ -8747,9 +8752,9 @@ describe('createPublicAcpSession', () => {
   });
 
   it.each([
-    { source: 'request', limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: null },
-    { source: 'notification', limitCategory: 'rate_limit', quotaScope: 'unknown', retryAfterMs: 120000 },
-  ])('settles Grok quota evidence through its registered ACP runtime ($source)', async ({ source, ...quota }) => {
+    { source: 'request', issueSource: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: null },
+    { source: 'notification', issueSource: 'agent_status_error', limitCategory: 'rate_limit', quotaScope: 'unknown', retryAfterMs: 120000 },
+  ])('settles Grok quota evidence through its registered ACP runtime ($source)', async ({ source, issueSource, ...quota }) => {
     await withTempDir('happier-public-acp-grok-quota-', async dir => {
       const fixture = createFixture(dir, `grok-quota-${source}`);
       const { signal } = fixture.dependencies;
@@ -8781,7 +8786,7 @@ describe('createPublicAcpSession', () => {
           expect(failures).toHaveLength(1);
           const failure = failures[0]!;
           const issue = classifyPrimarySessionRuntimeIssue({ provider: 'grok', cause: 'session_error', error: failure.diagnostic });
-          expect(issue).toMatchObject({ source: 'usage_limit', usageLimit: { ...quota, resetAtMs: null } });
+          expect(issue).toMatchObject({ source: issueSource, usageLimit: { ...quota, resetAtMs: null } });
           expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
           expect(JSON.stringify(events)).not.toContain('private-provider-token');
         } finally { subscription.dispose(); await session.dispose(); }
