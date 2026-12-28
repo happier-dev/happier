@@ -2237,6 +2237,8 @@ function describeTargetActionApprovalFields(request: TargetActionApprovalFieldsR
       : declaredPaths.length > 0;
     for (const { key, value } of fields) {
       if (confidentialPaths.includes('') || confidentialPaths.includes(key)) continue;
+      // A declared operand that names something already leaves its id in Technical details.
+      if (declaredRows.some(row => row.path === `input.${key}` && row.reference)) continue;
       // The built-in formatter deliberately trims and joins values. Arbitrary
       // plugin operands must instead preserve whitespace, nesting and nulls.
       const literal = JSON.stringify(value);
