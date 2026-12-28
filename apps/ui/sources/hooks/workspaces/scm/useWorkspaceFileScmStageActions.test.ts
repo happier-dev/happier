@@ -1,9 +1,9 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createScmCapabilities, ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
+import { createScmCapabilities, ScmWorkingSnapshotSchema, type ScmStatusSnapshotRequest } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
@@ -18,6 +18,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 
 const { storage } = await import('@/sync/domains/state/storage');
 const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
+const { scmStatusSync } = await import('@/scm/scmStatusSync');
+const { useWorkspaceScmFileSnapshot } = await import('@/sync/store/scmHooks');
 const { useWorkspaceFileScmStageActions } = await import('./useWorkspaceFileScmStageActions');
 const { selectWorkspaceFolderForCommit } = await import('./workspaceScmSnapshot');
 const capabilities = createScmCapabilities({ readStatus: true, writeInclude: true, writeExclude: true, writeCommitLineSelection: true });
@@ -106,21 +108,94 @@ describe('useWorkspaceFileScmStageActions', () => {
         expect(request.setSelectedLineKeys).toHaveBeenCalledWith(new Set());
         expect(rpc).not.toHaveBeenCalled();
     });
-    it('live-stages through real Action admission and refreshes the same workspace snapshot', async () => {
-        const hook = await renderHook(() => useWorkspaceFileScmStageActions(input({
-            scmCommitStrategy: 'git_staging', includeExcludeEnabled: true,
-        })));
-        await act(async () => { await hook.getCurrent().handleStage(true); });
+    it('stages a whole file and refreshes the demanded page after the pre-write read', async () => {
+        const machine = createMachineFixture({ id: scope.machineId, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { scmStatusSnapshotPaging: { protocolVersions: [1] } } });
+        storage.setState({ machineListByServerId: { ...storage.getState().machineListByServerId, [scope.serverId]: [machine] } });
+        const finishPreWriteRead = createDeferred<void>();
+        const statusReads: Array<{ afterStage: boolean; page: ScmStatusSnapshotRequest['entriesPage'] }> = [];
+        let staged = false;
+        rpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.SCM_CHANGE_INCLUDE) {
+                staged = true;
+                return { success: true };
+            }
+            if (request.method !== RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, capabilities };
+            const { entriesPage } = request.payload as ScmStatusSnapshotRequest;
+            const afterStage = staged;
+            statusReads.push({ afterStage, page: entriesPage });
+            if (!afterStage) await finishPreWriteRead.promise;
+            const base = snapshot();
+            const entry = base.entries[0]!;
+            const changedEntry = afterStage ? { ...entry, includeStatus: 'M', pendingStatus: '',
+                hasIncludedDelta: true, hasPendingDelta: false,
+                stats: { ...entry.stats, includedAdded: 1, includedRemoved: 1, pendingAdded: 0, pendingRemoved: 0 } } : entry;
+            const rows = [changedEntry, { ...entry, path: 'src/second.ts' }];
+            return { success: true, snapshot: { ...base,
+                entries: entriesPage ? rows.slice(0, entriesPage.limit) : rows,
+                totals: { includedFiles: afterStage ? 1 : 0, pendingFiles: afterStage ? 1 : 2, untrackedFiles: 0,
+                    includedAdded: afterStage ? 1 : 0, includedRemoved: afterStage ? 1 : 0,
+                    pendingAdded: afterStage ? 1 : 2, pendingRemoved: afterStage ? 1 : 2 },
+                ...(entriesPage ? { entriesPage: { totalFiles: rows.length, nextCursor: 1 } } : {}),
+            } };
+        });
+        let includedWhenFileRefreshed: boolean | undefined;
+        const request = input({ scmCommitStrategy: 'git_staging', includeExcludeEnabled: true,
+            refreshAll: async () => {
+                includedWhenFileRefreshed = storage.getState().getWorkspaceScmSnapshot(scope)?.entries[0]?.hasIncludedDelta;
+            } });
+        const hook = await renderHook(() => {
+            useWorkspaceScmFileSnapshot(scope, request.filePath);
+            return useWorkspaceFileScmStageActions(request);
+        });
+        await act(async () => {
+            const preWriteRead = scmStatusSync.getWorkspaceSync(scope).invalidateAndAwait();
+            try {
+                await vi.waitFor(() => expect(statusReads).toHaveLength(1));
+                const stage = hook.getCurrent().handleStage(true);
+                try {
+                    await vi.waitFor(() => expect(storage.getState().getWorkspaceScmOperationLog(scope).at(-1))
+                        .toMatchObject({ operation: 'stage', status: 'success' }));
+                } finally {
+                    finishPreWriteRead.resolve();
+                    await stage;
+                }
+            } finally {
+                finishPreWriteRead.resolve();
+                await preWriteRead;
+            }
+        });
         expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
             serverId: scope.serverId, machineId: scope.machineId, method: RPC_METHODS.SCM_CHANGE_INCLUDE,
             payload: expect.objectContaining({ cwd: scope.rootPath, paths: ['src/a.ts'] }),
         }));
+        expect(statusReads).toEqual([
+            { afterStage: false, page: { limit: 1 } },
+            { afterStage: true, page: { limit: 1 } },
+        ]);
+        expect(includedWhenFileRefreshed).toBe(true);
+        expect(storage.getState().getWorkspaceScmInFlightOperation(scope)).toBeNull();
+        expect(hook.getCurrent().isApplyingStage).toBe(false);
+    });
+    it('refreshes the file after selected lines stage even if the repository status read fails', async () => {
+        rpc.mockImplementation(async request => {
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) throw new TypeError('Checkout is offline');
+            return { success: true, capabilities };
+        });
+        const request = input({ scmCommitStrategy: 'git_staging', includeExcludeEnabled: true,
+            diffContent: diff, lineSelectionEnabled: true, selectedLineKeys: new Set(['additions:1']),
+            refreshAll: vi.fn(async () => {}),
+        });
+        const hook = await renderHook(() => useWorkspaceFileScmStageActions(request));
+        await act(async () => { await expect(hook.getCurrent().applySelectedLines()).resolves.toBe(true); });
         expect(rpc).toHaveBeenCalledWith(expect.objectContaining({
-            serverId: scope.serverId, machineId: scope.machineId, method: RPC_METHODS.SCM_STATUS_SNAPSHOT,
-            payload: expect.objectContaining({ cwd: scope.rootPath }),
+            serverId: scope.serverId, machineId: scope.machineId, method: RPC_METHODS.SCM_CHANGE_INCLUDE,
+            payload: expect.objectContaining({ cwd: scope.rootPath, patch: expect.stringContaining('+new') }),
         }));
-        expect(storage.getState().getWorkspaceScmSnapshot(scope)?.entries.map(entry => entry.path)).toEqual(['src/a.ts']);
         expect(storage.getState().getWorkspaceScmOperationLog(scope).at(-1)).toMatchObject({ operation: 'stage', status: 'success' });
+        expect(storage.getState().getWorkspaceScmSnapshotError(scope)).toMatchObject({ errorCode: 'REPOSITORY_REFRESH_FAILED' });
+        expect(request.refreshAll).toHaveBeenCalledOnce();
+        expect(request.setSelectedLineKeys).toHaveBeenCalledWith(new Set());
         expect(storage.getState().getWorkspaceScmInFlightOperation(scope)).toBeNull();
         expect(hook.getCurrent().isApplyingStage).toBe(false);
     });

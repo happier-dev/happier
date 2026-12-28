@@ -248,6 +248,55 @@ describe('useWorkspaceFileTransfers web download cleanup', () => {
         expect(abort).not.toHaveBeenCalled();
     });
 
+    it('reports an OPFS write failure and releases the temporary file without a browser download', async () => {
+        const quotaError = new DOMException('Storage quota exceeded', 'QuotaExceededError');
+        const write = vi.fn(async () => { throw quotaError; });
+        const removeEntry = vi.fn(async () => {});
+        const click = vi.spyOn(browser.window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        Object.defineProperty(browser.window.navigator, 'storage', {
+            configurable: true,
+            value: {
+                getDirectory: async () => ({
+                    getFileHandle: async () => ({
+                        createWritable: async () => ({ write, close: async () => {}, abort: async () => {} }),
+                    }),
+                    removeEntry,
+                }),
+            },
+        });
+        const hook = await renderTransfers();
+        let result: Awaited<ReturnType<ReturnType<typeof useWorkspaceFileTransfers>['startDownload']>> | undefined;
+        await act(async () => {
+            result = await hook.getCurrent().startDownload({ path: 'report.txt', asZip: false });
+        });
+
+        expect(write).toHaveBeenCalled();
+        expect(removeEntry).toHaveBeenCalledTimes(1);
+        expect(click).not.toHaveBeenCalled();
+        expect(result).toEqual({ ok: false, error: quotaError.message });
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'error', error: quotaError.message });
+    });
+
+    it('reports an explicit cancel while a browser download is receiving bytes', async () => {
+        const chunk = harness.deferNextChunk();
+        const click = vi.spyOn(browser.window.HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+        const hook = await renderTransfers();
+        let pending!: ReturnType<ReturnType<typeof useWorkspaceFileTransfers>['startDownload']>;
+        await act(async () => {
+            pending = hook.getCurrent().startDownload({ path: 'report.txt', asZip: false });
+            await chunk.entered;
+        });
+
+        await act(async () => {
+            hook.getCurrent().cancelDownload();
+            chunk.release();
+            await expect(pending).resolves.toEqual({ ok: false, error: 'Download canceled', canceled: true });
+        });
+
+        expect(hook.getCurrent().downloadState).toEqual({ status: 'canceled' });
+        expect(click).not.toHaveBeenCalled();
+    });
+
     it('rejects a prepared file above the configured web maximum before publishing any bytes', async () => {
         vi.stubEnv('EXPO_PUBLIC_HAPPIER_FILES_DOWNLOAD_MAX_BYTES', '3');
         const createObjectURL = vi.spyOn(URL, 'createObjectURL');

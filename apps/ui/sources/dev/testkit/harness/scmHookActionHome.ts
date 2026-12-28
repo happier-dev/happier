@@ -16,27 +16,37 @@ export async function installScmHookActionHome() {
     const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
     const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
     const { resetServerReachabilitySupervisors } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
-    const serverUrl = 'https://scm-hooks.example.test';
-    const serverIdentityId = 'srv_scm_hooks';
-    const accountId = 'scm-account';
+    const activeHome = { key: 'scm', serverUrl: 'https://scm-hooks.example.test',
+        serverIdentityId: 'srv_scm_hooks', accountId: 'scm-account' } as const;
+    const otherHome = { key: 'other', serverUrl: 'https://scm-hooks-other.example.test',
+        serverIdentityId: 'srv_scm_hooks_other', accountId: 'scm-other-account' } as const;
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    type HomeKey = typeof activeHome.key | typeof otherHome.key;
     const machineId = 'machine-1';
     const rpc = vi.fn<(sessionId: string, method: string, request: unknown) => Promise<unknown>>();
+    const otherRpc = vi.fn<typeof rpc>();
     const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1, actions: {},
         approvalWaivedSurfaces: Object.fromEntries(SCM_GIT_ACTION_SPECS.map(spec => [spec.id, ['ui']])),
     });
     let home: Awaited<ReturnType<typeof serveSessionActionHome>> | undefined;
-    let sessionRecord: ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture> | undefined;
+    const sessionRecords = new Map<HomeKey, ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>>();
     return {
         rpc,
-        async start() {
+        otherRpc,
+        async start({ dualHome = false }: { dualHome?: boolean } = {}) {
             boundary.resetRequests();
             rpc.mockReset();
-            sessionRecord = undefined;
+            otherRpc.mockReset();
+            sessionRecords.clear();
             resetScopedMachineTransportCacheForTests();
-            await boundary.addHome(serverUrl, accountId, { serverIdentityId });
-            home = await serveSessionActionHome({ homes: [{ key: 'scm', serverUrl, serverIdentityId,
-                accountId, currentAccount: true, settings: { actionsSettingsV1 } }],
+            const scopes = dualHome ? [otherHome, activeHome] : [activeHome];
+            for (const { serverUrl, accountId, serverIdentityId } of scopes) {
+                await boundary.addHome(serverUrl, accountId, { serverIdentityId });
+            }
+            home = await serveSessionActionHome({
+                homes: scopes.map(scope => ({ ...scope, currentAccount: true, settings: { actionsSettingsV1 } })),
                 route: async request => {
+                    const sessionRecord = sessionRecords.get(request.home === otherHome.key ? otherHome.key : activeHome.key);
                     if (request.path === '/v2/sessions' || request.path === '/v2/sessions/active') {
                         return Response.json({ sessions: sessionRecord ? [sessionRecord] : [], nextCursor: null, hasNext: false });
                     }
@@ -50,24 +60,33 @@ export async function installScmHookActionHome() {
                 },
             });
             boundary.setRpcResponder(async request => {
-                if (!sessionRecord) throw new Error('No checkout session fixture has been published');
+                const isOtherHome = request.serverUrl === otherHome.serverUrl;
+                const sessionRecord = sessionRecords.get(isOtherHome ? otherHome.key : activeHome.key);
+                if (!sessionRecord) throw new Error('No checkout session fixture has been published for this Home');
                 expect(request.targetId).toBe(machineId);
                 const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, request.payload,
                     `${request.targetId}:${request.method}`);
-                const result = await rpc(sessionRecord.id, request.method, decoded.params);
+                const result = await (isOtherHome ? otherRpc : rpc)(sessionRecord.id, request.method, decoded.params);
                 return socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId);
             });
         },
-        publishCheckout(sessionId: string, workspace: string) {
-            if (!home) throw new Error('SCM Action Home has not started');
-            const serverId = home.serverId;
+        publishCheckout(sessionId: string, workspace: string, key: HomeKey = activeHome.key) {
+            const scope = home?.homes[key];
+            if (!scope) throw new Error('Checkout Home has not started');
+            const serverId = scope.id;
+            const accountId = (key === otherHome.key ? otherHome : activeHome).accountId;
             const metadata = { path: workspace, host: 'tester.local', machineId };
-            sessionRecord = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata });
+            sessionRecords.set(key, createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, active: true, metadata }));
             const machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { activeAt: Date.now() } });
-            storage.setState({
-                sessions: { [sessionId]: createSessionFixture({ id: sessionId, serverId, active: true, metadata }) },
-                machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] },
-            });
+            const session = createSessionFixture({ id: sessionId, serverId, active: true, metadata });
+            storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+            if (key === activeHome.key) {
+                storage.setState({ sessions: { [sessionId]: session } });
+            } else {
+                storage.getState().applyServerScopedSessionListRows(serverId, [buildSessionListRenderableFromSession(session)],
+                    { source: 'ordinary', mode: 'replace' });
+            }
+            return serverId;
         },
         async stop() {
             await serverScopedRpcSocketPool.stopAll();

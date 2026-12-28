@@ -86,6 +86,7 @@ export function useFileScmStageActions(input: {
         try {
             await applyFileStageAction({
                 sessionId,
+                serverId,
                 sessionPath,
                 filePath,
                 snapshot: scmSnapshot,
@@ -102,7 +103,7 @@ export function useFileScmStageActions(input: {
         } finally {
             setIsApplyingStageSafe(false);
         }
-    }, [filePath, scmCommitStrategy, scmSnapshot, scmWriteEnabled, refreshAll, sessionId, sessionPath, mountedRef, setIsApplyingStageSafe]);
+    }, [filePath, scmCommitStrategy, scmSnapshot, scmWriteEnabled, refreshAll, serverId, sessionId, sessionPath, mountedRef, setIsApplyingStageSafe]);
 
     const applySelectedLines = React.useCallback(async (): Promise<boolean> => {
         if (!sessionId || !sessionPath || !diffContent) return false;
@@ -269,6 +270,7 @@ export function useFileScmStageActions(input: {
         includeExcludeEnabled,
         refreshAll,
         selectedLineKeys,
+        serverId,
         sessionId,
         sessionPath,
         setSelectedLineKeys,

@@ -771,7 +771,6 @@ export function useWorkspaceFileTransfers(params: Readonly<{
         };
         const webSinkRef: { current: WebDownloadFileSink | null } = { current: null };
         let webSinkCleanupScheduled = false;
-        const webSinkFailureRef: { current: Error | null } = { current: null };
         const cleanupWebSinkOnce = async () => {
             if (!useWebSink || !webSinkRef.current) {
                 return;
@@ -829,15 +828,7 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                                     if (!webSinkRef.current) {
                                         throw new Error('Download sink unavailable');
                                     }
-                                    try {
-                                        await webSinkRef.current.writeBytes(bytes);
-                                    } catch (error) {
-                                        webSinkFailureRef.current = error instanceof Error ? error : new Error('Download sink unavailable');
-                                        try {
-                                            controller.abort();
-                                        } catch {}
-                                        throw error;
-                                    }
+                                    await webSinkRef.current.writeBytes(bytes);
                                     return;
                                 }
 
@@ -891,16 +882,13 @@ export function useWorkspaceFileTransfers(params: Readonly<{
                 } catch (error) {
                     await cleanupNativeSinkOnce();
                     await cleanupWebSinkOnce();
-                    const webSinkFailure = webSinkFailureRef.current;
-                    const message = webSinkFailure?.message ?? (error instanceof Error ? error.message : t('errors.operationFailed'));
+                    const message = error instanceof Error ? error.message : t('errors.operationFailed');
                     failureMessage = message;
-                    if (!webSinkFailure && controller.signal.aborted) {
+                    if (controller.signal.aborted) {
                         setCurrentDownloadState({ status: 'canceled' });
                         return { ok: false, error: 'Download canceled', canceled: true };
                     }
-                    setCurrentDownloadState(webSinkFailure
-                        ? { status: 'error', error: message }
-                        : controller.signal.aborted ? { status: 'canceled' } : { status: 'error', error: message });
+                    setCurrentDownloadState({ status: 'error', error: message });
                     return { ok: false, error: message };
                 }
 

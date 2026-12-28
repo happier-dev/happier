@@ -917,8 +917,15 @@ export class ScmStatusSync {
         this.mutationSync(sessionId, serverId)?.invalidate();
     }
 
-    async invalidateFromMutationAndAwait(sessionId: string, serverId?: string | null): Promise<void> {
-        await this.mutationSync(sessionId, serverId)?.invalidateAndAwait();
+    async invalidateFromMutationAndAwait(target: string | WorkspaceScopeBase, serverId?: string | null): Promise<void> {
+        if (typeof target === 'string') {
+            await this.mutationSync(target, serverId)?.invalidateAndAwait();
+            return;
+        }
+        const projectKey = this.workspaceProjectKey(target);
+        if (!projectKey) return;
+        recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, 'mutation');
+        await this.getWorkspaceSync(target).invalidateAndAwait();
     }
 
     /**
