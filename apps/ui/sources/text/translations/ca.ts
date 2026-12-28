@@ -16675,7 +16675,7 @@ settingsSession: {
         encryptionPluginDataBlocks: "Aquest compte té dades de connectors que encara no es poden moure entre modes de xifrat. No s’ha canviat res. Continua fent servir el mode de xifrat actual fins que s’admeti la conversió de dades de connectors.",
         encryptionCloudComputersBlock: "Elimina els ordinadors al núvol que paga aquest Home abans de canviar el xifratge del teu compte. El Home no es pot ocupar d’un de xifrat.",
         encryptionCloudDeleteTitle: "Vols eliminar els teus ordinadors al núvol?",
-        encryptionCloudDeleteMessage: "Aquest Home no pot ocupar-se d’un ordinador al núvol per a un compte xifrat. Aquests s’eliminen amb tots els fitxers. Després, el teu compte es xifra.",
+        encryptionCloudDeleteMessage: "Aquest Home no pot ocupar-se d’un ordinador al núvol per a un compte xifrat. Aquests s’eliminen amb tots els fitxers. Abans, fes push o baixa el que necessitis. Després, el teu compte es xifra.",
         encryptionCloudRunsStop: "Les execucions programades en màquines al núvol s’aturen fins que les tornis a permetre.",
         encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Les execucions al núvol de ${presets} s’han aturat. Torna-les a permetre al preajust i després torna a desar-ne les programacions.`,
         encryptionCloudDeleteConfirm: "Elimina’ls i xifra",

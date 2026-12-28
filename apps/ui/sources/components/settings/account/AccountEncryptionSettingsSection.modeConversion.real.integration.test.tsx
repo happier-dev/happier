@@ -53,6 +53,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { getAccountSettingsRouteRouterMockRef, installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
 import { createResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
 import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
@@ -89,6 +90,7 @@ import { logger as serverLogger } from '../../../../../server/sources/utils/logg
 import { SERVER_IDENTITY_CACHE_KEY } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
+import { setEligibleMachineAccessGrantInTx } from '../../../../../server/sources/testkit/machineAccessGrant.testkit';
 
 installTokenStorageWebPlatformMocks();
 installAccountSettingsRouteModuleMocks();
@@ -435,7 +437,7 @@ it.each([false, true])('converts an enrolled Account with a purposes row present
 type CurrentAccount = Parameters<Parameters<typeof withCurrentAccount>[0]>[0];
 
 async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
-    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void; closeRecovery?: () => void; enterRecovery?: Uint8Array; recoveryLocator?: Uint8Array;
+    run: (toggle: (enable: boolean, options?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void | Promise<void>; closeRecovery?: () => void; enterRecovery?: Uint8Array; recoveryLocator?: Uint8Array;
         /** The switch refuses before it asks anything. */ refusesFirst?: true;
         /** Takes the switch's own work and goes on while it runs. */ running?: (work: Promise<void>) => void }>) => Promise<void>,
         alert: MockInstance<typeof Modal.alertAsync>, screen: Awaited<ReturnType<typeof renderSettingsView>>) => Promise<void>) {
@@ -493,7 +495,7 @@ async function withEncryptionSettings({ scope, credentials }: CurrentAccount,
                 const subtitle = chrome?.kind === 'card' ? chrome.subtitle : undefined;
                 if (options?.inspectReview) {
                     if (subtitle !== undefined && typeof subtitle !== 'string') throw new Error('Expected a text review subtitle');
-                    options.inspectReview(subtitle, (review?.[0].props as { confirmLabel?: unknown } | undefined)?.confirmLabel);
+                    await options.inspectReview(subtitle, (review?.[0].props as { confirmLabel?: unknown } | undefined)?.confirmLabel);
                 }
             } finally {
                 await act(async () => { approval.settle(options?.approve ?? true); if (options?.running && action) options.running(action); else await action; });
@@ -1759,10 +1761,20 @@ it('lets a Plain Account turn encryption on where turning it off is not allowed,
     }
 });
 
+async function createEnrolledComputerFixture(accountId: string) {
+    return db.machine.create({ data: {
+        id: randomUUID(), installationId: randomUUID(), accountId, metadataVersion: 1,
+        metadata: encodePlainMachineStoredContent({ host: 'build', platform: 'linux', happyCliVersion: 'test',
+            homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+        dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)),
+    } });
+}
+
 /** A readable Account and one computer its Home provides, with the page open. The Home's worker, which deletes it at the provider, is `settle`. */
 async function withHomeComputer(run: (view: Readonly<{
-    press: (question?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void }>) => Promise<{ work: Promise<void> }>;
-    add: (name: string) => Promise<string>; turnOff: () => Promise<void>; screen: Awaited<ReturnType<typeof renderSettingsView>>;
+    press: (question?: Readonly<{ approve?: boolean; inspectReview?: (summary: string | undefined, confirmLabel: unknown) => void | Promise<void> }>) => Promise<{ work: Promise<void> }>;
+    add: (name: string) => Promise<string>; addWorkingSessions: (name: string, id?: string) => Promise<void>;
+    turnOff: () => Promise<void>; screen: Awaited<ReturnType<typeof renderSettingsView>>;
     alert: MockInstance<typeof Modal.alertAsync>; confirm: MockInstance<typeof Modal.confirm>;
     row: (id?: string) => Promise<{ desired: string; allocation: string }>; settle: (ids?: readonly string[]) => Promise<void>; mode: () => Promise<string>;
 }>) => Promise<void>) {
@@ -1780,8 +1792,23 @@ async function withHomeComputer(run: (view: Readonly<{
             admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: accountId }, allocation: 'bound', desired: 'start', desiredWhen: 'now',
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } })).id;
         const first = await add('Build box');
+        const addWorkingSessions = async (name: string, id = first) => {
+            const machine = await createEnrolledComputerFixture(accountId);
+            await db.managedMachine.update({ where: { id }, data: { enrolledMachineId: machine.id } });
+            const sessions = [{ name, status: 'in_progress' }, { name: 'Finished work', status: 'completed' }] as const;
+            await act(async () => storage.setState(state => ({
+                sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: {
+                    ...state.sessionListRowsByServerId[serverId],
+                    ...Object.fromEntries(sessions.map(session => {
+                        const sessionId = randomUUID();
+                        return [sessionId, createSessionListRenderableSessionFixture({ id: sessionId, active: true,
+                            metadata: { path: '/home/test', machineId: machine.id, name: session.name }, latestTurnStatus: session.status })];
+                    })),
+                } },
+            })));
+        };
         const row = (id = first) => db.managedMachine.findUniqueOrThrow({ where: { id }, select: { desired: true, allocation: true } });
-        await withEncryptionSettings(fixture, (toggle, alert, screen) => run({ screen, alert, add,
+        await withEncryptionSettings(fixture, (toggle, alert, screen) => run({ screen, alert, add, addWorkingSessions,
             press: async question => {
                 let work: Promise<void> | undefined;
                 await toggle(true, { ...question, running: started => { work = started; } });
@@ -1803,6 +1830,7 @@ it('says in the one question which cloud computers go, and one yes deletes them 
         const { work } = await press({ inspectReview: (summary, confirmLabel) => {
             expect(summary).toContain('Build box');
             expect(summary).toContain('settingsAccount.encryptionCloudDeleteMessage');
+            expect(summary).not.toContain('managedMachines.dependencies.busySessions');
             expect(confirmLabel).toBe('settingsAccount.encryptionCloudDeleteConfirm');
             expect(migrations).toEqual([]);
         } });
@@ -1820,6 +1848,27 @@ it('says in the one question which cloud computers go, and one yes deletes them 
         await turnOff();
         expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([400, 200, 200]);
         expect(await mode()).toBe('plain');
+    });
+});
+
+it('lists working Sessions from both cloud computers together after their names', async () => {
+    await withHomeComputer(async ({ press, add, addWorkingSessions, row }) => {
+        const id = await add('Docs box');
+        await addWorkingSessions('Build work');
+        await addWorkingSessions('Docs work', id);
+        const { work } = await press({ approve: false, inspectReview: summary => {
+            const parts = summary?.split('\n\n') ?? [];
+            const computerList = parts.findIndex(part => part.includes('Build box') && part.includes('Docs box'));
+            expect(computerList).toBeGreaterThan(parts.indexOf('settingsAccount.encryptionCloudDeleteMessage'));
+            const warnings = parts.filter(part => part.startsWith('managedMachines.dependencies.busySessions'));
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0]).toContain('Build work');
+            expect(warnings[0]).toContain('Docs work');
+            expect(warnings[0]).not.toContain('Finished work');
+            expect(parts.indexOf(warnings[0])).toBeGreaterThan(computerList);
+        } });
+        await act(async () => { await work; });
+        expect(await row()).toMatchObject({ desired: 'start' });
     });
 });
 
@@ -1998,15 +2047,20 @@ it('leaves everything as it is when the person keeps their cloud computers', asy
 });
 
 it('asks about a cloud computer that only appeared after the yes, and about no other', async () => {
-    await withHomeComputer(async ({ press, add, confirm, row, settle, mode }) => {
-        let late: Promise<string> | undefined;
-        const { work } = await press({ inspectReview: () => { late = add('Docs box'); } });
-        const id = await late!;
+    await withHomeComputer(async ({ press, add, addWorkingSessions, confirm, row, settle, mode }) => {
+        let id = '';
+        const { work } = await press({ inspectReview: async () => {
+            id = await add('Docs box');
+            await addWorkingSessions('Docs work', id);
+        } });
         await vi.waitFor(async () => expect(await row(id)).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
         await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }));
         expect(askedAgain(confirm)).toHaveLength(1);
         expect(JSON.stringify(askedAgain(confirm))).toContain('Docs box');
         expect(JSON.stringify(askedAgain(confirm))).not.toContain('Build box');
+        const paragraphs = askedAgain(confirm)[0]?.[2]?.messageParagraphs?.map(({ text }) => text) ?? [];
+        expect(paragraphs.at(-1)).toBe(t('managedMachines.dependencies.busySessions', { sessions: 'Docs work' }));
+        expect(paragraphs.at(-2)).toContain('Docs box');
         await settle();
         await settle([id]);
         await act(async () => { await work; });
@@ -2030,14 +2084,14 @@ it('asks as before, and then about the cloud computers, when they could not be r
     });
 });
 
-it('names the cloud computer that could not be deleted and leaves the Account readable', async () => {
-    await withHomeComputer(async ({ press, screen, row, mode }) => {
+it('names the cloud computer that could not be deleted, keeps the Account readable, and encrypts it after retry', async () => {
+    await withHomeComputer(async ({ press, screen, row, settle, mode }) => {
         refusedPath = '/v1/machines/managed/controller/admit-control';
         const { work } = await press();
         await act(async () => { await work; });
         expect(screen.findByTestId('settings-account-encryption-cloud-problem')).toBeTruthy();
         expect(screen.getTextContent()).toContain('Build box');
-        expect(await row()).toMatchObject({ desired: 'start' });
+        expect(await row()).toMatchObject({ desired: 'start', allocation: 'bound' });
         expect(migrations).toEqual([400]);
         expect(await mode()).toBe('plain');
         // Pressing the switch again starts over with what is left.
@@ -2046,9 +2100,67 @@ it('names the cloud computer that could not be deleted and leaves the Account re
         await vi.waitFor(async () => expect(await row()).toMatchObject({ desired: 'delete' }), { timeout: 15_000 });
         expect(screen.findByTestId('settings-account-encryption-cloud-problem')).toBeNull();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Build box'));
-        await screen.unmount();
-        await again.work;
+        expect(await mode()).toBe('plain');
+        await settle();
+        await act(async () => { await again.work; });
+        expect(await row()).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent' });
+        expect(migrations).toEqual([400, 400, 200]);
+        expect(await mode()).toBe('e2ee');
     });
+});
+
+it('encrypts the Account without naming or deleting visible computers kept by another Account or started from a Team preset', async () => {
+    await withCurrentAccount(async fixture => {
+        const { accountId } = fixture.scope;
+        const other = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Build Team', memberships: { create: [
+            { accountId, role: 'member' }, { accountId: other.id, role: 'member' },
+        ] } } });
+        const controller = await createEnrolledComputerFixture(other.id);
+        const add = async (name: string, teamId?: string) => {
+            const machine = await createEnrolledComputerFixture(other.id);
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: other.id, machineId: machine.id,
+                principal: { kind: 'account', accountId }, level: 'view' }))).toMatchObject({ kind: 'saved' });
+            const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+            const target = teamId ? { controllerMachineId: controller.id, controllerInstallationId: controller.installationId } : {};
+            const content = { v: 1, name, ...(teamId
+                ? { launch: { provider, schemaVersion: 1, name, choices: {} } }
+                : { funding: { kind: 'home', size: 'small' } }) };
+            const stored = (v: object) => ({ contentEncryptionMode: 'plain', recipients: [], content: { t: 'plain', v } });
+            const preset = await db.managedMachinePreset.create({ data: { homeId, name: '', ...target,
+                ...(teamId ? { teamId } : { custodianAccountId: other.id }), launch: stored(content) } });
+            return db.managedMachine.create({ data: { homeId, ...target, custodianAccountId: other.id, presetId: preset.id, presetRevision: 0,
+                enrolledMachineId: machine.id, admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: other.id },
+                launch: stored({ ...content, launch: { provider, schemaVersion: 1, name, choices: {} },
+                    nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: name } } } }),
+                allocation: 'bound', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } });
+        };
+        const otherComputer = await add('Other Account box');
+        const teamComputer = await add('Team box', team.id);
+        const visible = await fixture.request('/v1/machines/managed/actions/list', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ homeId }),
+        });
+        expect(visible.status).toBe(200);
+        expect(await visible.json()).toMatchObject({ machines: expect.arrayContaining([
+            expect.objectContaining({ machine: expect.objectContaining({ id: otherComputer.id, custodianAccountId: other.id }) }),
+            expect.objectContaining({ machine: expect.objectContaining({ id: teamComputer.id, custodianAccountId: other.id }) }),
+        ]) });
+        await withEncryptionSettings(fixture, async (toggle, alert, screen) => {
+            await toggle(true, { inspectReview: (summary, confirmLabel) => {
+                expect(confirmLabel).toBe('settingsAccount.enableEncryptionConfirmTitle');
+                expect(summary).not.toContain('Other Account box');
+                expect(summary).not.toContain('Team box');
+            } });
+            expect(askedAgain(vi.mocked(Modal.confirm))).toEqual([]);
+            expect(screen.getTextContent()).not.toContain('Other Account box');
+            expect(screen.getTextContent()).not.toContain('Team box');
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ encryptionMode: 'e2ee' });
+            for (const { id } of [otherComputer, teamComputer]) {
+                expect(await db.managedMachine.findUniqueOrThrow({ where: { id } })).toMatchObject({ desired: 'start', allocation: 'bound' });
+            }
+        });
+    }, 'plain-created');
 });
 
 it('does not turn encryption on for a person who left the page before the cloud computers were gone', async () => {

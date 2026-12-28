@@ -17419,7 +17419,7 @@ settingsSession: {
     encryptionPluginDataBlocks: "To konto zawiera dane wtyczek, których nie można jeszcze przenosić między trybami szyfrowania. Nic nie zostało zmienione. Korzystaj z obecnego trybu szyfrowania, dopóki konwersja danych wtyczek nie będzie obsługiwana.",
     encryptionCloudComputersBlock: "Zanim zmienisz szyfrowanie konta, usuń komputery w chmurze opłacane przez ten Home. Home nie może zajmować się zaszyfrowanym komputerem.",
     encryptionCloudDeleteTitle: "Usunąć twoje komputery w chmurze?",
-    encryptionCloudDeleteMessage: "Ten Home nie może zajmować się komputerem w chmurze dla zaszyfrowanego konta. Te komputery zostaną usunięte razem ze wszystkimi plikami. Potem twoje konto zostanie zaszyfrowane.",
+    encryptionCloudDeleteMessage: "Ten Home nie może zajmować się komputerem w chmurze dla zaszyfrowanego konta. Te komputery zostaną usunięte razem ze wszystkimi plikami. Najpierw wypchnij (push) lub pobierz to, czego potrzebujesz. Potem twoje konto zostanie zaszyfrowane.",
     encryptionCloudRunsStop: "Zaplanowane uruchomienia na maszynach w chmurze zatrzymają się, dopóki ponownie na nie nie zezwolisz.",
     encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Uruchomienia w chmurze dla ${presets} zostały zatrzymane. Zezwól na nie ponownie w szablonie, a potem jeszcze raz zapisz jego harmonogramy.`,
     encryptionCloudDeleteConfirm: "Usuń je i przełącz",

@@ -17448,7 +17448,7 @@ settingsSession: {
     encryptionPluginDataBlocks: "Ce compte contient des données de plugins qui ne peuvent pas encore être transférées entre les modes de chiffrement. Rien n’a été modifié. Continuez à utiliser le mode de chiffrement actuel jusqu’à ce que la conversion des données de plugins soit prise en charge.",
     encryptionCloudComputersBlock: "Supprimez les ordinateurs cloud payés par ce Home avant de changer le chiffrement de votre compte. Un Home ne peut pas gérer un ordinateur chiffré.",
     encryptionCloudDeleteTitle: "Supprimer vos ordinateurs cloud ?",
-    encryptionCloudDeleteMessage: "Ce Home ne peut pas s’occuper d’un ordinateur cloud pour un compte chiffré. Ceux-ci sont supprimés avec tous leurs fichiers. Votre compte est ensuite chiffré.",
+    encryptionCloudDeleteMessage: "Ce Home ne peut pas s’occuper d’un ordinateur cloud pour un compte chiffré. Ceux-ci sont supprimés avec tous leurs fichiers. Faites d’abord un push ou téléchargez ce dont vous avez besoin. Votre compte est ensuite chiffré.",
     encryptionCloudRunsStop: "Les exécutions planifiées sur des machines cloud s’arrêtent jusqu’à ce que vous les autorisiez de nouveau.",
     encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Les exécutions dans le cloud de ${presets} sont arrêtées. Autorisez-les de nouveau dans le préréglage, puis enregistrez de nouveau ses planifications.`,
     encryptionCloudDeleteConfirm: "Les supprimer et chiffrer",

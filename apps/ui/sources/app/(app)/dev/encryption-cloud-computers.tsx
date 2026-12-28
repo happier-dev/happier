@@ -14,6 +14,7 @@ import { t } from '@/text';
 
 const NAMED = [{ name: 'Build box', size: 'standard' }, { name: 'Docs preview', size: 'small' }] as const;
 const COMPUTERS = [{ id: 'build', name: 'Build box' }, { id: 'docs', name: 'Docs preview' }];
+const WORKING_SESSIONS = ['Build release', 'Update documentation'] as const;
 
 /**
  * Dev-only: turning encryption on while the Home still has cloud computers of this Account. The questions and the rows are the
@@ -24,7 +25,7 @@ export default function EncryptionCloudComputersDevScreen() {
     const ask = () => { void confirmEncryptionSwitch({
         actionId: 'settings.invoke', context: { surface: 'ui' }, preview: { accountEncryptionNotice: ACCOUNT_ENCRYPTION_OPT_OUT_UNAVAILABLE },
         input: { anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor, input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' } },
-    }, NAMED, true); };
+    }, NAMED, true, WORKING_SESSIONS); };
     const group = (rows: React.ReactNode, saving = false) => (
         <ItemGroup title={t('terminal.encryption')}>
             <SettingRow
@@ -55,7 +56,7 @@ export default function EncryptionCloudComputersDevScreen() {
                 />
             </ItemGroup>
             <SectionButtonRow>
-                <RoundButton testID="dev-ask-delete-cloud-computers" title={t('settingsAccount.encryptionCloudDeleteTitle')} onPress={() => { void confirmCloudComputersDelete([NAMED[1]]); }} />
+                <RoundButton testID="dev-ask-delete-cloud-computers" title={t('settingsAccount.encryptionCloudDeleteTitle')} onPress={() => { void confirmCloudComputersDelete([NAMED[1]], [WORKING_SESSIONS[1]]); }} />
             </SectionButtonRow>
         </ItemList>
     );

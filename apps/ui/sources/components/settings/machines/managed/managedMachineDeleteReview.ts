@@ -33,23 +33,33 @@ export function describeManagedMachineDeleteEffect(
 }
 
 /** Only Sessions already visible to the exact Account opening this review. */
-function readManagedMachineSessions(scope: ServerAccountScope, machineId: string) {
+function readManagedMachineSessions(scope: ServerAccountScope, machineIds: readonly string[]) {
+    if (machineIds.length === 0) return [];
+    const ids = new Set(machineIds);
     const state = storage.getState();
     const current = state.profileScope;
     const rows = current?.accountId === scope.accountId && areServerProfileIdentifiersEquivalent(current.serverId, scope.serverId)
         ? readSessionListRowsForServerId(state.sessionListRowsByServerId, scope.serverId) : null;
-    return Object.values(rows ?? {}).filter(row => row.archivedAt == null && resolveSessionMachineId(row.metadata) === machineId);
+    return Object.values(rows ?? {}).filter(row => {
+        if (row.archivedAt != null) return false;
+        const machineId = resolveSessionMachineId(row.metadata);
+        return machineId !== null && ids.has(machineId);
+    });
 }
 
 /** What a yes to Delete was about: the Machine it had joined as, with the Sessions there. */
 export function readManagedMachineDeleteSubject(scope: ServerAccountScope, machine: ManagedMachineReadSnapshotV1) {
     const { enrolledMachineId } = machine;
-    return { enrolledMachineId, sessionIds: enrolledMachineId ? readManagedMachineSessions(scope, enrolledMachineId).map(row => row.id) : [] };
+    return { enrolledMachineId, sessionIds: enrolledMachineId ? readManagedMachineSessions(scope, [enrolledMachineId]).map(row => row.id) : [] };
+}
+
+export function readManagedMachineWorkingSessionNames(scope: ServerAccountScope, machineIds: readonly string[]): readonly string[] {
+    return readManagedMachineSessions(scope, machineIds).flatMap(row => hasProjectedActiveTurnV1(row.latestTurnStatus)
+        ? [getSessionName(row, scope.serverId, { snapshotOnly: true })] : []);
 }
 
 export function describeManagedMachineDeleteWork(scope: ServerAccountScope, machineId: string): string {
-    const names = readManagedMachineSessions(scope, machineId).flatMap(row => hasProjectedActiveTurnV1(row.latestTurnStatus)
-        ? [getSessionName(row, scope.serverId, { snapshotOnly: true })] : []);
+    const names = readManagedMachineWorkingSessionNames(scope, [machineId]);
     return names.length > 0
         ? t('managedMachines.dependencies.busySessions', { sessions: names.join(', ') })
         : t('managedMachines.dependencies.activeSessions');

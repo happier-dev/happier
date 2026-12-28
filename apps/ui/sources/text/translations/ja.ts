@@ -17878,7 +17878,7 @@ settingsSession: {
     encryptionPluginDataBlocks: "このアカウントには、暗号化モード間でまだ移行できないプラグインデータがあります。変更は行われていません。プラグインデータの変換がサポートされるまで、現在の暗号化モードを使い続けてください。",
     encryptionCloudComputersBlock: "アカウントの暗号化を変更する前に、このHomeが支払っているクラウドコンピューターを削除してください。暗号化されたものはHomeで管理できません。",
     encryptionCloudDeleteTitle: "クラウドコンピューターを削除しますか？",
-    encryptionCloudDeleteMessage: "この Home は、暗号化されたアカウントのクラウドコンピューターを管理できません。次のコンピューターは、中のファイルもすべて含めて削除されます。その後、アカウントが暗号化されます。",
+    encryptionCloudDeleteMessage: "この Home は、暗号化されたアカウントのクラウドコンピューターを管理できません。次のコンピューターは、中のファイルもすべて含めて削除されます。必要なものは先にプッシュまたはダウンロードしてください。その後、アカウントが暗号化されます。",
     encryptionCloudRunsStop: "クラウドマシンでのスケジュール実行は、もう一度許可するまで停止します。",
     encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `${presets} のクラウド実行は停止しました。プリセットでもう一度許可してから、そのスケジュールを保存し直してください。`,
     encryptionCloudDeleteConfirm: "削除して切り替える",

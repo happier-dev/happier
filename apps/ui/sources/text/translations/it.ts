@@ -17816,7 +17816,7 @@ settingsSession: {
     encryptionPluginDataBlocks: "Questo account contiene dati dei plugin che non possono ancora essere trasferiti tra modalità di crittografia. Non è stato modificato nulla. Continua a usare la modalità di crittografia attuale finché non sarà supportata la conversione dei dati dei plugin.",
     encryptionCloudComputersBlock: "Elimina i computer cloud pagati da questo Home prima di cambiare la crittografia del tuo account. L’Home non può gestirne uno crittografato.",
     encryptionCloudDeleteTitle: "Eliminare i tuoi computer cloud?",
-    encryptionCloudDeleteMessage: "Questo Home non può occuparsi di un computer cloud per un account crittografato. Questi vengono eliminati con tutti i loro file. Poi il tuo account viene crittografato.",
+    encryptionCloudDeleteMessage: "Questo Home non può occuparsi di un computer cloud per un account crittografato. Questi vengono eliminati con tutti i loro file. Prima fai il push o scarica ciò che ti serve. Poi il tuo account viene crittografato.",
     encryptionCloudRunsStop: "Le esecuzioni pianificate su macchine cloud si fermano finché non le consenti di nuovo.",
     encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Le esecuzioni nel cloud di ${presets} si sono fermate. Consentile di nuovo nel preset, poi salva di nuovo le sue pianificazioni.`,
     encryptionCloudDeleteConfirm: "Eliminali e attiva",

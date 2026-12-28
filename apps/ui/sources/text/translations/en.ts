@@ -19755,7 +19755,7 @@ const enSettingsAccount = {
   encryptionPluginDataBlocks: "This Account has plugin data that cannot move between encryption modes yet. Nothing was changed. Keep using the current encryption mode until plugin data conversion is supported.",
   encryptionCloudComputersBlock: "Delete the cloud computers this Home pays for before you change the encryption of your Account. A Home can’t look after an encrypted one.",
   encryptionCloudDeleteTitle: "Delete your cloud computers?",
-  encryptionCloudDeleteMessage: "This Home can’t look after a cloud computer for an encrypted Account. These are deleted with all files on them. After that, your Account is encrypted.",
+  encryptionCloudDeleteMessage: "This Home can’t look after a cloud computer for an encrypted Account. These are deleted with all files on them. Push or download what you need first. After that, your Account is encrypted.",
   encryptionCloudRunsStop: "Scheduled runs on cloud machines stop until you allow them again.",
   encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `Cloud runs on ${presets} have stopped. Allow them again on the preset, then save its schedules again.`,
   encryptionCloudDeleteConfirm: "Delete them and switch",

@@ -14639,7 +14639,7 @@ settingsSession: {
         encryptionPluginDataBlocks: "此帳戶包含尚無法在加密模式之間移轉的外掛資料。未進行任何變更。請繼續使用目前的加密模式，直到支援外掛資料轉換。",
         encryptionCloudComputersBlock: "變更帳戶加密之前，請先刪除由此 Home 付費的雲端電腦。Home 無法管理已加密的雲端電腦。",
         encryptionCloudDeleteTitle: "刪除你的雲端電腦？",
-        encryptionCloudDeleteMessage: "此 Home 無法為加密帳戶管理雲端電腦。以下雲端電腦及其中的所有檔案都會被刪除，隨後你的帳戶將被加密。",
+        encryptionCloudDeleteMessage: "此 Home 無法為加密帳戶管理雲端電腦。以下雲端電腦及其中的所有檔案都會被刪除。請先推送或下載你需要的內容。隨後你的帳戶將被加密。",
         encryptionCloudRunsStop: "雲端機器上的排程執行會停止，直到你重新允許。",
         encryptionCloudRunsStopped: ({ presets }: { presets: string }) => `${presets} 的雲端執行已停止。請在預設中重新允許，然後重新儲存它的排程。`,
         encryptionCloudDeleteConfirm: "刪除並切換",
