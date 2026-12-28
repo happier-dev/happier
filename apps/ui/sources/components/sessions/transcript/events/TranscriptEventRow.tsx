@@ -556,7 +556,7 @@ function ConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccountSwi
 function OwnedConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccountSwitchEventRowProps) {
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
     const switchTargets = React.useMemo((): readonly QualifiedConnectedAccountPresentationTarget[] => {
-        const key = resolveQualifiedConnectedAccountServiceKey(props.event.serviceId);
+        const key = props.event.serviceId ? resolveQualifiedConnectedAccountServiceKey(props.event.serviceId) : null;
         const service = key ? parseQualifiedPluginContributionKey(key) : null;
         if (!service) return [];
         const targets: QualifiedConnectedAccountPresentationTarget[] = [props.event.fromProfileId, props.event.toProfileId].flatMap(accountId => accountId

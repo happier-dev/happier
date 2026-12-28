@@ -3052,7 +3052,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     requireCurrent(context);
     const lifetime = resolveUsageOwnerLifetime(context);
     // Retained Account work never borrows a finished Action's request/signal closure.
-    const ownerContext = lifetime === context.accountLifetime ? context : createServerAccountReadContext(context.credentials, lifetime);
+    const ownerContext: UsageQueryAccountContext | null = lifetime === context.accountLifetime ? context : createServerAccountReadContext(context.credentials, lifetime);
     if (!ownerContext) throw Object.assign(new Error('Usage Account authority retired'), { code: 'stale_surface' });
     const { callerContext: _callerContext, ...sharedContext } = ownerContext;
     const existing = accountStores.get(lifetime);
