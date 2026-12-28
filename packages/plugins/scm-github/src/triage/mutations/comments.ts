@@ -115,7 +115,7 @@ export async function editGithubComment(
   const entry = decodeGithubNodeEntry(node[kind.entryField], node.repository);
   if (
     entry === null ||
-    !githubNodeEntryMatches(entry, input.localRef, input.route)
+    !githubNodeEntryMatches(entry, input.localRef, input.route, { allowRepositoryRename: true })
   ) {
     return failed(COMMENT_NOT_ON_ENTRY_FAILURE);
   }

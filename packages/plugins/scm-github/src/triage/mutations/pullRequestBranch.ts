@@ -3,14 +3,13 @@ import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runti
 import { decodeGithubJsonResponse } from '../../observations/githubApiClient.js';
 import { admitGithubEntryInvocation } from '../admission.js';
 import { classifyGithubResponseFailure, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, isGithubSuccessStatus, isGithubWriteResponseAmbiguous } from '../errors.js';
-import { readGithubPullRequest } from '../get.js';
 import { buildGithubApiUrl } from '../locator.js';
 import { toTriageFailure } from '../mapping/protocol.js';
 import { createGithubRepositoryReader } from '../repositories.js';
 import { GithubPullRequestHeadBranchRestoreInputV1Schema, type GithubPullRequestHeadBranchRestoreResultV1,
   type GithubPullRequestHeadBranchDeleteResultV1 } from './contracts.js';
 import { sendGithubRestRequest } from './http.js';
-import { reduceGithubPullRequestMutationRead } from './pullRequest.js';
+import { readGithubPullRequestForMutation, reduceGithubPullRequestMutationRead } from './pullRequest.js';
 
 function record(value: unknown): value is Readonly<Record<string, unknown>> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -25,7 +24,7 @@ async function changeBranch(input: unknown, context: GithubTriageInvocationConte
   const admitted = await admitGithubEntryInvocation({ ...parsed.data, admissibleKinds: ['pull-request'] }, context);
   if (!admitted.ok) return { kind: 'failed', failure: admitted.failure };
   const dependencies = { client: admitted.client, now: Date.now, signal: admitted.signal };
-  const current = reduceGithubPullRequestMutationRead(await readGithubPullRequest(admitted.localRef, admitted.route,
+  const current = reduceGithubPullRequestMutationRead(await readGithubPullRequestForMutation(admitted.localRef, admitted.route,
     createGithubRepositoryReader(dependencies), dependencies));
   if (!current.ok) return { kind: 'failed', failure: current.failure };
   if (operation === 'restore' && current.facts.headRevision !== parsed.data.headRevision) return { kind: 'refused', reason: 'head_advanced', observation: current.observation };

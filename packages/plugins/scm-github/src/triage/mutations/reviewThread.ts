@@ -297,7 +297,7 @@ export async function setGithubReviewThreadResolution(
   const current = await readGithubReviewThread(input.threadId, dependencies);
   if (!current.ok) return Object.freeze({ kind: 'failed' as const, failure: current.failure });
 
-  if (!githubNodeEntryMatches(current.read, input.localRef, input.route)) {
+  if (!githubNodeEntryMatches(current.read, input.localRef, input.route, { allowRepositoryRename: true })) {
     return Object.freeze({ kind: 'failed' as const, failure: THREAD_NOT_ON_ENTRY_FAILURE });
   }
 

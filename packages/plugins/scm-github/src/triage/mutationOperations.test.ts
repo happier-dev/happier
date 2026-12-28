@@ -811,6 +811,22 @@ describe('registered GitHub entry metadata parity', () => {
   }
 });
 
+const RENAMED_REPOSITORY_NAME = 'renamed-app';
+const RENAMED_REPOSITORY_KEY = `${GITHUB_FIXTURE_OWNER}/${RENAMED_REPOSITORY_NAME}`;
+const RENAMED_PULL_REQUEST_PATH = `/repos/${RENAMED_REPOSITORY_KEY}/pulls/${PULL_REQUEST_REF.entryId}`;
+
+function renamedPullRequest(before: Readonly<Record<string, unknown>>) {
+  return {
+    ...before,
+    html_url: `https://github.com/${RENAMED_REPOSITORY_KEY}/pull/${PULL_REQUEST_REF.entryId}`,
+    url: `https://api.github.com${RENAMED_PULL_REQUEST_PATH}`,
+    base: {
+      ...(before.base as Readonly<Record<string, unknown>>),
+      repo: { ...GITHUB_REPOSITORY_RESPONSE, name: RENAMED_REPOSITORY_NAME, full_name: RENAMED_REPOSITORY_KEY },
+    },
+  };
+}
+
 describe('registered GitHub pending review parity', () => {
   it('exposes the native review commit through the registered feedback reader', async () => {
     const stub = createStubGithubTransport({ respond: request => {
@@ -836,20 +852,28 @@ describe('registered GitHub pending review parity', () => {
       mutation: 'dismissPullRequestReview', variables: { reviewId, message: 'Superseded' }, state: 'DISMISSED' },
   ] as const;
   function reviewTransport(operation: typeof operations[number], options: Readonly<{
-    foreign?: boolean; lost?: boolean; forbidden?: boolean; advanced?: boolean;
+    foreign?: boolean; lost?: boolean; forbidden?: boolean; advanced?: boolean; renamed?: boolean;
     signal?: AbortSignal;
     holdWrite?: (response: StubHttpResponse, signal: AbortSignal | undefined) => Promise<StubHttpResponse>;
   }> = {}) {
     return createStubGithubTransport({ ...(options.signal === undefined ? {} : { signal: options.signal }), respond: (request, http) => {
       const path = new URL(request.url).pathname;
       if (request.method === 'GET' && path === REPOSITORY_PATH) return json(GITHUB_REPOSITORY_RESPONSE);
-      if (request.method === 'GET' && path === PULL_REQUEST_PATH) return json(pullRequestBody());
+      if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
+        return options.renamed
+          ? { status: 301, headers: { Location: `https://api.github.com${RENAMED_PULL_REQUEST_PATH}` } }
+          : json(pullRequestBody());
+      }
+      if (request.method === 'GET' && options.renamed && path === RENAMED_PULL_REQUEST_PATH) {
+        return json(renamedPullRequest(pullRequestBody()));
+      }
       if (request.method === 'POST' && path === '/graphql') {
         const payload = readRecordedJsonBody(request) as { query: string };
         if (payload.query.startsWith('query')) return json({ data: { node: {
           __typename: 'PullRequestReview', id: reviewId, state: 'PENDING', body: 'Draft review', commit: { oid: OBSERVED_HEAD },
           pullRequest: { number: options.foreign ? 999 : 1284, headRefOid: options.advanced ? 'e'.repeat(40) : OBSERVED_HEAD,
-            repository: { databaseId: 4210, name: GITHUB_FIXTURE_REPOSITORY, owner: { login: GITHUB_FIXTURE_OWNER } } },
+            repository: { databaseId: 4210, name: options.renamed ? RENAMED_REPOSITORY_NAME : GITHUB_FIXTURE_REPOSITORY,
+              owner: { login: GITHUB_FIXTURE_OWNER } } },
         } } });
         if (options.lost) throw new Error('response lost');
         if (options.forbidden) return json({ data: null, errors: [{ type: 'FORBIDDEN', message: 'Forbidden' }] });
@@ -879,6 +903,13 @@ describe('registered GitHub pending review parity', () => {
       expect(request.query).toContain(operation.mutation);
       expect(request.variables).toEqual(operation.variables);
       expect(stub.materializeCount()).toBe(1);
+    });
+    it(`${operation.id} writes the same review after a repository rename`, async () => {
+      const stub = reviewTransport(operation, { renamed: true });
+      expect(await invokeRegisteredGithubMutation(operation.id, stateInput(operation.fields), stub))
+        .toMatchObject({ kind: 'applied', review: { id: reviewId, state: operation.state } });
+      expect(sentMutations(stub)).toHaveLength(1);
+      expect(readRecordedJsonBody(sentMutations(stub)[0]!)).toMatchObject({ variables: operation.variables });
     });
     it(`${operation.id} stays uncertain on response loss without repeating the mutation`, async () => {
       const stub = reviewTransport(operation, { lost: true });
@@ -1112,6 +1143,31 @@ describe('registered GitHub PR head branch parity', () => {
       expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: false }, 'agent', stateInput())).toBe(false);
     });
   }
+  it.each([
+    { action: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestHeadBranchRestore, method: 'POST', tail: '', exists: true },
+    { action: GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestHeadBranchDelete, method: 'DELETE', tail: '/heads/topic/line', exists: false },
+  ])('$action uses the fork branch after the base repository is renamed', async ({ action, method, tail, exists }) => {
+    const fork = '/repos/fork-owner/fork-repo/git';
+    const before = pullRequestBody({ state: 'closed', merged: true });
+    const stub = transportFor({ reads: [], respond: request => {
+      const path = new URL(request.url).pathname;
+      if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
+        return { status: 301, headers: { Location: `https://api.github.com${RENAMED_PULL_REQUEST_PATH}` } };
+      }
+      if (request.method === 'GET' && path === RENAMED_PULL_REQUEST_PATH) return json(renamedPullRequest({
+        ...before, head: { ...(before.head as Readonly<Record<string, unknown>>), ref: branch,
+          repo: { id: 999, owner: { login: 'fork-owner' }, name: 'fork-repo', clone_url: 'https://github.com/fork-owner/fork-repo.git' } },
+      }));
+      if (request.method === 'GET' && path === `${fork}/ref/heads/${branch}`) return json({ ref, object: { sha: OBSERVED_HEAD } });
+      if (request.method === method && path === `${fork}/refs${tail}`) {
+        return exists ? json({ ref, object: { sha: OBSERVED_HEAD } }, 201) : json(null, 204);
+      }
+      return undefined;
+    } });
+    expect(await invokeRegisteredGithubMutation(action, stateInput({ headRevision: OBSERVED_HEAD }), stub))
+      .toMatchObject({ kind: 'applied', entry: { branch: { name: branch, exists } } });
+    expect(writes(stub).map(request => [request.method, new URL(request.url).pathname])).toEqual([[method, `${fork}/refs${tail}`]]);
+  });
   it('refuses a changed head instead of restoring a commit the caller did not select', async () => {
     const stub = transportFor({ reads: [pullRequestBody()] });
     expect(await invokeRegisteredGithubMutation('github/pull-request/head-branch-restore', stateInput({ headRevision: 'e'.repeat(40) }), stub))
@@ -4214,6 +4270,24 @@ describe('GitHub pull-request update branch', () => {
 /* ------------------------------------------------------------- add reviewers */
 
 describe('GitHub pull-request reviewer requests', () => {
+  it.each([
+    { action: addGithubPullRequestReviewersAction, method: 'POST', users: ['octocat'] },
+    { action: removeGithubPullRequestReviewersAction, method: 'DELETE', users: [] },
+  ])('uses the renamed reviewer collection for $method and confirmation', async ({ action, method, users }) => {
+    const path = `${RENAMED_PULL_REQUEST_PATH}/requested_reviewers`;
+    let written = false;
+    const stub = transportFor({ reads: [renamedPullRequest(pullRequestBody())], respond: request => {
+      if (new URL(request.url).pathname !== path) return undefined;
+      if (request.method === 'GET') return json(reviewerCollection({ users: written ? users : method === 'POST' ? [] : ['octocat'] }));
+      if (request.method !== method) return undefined;
+      written = true;
+      return json({}, method === 'POST' ? 201 : 200);
+    } });
+    expect(await action(stateInput({ users: ['octocat'] }), stub.context))
+      .toMatchObject({ kind: 'applied', effect: 'changed', requestedReviewers: { users } });
+    expect(writes(stub).map(request => [request.method, new URL(request.url).pathname])).toEqual([[method, path]]);
+  });
+
   it('requests exactly the named users and teams and confirms each named addition', async () => {
     const stub = transportFor({
       reads: [pullRequestBody()],
@@ -5317,6 +5391,17 @@ function threadMutations(stub: ReturnType<typeof threadTransportFor>): readonly 
 }
 
 describe('GitHub review-thread resolution', () => {
+  it.each([true, false])('sets resolution to %s on a renamed repository', async resolved => {
+    const stub = threadTransportFor({ reads: [
+      threadNode({ repository: RENAMED_REPOSITORY_NAME, isResolved: !resolved }),
+      threadNode({ repository: RENAMED_REPOSITORY_NAME, isResolved: resolved }),
+    ] });
+    expect(await setGithubPullRequestThreadResolutionAction(threadInput({ resolved }), stub.context))
+      .toMatchObject({ kind: 'applied', effect: 'changed', thread: { id: THREAD_ID, isResolved: resolved } });
+    expect(threadMutations(stub)).toHaveLength(1);
+    expect(threadMutations(stub)[0]).toContain(resolved ? 'GithubResolveReviewThread' : 'GithubUnresolveReviewThread');
+  });
+
   it('resolves a thread on this pull request and claims it only after the confirming read', async () => {
     const stub = threadTransportFor({
       reads: [threadNode({ isResolved: false }), threadNode({ isResolved: true })],
@@ -5548,7 +5633,7 @@ function commentEditInput(overrides: Readonly<Record<string, unknown>> = {}) {
 }
 
 function commentNode(shape: Readonly<{
-  typename?: string; number?: number; repositoryId?: number; owner?: string;
+  typename?: string; number?: number; repositoryId?: number; owner?: string; repository?: string;
 }> = {}) {
   const typename = shape.typename ?? 'IssueComment';
   const entry = { number: shape.number ?? 1284 };
@@ -5560,7 +5645,7 @@ function commentNode(shape: Readonly<{
         ...(typename === 'IssueComment' ? { issue: entry } : { pullRequest: entry }),
         repository: {
           databaseId: shape.repositoryId ?? 4210,
-          name: GITHUB_FIXTURE_REPOSITORY.toUpperCase(),
+          name: shape.repository ?? GITHUB_FIXTURE_REPOSITORY.toUpperCase(),
           owner: { login: shape.owner ?? GITHUB_FIXTURE_OWNER.toUpperCase() },
         },
       },
@@ -5591,6 +5676,18 @@ function sentDocuments(stub: ReturnType<typeof commentEditTransport>) {
 }
 
 describe('GitHub comment edit', () => {
+  it.each([
+    { kind: 'issue-comment', typename: 'IssueComment', mutation: 'updateIssueComment' },
+    { kind: 'review', typename: 'PullRequestReview', mutation: 'updatePullRequestReview' },
+    { kind: 'review-comment', typename: 'PullRequestReviewComment', mutation: 'updatePullRequestReviewComment' },
+  ])('edits a $kind on the same entry after a repository rename', async ({ kind, typename, mutation }) => {
+    const stub = commentEditTransport({ read: commentNode({ typename, repository: RENAMED_REPOSITORY_NAME }) });
+    const input = commentEditInput({ target: { kind, id: ISSUE_COMMENT_ID } });
+    expect(await editGithubCommentAction(input, stub.context))
+      .toMatchObject({ kind: 'applied', comment: { id: ISSUE_COMMENT_ID, body: input.body } });
+    expect(sentDocuments(stub)[1]?.query).toContain(`${mutation}(`);
+  });
+
   it('edits a conversation comment on this pull request with one identity read and one update', async () => {
     const stub = commentEditTransport({ read: commentNode() });
 
