@@ -54,6 +54,11 @@ export function storageReasonLabel(reason: StorageReasonV1): string {
     if (reason.code === 'merged_clean' && reason.detail?.mergedByPatchId === true) {
         return t('sessionGitBranches.mergedByPatchId');
     }
+    if (reason.code === 'changed_since_review' && typeof reason.detail?.paths === 'string') {
+        // Enough to see what changed; the next review lists everything.
+        const paths = reason.detail.paths.split('\n');
+        return [t('machineStorage.reasons.changed_since_review'), ...paths.slice(0, 10), ...(paths.length > 10 ? ['…'] : [])].join('\n');
+    }
     if (reason.code === 'policy_unavailable') return t('machineStorage.reasons.facts_unavailable');
     if (reason.code === 'facts_unavailable') {
         switch (reason.detail?.cause) {

@@ -18,6 +18,8 @@ export type StorageWorktreeRemovalContext = Readonly<{
     context: ActionExecutorContext;
     operation: ProjectSetupOperationContext;
     skipCleanup?: boolean;
+    /** Trash is emptied straight after the move, so nothing can be restored. */
+    emptiesTrash?: boolean;
 }>;
 
 type Target = Readonly<{ repositoryRoot: string; worktreePath: string; retentionKind?: 'main' | 'common' | 'orphan';
@@ -48,9 +50,10 @@ export function createStorageWorktreeOperations(deps: Readonly<{ happyHomeDir: s
         let preparation: Promise<ProjectCheckoutRemoval> | undefined;
         const liveRemoval = operation !== 'reinstate' && !move?.completingPreparedMove && (!target.retainedSourcePath
             || canonicalAbsolutePathsEqual(target.retainedSourcePath, target.worktreePath));
+        const reviewAfterTeardown = (operation === 'remove' || target.removalContext?.emptiesTrash === true) && liveRemoval && deps.resolveProjectRuntime !== undefined;
         const runBeforeFilesystemMutation: NonNullable<BackendRuntimeContext['beforeFilesystemMutation']> = async missingWorktree => {
             try {
-                await target.beforeEffect?.();
+                if (!reviewAfterTeardown) await target.beforeEffect?.();
                 if (liveRemoval && deps.resolveProjectRuntime) {
                     const removal = target.removalContext;
                     if (!removal) throw Object.assign(new Error('project_setup_operation_unavailable'), { code: 'project_setup_operation_unavailable' });
@@ -62,6 +65,8 @@ export function createStorageWorktreeOperations(deps: Readonly<{ happyHomeDir: s
                     })();
                     await preparation;
                 }
+                // Compare the reviewed contents after teardown has finished writing to the live checkout.
+                if (reviewAfterTeardown) await target.beforeEffect?.();
             }
             catch (error) { guardFailed = true; guardError = error; throw error; }
         };
@@ -79,7 +84,7 @@ export function createStorageWorktreeOperations(deps: Readonly<{ happyHomeDir: s
                     return selection.backend.worktreeRemove({ context: { ...context, beforeFilesystemMutation,
                         ...(target.retainedSourcePath ? { retainedSourcePath: target.retainedSourcePath } : {}) }, request: { cwd: target.repositoryRoot,
                         worktreePath: target.worktreePath, confirmed: true, authorizationToken: SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN,
-                        // Storage has already shown its own list of what is lost.
+                        // Storage validates the reviewed fingerprint at the mutation boundary.
                         discardUncommittedChanges: 'all' } });
                 }
                 const handler = operation === 'retire' ? selection.backend.worktreeRetire : selection.backend.worktreeReinstate;

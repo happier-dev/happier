@@ -32,7 +32,7 @@ function extractPathAfterSpaces(record: string, spaceCount: number): string | nu
  * the shared change status (`GIT_WORKTREE_CHANGES_STATUS_ARGS`),
  * avoiding redundant full-index `git diff --name-only` and full-tree `git ls-files --others` spawns.
  */
-function extractPendingPathsFromPorcelainV2(stdout: string): string[] {
+function extractPendingPathsFromPorcelainV2(stdout: string, includeStaged = false): string[] {
     const records = stdout.split('\0');
     const paths = new Set<string>();
     for (let i = 0; i < records.length; i += 1) {
@@ -49,7 +49,7 @@ function extractPendingPathsFromPorcelainV2(stdout: string): string[] {
             const worktreeStatus = record[3];
             const sub = record.slice(5, 9);
             const dirtySubmodule = sub[0] === 'S' && (sub[2] === 'M' || sub[3] === 'U');
-            if (worktreeStatus !== '.' || dirtySubmodule) {
+            if (worktreeStatus !== '.' || dirtySubmodule || (includeStaged && record[2] !== '.')) {
                 const path = extractPathAfterSpaces(record, 8);
                 if (path) paths.add(path);
             }
@@ -63,7 +63,7 @@ function extractPendingPathsFromPorcelainV2(stdout: string): string[] {
         if (kind === '2') {
             // A rename or copy: the next record is its original path.
             const worktreeStatus = record[3];
-            if (worktreeStatus !== '.') {
+            if (worktreeStatus !== '.' || (includeStaged && record[2] !== '.')) {
                 const path = extractPathAfterSpaces(record, 9);
                 if (path) paths.add(path);
             }
@@ -79,6 +79,13 @@ export async function readWorktreeChangeStatus(cwd: string): Promise<string | un
     // covers worktree edits, unmerged files, dirty submodules, and all untracked entries.
     const status = await runScmCommand({ bin: 'git', cwd, args: [...GIT_WORKTREE_CHANGES_STATUS_ARGS] });
     return status.success ? status.stdout : undefined;
+}
+
+/** Names the pending paths for a refusal using the same Git status as the review. */
+export async function readWorktreeChangePaths(cwd: string): Promise<string[]> {
+    const status = await readWorktreeChangeStatus(cwd);
+    // Git lists new files last; a refusal shows only the first few, so they come first here.
+    return status === undefined ? [] : extractPendingPathsFromPorcelainV2(status, true).reverse();
 }
 
 export async function readWorktreeChangeFingerprint(

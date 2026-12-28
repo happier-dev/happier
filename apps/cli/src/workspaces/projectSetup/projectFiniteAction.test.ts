@@ -81,6 +81,11 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { prepareProjectCheckoutRemoval } from './projectCheckoutRemoval';
 import { createAdmittedCheckoutRepositoryFiles } from '@/deployments/admittedCheckoutRepositoryFiles';
 import { createDeploymentGitRegistry } from '@/deployments/targets/ownServer/exactCommitRelease.testkit';
+import { createActivityLog } from '@/daemon/guard/activityLog';
+import { readStorageWorktrees } from '@/daemon/resources/readStorageWorktrees';
+import { createStorageService } from '@/storage/storageService';
+import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
+import { createStorageWorktreeOperations } from '@/storage/worktrees/storageWorktreeOperations';
 import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN } from '@happier-dev/protocol/scm/worktrees';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -3107,6 +3112,97 @@ describe('authenticated finite Project Action owner', () => {
         else await expect(access(join(h.root, '.happier/project.json'))).resolves.toBeUndefined();
         expect(h.operationRuntime.store.list({ accountId: 'owner', machineId: 'machine' }).items).toHaveLength(1);
         await authority.releaseAllRetainedBootstraps();
+    });
+
+    it.each([
+        { edit: 'new.txt', refusal: true },
+        { edit: 'Makefile', refusal: true },
+        { edit: 'ignored.txt', refusal: false },
+        { edit: null, refusal: false },
+        { edit: 'new.txt', refusal: true, emptyTrash: true },
+        { edit: null, refusal: false, emptyTrash: true },
+    ])('honors the Storage review when teardown writes $edit (emptying Trash: $emptyTrash)', async ({ edit, refusal, emptyTrash }) => {
+        const h = await harness({ version: 1, workspace: { teardown: [{ kind: 'command', command: 'true' }] } });
+        const plugin = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
+        releaseRequesterContexts.push(() => plugin.dispose());
+        const git = (...args: string[]) => runScmExecutable(h.root, 'git', args);
+        const home = join(h.root, '.dev', 'home');
+        await mkdir(home, { recursive: true });
+        await writeFile(join(h.root, '.gitignore'), '.dev/\nignored.txt\n');
+        git('init', '--quiet');
+        git('add', '.');
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--quiet', '-m', 'Initial commit');
+        const worktreePath = join(h.root, '.dev', 'worktree', 'topic');
+        git('worktree', 'add', '--quiet', '-b', 'topic', worktreePath);
+        const workspace = { ...h.workspaceRefs[0]!, id: 'topic', rootPath: worktreePath };
+        if (workspace.machineId === undefined) throw new Error('Expected a Machine Workspace');
+        h.workspaceRefs.push(workspace);
+        const teardown = await reviewProjectSetupEffect({
+            workspace, projectAssociation: { workspace, project: { serverId: 'home', projectId: 'project' } },
+            requester: { credentials: h.runtime.credentials, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl },
+            purpose: 'teardown', platform: { os: 'linux', arch: 'x64' }, nativeIo: h.runtime.nativeIo,
+            successHomeDir: h.runtime.successHomeDir,
+        });
+        if (teardown.kind !== 'reviewed') throw new Error(teardown.code);
+        await h.rememberSetup(teardown.plan.reviewedEffectDigest);
+        h.waiveSetupApproval();
+        await writeFile(join(worktreePath, 'Makefile'), 'reviewed change\n');
+        const registry = createDeploymentGitRegistry();
+        const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } });
+        const runtime = { ...h.runtime, requesterIdentity: selectHostRequesterExecutionIdentity({
+            rpcContext: h.context, hostHomeServerIdentityId: 'home',
+        }) };
+        const actor = { accountId: 'owner', kind: 'person' as const, custodianAccountId: 'owner',
+            assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        const service = createStorageService({
+            machineId: 'machine', homeDir: home, scmRegistry: registry, activityLog,
+            resourcesPolicy: await createStoragePolicyFixture(),
+            catalog: {
+                happyHomeDir: home, activeServerDir: home, tempRoot: join(home, 'temp'),
+                readProjects: () => ({ status: 'ready', projects: [{ repositoryRoot: h.root }] }),
+                readInUsePaths: () => ({ reliable: true, paths: [] }),
+                readTrackedSessions: () => [],
+                readWorktrees: () => readStorageWorktrees({ cwds: [h.root, worktreePath], happyHomeDir: home, registry }),
+                worktreeOperations: createStorageWorktreeOperations({ happyHomeDir: home, registry, resolveProjectRuntime: async () => runtime }),
+            },
+            readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: h.root, totalBytes: 1_000_000, availableBytes: 500_000 }],
+        });
+        const scope = { accountId: 'owner', machineId: 'machine' };
+        try {
+            await service.refresh();
+            const row = (await service.worktreesList({ machineId: 'machine' }, { actor })).items.find(item => item.path === worktreePath)!;
+            expect(row).toBeDefined();
+            const [review] = (await service.itemsCheck([row], { actor })).items;
+            expect(review?.reason.code).toBe('changed_files');
+            const request = { machineId: 'machine', items: [{ ref: review!.ref, expect: review!.expect, claimedVerdict: review!.verdict }] };
+            const deletion = h.operationRuntime.observeExecution({
+                actionId: emptyTrash ? 'machines.storage.trash.move' : 'machines.storage.deleteNow', input: request, rpcContext: h.context, actionRequestId: 'storage-delete',
+                execute: async operation => {
+                    const options = { actor: { ...actor,
+                        removalContext: { ingress: h.context, operation, context: { ...operation, authority: 'present_user', surface: 'rpc', serverId: 'home' } },
+                    } } satisfies Parameters<typeof service.deleteNow>[1];
+                    return { ok: true, result: emptyTrash
+                        ? await service.trashMove({ ...request, emptyAfter: true }, options)
+                        : await service.deleteNow(request, options) };
+                },
+            });
+            expect(await Promise.race([h.firstSpawn.then(() => 'teardown started'), deletion])).toBe('teardown started');
+            if (edit) await writeFile(join(worktreePath, edit), 'written during teardown\n');
+            h.spawned[0]!.pty.exit(0);
+            if (refusal) {
+                expect.soft(await deletion).toMatchObject({ ok: true, result: { outcomes: [{
+                    status: 'skipped', reason: { code: 'changed_since_review', detail: { paths: expect.stringContaining(edit!) } },
+                }] } });
+                await expect(readFile(join(worktreePath, edit!), 'utf8')).resolves.toBe('written during teardown\n');
+            } else {
+                expect(await deletion).toMatchObject({ ok: true, result: { outcomes: [{ status: emptyTrash ? 'moved' : 'deleted' }], ...(emptyTrash ? { inTrashBytes: 0 } : {}) } });
+                await expect(access(worktreePath)).rejects.toMatchObject({ code: 'ENOENT' });
+            }
+        } finally {
+            h.operationRuntime.runner.cancel(scope, 'operation');
+            service.dispose();
+        }
     });
 
     it.each([false, true])('automatically removes a PR worktree and reports skipped untrusted teardown (associated=%s)', async associated => {
