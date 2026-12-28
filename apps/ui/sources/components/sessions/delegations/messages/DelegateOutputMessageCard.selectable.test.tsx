@@ -71,7 +71,7 @@ describe('DelegateOutputMessageCard (selection)', () => {
             .toEqual(['structured-delegate-summary', 'structured-delegate-deliverable:0:details']);
     });
 
-    it('projects displayed deliverables for Find without hidden payload fields or overflow', async () => {
+    it('projects the full Run result and only displayed transcript deliverables for Find', async () => {
         const { DelegateOutputMessageCard, projectDelegateOutputFindText } = await import('./DelegateOutputMessageCard');
         const payload: DelegateOutputV1 = {
             runRef: { runId: 'hidden-run', callId: 'hidden-call', backendId: 'hidden-backend' },
@@ -93,10 +93,17 @@ describe('DelegateOutputMessageCard (selection)', () => {
         expect(texts).toContain('Details 29');
         expect(texts).not.toContain('Title 30');
         expect(texts).not.toContain('Details 30');
+        expect(screen.getTextContent()).not.toContain('Title 30');
+        const page = await renderScreen(<DelegateOutputMessageCard payload={payload} presentation="page" />);
+        const pageTexts = projectDelegateOutputFindText(payload, { presentation: 'page' }).map(block => block.text);
+        for (const text of ['Title 30', 'Details 30']) {
+            expect(page.getTextContent()).toContain(text);
+            expect(pageTexts).toContain(text);
+        }
         expect(texts.join('\n')).not.toContain('hidden-');
         expect(texts).not.toContain('Hidden metadata');
         expect(new Set(blocks.map((block) => block.id)).size).toBe(blocks.length);
-        expect(projectDelegateOutputFindText(payload, { presentation: 'page' }).map((block) => block.text)).not.toContain('Delegation output');
+        expect(pageTexts).not.toContain('Delegation output');
         expect(projectDelegateOutputFindText({ ...payload, deliverables: [] }).map((block) => block.text)).not.toContain('Deliverables');
     });
 
