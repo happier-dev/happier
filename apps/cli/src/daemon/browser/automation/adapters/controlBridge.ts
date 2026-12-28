@@ -889,10 +889,11 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       if (mask === null) return { ok: false, errorCode: 'unsupported_action' };
       const modifiers = Array.isArray(command.payload.modifiers) ? { modifiers: mask } : {};
       const button = command.payload.button === 'right' || command.payload.button === 'middle' ? command.payload.button : 'left';
-      const stopped = button === 'left' ? await stopBeforeSending(point) : null;
-      if (stopped) return stopped;
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
       for (let clickCount = 1; clickCount <= (command.payload.clickCount === 2 ? 2 : 1); clickCount += 1) {
+        // Hovering or the first click can put a send button at this point, so each press is checked, not the step once.
+        const stopped = button === 'left' ? await stopBeforeSending(point) : null;
+        if (stopped) return stopped;
         await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button, clickCount, ...modifiers });
         await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button, clickCount, ...modifiers });
       }

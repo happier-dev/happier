@@ -15,7 +15,7 @@ const view = { browserSessionId: 'browser', viewId: 'draft' } as const;
  * the controller, page binding, input adapter, redaction and result envelope are the production path.
  */
 export async function createReviewedFormPage() {
-  type PageElement = { isConnected: boolean; closest(selector: string): unknown; click(): void;
+  type PageElement = { isConnected: boolean; closest(selector: string): unknown; click(): void; dispatchEvent(event: unknown): boolean;
     form?: { requestSubmit(): void } | null; tagName: string };
   // jsdom has no layout: a connected element that is not inside a hidden one is on screen, each at a place of its own.
   const page = globalThis as unknown as { Element: { prototype: { getClientRects: unknown; scrollIntoView: unknown } };
@@ -29,6 +29,7 @@ export async function createReviewedFormPage() {
   /** What Chromium does with delivered input: a click activates what is under it, Enter in a field sends its form. */
   const deliver = (params: Record<string, unknown> = {}) => {
     if (params.type === 'mouseReleased') elementFromPoint(Number(params.x))?.click();
+    if (params.type === 'mouseMoved') elementFromPoint(Number(params.x))?.dispatchEvent(new (globalThis as unknown as { Event: new (type: string) => unknown }).Event('mouseenter'));
     if (params.type !== 'keyDown' || params.text !== '\r') return;
     const focused = page.document.activeElement;
     if (focused?.tagName === 'INPUT') focused.form?.requestSubmit();

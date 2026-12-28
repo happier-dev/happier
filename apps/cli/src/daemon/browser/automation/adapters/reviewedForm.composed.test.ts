@@ -437,6 +437,27 @@ describe('reviewed submit on a managed page', () => {
       expect(used()).toBe(payload.locator === '#more' ? 1 : 0);
     });
 
+    it.each([
+      ['the first click', 'click', 1],
+      ['hovering', 'mouseenter', 0],
+    ] as const)('reads the form when %s puts the send button under the pointer', async (_name, reveals, used) => {
+      const { execute } = await draftPage(() => {});
+      let sent = 0;
+      let clicks = 0;
+      document.querySelector('form')!.addEventListener('submit', event => { event.preventDefault(); sent += 1; });
+      const send = document.querySelector('#send')!;
+      const next = document.createElement('button');
+      next.id = 'next';
+      next.type = 'button';
+      send.replaceWith(next);
+      next.addEventListener('click', () => { clicks += 1; });
+      next.addEventListener(reveals, () => { next.replaceWith(send); });
+      const result = await execute('tap', { locator: '#next', clickCount: 2, reviewForm: true });
+      expect(sent).toBe(0);
+      expect(clicks).toBe(used);
+      expect(result).toMatchObject({ status: 'failed', errorCode: 'policy_denied', interactionResult: { kind: 'form', locator: '#send' } });
+    });
+
     it('sends as before when nobody asked it to stop', async () => {
       const { execute, sent } = await step('tap', { locator: '#more' });
       await expect(execute('tap', { locator: '#send' })).resolves.toMatchObject({ status: 'succeeded' });
