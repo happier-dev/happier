@@ -1179,12 +1179,15 @@ export function plannedReviewCommentChanges(planned: PlannedChangeActions): read
     return result;
 }
 
+export function hasContiguousChangeRows({ changes, afterCursor }: PlannedChangeActions): boolean {
+    return afterCursor !== undefined && changes.every((row, index) => row.cursor === afterCursor + index + 1);
+}
+
 /** A coalesced or unclassified wake can hide an earlier structural change. */
 export function plannedReviewChangeScopes(planned: PlannedChangeActions): readonly ReviewChangeScopeV1[] | undefined {
-    const { changes, afterCursor } = planned;
-    if (afterCursor === undefined || !changes.every((row, index) => row.cursor === afterCursor + index + 1)) return undefined;
+    if (!hasContiguousChangeRows(planned)) return undefined;
     const scopes: ReviewChangeScopeV1[] = [];
-    for (const change of changes) {
+    for (const change of planned.changes) {
         if (change.kind !== 'artifact'
             || !artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint) ?? undefined, [REVIEW_ARTIFACT_KIND_V1])) continue;
         const scope = readReviewChangeScopeV1(change.hint);

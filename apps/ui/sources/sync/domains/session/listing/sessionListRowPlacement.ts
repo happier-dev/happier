@@ -37,6 +37,7 @@ export function readSessionListRowPlacementFacts(
 export function placeSessionListRows(params: Readonly<{
     serverId: string;
     sessionIds: readonly string[];
+    previousRows?: Readonly<Record<string, SessionListRenderableSession>>;
     /** The ordinary frontier still has unread pages. */
     ordinaryHasMorePages: boolean;
 }>): boolean {
@@ -48,8 +49,11 @@ export function placeSessionListRows(params: Readonly<{
     for (const sessionId of sessionIds) {
         const row = rows[sessionId];
         const facts = row ? readSessionListRowPlacementFacts(row) : null;
-        if (facts) placements.push({ sessionId, facts });
-        else if (row) unplaceable.push(sessionId);
+        if (facts) {
+            const previous = params.previousRows?.[sessionId];
+            const archiveChanged = params.previousRows !== undefined && (previous?.archivedAt != null) !== facts.archived;
+            placements.push({ sessionId, facts, archiveChanged });
+        } else if (row) unplaceable.push(sessionId);
     }
     const readSortKey = (sessionId: string) => {
         const row = rows[sessionId];

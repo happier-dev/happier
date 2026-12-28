@@ -38,7 +38,11 @@ export type SessionListQueryMembership = Readonly<{
     lastKnown?: true;
 }>;
 
-export type SessionListRowPlacement = Readonly<{ sessionId: string; facts: SessionListRowPlacementFacts }>;
+export type SessionListRowPlacement = Readonly<{
+    sessionId: string;
+    facts: SessionListRowPlacementFacts;
+    archiveChanged?: boolean;
+}>;
 
 export type CompleteSessionListQueryCoverage = Readonly<{
     sessionIds?: readonly string[];
@@ -910,9 +914,10 @@ export function createSessionListQueryHomeController(params: Readonly<{
             }
             if (!input.online && !(offlineHold && input.online === false)) return true;
             const { query } = input;
-            if (!isSessionListQueryRowPlaceable(query)) return false;
-            // A row the facts cannot decide (a Space's manual branch) takes the Home's answer.
-            if (rows.some(({ facts }) => resolveSessionListQueryRowMembership(query, facts) === null)) {
+            const rowPlaceable = isSessionListQueryRowPlaceable(query);
+            if (!rowPlaceable && !rows.some(row => row.archiveChanged)) return false;
+            // A moved archive or a Space's manual branch can need the Home's selection answer.
+            if (!rowPlaceable || rows.some(({ facts }) => resolveSessionListQueryRowMembership(query, facts) === null)) {
                 if (!state.appliedQueryKey) return true;
                 // A held offline corpus re-reads on reconnect, as for any change it could not read.
                 if (!input.online) { if (offlineHold) offlineHold.missed = true; }

@@ -584,7 +584,7 @@ import { emitSessionMetadataUpdateWithServerScope } from '@/sync/runtime/orchest
 import { createOperationAccountCurrentnessSource, fetchSessionByIdWithServerScope, throwForFailedSessionHydration } from '@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope';
 import { createSessionRouteReader } from '@/sync/engine/sessions/routeReader';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
-import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import {
     captureServerRequestAuthorityForServerAccountScope,
     type ServerAccountRequestAuthority,
@@ -677,6 +677,7 @@ import {
     type PlannedSessionTranscriptRepair,
     plannedChangesAffectSessionListQuery,
     plannedSessionListRowMembershipFacets,
+    hasContiguousChangeRows,
     plannedChangesAffectProfileCatalog,
     plannedArtifactKinds,
     plannedReviewCommentChanges,
@@ -5315,6 +5316,7 @@ class Sync {
 
     private refreshListedSessionRows = async (
         serverId: string, sessionIds: readonly string[], changeCursors?: ReadonlyMap<string, number>,
+        compareArchiveMembership = false,
     ): Promise<void> => {
         if (sessionIds.length === 0) return;
         const target = this.getAppliedTransportTarget();
@@ -5322,6 +5324,9 @@ class Sync {
         if (!target || !credentials || !areServerProfileIdentifiersEquivalent(serverId, target.serverId)) {
             throw new Error('Session projection AccountChange scope is unavailable');
         }
+        const previousRows = compareArchiveMembership
+            ? readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, serverId) ?? {}
+            : undefined;
         // Server-admitted list projections borrow the connected identity. Keep
         // one lazy exact source for demanded hydration or an unbound transport;
         // every borrower retains this pass's semantic invalidation fence.
@@ -5367,7 +5372,7 @@ class Sync {
         // The batch-read rows carry the Home's membership facts: place them in the
         // ordinary corpus and every mounted list instead of re-reading a list.
         const unreadableIds = new Set(unreadable);
-        placeSessionListRows({ serverId, sessionIds: sessionIds.filter(id => !unreadableIds.has(id)),
+        placeSessionListRows({ serverId, sessionIds: sessionIds.filter(id => !unreadableIds.has(id)), previousRows,
             ordinaryHasMorePages: this.readOrdinarySessionListLifecycle().frontier.hasNext });
         if (unreadable.length === 0) return;
         await this.fetchSessionListForCatchUp(unreadable, unreadable);
@@ -16294,7 +16299,10 @@ class Sync {
                                         changeCursors.set(change.entityId, Math.max(change.cursor, changeCursors.get(change.entityId) ?? change.cursor));
                                     }
                                 }
-                                return this.refreshListedSessionRows(plannedServerId, sessionIds, changeCursors);
+                                // A retained hint can omit an earlier archive. Compare only the exact rows already being read.
+                                const compareArchiveMembership = !hasContiguousChangeRows(planned)
+                                    && plannedSessionListRowMembershipFacets(planned) !== null;
+                                return this.refreshListedSessionRows(plannedServerId, sessionIds, changeCursors, compareArchiveMembership);
                             },
                             sessionFolderAssignments: async (sessionIds) => {
                                 if (
