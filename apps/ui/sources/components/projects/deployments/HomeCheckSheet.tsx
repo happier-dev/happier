@@ -228,7 +228,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
             onChange={placement => { if (placement === 'machine') { onUseMachine(); onClose(); } }}
             machineDescription={t('alwaysOnLookAfter.monitorOnMachine')}
             alwaysOnDescription={t('alwaysOnLookAfter.monitorOnHome', { home: offer.homeName })}
-            alwaysOnDetail={room.packDetail} accessibilityLabel={fromLabel} disabled={saving} testIDPrefix={`${TEST_ID}.from`} />
+            alwaysOnDetail={room.packDetail} showPlanOffer={room.startsPlan} accessibilityLabel={fromLabel} disabled={saving} testIDPrefix={`${TEST_ID}.from`} />
             : <FieldCardRowsContext.Provider value>
               <Item testID={`${TEST_ID}.from`} title={fromLabel} detail={offer.homeName} showChevron={false} />
               {room.packDetail}

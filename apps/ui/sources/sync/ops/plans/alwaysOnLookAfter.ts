@@ -70,9 +70,12 @@ export function isMachineLookedAfterByHome(offer: AlwaysOnOffer, machineId: stri
     return offer.kind !== 'unavailable' && (offer.enrolledMachines ?? []).some(entry => entry.machineId === machineId);
 }
 
-export function needsHomeCheckPack(offer: AlwaysOnOffer, subject?: HealthCheckSubjectV1): boolean {
-    return resolveCloudCheckUsage(offer)?.full === true
-        && !(subject?.kind === 'machineService' && isMachineLookedAfterByHome(offer, subject.machineId));
+export function resolveNewHomeCheckBilling(offer: AlwaysOnOffer, subject?: HealthCheckSubjectV1): 'none' | 'plan' | 'addOn' {
+    if (offer.kind !== 'hosted') return 'none';
+    if (offer.status === 'available' && offer.serverMonitorCapacity === 0) return 'plan';
+    if (subject?.kind === 'machineService' && isMachineLookedAfterByHome(offer, subject.machineId)) return 'none';
+    if (!resolveCloudCheckUsage(offer)?.full) return 'none';
+    return offer.status === 'available' ? 'plan' : 'addOn';
 }
 
 function alwaysOnPlanDefinition(offer: AlwaysOnOffer) {
@@ -317,10 +320,10 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
             ...(seed.startsNothing && { startsNothing: seed.startsNothing }),
             ...(seed.subject && { subject: seed.subject }) }) });
     if (!input) return HOME_UNSUPPORTED;
-    if (offer.kind === 'hosted' && offer.status === 'available') return await openAlwaysOnPlanCheckout(scope, offer);
+    const billing = seed.placement === 'new' ? resolveNewHomeCheckBilling(offer, seed.subject) : 'none';
+    if (billing === 'plan') return await openAlwaysOnPlanCheckout(scope, offer);
     try {
-        // Every cloud check in use: one more pack first, as the press named it.
-        if (seed.placement === 'new' && needsHomeCheckPack(offer, seed.subject)) {
+        if (billing === 'addOn') {
             const added = await buyServerMonitorPack({ scope, offer });
             if (added.kind !== 'done') return added;
         }

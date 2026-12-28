@@ -94,17 +94,22 @@ export function ServiceCheckPlacement(props: Readonly<{
   const homeNotice = seed.placement === 'machine' && value === 'alwaysOn' && (!check || !buildHealthCheckMonitorPlacementInputV1({
     automationId: seed.automationId, triggerId: seed.source.triggerId, expectedRevision: null, check, subject,
   })) ? t('alwaysOnLookAfter.monitorHomeUnsupported', { home }) : null;
-  const room = value === 'alwaysOn' && !homeNotice ? describeHomeCheckRoom(offer, subject) : null;
+  const homeRoom = !homeNotice && (value === 'alwaysOn' || seed.placement === 'machine')
+    ? describeHomeCheckRoom(offer, subject) : null;
+  const room = value === 'alwaysOn' ? homeRoom : null;
   const halfMoved = seed.placement === 'machine' && findHomeCopy(seed, checkId) !== undefined;
   // Only a check that moves to the Home needs room there; one already on it keeps its place.
   const moving = value !== saved && !halfMoved ? room : null;
+  // The Home runs no check for an account without any allowance, also not one it already has.
+  const lapsed = seed.placement === 'home' && room?.startsPlan === true && room.usage === null;
   // Either place takes a check by running it, which a check that is off must not do.
   const offNotice = value !== saved && !halfMoved && !serviceCheckEnabled(row) ? t(`${h}.moveWhenOn`) : null;
   // A check no machine made has none to go back to (moveHealthCheckToMachine refuses it): said at the choice, before Save.
   const machineNotice = seed.placement === 'home' && value === 'machine' && (!seed.machineSource || seed.definition.kind === 'daemon_offline')
     ? t('alwaysOnLookAfter.monitorNeedsMachine', { home }) : null;
   const canApply = value !== saved && !moving?.blocked && offNotice === null && machineNotice === null && homeNotice === null;
-  const notice = machineNotice ?? homeNotice ?? offNotice ?? (outcome?.key === key ? outcome.value : halfMoved ? null : room?.notice ?? null);
+  const notice = machineNotice ?? homeNotice ?? offNotice ?? (outcome?.key === key ? outcome.value
+    : moving?.notice ?? (lapsed ? t('alwaysOnLookAfter.needsAlwaysOn', { home }) : null));
   const apply = async () => {
     if (applying || !lifetime?.isCurrent()) return;
     setApplying(true);
@@ -144,6 +149,7 @@ export function ServiceCheckPlacement(props: Readonly<{
           alwaysOnDescription={t('alwaysOnLookAfter.monitorOnHome', { home })}
           machineDetail={props.machineDetail(true)} accessibilityLabel={t('projects.deployments.services.checkFrom')}
           alwaysOnDetail={moving?.packDetail}
+          showPlanOffer={!halfMoved && homeRoom?.startsPlan === true && (seed.placement === 'machine' || lapsed)}
           disabled={applying} testIDPrefix={TEST_ID} />
       </CorePluginUiPresentationScope>
       {room?.usage ? (

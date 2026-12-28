@@ -2,7 +2,7 @@ import * as React from 'react';
 import { CloudCheckPackDetail, resolveCloudCheckUsage, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
 import type { HealthCheckSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
-import { canBuyAlwaysOnHere, needsHomeCheckPack } from '@/sync/ops/plans/alwaysOnLookAfter';
+import { canBuyAlwaysOnHere, resolveNewHomeCheckBilling } from '@/sync/ops/plans/alwaysOnLookAfter';
 import { t } from '@/text';
 
 /**
@@ -12,12 +12,14 @@ import { t } from '@/text';
 export function describeHomeCheckRoom(offer: Exclude<AlwaysOnOffer, { kind: 'unavailable' }>, subject?: HealthCheckSubjectV1) {
   const hosted = offer.kind === 'hosted' ? offer : null;
   const usage = resolveCloudCheckUsage(offer);
-  const startsPlan = hosted?.status === 'available';
-  const needsPack = needsHomeCheckPack(offer, subject);
+  const billing = resolveNewHomeCheckBilling(offer, subject);
+  const startsPlan = billing === 'plan';
+  const needsPack = billing === 'addOn';
   const pack = needsPack && hosted && canBuyAlwaysOnHere(offer, 'addOn') ? hosted.checkPack : null;
   const waitsForPlan = startsPlan && !canBuyAlwaysOnHere(offer, 'plan');
   const price = hosted?.price?.amount;
   return {
+    startsPlan,
     usage: usage ? t('alwaysOnLookAfter.cloudChecksUsed', { count: usage.used, capacity: usage.capacity }) : null,
     blocked: waitsForPlan || (needsPack && !pack),
     notice: waitsForPlan ? t('alwaysOnLookAfter.needsAlwaysOn', { home: offer.homeName }) : null,

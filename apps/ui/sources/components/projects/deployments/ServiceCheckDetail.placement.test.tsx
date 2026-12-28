@@ -89,30 +89,35 @@ const PRO = {
   prices: [{ interval: 'month' as const, amountMinor: 1900, currency: 'USD', checkoutUrl: CHECKOUT_URL }],
 };
 
-type HomeState = 'free' | 'yearly' | 'pro' | 'proChecksFull' | 'proChecksFullEnrolled' | 'selfHosted';
+type HomeState = 'free' | 'plus' | 'plusChecksFull' | 'yearly' | 'pro' | 'proChecksFull' | 'proChecksFullEnrolled' | 'selfHosted';
 
 function plan(state: HomeState): AccountPlanResponseV1 {
   const full = state === 'proChecksFull' || state === 'proChecksFullEnrolled';
   const active = state === 'pro' || full;
-  const checksUsed = full ? 25 : 8;
+  const plus = state === 'plus' || state === 'plusChecksFull';
+  const checksUsed = plus ? state === 'plus' ? 4 : 5 : full ? 25 : active ? 8 : 0;
+  const plusLimits = { ...BASE_LIMITS, managedServers: 0, includedManagedServers: 0, includedServerMonitors: 5, serverMonitors: 5 };
   const enrolledMachines = state === 'proChecksFullEnrolled' ? [{ machineId: observer.id, canControlPower: false }] : [];
   return {
     plan: state === 'yearly' ? { id: 'alternate', name: 'Alternate', via: 'account', source: 'polar', interval: 'year',
       endsAt: null, renews: true, graceEndsAt: null, overdue: false } : active ? { id: 'always-on', name: 'Pro', via: 'account', source: 'polar', endsAt: null, renews: true,
-      graceEndsAt: null, overdue: false } : null,
-    limits: active ? { ...ALWAYS_ON_LIMITS, managedServers: 3, serverMonitors: 25 } : BASE_LIMITS,
+      graceEndsAt: null, overdue: false } : plus ? { id: 'plus', name: 'Plus', via: 'account', source: 'polar', interval: 'month',
+      endsAt: null, renews: true, graceEndsAt: null, overdue: false } : null,
+    limits: plus ? plusLimits : active ? { ...ALWAYS_ON_LIMITS, managedServers: 3, serverMonitors: 25 } : BASE_LIMITS,
     usage: { pinnedSessions: 0, artifactStorageBytes: null },
     supporter: { active: false, since: null, number: null, recurringSince: null },
     supporterRing: false,
     offers: {
       baseLimits: BASE_LIMITS, graceDays: 0, plans: state === 'selfHosted' ? [] : [{ ...PRO, id: 'alternate', name: 'Alternate',
         prices: [{ interval: 'month', amountMinor: 1400, currency: 'USD' },
-          { interval: 'year', amountMinor: 11900, currency: 'USD' }] }, PRO], teams: null, supporter: null, portalUrl: null,
+          { interval: 'year', amountMinor: 11900, currency: 'USD' }] }, {
+          id: 'plus', name: 'Plus', limits: plusLimits, prices: [{ interval: 'month', amountMinor: 900, currency: 'USD' }],
+        }, PRO], teams: null, supporter: null, portalUrl: null,
       ...(state === 'selfHosted' ? {} : { billingReference: 'account' as const, alwaysOn: {
         homeKind: 'cloud' as const, homeName: HOME,
         alwaysOn: { status: active ? 'active' as const : 'available' as const, monthlyPriceCents: 1900, currency: 'USD', planId: PRO.id },
-        managedServers: { active: enrolledMachines.length, included: 3, addOnUnits: 0, unitPriceCents: 400, enrolledMachines },
-        serverMonitors: { active: checksUsed, included: 25, addOnPackSize: 25 as const, addOnUnits: 0, packPriceCents: 500 },
+        managedServers: { active: enrolledMachines.length, included: active ? 3 : 0, addOnUnits: 0, unitPriceCents: 400, enrolledMachines },
+        serverMonitors: { active: checksUsed, included: plus ? 5 : active ? 25 : 0, addOnPackSize: 25 as const, addOnUnits: 0, packPriceCents: 500 },
       } }),
     },
   };
@@ -217,7 +222,7 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
     ...(savedAs.secret ? { '/v1/account/encryption/currentness': {
       body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: savedAs.secret, homeId: HOME_ID, accountId: 'account-a' }) } } : {}),
     '/v1/account/plan': { body: plan(state) },
-    'POST /v1/billing/checkout': { select: input => state === 'yearly'
+    'POST /v1/billing/checkout': { select: input => (state === 'yearly' || state === 'plusChecksFull')
       ? { status: 409, body: { error: 'polar_subscription_active' } } : ({
       body: { url: (input as { product: string }).product === 'plan:always-on:month' ? CHECKOUT_URL : 'https://checkout.example/alternate' },
     }) },
@@ -880,6 +885,59 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(open).not.toHaveBeenCalled();
       expect(view.placements).toEqual([]);
       expect(view.source()?.checks).toEqual([keyFlow]);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('Plus with room for one more moves the check to the Home without purchase', async () => {
+    const view = await mount('plus');
+    try {
+      await view.choose('alwaysOn');
+      expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 4, capacity: 5 }));
+      expect(view.apply()?.props.title).toBe(t('common.save'));
+      await view.save();
+      await vi.waitFor(() => expect(view.events).toEqual(['placement:server', 'source']));
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('Plus at capacity shows usage and asks to upgrade before moving a sixth check', async () => {
+    Platform.OS = 'web';
+    const view = await mount('plusChecksFull');
+    try {
+      await view.choose('alwaysOn');
+      expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 5, capacity: 5 }));
+      await view.save();
+      await vi.waitFor(() => expect(view.has('plan-upgrade-confirm')).toBe(true));
+      expect(view.placements).toEqual([]);
+      expect(view.events).toEqual([]);
+    } finally {
+      await act(async () => Modal.hideAll());
+      await view.screen.unmount();
+    }
+  });
+
+  it('shows the plan offer and notice for a saved Home check when its plan has lapsed', async () => {
+    Platform.OS = 'web';
+    const view = await mount('free', { home: HOME_DEFINITION });
+    try {
+      expect(view.notice()).toBe(t('alwaysOnLookAfter.needsAlwaysOn', { home: HOME }));
+      expect(view.text('services.check.settings.placement')).toContain('$19');
+      expect(view.apply()).toBeUndefined();
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('shows usage without a plan offer or notice for a saved Home check on full Plus', async () => {
+    Platform.OS = 'web';
+    const view = await mount('plusChecksFull', { home: HOME_DEFINITION });
+    try {
+      expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 5, capacity: 5 }));
+      expect(view.notice()).toBeUndefined();
+      expect(view.text('services.check.settings.placement')).not.toContain('$19');
     } finally {
       await view.screen.unmount();
     }
