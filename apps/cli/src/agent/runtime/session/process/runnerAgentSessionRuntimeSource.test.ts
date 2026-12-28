@@ -774,10 +774,9 @@ describe('runner Agent session runtime source', () => {
         });
         expect(source).not.toBeNull();
         expect(mocks.bindManagedServicesCustodyRequestPort)
-            .toHaveBeenCalledWith(expect.objectContaining({
+            .toHaveBeenCalledExactlyOnceWith({
                 request: expect.any(Function),
-                isCurrent: expect.any(Function),
-            }));
+            });
         expect(source!.identity).not.toHaveProperty('runtimeAuthority');
         expect(source!.externalSessionHostOperations)
             .toBeDefined();
