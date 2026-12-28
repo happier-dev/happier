@@ -90,9 +90,6 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         nonIdentityResponse = false;
         vi.stubGlobal('__TAURI_INTERNALS__', { invoke: vi.fn() });
         const home = await boundary.addHome('https://server-a.example.test', 'account_1', { serverIdentityId: 'srv_test_machine_rpc' });
-        publishLocalDaemonStatus(getSystemTasksRunner(), {
-            machineId: 'machine_1', daemonAccountId: home.accountId, daemonServerUrl: home.serverUrl,
-        });
         const endpoint = PeerLoopbackEndpointCandidateV1Schema.parse({
             v: 1, routeKind: 'loopback_direct', url: 'http://127.0.0.1:3000',
             endpointFingerprint: 'endpoint_1', expiresAt: Date.now() + 300_000,
@@ -161,6 +158,10 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
         account = await restoreServerAccountForTest({
             serverUrl: home.serverUrl, accountId: home.accountId, serverIdentityId: 'srv_test_machine_rpc', request: boundary.request,
             additionalRequestOrigins: [endpoint.url],
+        });
+        // This computer's status counts only for the Home in focus.
+        publishLocalDaemonStatus(getSystemTasksRunner(), {
+            machineId: 'machine_1', daemonAccountId: home.accountId, daemonServerUrl: home.serverUrl,
         });
         // Bootstrap and later refreshes must hydrate the same advertised
         // topology through the real stored-content reader.
