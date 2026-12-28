@@ -1,9 +1,9 @@
 import type { DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
 import { ContentInset, Metric, Row, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
-import { useDatabaseActivitySnapshot, useDatabaseInsights } from '../hooks.js';
+import { useDatabaseActivitySnapshot, useDatabaseInsights, useWorkbenchInstance } from '../hooks.js';
 import { ACTIVITY_READ, ConnectionsMetric } from './insights/ActivityView.js';
-import { isStatsSetupReason } from './insights/InsightsSetup.js';
+import { describeStatsUnavailable } from './insights/InsightsSetup.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './insights/statements.js';
 import { bytesLabel } from './sizes.js';
 
@@ -16,6 +16,7 @@ const SIZE_READ: Extract<DatabaseStatsReadV1, { group: 'size' }> = {
 /** Show the database's size, connection activity and statement statistics. */
 export function OverviewFacts({ targetKey }: Readonly<{ targetKey: string }>) {
   const translate = usePluginTranslation();
+  const instance = useWorkbenchInstance();
   const activity = useDatabaseActivitySnapshot(targetKey, ACTIVITY_READ, usePluginSurfaceActivity().active).observation;
   const size = useDatabaseInsights(targetKey, SIZE_READ).observation;
   const statements = useDatabaseInsights(targetKey, STATEMENTS_BY_TOTAL_TIME).observation;
@@ -27,15 +28,7 @@ export function OverviewFacts({ targetKey }: Readonly<{ targetKey: string }>) {
   const statementsOn = statements?.status === 'available';
   const statementsCaption =
     statements?.status === 'unavailable'
-      ? isStatsSetupReason(statements.reason)
-        ? translate(
-            'plugins.database.overview.statementsSetup',
-            'Needs pg_stat_statements',
-          )
-        : translate(
-            'plugins.database.overview.statementsUnavailable',
-            'Not shared by this database',
-          )
+      ? describeStatsUnavailable(translate, statements, instance.target(targetKey).target.kind, 'caption')
       : undefined;
   return (
     <ContentInset>

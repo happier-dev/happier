@@ -1963,6 +1963,33 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it.each([
+    { engine: 'mysql', reason: 'instrumentation_disabled', remedy: 'Performance Schema' },
+    { engine: 'postgresql', reason: 'extension_missing', remedy: 'pg_stat_statements' },
+  ] as const)('shows the $engine statement setup remedy in Overview', async ({ engine, reason, remedy }) => {
+    const selected = { ...descriptor, engine };
+    const read = daemon(() => ({ ...extensionMissing, engineId: engine, reason, remediation: undefined }));
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'overview-setup', mountNonce: engine },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: selected }), subPath: 'overview',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(selected), executeAction: request =>
+        request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)
+          ? Promise.resolve({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } })
+          : read(request),
+      },
+    });
+    try {
+      await settle();
+      const metric = (await page.queryAllByRole('group')).find(group => group.name?.startsWith('Statement statistics:'));
+      expect(metric).toBeTruthy();
+      expect(document.body.textContent).toContain(remedy);
+    } finally { await page.dispose(); }
+  });
+
   it('reads statements again when Insights opens after Overview already read them', async () => {
     let calls = 5;
     let observedAtMs = 1_000;
