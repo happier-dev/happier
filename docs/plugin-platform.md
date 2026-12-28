@@ -2253,14 +2253,16 @@ re-admits. Explicit cancellation still aborts the call. Open streams and
 WebSockets close when their bound access is withdrawn.
 
 In 0.3 development, the E2B build upload and Maritime sandbox data transport
-require HTTPS for endpoints returned by the vendor. E2B sends the build archive
-and signed upload headers to object storage through the host HTTP service, so a
-slow upload is not cut at five minutes. Maritime sends only the sandbox
-token on its command and file exchanges. Both refuse redirects. An invalid
-data endpoint leaves any allocated resource available for control-plane cleanup.
+use the host HTTP service for HTTPS endpoints returned by the vendor. E2B sends
+the build archive and signed upload headers to object storage. Maritime sends
+only the sandbox token on command and file exchanges under `sb.mtm.sh`.
+Both refuse redirects. An invalid data endpoint leaves any allocated resource
+available for control-plane cleanup. The daemon lets a quiet command wait for
+the provider's response or cancellation. Hosted requests retain the limits of
+their Fetch transport, including Node's roughly five-minute idle limit.
 
 Plugin HTTP requests use the containing invocation's cancellation and any explicit
-request timeout through response-body completion. The shared host adapter disables
+request timeout through response-body completion. The daemon host adapter disables
 Node's header/body deadlines and Bun's default fetch timeout, so a native image pull
 or other long-running call can wait beyond five minutes without a competing
 transport cutoff. This is development behavior and requires an updated controller
