@@ -73,6 +73,8 @@ export type OlderPaginationScrollObservation = Readonly<{
     thresholdPx: number;
     scrollable: boolean;
     trigger?: OlderPaginationScrollTrigger;
+    /** A measured, populated shell fits entirely in the viewport. */
+    layoutUnderfilled?: boolean;
     /**
      * Estimate-immune edge proximity in ITEM units (count of loaded rows between the
      * viewport and the older edge, canonical oldest-first space — the fact-source
@@ -261,6 +263,7 @@ function reduceScrollObserved(
 export function isOlderPaginationObservationInsideThreshold(
     observation: OlderPaginationScrollObservation,
 ): boolean {
+    if (observation.trigger === 'layout-committed' && observation.layoutUnderfilled === true) return true;
     const insidePx =
         observation.scrollable === true &&
         Number.isFinite(observation.offsetY) &&

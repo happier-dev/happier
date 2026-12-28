@@ -13,7 +13,7 @@ import {
     reduceOlderPagination,
     shouldLoadNow,
     type OlderPaginationEvent,
-    type OlderPaginationScrollTrigger,
+    type OlderPaginationScrollObservation,
     type OlderPaginationState,
     type OlderPaginationSuspendReason,
 } from './olderPaginationMachine';
@@ -32,13 +32,10 @@ export type TranscriptOlderPaginationLoadOptions = Readonly<{
     trigger: TranscriptOlderPaginationLoadTrigger;
 }>;
 
-export type TranscriptOlderPaginationScrollMetrics = Readonly<{
-    offsetY: number;
-    scrollable: boolean;
-    trigger?: OlderPaginationScrollTrigger;
-    /** Estimate-immune item-space edge proximity (see the machine observation contract). */
-    itemsToOlderEdge?: number | null;
-}>;
+export type TranscriptOlderPaginationScrollMetrics = Omit<
+    OlderPaginationScrollObservation,
+    'thresholdPx' | 'thresholdItems'
+>;
 
 export type TranscriptOlderPaginationSnapshot = Readonly<{
     phase: OlderPaginationState['phase'];
@@ -289,24 +286,18 @@ export function useTranscriptOlderPagination(input: UseTranscriptOlderPagination
         reconcileSourceAvailability();
         dispatch({
             type: 'scrollObserved',
-            offsetY: metrics.offsetY,
+            ...metrics,
             thresholdPx: inputRef.current.thresholdPx,
-            scrollable: metrics.scrollable,
-            trigger: metrics.trigger,
-            itemsToOlderEdge: metrics.itemsToOlderEdge ?? null,
-            thresholdItems: inputRef.current.thresholdItems ?? null,
+            thresholdItems: inputRef.current.thresholdItems,
         });
         maybeStartLoad('threshold-enter');
     }, [dispatch, maybeStartLoad, reconcileSourceAvailability]);
 
     const isNearOlderEdge = React.useCallback((metrics: TranscriptOlderPaginationScrollMetrics): boolean => {
         return isOlderPaginationObservationInsideThreshold({
-            offsetY: metrics.offsetY,
+            ...metrics,
             thresholdPx: inputRef.current.thresholdPx,
-            scrollable: metrics.scrollable,
-            trigger: metrics.trigger,
-            itemsToOlderEdge: metrics.itemsToOlderEdge ?? null,
-            thresholdItems: inputRef.current.thresholdItems ?? null,
+            thresholdItems: inputRef.current.thresholdItems,
         });
     }, []);
 

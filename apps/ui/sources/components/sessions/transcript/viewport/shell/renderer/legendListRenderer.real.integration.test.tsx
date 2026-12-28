@@ -8,7 +8,13 @@ import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
 
 import { createWebDomScrollObservation } from '@/components/sessions/transcript/viewport/driver/webDomObservation';
 import { resetTranscriptViewportDiagnosticsForTests } from '@/components/sessions/transcript/viewport/driver/transcriptViewportWriteDiagnostics';
-import { resolveConversationTranscriptListShellFrame, resolveMainTranscriptListShellFrame } from '../transcriptListShellCapabilities';
+import {
+    resolveConversationTranscriptListShellFrame,
+    resolveMainTranscriptListShellFrame,
+    resolveSidechainTranscriptListShellFrame,
+} from '../transcriptListShellCapabilities';
+import { useTranscriptShellOlderPagination } from '@/components/sessions/transcript/pagination/useTranscriptShellOlderPagination';
+import { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { legendListRenderer } from './legendListRenderer';
 import { prepareListForRowLayoutMutation } from '../rowLayoutMutationViewportOwnership';
 import { LEGEND_HELD_INTENT_SETTLE_MS } from './legend/heldIntent';
@@ -19,6 +25,16 @@ import type {
 } from './types';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+
+vi.mock('@/sync/sync', () => ({
+    sync: {
+        getSyncTuning: () => ({
+            transcriptBackwardPrefetchThresholdPx: 200,
+            transcriptOlderLoadCooldownMs: 2500,
+            transcriptOlderLoadSpinnerDelayMs: 0,
+        }),
+    },
+}));
 
 type Row = Readonly<{
     height: number;
@@ -364,6 +380,72 @@ describe('Legend installed web-package cleanup', () => {
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
         vi.useRealTimers();
+    });
+
+    it('loads the answer behind folded sidechain rows before any reader scroll', async () => {
+        useMeasuredLegendGeometry = true;
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+            return measuredRect(this).height;
+        });
+        const frame = resolveSidechainTranscriptListShellFrame({ platformOS: 'web' });
+        const Renderer = legendListRenderer.Component;
+        const webDomObservation = createWebDomScrollObservation();
+        const requestOlder = vi.fn<(page: number) => void>();
+
+        function Sidechain({ page }: Readonly<{ page: number }>) {
+            const listRef = React.useRef<TranscriptListShellRef<Row>>(null);
+            const data = [
+                ...(page >= 2 ? [{ id: 'older-answer', height: 900 }] : []),
+                { id: page === 0 ? 'folded-tools' : 'folded-tools-with-older-calls', height: 100 },
+            ];
+            const pagination = useTranscriptShellOlderPagination({
+                datasetKey: 'sidechain',
+                dataOrder: frame.dataOrder,
+                loadOlder: undefined,
+                listRef,
+                readCanonicalItemCount: () => data.length,
+                readRenderedItemCount: () => data.length,
+                readSourceIndexForRenderedIndex: (index) => index,
+                sessionId: 'sidechain',
+            });
+            return <div id="installed-pinned-host">
+                <Renderer
+                    {...pagination.shellProps}
+                    frame={{
+                        ...frame,
+                        rendererOptions: { ...frame.rendererOptions, identity: { nativeID: 'installed-entry-host' } },
+                    }}
+                    ref={listRef}
+                    data={data}
+                    dataKey="sidechain"
+                    webDomObservation={webDomObservation}
+                    keyExtractor={(row) => row.id}
+                    renderItem={renderRow}
+                />
+            </div>;
+        }
+
+        function History() {
+            const [page, setPage] = React.useState(0);
+            const source = createTestSessionTranscriptSource({
+                sessionId: 'sidechain',
+                history: {
+                    loadOlder: async () => {
+                        requestOlder(page);
+                        if (page < 2) setPage(page + 1);
+                        return { loaded: 1, hasMore: true, status: 'loaded' };
+                    },
+                },
+            });
+            return wrapWithSessionTranscriptSource(<Sidechain page={page} />, source);
+        }
+
+        await act(async () => root.render(<History />));
+        await flushLegendWork();
+
+        expect(container.querySelector('[data-testid^="real-legend-row-folded-tools"]')).not.toBeNull();
+        expect(requestOlder.mock.calls).toEqual([[0], [1]]);
+        expect(container.querySelector('[data-testid="real-legend-row-older-answer"]')).not.toBeNull();
     });
 
     it('restores a detached conversation by row across remount, late hydration and a resized viewport', async () => {

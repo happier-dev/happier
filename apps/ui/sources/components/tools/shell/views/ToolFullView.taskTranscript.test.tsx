@@ -558,6 +558,51 @@ describe('ToolFullView (Task transcript reuse)', () => {
             .find((props: any) => props.message?.text === 'Home B')?.thinkingExpanded).toBe(false);
     });
 
+    it('loads a tool-backed Subagent answer when its first page fits without scrolling', async () => {
+        const firstPage: Message[] = [{
+            kind: 'tool-call',
+            id: 'latest-tool',
+            localId: null,
+            createdAt: 1000,
+            tool: makeToolCall({ name: 'Other' }),
+            children: [],
+        }];
+        const answer: Message = {
+            kind: 'agent-text', id: 'older-answer', localId: null, createdAt: 1, text: 'Subagent answer',
+        };
+        const page = createDeferred<{ loaded: number; hasMore: boolean; status: 'loaded' }>();
+        loadOlderSidechainMessagesMock.mockReturnValue(page.promise);
+        const props = {
+            tool: makeToolCall({ id: 'subagent-sidechain', name: 'Task', input: { description: 'Explore' } }),
+            owningMessageId: 'subagent-owner',
+            metadata: null,
+            sessionId: 's1',
+            interaction: { canSendMessages: false, canApprovePermissions: false },
+        };
+        const screen = await renderScreen(<ToolFullView {...props} messages={firstPage} />);
+        const list = screen.findByType('LegendList' as ReactTestInstance['type']);
+
+        await act(async () => {
+            let shellNode = list.parent;
+            while (shellNode && typeof shellNode.props.onLayout !== 'function') {
+                shellNode = shellNode.parent;
+            }
+            if (!shellNode) throw new Error('Expected the Subagent transcript viewport');
+            invokeTestInstanceHandler(shellNode, 'onLayout', { nativeEvent: { layout: { height: 500 } } });
+            legendState.current = { contentLength: 100, scrollLength: 500 };
+            list.props.onLoad?.({ elapsedTimeInMs: 0 });
+            await flushHookEffects({ cycles: 2, turns: 2 });
+        });
+        expect(loadOlderSidechainMessagesMock).toHaveBeenCalledExactlyOnceWith('s1', 'subagent-sidechain');
+
+        await act(async () => {
+            await screen.update(<ToolFullView {...props} messages={[answer, ...firstPage]} />);
+            page.resolve({ loaded: 1, hasMore: false, status: 'loaded' });
+            await flushHookEffects({ cycles: 2, turns: 2 });
+        });
+        expect(screen.findByTestId('tool-fullview-transcript-message-older-answer')).not.toBeNull();
+    });
+
     it('isolates dirty pagination state and late completions when switching resolved sidechains in one session', async () => {
         const sidechainADeferred = createDeferred<{
             loaded: number;
