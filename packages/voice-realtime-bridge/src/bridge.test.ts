@@ -1412,6 +1412,49 @@ it('checks the remaining budget before repeating a media request', async () => {
   expect(f.closedLeases[0]?.providerUsage?.interruptedOutputTokens ?? 0).toBe(0);
 });
 
+it.each([25, 26])('budgets %i exact speech characters while a picture belongs to a running tool', async length => {
+  const requests: bridgeModule.Message[][] = [];
+  const f = await fixture(10_000, false, {}, false, {
+    maxDollars: 2, prices: { ...mediaPrices, ttsPerMillionCharacters: 31_000 },
+  }, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      yield { usage: { input: 1_200, output: 5, cached: 0, imageInputTokens: 1_120 } };
+      yield { calls: [{ id: 'check', type: 'function', function: { name: 'lookup', arguments: '{}' } }] };
+    },
+  });
+  const client = f.connect();
+  await client.event('session.created');
+  client.send({ type: 'session.update', session: { tools: [{ type: 'function', name: 'lookup' }] } });
+  client.send({ ...user, item: { ...user.item, content: [...user.item.content, picture] } });
+  client.send(createText);
+  const first = await client.event('response.done');
+  expect(first.response.output).toMatchObject([{ type: 'function_call', name: 'lookup' }]);
+  expect(requests[0]?.at(-1)?.parts).toContainEqual(expect.objectContaining({ type: 'image' }));
+  const text = 'a'.repeat(length);
+  client.send({ type: 'conversation.item.create', item: {
+    id: 'exact-budget', type: 'force_message', content: [{ type: 'output_text', text }],
+  } });
+  if (length === 25) {
+    const outcome = await Promise.race([
+      client.event('response.done', event => event.response.id !== first.response.id), client.event('error'),
+    ]);
+    expect(outcome).toMatchObject({ type: 'response.done', response: {
+      status: 'completed', output: [{ id: 'exact-budget', content: [{ transcript: text }] }],
+    } });
+    expect(f.synthesis).toEqual([text]);
+    client.ws.close();
+  } else {
+    expect((await client.event('error')).error.code).toBe('voice_provider_dollar_limit');
+    expect(await client.closed).toBe(1008);
+    expect(f.synthesis).toEqual([]);
+  }
+  expect(requests).toHaveLength(1);
+  await vi.waitFor(() => expect(f.closedLeases[0]?.providerUsage).toMatchObject({
+    inputTokens: 1_200, outputTokens: 5, ttsCharacters: length === 25 ? length : 0,
+  }));
+});
+
 it.each([1.18, 1.26])('estimates the complete media request within the $%s budget', async maxDollars => {
   const requests: bridgeModule.Message[][] = [];
   const detail = 'é'.repeat(200);

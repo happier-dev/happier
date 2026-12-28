@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createOpenAiCompatibleLlm } from './adapters.js';
+import type { LlmUsage } from './usage.js';
 
 describe('W72 Pass #11 — voice-realtime-bridge SSE parser cost contract', () => {
   afterEach(() => {
@@ -56,7 +57,7 @@ describe('W72 Pass #11 — voice-realtime-bridge SSE parser cost contract', () =
 
     const llm = createOpenAiCompatibleLlm({ url: 'https://example.test/v1/chat/completions', model: 'test-model' });
     let text = '';
-    let usage: { input: number; output: number; cached: number } | null = null;
+    let usage: LlmUsage | null = null;
     let calls: unknown[] = [];
     let sawFirstToolDelta = false;
     for await (const event of llm([{ role: 'user', content: 'hi' }], [], new AbortController().signal)) {

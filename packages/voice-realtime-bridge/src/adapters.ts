@@ -301,20 +301,25 @@ export function createGeminiLlm(options: { model: string; apiKey: string }): Llm
     }, signal, readLlmProviderRejection);
     const calls: ToolCall[] = [];
     const providerParts: Record<string, unknown>[] = [];
+    let promptUsage: LlmUsage | undefined;
+    let candidateTokens: number | undefined;
+    let thoughtTokens = 0;
+    let producedText = false;
     let finishReason = '';
     for await (const frame of sse(body)) {
       if (frame === null) break;
       if (frame.error) throw new Error('voice_upstream_failed');
       const metadata = record(frame.usageMetadata);
-      if (typeof metadata.promptTokenCount === 'number') {
-        const usage: LlmUsage = {
-          input: metadata.promptTokenCount,
-          output: number(metadata.candidatesTokenCount) + number(metadata.thoughtsTokenCount),
-          cached: number(metadata.cachedContentTokenCount),
-        };
-        addGeminiModalityUsage(usage, metadata.promptTokensDetails, false);
-        addGeminiModalityUsage(usage, metadata.cacheTokensDetails, true);
-        yield { usage };
+      const { promptTokenCount, candidatesTokenCount, thoughtsTokenCount } = metadata;
+      if (typeof promptTokenCount === 'number') {
+        promptUsage = { input: promptTokenCount, cached: number(metadata.cachedContentTokenCount) };
+        addGeminiModalityUsage(promptUsage, metadata.promptTokensDetails, false);
+        addGeminiModalityUsage(promptUsage, metadata.cacheTokensDetails, true);
+      }
+      if (typeof candidatesTokenCount === 'number') candidateTokens = candidatesTokenCount;
+      if (typeof thoughtsTokenCount === 'number') thoughtTokens = thoughtsTokenCount;
+      if (promptUsage && (typeof promptTokenCount === 'number' || typeof candidatesTokenCount === 'number' || typeof thoughtsTokenCount === 'number')) {
+        yield { usage: candidateTokens === undefined ? promptUsage : { ...promptUsage, output: candidateTokens + thoughtTokens } };
       }
       const candidate = record(array(frame.candidates)[0]);
       finishReason = string(candidate.finishReason) || finishReason;
@@ -322,7 +327,10 @@ export function createGeminiLlm(options: { model: string; apiKey: string }): Llm
       for (const rawPart of array(record(candidate.content).parts)) {
         const part = record(rawPart);
         providerParts.push(part);
-        if (!part.thought && typeof part.text === 'string' && part.text) yield { text: part.text };
+        if (!part.thought && typeof part.text === 'string' && part.text) {
+          producedText = true;
+          yield { text: part.text };
+        }
         if (!part.functionCall) continue;
         const call = record(part.functionCall);
         const name = string(call.name);
@@ -338,6 +346,10 @@ export function createGeminiLlm(options: { model: string; apiKey: string }): Llm
           function: { name, arguments: JSON.stringify(call.args ?? {}) },
         });
       }
+    }
+    // Gemini can omit the candidate count when no text or tool call was generated.
+    if (promptUsage && candidateTokens === undefined && !producedText && !calls.length) {
+      yield { usage: { ...promptUsage, output: thoughtTokens } };
     }
     if (finishReason === 'MAX_TOKENS') yield { incomplete: 'max_output_tokens' };
     else if (['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'MODEL_ARMOR', 'IMAGE_SAFETY'].includes(finishReason)) {

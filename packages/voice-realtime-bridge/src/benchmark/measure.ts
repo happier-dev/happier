@@ -62,7 +62,7 @@ async function measureTurn(scenario: Scenario, pcm: Buffer, interruption: Buffer
     async *llm(messages, definitions, signal, maxOutputTokens) {
       for await (const event of providers.llm(messages, definitions, signal, maxOutputTokens)) {
         if (!firstToken && ('text' in event || 'firstToolDelta' in event || 'calls' in event)) firstToken = performance.now();
-        if ('usage' in event) {
+        if ('usage' in event && event.usage.output !== undefined) {
           usage.input += event.usage.input;
           usage.output += event.usage.output;
           usage.cached += event.usage.cached;

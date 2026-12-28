@@ -6,7 +6,7 @@ import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/c
 import WebSocket from 'ws';
 import { conversationPcmBytesPerSecond, createIngressBudget, geminiAudioTokensPerSecond, geminiHighImageResolution, type VoiceBridgeLimits } from './limits.js';
 import { LlmProviderRejection, record, string, TtsProviderRejection, type Llm, type LlmIncompleteReason, type Message, type Stt, type SttEvent, type Tool, type ToolCall, type TtsSession, type VoiceInputAudio, type VoiceInputImage, type VoiceInputPart } from './adapters.js';
-import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedProviderTokens, type LlmUsage, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
+import { accumulateLlmUsage, createProviderUsage, providerBudgetRefusal, usedProviderTokens, type AccumulatedLlmUsage, type VoiceProviderBudget, type VoiceProviderUsage } from './usage.js';
 
 export type Providers = { stt: Stt; llm: Llm; tts: TtsSession | null };
 type ToolMessage = Extract<Message, { role: 'tool' }>;
@@ -278,7 +278,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
       const dropped = new Set(history.splice(0, startIndex));
       for (const [itemId, output] of outputs) if (dropped.has(output.message)) outputs.delete(itemId);
     }
-    const hasMedia = imageTokens > 0 || audioTokens > 0;
+    const hasMedia = !exactSpeech && (imageTokens > 0 || audioTokens > 0);
     const projectedMediaRefusal = () => hasMedia
       ? providerBudgetRefusal({ ...usage, inputTokens: usage.inputTokens + inputTokens }, budget)
       : undefined;
@@ -300,7 +300,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     const abort = new AbortController();
     const { signal } = abort;
     const outputTokens = Math.min(limits.maxLlmOutputTokens, remainingTokens - inputTokens);
-    let turnUsage: LlmUsage = { input: 0, output: 0, cached: 0 };
+    let turnUsage: AccumulatedLlmUsage = { input: 0, output: 0, cached: 0 };
     let streaming = !exact;
     const turn = {
       id, abort, awaitingUsage: !exact,
@@ -393,7 +393,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
               continue;
             }
             turnUsage = value;
-            turn.awaitingUsage = (imageTokens > 0 && !value.imageInputTokens) || (audioTokens > 0 && !value.audioInputTokens);
+            turn.awaitingUsage = event.usage.output === undefined
+              || (imageTokens > 0 && !value.imageInputTokens) || (audioTokens > 0 && !value.audioInputTokens);
             const refusal = providerBudgetRefusal(usage, budget);
             if (refusal) return stop(refusal);
           }
