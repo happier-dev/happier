@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { formatHappierAsOfTime, resolveHappierFreshnessText } from './asOfTime.js';
 
@@ -13,6 +13,35 @@ describe('resolveHappierFreshnessText: one text policy for host and plugin fresh
     expect(formatHappierAsOfTime(afternoon, now, 'en-US')).toBe('3:30 PM');
     expect(formatHappierAsOfTime(afternoon, now, 'de')).toBe('15:30');
     expect(formatHappierAsOfTime(afternoon, new Date(2026, 8, 30).getTime(), 'en-US')).toBe('Sep 29, 3:30 PM');
+  });
+
+  it('follows the local clock and calendar after a change of time zone', () => {
+    const read = new Date('2026-09-29T22:42:00Z');
+    const tomorrow = new Date('2026-10-01T10:00:00Z').getTime();
+    const locale = 'en-GB';
+    try {
+      vi.stubEnv('TZ', 'America/Los_Angeles');
+      expect(formatHappierAsOfTime(read.getTime(), tomorrow, locale)).toBe('29 Sept, 15:42');
+      vi.stubEnv('TZ', 'Europe/Amsterdam');
+      expect(read.getTimezoneOffset()).toBe(-120);
+      expect(formatHappierAsOfTime(read.getTime(), tomorrow, locale)).toBe('30 Sept, 0:42');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('uses the new zone when a different season already cached the same offset', () => {
+    const summerRead = Date.parse('2026-07-07T04:30:00Z');
+    const winterRead = Date.parse('2026-11-07T04:30:00Z');
+    const now = Date.parse('2026-11-08T12:00:00Z');
+    try {
+      vi.stubEnv('TZ', 'America/New_York');
+      expect(formatHappierAsOfTime(summerRead, now, 'en-GB')).toBe('7 Jul, 0:30');
+      vi.stubEnv('TZ', 'America/Halifax');
+      expect(formatHappierAsOfTime(winterRead, now, 'en-GB')).toBe('7 Nov, 0:30');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('says the year of a moment in another year, before or after', () => {
