@@ -38,7 +38,7 @@ export function readGuestCliFacts(machine: Pick<Machine, 'managedMachineRef' | '
         ? { arch: machine.metadata?.arch ?? null, happyLibDir: machine.metadata?.happyLibDir ?? null } : null;
 }
 
-function resolveHomeOffer(machine: Pick<MachineCliUpdateFact, 'platform' | 'happyCliVersion' | 'guestCli'>, home: HomeGuestCliFacts | null | undefined) {
+export function resolveHomeOffer(machine: Pick<MachineCliUpdateFact, 'platform' | 'happyCliVersion' | 'guestCli'>, home: HomeGuestCliFacts | null | undefined) {
     const offer = home && machine.guestCli ? readHomeGuestCliOfferV1(home, { os: machine.platform, arch: machine.guestCli.arch }) : undefined;
     const running = offer && compareHomeGuestCliV1({ happyLibDir: machine.guestCli?.happyLibDir, happyCliVersion: machine.happyCliVersion }, offer);
     return running ? { state: running === 'older' ? 'available' as const : 'upToDate' as const, version: offer.version } : null;

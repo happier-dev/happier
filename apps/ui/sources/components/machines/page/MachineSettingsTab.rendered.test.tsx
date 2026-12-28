@@ -98,13 +98,14 @@ afterEach(() => {
   probe.page = undefined;
 });
 
-async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean }> = {}) {
+async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof createMachineMetadataFixture>[0]; shared?: boolean; madeByHome?: boolean }> = {}) {
   const serverId = 'srv_machine_settings';
   await prepareSessionDraftPersistenceStorage();
   const machine = createHydratedPlainMachineFixture({
     id: 'settings-machine',
     accountId: 'account-a',
     machine: { active: true, activeAt: Date.now(), isShared: options.shared === true,
+      ...(options.madeByHome ? { managedMachineRef: { homeId: serverId, managedId: 'managed-1' } } : {}),
       ...(options.metadata ? { metadata: createMachineMetadataFixture(options.metadata) } : {}) },
   });
   const row = createPlainMachineRowFixture({
@@ -127,7 +128,11 @@ async function mountSettings(options: Readonly<{ metadata?: Parameters<typeof cr
       if (path === '/v1/account/encryption/currentness')
         return Response.json(createPlainAccountEncryptionCurrentnessFixture());
       if (path === '/v1/features' || path === '/v1/features/authenticated')
-        return Response.json(createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } } }));
+        return Response.json(createRootLayoutFeaturesResponse({ features: { browser: { enabled: true } },
+          ...(options.madeByHome ? { capabilities: { serverRelease: { version: '0.3.0' }, guestCli: {
+            source: 'home-payload', line: '0.3', channel: 'publicdev',
+            payloads: [{ target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/runtime/guest-cli/payloads/a' }],
+          } } } : {}) }));
       const settingsResponse = settingsHttp.handle(url, init);
       if (settingsResponse) return settingsResponse;
       if (path === '/v1/machines') return Response.json([row]);
@@ -222,6 +227,22 @@ const cliUpdate = (currentVersion: string, latestVersion: string | null) => ({
 it('Settings › Updates never offers an older release as an update (D5-5)', async () => {
   const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', '0.2.26') } });
   expect(updatesLabel(screen)).toBe(t('machineDetailPage.settingsTab.upToDate'));
+});
+
+it('Settings › Updates says up to date only once a release was checked', async () => {
+  const screen = await mountSettings({ metadata: { cliUpdate: cliUpdate('0.3.0', null) } });
+  expect(updatesLabel(screen)).toBe(t('updates.summary.notCheckedYet'));
+});
+
+it.each([
+  ['the same', '0.3.0', 'a', () => t('machineDetailPage.settingsTab.upToDate')],
+  ['an older', '0.2.9', 'b', () => t('machineDetailPage.settingsTab.updateAvailable', { version: '0.3.0' })],
+] as const)('Settings › Updates compares a computer its Home made with that Home: %s Happier', async (_name, version, build, label) => {
+  const screen = await mountSettings({ madeByHome: true, metadata: {
+    platform: 'linux', arch: 'x64', happyCliVersion: version,
+    happyLibDir: `/root/.happier/cli-dev/versions/local-${build.repeat(64)}`, cliUpdate: cliUpdate(version, null),
+  } });
+  await vi.waitFor(() => expect(updatesLabel(screen)).toBe(label()));
 });
 
 it('Settings › Updates offers a strictly newer release on the Machine channel', async () => {

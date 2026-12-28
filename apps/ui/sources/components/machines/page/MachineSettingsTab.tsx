@@ -46,6 +46,8 @@ import { useMachinesDoor } from './machinesDoor';
 import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/MachineResourcesAskBlock';
 import { useMachineShareController } from '@/components/sharing/machines/useMachineShareController';
 import { isNewerVersion } from '@/updates/items/updateItem';
+import { readGuestCliFacts, resolveHomeOffer } from '@/updates/remoteCliUpdateItems';
+import { useHomeGuestCliFacts } from '@/updates/useHomeGuestCliFacts';
 
 /**
  * Settings (machine-surfaces-1204 b5): the machine's own settings as cards in four groups (Sessions here, Work here,
@@ -152,10 +154,19 @@ function MachineSettingsBody(
     : null;
   const cliUpdate = machine.metadata?.cliUpdate ?? null;
   // The CLI's cached check is already filtered to this Machine's channel; only a strictly newer release is an update.
-  const updateWaiting =
-    cliUpdate && isNewerVersion(cliUpdate.currentVersion, cliUpdate.latestVersion)
+  // On a computer its Home made, that Home's own Happier decides instead, as in Updates.
+  const home = useHomeGuestCliFacts(serverId);
+  const homeOffer = resolveHomeOffer({
+    platform: machine.metadata?.platform ?? null,
+    happyCliVersion: machine.metadata?.happyCliVersion || null,
+    guestCli: readGuestCliFacts(machine),
+  }, home);
+  const updateWaiting = homeOffer
+    ? homeOffer.state === 'available' ? homeOffer.version : null
+    : cliUpdate && isNewerVersion(cliUpdate.currentVersion, cliUpdate.latestVersion)
       ? cliUpdate.latestVersion
       : null;
+  const updateChecked = homeOffer !== null || Boolean(cliUpdate?.latestVersion);
   const openAlerts = () =>
     router.push(
       machinePageHref({
@@ -330,11 +341,13 @@ function MachineSettingsBody(
           control={
             cliUpdate === null ? undefined : (
               <SettingCardState
-                tone={updateWaiting ? 'attention' : 'on'}
+                tone={updateWaiting ? 'attention' : updateChecked ? 'on' : 'off'}
                 label={
                   updateWaiting
                     ? t(`${s}.updateAvailable`, { version: updateWaiting })
-                    : t(`${s}.upToDate`)
+                    : updateChecked
+                      ? t(`${s}.upToDate`)
+                      : t('updates.summary.notCheckedYet')
                 }
               />
             )
