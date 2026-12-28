@@ -9,7 +9,7 @@ import { FilesystemEffectFailureDetailsV1Schema } from './filesystemFailure.js';
 import { ManagedWorkspaceAddressV2Schema } from '../workspaces/workspaceRefV1.js';
 
 /** Never trims: a folder name may end in a space, and the trimmed name can be another folder. */
-const notBlank = z.refine((value: string) => value.trim().length > 0);
+const notBlank = z.refine<string>(value => value.trim().length > 0);
 
 // Native root-namespace ACK: Engine.IO message (4), Socket.IO ACK (3), its
 // incrementing numeric id, and the JSON argument array. Socket.IO's Number
