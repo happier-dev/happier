@@ -116,6 +116,38 @@ export function readScmHostingRepositoryIdentity(
     : hostingProvider);
 }
 
+/** Reads a project or pull-request URL against a known forge deployment. */
+export function readScmHostingRepositoryIdentityFromWebUrl(
+  identity: ScmHostingRepositoryIdentityV1,
+  value: string,
+  kind: 'project' | 'pullRequest',
+): ScmHostingRepositoryIdentityV1 | null {
+  try {
+    const url = new URL(value);
+    const base = new URL(identity.deployment);
+    const prefix = `${base.pathname.replace(/\/$/, '')}/`;
+    if (url.origin !== base.origin || url.username || url.password || !url.pathname.startsWith(prefix)) return null;
+    const path = url.pathname.slice(prefix.length).replace(/\/$/, '');
+    const segments = path.split('/');
+    const repositorySegments = identity.repository.split('/');
+    // The deployment already identifies the organization (or server collection).
+    // Azure puts only the project and repository on the web route below it.
+    if (identity.kind === 'azure-devops' && segments[1] === '_git') {
+      const [project, , name, ...suffix] = segments;
+      if (!project || !name || (kind === 'pullRequest' ? suffix.length === 0 : suffix.length !== 0)) return null;
+      const decoded = [project, name].map(segment => decodeURIComponent(segment));
+      if (decoded.some(segment => segment.includes('/'))) return null;
+      return normalizeScmHostingRepositoryIdentity({ ...identity, repository: [repositorySegments[0], ...decoded].join('/') });
+    }
+    const repository = kind === 'project'
+      ? path.replace(/\.git$/, '')
+      : segments.length > repositorySegments.length ? segments.slice(0, repositorySegments.length).join('/') : null;
+    return normalizeScmHostingRepositoryIdentity({ ...identity, repository });
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether two resolved identities address the same repository.
  *

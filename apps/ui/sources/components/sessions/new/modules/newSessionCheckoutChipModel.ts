@@ -1,6 +1,7 @@
 import {
     normalizeScmHostingRepositoryIdentity,
     readScmHostingRepositoryIdentity,
+    readScmHostingRepositoryIdentityFromWebUrl,
     resolveScmRemoteWebLink,
     sameScmHostingRepositoryIdentity,
     ScmPullRequestReferenceSchema,
@@ -63,18 +64,6 @@ function supportsRepoWorktreeChip(snapshot: ScmWorkingSnapshot | null): boolean 
         && isFirstPartyGitScmBackendId(snapshot.repo.backendId);
 }
 
-function readPathOnDeployment(value: string, deployment: string): string | null {
-    try {
-        const url = new URL(value);
-        const base = new URL(deployment);
-        if (url.origin !== base.origin || url.username || url.password) return null;
-        const prefix = `${base.pathname.replace(/\/$/, '')}/`;
-        return url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length).replace(/\/$/, '') : null;
-    } catch {
-        return null;
-    }
-}
-
 export function resolvePromptLinkCheckoutHint(
     hint: Readonly<{ project?: string; pr?: string }>,
     snapshot: ScmWorkingSnapshot | null,
@@ -91,18 +80,13 @@ export function resolvePromptLinkCheckoutHint(
         : pr.includes('://') ? { url: pr } : { headBranch: pr }) : null;
     const reference = parsed?.success ? parsed.data : undefined;
     const url = reference && 'url' in reference && typeof reference.url === 'string' ? reference.url : null;
-    const matchesHostedProject = (identity: ScmHostingRepositoryIdentityV1, repository: string | null) =>
-        sameScmHostingRepositoryIdentity(identity, normalizeScmHostingRepositoryIdentity({ ...identity, repository }));
-    const matchesProject = (identity: ScmHostingRepositoryIdentityV1) => Boolean(project && matchesHostedProject(
-        identity, project.includes('://') ? readPathOnDeployment(project, identity.deployment)?.replace(/\.git$/, '') ?? null : project,
+    const matchesProject = (identity: ScmHostingRepositoryIdentityV1) => Boolean(project && sameScmHostingRepositoryIdentity(
+        identity, project.includes('://')
+            ? readScmHostingRepositoryIdentityFromWebUrl(identity, project, 'project')
+            : normalizeScmHostingRepositoryIdentity({ ...identity, repository: project }),
     ));
-    const matchesPullRequestUrl = (identity: ScmHostingRepositoryIdentityV1) => {
-        if (!url) return true;
-        const path = readPathOnDeployment(url, identity.deployment);
-        const repositoryLength = identity.repository.split('/').length;
-        const segments = path?.split('/') ?? [];
-        return segments.length > repositoryLength && matchesHostedProject(identity, segments.slice(0, repositoryLength).join('/'));
-    };
+    const matchesPullRequestUrl = (identity: ScmHostingRepositoryIdentityV1) =>
+        !url || sameScmHostingRepositoryIdentity(identity, readScmHostingRepositoryIdentityFromWebUrl(identity, url, 'pullRequest'));
 
     const identity = readScmHostingRepositoryIdentity(snapshot?.hostingProvider);
     const currentProject = identity ? matchesProject(identity) : Boolean(project && snapshot?.repo.remotes?.some(remote => {

@@ -1190,6 +1190,7 @@ export function mapGitScmErrorCode(stderr: string): ScmOperationErrorCode {
 
 export {
   readScmHostingRepositoryIdentity,
+  readScmHostingRepositoryIdentityFromWebUrl,
   normalizeScmHostingRepositoryIdentity,
   sameScmHostingRepositoryIdentity,
   type ScmHostingRepositoryIdentityV1,
