@@ -11,13 +11,15 @@ import { accountSettingsReadPermission, cloudflareEnabledFeatures, cloudflareFea
 import { CLOUDFLARE_API_ORIGIN, cloudflareRefused, diagnostic, isCloudflareId, isObject, validToken } from './probe.js';
 
 export const CLOUDFLARE_OAUTH_ORIGIN = 'https://dash.cloudflare.com';
+/** What the consent of this unfinished sign-in read; it leaves with the choice of an account. */
+const SCOPE_CATALOG_KEY = 'scopeCatalog';
 const CLOUDFLARE_IDENTITY_SCOPES = ['openid', 'offline_access'] as const;
 type Context = ConnectedAccountAuthenticationContext | ConnectedAccountReadContext;
 type Connected = Extract<ConnectedAccountAuthCompletionResult, { status: 'connected' }>;
 type VerifiedIdentity = Connected & Readonly<{ providerIdentity: Readonly<{ accountId: string; organizationId: string }> }>;
 type Failure = Extract<ConnectedAccountAuthCompletionResult, { status: 'rejected' | 'unavailable' | 'outcomeUnknown' }>;
 type AccountChoice = Readonly<{ id: string; name: string }>;
-type PendingSelection = Readonly<{ status: 'selectionRequired'; subject: string; accounts: AccountChoice[] }>;
+type PendingSelection = Readonly<{ status: 'selectionRequired'; subject: string; accounts: AccountChoice[]; scopeCatalog: unknown[] }>;
 
 class OAuthFailure extends Error {
   constructor(readonly result: Failure) { super(result.diagnostic.code); }
@@ -96,12 +98,12 @@ async function read(context: Context, url: string, token: string, signal: AbortS
  * catalog only resolves their meaning; ONLY token-response scopes prove grants.
  * AM-1: this establishes identity/grants, never effective operation/write rights.
  */
-async function verify(token: string, grants: readonly string[], context: Context, signal: AbortSignal, config: OAuthConfiguration, options: { discover?: boolean; verifiedSubject?: string } = {}): Promise<VerifiedIdentity | PendingSelection> {
+async function verify(token: string, grants: readonly string[], context: Context, signal: AbortSignal, config: OAuthConfiguration, options: { discover?: boolean; verifiedSubject?: string; scopeCatalog?: unknown[] } = {}): Promise<VerifiedIdentity | PendingSelection> {
   if (!CLOUDFLARE_IDENTITY_SCOPES.every(scope => grants.includes(scope))) throw new OAuthFailure(missingPermissions());
   const readAccount = (accountId: string) => read(context, `${CLOUDFLARE_API_ORIGIN}/client/v4/accounts/${accountId}`, token, signal, true);
   // These reads verify one grant independently. Interpret failures in the same order as the checks.
   const [catalogRead, identityRead, accountRead] = await Promise.allSettled([
-    read(context, `${CLOUDFLARE_API_ORIGIN}/client/v4/oauth/scopes`, token, signal, true),
+    options.scopeCatalog ?? read(context, `${CLOUDFLARE_API_ORIGIN}/client/v4/oauth/scopes`, token, signal, true),
     options.verifiedSubject === undefined
       ? read(context, `${CLOUDFLARE_OAUTH_ORIGIN}/oauth2/userinfo`, token, signal, false)
       : { sub: options.verifiedSubject },
@@ -138,7 +140,8 @@ async function verify(token: string, grants: readonly string[], context: Context
   if (!accountId && options.discover) {
     const accounts = await authorizedAccounts(token, context, signal);
     if (accounts.length === 0) throw new OAuthFailure(missingPermissions());
-    if (accounts.length > 1) return { status: 'selectionRequired', subject: identity.sub, accounts };
+    if (accounts.length > 1) return { status: 'selectionRequired', subject: identity.sub, accounts,
+      scopeCatalog: catalog.filter(item => isObject(item) && (item.name === accountSettingsReadPermission || cloudflarePermissionNames.some(name => name === item.name))) };
     accountId = accounts[0]!.id;
   }
   if (!accountId) throw new OAuthFailure(rejected('cloudflare_invalid_configuration', 'Select an authorized Cloudflare account.'));
@@ -226,6 +229,7 @@ async function stage(store: ConnectedAccountCredentialStore, result: Awaited<Ret
     scopes: JSON.stringify(result.grants), expiresAtMs: String(result.expiresAtMs),
     ...(result.identity.status === 'connected' ? { accountId: result.identity.providerIdentity.organizationId } : {}),
     subject: result.identity.status === 'connected' ? result.identity.providerIdentity.accountId : result.identity.subject,
+    ...(result.identity.status === 'selectionRequired' ? { [SCOPE_CATALOG_KEY]: JSON.stringify(result.identity.scopeCatalog) } : {}),
     ...(config.publicClient ? { oauthClientId: config.clientId, oauthRegisteredScopes: JSON.stringify(config.apiScopes) } : {}) });
   await Promise.all(entries.map(([key, value]) => store.set(key, value, { signal })));
   signal.throwIfAborted();
@@ -288,21 +292,26 @@ export const cloudflareOAuthMode: Extract<ConnectedAccountAuthenticationModeRunt
   async reconcile(context, options) {
     const signal = signalOf(context, options?.signal); signal.throwIfAborted();
     try {
-      const [config, token, expiry, scopes, subject] = await Promise.all([
+      const [config, token, expiry, scopes, subject, scopeCatalog] = await Promise.all([
         configuration(context, context.attemptCredentials, signal),
         context.attemptCredentials.get('token', { signal }),
         context.attemptCredentials.get('expiresAtMs', { signal }),
         retainedScopes(context.attemptCredentials, signal),
         context.attemptCredentials.get('subject', { signal }),
+        context.attemptCredentials.get(SCOPE_CATALOG_KEY, { signal }),
       ]);
       if (!validToken(token) || !scopes || expiry === null || !Number.isSafeInteger(Number(expiry)) || Number(expiry) <= Date.now()) {
         throw new OAuthFailure(rejected('cloudflare_oauth_reconnect_required', 'Reconnect Cloudflare to restore this authorization.'));
       }
       const result = await verify(token, scopes, context, signal, config, {
         verifiedSubject: validToken(subject) ? subject : undefined,
+        scopeCatalog: scopeCatalog === null ? undefined : JSON.parse(scopeCatalog),
       });
       if (result.status !== 'connected') throw new OAuthFailure(unavailable());
-      await context.attemptCredentials.set('accountId', result.providerIdentity.organizationId, { signal });
+      await Promise.all([
+        context.attemptCredentials.set('accountId', result.providerIdentity.organizationId, { signal }),
+        context.attemptCredentials.delete(SCOPE_CATALOG_KEY, { signal }),
+      ]);
       signal.throwIfAborted();
       return result;
     } catch (error) { return failure(error, signal); }

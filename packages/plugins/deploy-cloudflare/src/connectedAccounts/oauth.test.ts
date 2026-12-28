@@ -206,6 +206,8 @@ describe('Cloudflare OAuth through real plugin activation', () => {
     });
     expect(h.request.mock.calls.filter(([input]) => input.url.endsWith('/oauth2/token'))).toHaveLength(1);
     expect(h.request.mock.calls.filter(([input]) => input.url.endsWith('/oauth2/userinfo'))).toHaveLength(1);
+    expect(h.request.mock.calls.filter(([input]) => input.url.endsWith('/oauth/scopes'))).toHaveLength(1);
+    expect([...h.staged.values.keys()]).not.toContain('scopeCatalog');
   });
 
   it('rejects an empty authorized-account list without staging credentials', async () => {
