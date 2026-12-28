@@ -1122,6 +1122,26 @@ it('lists the documents for a remote assistant that was given List artifacts by 
   });
 }, 90_000);
 
+it('offers form choices to a remote assistant that was given its Actions by name, and no saved Workflow to a limited one', async () => {
+  await withRemoteAssistantHome(async ({ token, machineId, sessionId, connect, saveWorkflow }) => {
+    await saveWorkflow();
+    const choices = async (grant: ApiTokenGrantV1, optionsSourceId: string) =>
+      await (await connect(token, true, grant))('action.options.resolve', { optionsSourceId });
+    const named: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [
+      'action.options.resolve', 'session.list', 'session.message.send', 'session.spawn_new', 'workflow.definition.get'] } };
+    for (const [optionsSourceId, expected] of [['sessions.spawn.machines.available', machineId], ['sessions.ids', sessionId]] as const) {
+      const offered = await choices(named, optionsSourceId);
+      expect.soft(JSON.parse(offered).result.isError, `${optionsSourceId} ${offered}`).toBeFalsy();
+      expect.soft(offered, optionsSourceId).toContain(expected);
+    }
+    const saved = await choices(named, 'workflows.references.available');
+    expect.soft(JSON.parse(saved).result.isError, saved).toBeFalsy();
+    const limited = await choices({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [], machines: [machineId] } }, 'workflows.references.available');
+    expect.soft(limited).toContain('credential_scope_denied');
+    expect.soft(limited).toContain('This connection is not allowed to use that Action.');
+  });
+}, 90_000);
+
 it('changes Follow defaults and Session tags for a remote assistant on the first call, and still asks where the person wants it', async () => {
   await withRemoteAssistantHome(async ({ accountId, token, sessionId, connect, requireApproval }) => {
     const call = await connect(token, true);

@@ -22,6 +22,8 @@ export const API_TOKEN_OTHER_COMPUTER_FIELDS_V1: ReadonlyMap<string, readonly st
   ['browser.profile.logins.import', []], ['review.import', ['machine']],
   ['providers.connections.create_contribution', ['gatewayPlacement']],
   ['launch_profiles.legacy.convert', ['reviewedMapping', 'connection', 'gatewayPlacement']],
+  ['action.options.resolve', ['draftInput', 'consumer', 'executionTarget', 'target', 'targets', 'machine',
+    'session', 'selectedSession', 'surface', 'owner', 'ref', 'capture', 'to']],
 ]);
 
 /** Searches everything a computer indexed of the whole Account, unless its query stays in one Session. */

@@ -6390,8 +6390,10 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     if (verified.effectActionId === root && isRequesterMachineActionHttpRead(verified, proof)) return true;
     // An unrestricted token (a remote assistant's full OAuth grant included) carries the same Account route
     // rights on its signed original effect; the route still checks the concrete resource and bytes. A token
-    // restricted by Action, target or another grant field keeps its specialized roots only.
-    if (!('authentication' in verified.binding) && !isApiTokenGrantRestrictedV1({ ...verified.binding.grant, oauth: undefined })
+    // restricted by Action, target or another grant field keeps its specialized roots only. Form choices are the
+    // exception: they answer for the Actions the token was given, so only chosen targets close them.
+    if (!('authentication' in verified.binding) && (root === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 ? verified.binding.grant.targets === null
+        : !isApiTokenGrantRestrictedV1({ ...verified.binding.grant, oauth: undefined }))
         && isRequesterOwnMachineRequest(verified)
         && verified.effectActionId === root && !proof.reviewedChild) return true;
     // No specialized root claimed this request. Only an admitted operation

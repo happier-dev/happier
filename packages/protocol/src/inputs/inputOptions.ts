@@ -4,6 +4,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '../actions/execu
 import { resolveReviewEngineInventoryTarget, reviewActionEngineInventoryInput } from '../actions/executor/reviewEngineInventoryTarget.js';
 import { projectActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import { readAccountChangeRefusalV1 } from '../actions/actionRequestAttributionV1.js';
+import { readApiTokenGrantDenialMessageV1 } from '../auth/apiTokenGrantDenialReasonV1.js';
 import { isPresentUserHostInvocation } from '../actions/invocationAuthority.js';
 import type { ActionExecuteFailure, ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import { actionInputIssueFailure } from '../actions/executor/actionInputValidation.js';
@@ -413,6 +414,22 @@ const anyonesOptionSources: ReadonlySet<string> = new Set([EXECUTION_BACKENDS_EN
   'machines.setup.software.available', 'machines.setup.recipes.available', 'usage.query.period', 'usage.query.breakdown',
   'browser.profiles.available', 'desktop.displays.list']);
 
+/** What a token limited to some Sessions or computers may also choose from: the computer or Session it named. Its Sessions and computers it lists with their own Actions. */
+const limitedTokenOptionSources: ReadonlySet<string> = new Set([...anyonesOptionSources,
+  'machines.volumes.available', 'agents.models.available', 'sessions.spawn.paths.recent',
+  'sessions.spawn.capabilities.preview', 'sessions.spawn.mcp_servers.preview',
+  // Deployment reads keep their own Environment admission.
+  DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1]);
+
+/** Every other source names things of the whole Account. A plugin's own choices come only with a field of an Action the token was given. */
+export function readLimitedTokenOptionsRefusal(ctx: ActionExecutorContext, optionsSourceId: string): ActionExecuteFailure | null {
+  if ((ctx.externalActionCredential?.grant?.targets ?? null) === null
+    || limitedTokenOptionSources.has(optionsSourceId)) return null;
+  return { ok: false, errorCode: 'credential_scope_denied',
+    error: readApiTokenGrantDenialMessageV1('target_not_granted', 'action.options.resolve') ?? 'credential_scope_denied',
+    details: { reason: 'target_not_granted', actionId: 'action.options.resolve' } };
+}
+
 export async function resolveInputOptions(params: Readonly<{
   deps: ActionExecutorDeps;
   ctx: ActionExecutorContext;
@@ -444,6 +461,8 @@ export async function resolveInputOptions(params: Readonly<{
   const { deps, ctx, actionId, optionsSourceId } = params;
   const otherPersonRefusal = readAccountChangeRefusalV1(ctx);
   if (otherPersonRefusal && !anyonesOptionSources.has(optionsSourceId)) return otherPersonRefusal;
+  const limitRefusal = readLimitedTokenOptionsRefusal(ctx, optionsSourceId);
+  if (limitRefusal) return limitRefusal;
   const sameHome = params.sameHome ?? areServerProfileIdentifiersEquivalent;
   const input = projectInputOptionsDependencies(params.input);
   const machineId = readDynamicOptionMachineId(input, actionId, ctx);

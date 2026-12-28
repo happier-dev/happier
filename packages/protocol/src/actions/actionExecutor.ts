@@ -224,7 +224,7 @@ import * as z from '../zodRuntimePolicy.js';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 import { ActionOptionsResolveInputSchema, ActionOptionsResolveResultSchema } from './specs/catalog.js';
 import { SessionModelSelectionV1Schema, SessionModelSelectionV2Schema } from '../providers/selection/schemas.js';
-import { matchSpokenSpawnModelOptions, resolveInputOptions, resolveTypedInputFieldOptions, normalizeResolvedOptions, tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions, buildAgentInventorySelectionArgs } from '../inputs/inputOptions.js';
+import { matchSpokenSpawnModelOptions, readLimitedTokenOptionsRefusal, resolveInputOptions, resolveTypedInputFieldOptions, normalizeResolvedOptions, tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions, buildAgentInventorySelectionArgs } from '../inputs/inputOptions.js';
 import { ProjectPagesListInputV1Schema } from './projectActionFamily.js';
 import { PluginExecutionOriginActionIdSchema, PluginExecutionOriginActionInputSchemas } from './pluginExecutionOriginActionFamily.js';
 import { NpmRegistryProfileActionIdV1Schema, NpmRegistryProfileActionInputSchemasV1 } from './npmRegistryProfileActionFamily.js';
@@ -8881,6 +8881,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             if ('ok' in field) return field;
             optionsConsumer = consumer;
             if (field.connectedAccountOptions && consumer.kind === 'widget') {
+              const limitRefusal = readLimitedTokenOptionsRefusal(ctx, 'sessions.spawn.connected_services.available');
+              if (limitRefusal) return limitRefusal;
               const options = await deps.widgetConnectedAccountOptions?.({ consumer, fieldPath, context: ctx });
               if (!options) return { ok: false, errorCode: 'widget_connected_account_options_unavailable', error: 'widget_connected_account_options_unavailable' };
               if ('ok' in options) return options;

@@ -480,6 +480,44 @@ describe('ActionExecutor API token grant admission', () => {
     expect(searched).toEqual([{ type: 'session', sessionId: 's1' }, { type: 'session', sessionId: 'on-m1' }, { type: 'global' }]);
   });
 
+  it('offers a limited token no choices that name the Account’s other things', async () => {
+    const asked: string[] = [];
+    const listed = (name: string, result: unknown) => async () => { asked.push(name); return result; };
+    const executor = createActionExecutor({
+      workflowAction: listed('workflows', { definitions: [] }),
+      spawnProfilesList: listed('profiles', { items: [{ value: 'p1', label: 'Withheld profile' }] }),
+      spawnConnectedServicesList: listed('accounts', { items: [{ value: 'c1', label: 'Withheld account' }] }),
+      pathsListRecent: listed('paths', { items: [{ path: '/work/app', label: 'app' }] }),
+      machinesList: listed('machines', { items: [{ id: 'm1', label: 'Chosen' }] }),
+      resolveApiTokenGrantSessionMachineId: async () => null,
+    } as unknown as ActionExecutorDeps);
+    const choices = (targets: { sessions: string[]; machines: string[] } | null, input: Record<string, unknown>) => {
+      const base = context([], []);
+      if (!base.externalActionCredential?.grant) throw new Error('Expected grant');
+      Object.assign(base.externalActionCredential.grant, { actions: null, targets });
+      return executor.execute('action.options.resolve', { machineId: 'm1', ...input }, {
+        ...base, externalActionTarget: { kind: 'machine', machineId: 'm1' } });
+    };
+    const limited = { sessions: ['s1'], machines: ['m1'] };
+    const refused = { ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+    const accountSources = ['workflows.references.available', 'sessions.spawn.machines.available', 'sessions.spawn.profiles.available', 'sessions.spawn.connected_services.available'];
+    for (const optionsSourceId of accountSources) expect(await choices(limited, { optionsSourceId }), optionsSourceId).toMatchObject(refused);
+    expect(await choices(limited, { actionId: 'session.spawn_new', fieldPath: 'profileId' })).toMatchObject(refused);
+    // A computer or Session outside the limit answers nothing, wherever the form names it.
+    expect(await choices(limited, { machineId: 'm2', optionsSourceId: 'sessions.spawn.paths.recent' })).toMatchObject(refused);
+    expect(await choices(limited, { draftInput: { executionTarget: { machineId: 'm2' } }, optionsSourceId: 'sessions.spawn.paths.recent' })).toMatchObject(refused);
+    const board = { serverId: 'home', accountId: 'account', owner: { kind: 'sessionBoard', sessionId: 'withheld' } };
+    for (const draftInput of [{ sessionId: 'withheld' }, { session: { serverId: 'home', sessionId: 'withheld' } }, { surface: board },
+      { ref: { surface: board } }, { capture: { surface: board } }, { to: { surface: board } }, { targets: [{ machineId: 'm2' }] }]) {
+      expect(await choices(limited, { draftInput, optionsSourceId: 'sessions.spawn.paths.recent' }), JSON.stringify(draftInput)).toMatchObject(refused);
+    }
+    expect(asked).toEqual([]);
+    expect(await choices(limited, { optionsSourceId: 'sessions.spawn.paths.recent' })).toMatchObject({ ok: true });
+    for (const optionsSourceId of ['sessions.spawn.profiles.available', 'sessions.spawn.machines.available']) {
+      expect(await choices(null, { optionsSourceId }), optionsSourceId).toMatchObject({ ok: true });
+    }
+  });
+
   it('admits machine-granted persisted Session reads only through authenticated source attribution', async () => {
     const sessionTranscriptGet = async () => ({ ok: true as const, sessionId: 's1', items: [], nextCursor: null, hasMore: false,
       diagnostics: { rawRowsScanned: 0, pagesFetched: 0, scanLimitReached: false, payloadTruncations: 0 } });
