@@ -6,6 +6,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { isVoiceActionApprovalPending, type VoiceApprovalAsk, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
@@ -33,6 +34,7 @@ export type VoiceRequestEnd = Readonly<{ actionId: ActionId; input: unknown; res
 type VoiceRequest = Readonly<{
     actionId: ActionId;
     input: unknown;
+    target?: SessionAddress | null;
     /** The open tool call. It ends with its answer, so it only matters until then. */
     signal?: AbortSignal;
     /** The person stopped the reply this call belongs to. */
@@ -41,7 +43,7 @@ type VoiceRequest = Readonly<{
     subject?: AbortSignal;
     /** Draws the request on the Voice card, where it replaces an earlier one with the same key. A step that is drawn with its work has none. */
     cardKey?: string;
-    /** The same Action with the same input, asked for again, is the request that still waits. */
+    /** The same Action with the same input and target reuses its pending request. */
     once?: boolean;
     run(asking: Readonly<{ signal: AbortSignal; ask: AskVoiceApproval; isWanted(): boolean; onSending(): void }>): Promise<ActionExecuteResult>;
 }>;
@@ -75,7 +77,8 @@ export function createVoiceWaitingRequests(host: Readonly<{
 }>): VoiceWaitingRequests {
     const listeners = new Set<() => void>();
     const waiting = new Map<string, Readonly<{
-        actionId: ActionId; input: unknown; once: VoiceRequest['once']; answer: ActionExecuteResult & VoiceApprovalAsk;
+        actionId: ActionId; input: unknown; target: VoiceRequest['target']; once: VoiceRequest['once'];
+        answer: ActionExecuteResult & VoiceApprovalAsk;
         withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>): void;
     }>>();
     let stops = 0;
@@ -99,8 +102,10 @@ export function createVoiceWaitingRequests(host: Readonly<{
             for (const { withdraw } of [...waiting.values()]) void withdraw();
             return null;
         },
-        follow({ actionId, input, signal, stopSignal, subject, cardKey, once, run }) {
-            const open = once && [...waiting].find(([, request]) => request.once && request.actionId === actionId && sameStrictJsonValue(request.input, input));
+        follow({ actionId, input, target, signal, stopSignal, subject, cardKey, once, run }) {
+            const open = once && [...waiting].find(([, request]) => request.once && request.actionId === actionId
+                && ((!target && !request.target) || areSessionAddressesEqual(target, request.target))
+                && sameStrictJsonValue(request.input, input));
             if (open) return Promise.resolve(open[1].answer);
             const call = new AbortController();
             const endCall = () => call.abort();
@@ -140,7 +145,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
                         ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion.full } : {}) } as const;
-                    waiting.set(artifactId, { actionId, input, once, answer, withdraw, decided(result) {
+                    waiting.set(artifactId, { actionId, input, target, once, answer, withdraw, decided(result) {
                         // An approval that still runs ends later, and only then is there something to tell.
                         decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
                             && !isVoiceActionApprovalPending(decision.result) && readRecord(decision.result).status !== 'approved', () => false);

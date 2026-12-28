@@ -170,7 +170,12 @@ export function serializeVoiceActionExecuteResult(
     const observed = { ...domainResult, session: options.spawnObservedSession };
     return options.canonicalResult ? JSON.stringify({ ...result, result: observed }) : jsonOk(observed);
   }
-  if (options?.canonicalResult) return JSON.stringify(result);
+  if (options?.canonicalResult) {
+    const executedPayload = options.executedPayload;
+    const pending = result.voiceApprovalGuidance !== undefined
+      || (executedPayload !== undefined && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success);
+    return JSON.stringify(executedPayload && !pending ? { ...result, result: executedPayload } : result);
+  }
   if (result.voiceApprovalGuidance !== undefined) {
     return jsonOk({ ...domainResult, ...splitVoiceApprovalAsk(result).ask });
   }

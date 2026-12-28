@@ -4,6 +4,7 @@ import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSche
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
+import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import type { ExecutionRunOptionDetailV1 } from '@happier-dev/protocol/inputs/executionRunOptionDetailsV1';
@@ -780,7 +781,11 @@ export function createVoiceToolHandlers(
         res = await answer;
         if (title && res.ok) res = { ...res, result: { ...asPlainObject(res.result), title } };
       } else if (!heldItem?.success && waitingRequests && actionRequestId && !ctx?.approvalStaysWithCaller) {
-        res = await waitingRequests.follow({ actionId, input: actionInput, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
+        const gitTargetSessionId = isGit ? normalizeId(asPlainObject(actionInput)?.sessionId) || defaultSessionId : null;
+        const gitTarget = gitTargetSessionId
+          ? normalizeSessionAddress(serverId ?? actionExecuteOptions.resolveServerIdForSessionId(gitTargetSessionId), gitTargetSessionId)
+          : null;
+        res = await waitingRequests.follow({ actionId, input: actionInput, target: gitTarget, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
           cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending }) => {
             const result = await invoke(undefined, signal);
             if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
@@ -815,6 +820,16 @@ export function createVoiceToolHandlers(
       // propagate to their owner.
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
       throw error;
+    }
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && res.ok && ctx?.stopFurtherEffects) {
+      const delivery = SessionMessageSendActionResultV1Schema.safeParse(res.result);
+      const arrived = ({ status }: SessionMessageSendResultV1) => status === 'accepted' || status === 'alreadyAccepted'
+        || status === 'held' || status === 'replied';
+      if (delivery.success && !('kind' in delivery.data
+        ? delivery.data.results.every(({ result }) => result.ok && arrived(result.result))
+        : arrived(delivery.data))) {
+        ctx.stopFurtherEffects();
+      }
     }
     res = await includeBrowserReview(actionId, actionInput, res);
     if (!res.ok && actionId === 'session.spawn_new' && res.errorCode === VOICE_AGENT_SELECTION_UNAVAILABLE_ERROR_CODE) {
@@ -892,11 +907,23 @@ export function createVoiceToolHandlers(
     return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
   };
 
+  const namedAnswerError = jsonError;
   const answerUserActionRequest = async (
     parameters: unknown,
     context?: VoiceToolInvocationContext,
+    canonicalResult = false,
   ): Promise<string> => {
-    const spec = getActionSpec('session.user_action.answer');
+    const actionId = SESSION_USER_ACTION_ANSWER_ACTION_ID_V1;
+    const jsonError: typeof namedAnswerError = canonicalResult
+      ? (errorCode, error = errorCode, payload) => {
+        const { details, ...facts } = payload ?? {};
+        return serializeVoiceActionExecuteResult(actionId, {
+          ok: false, errorCode, error,
+          ...(payload ? { details: { ...facts, ...asPlainObject(details) } } : {}),
+        }, { canonicalResult });
+      }
+      : namedAnswerError;
+    const spec = getActionSpec(actionId);
     const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(parameters ?? {});
     if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
 
@@ -1025,11 +1052,12 @@ export function createVoiceToolHandlers(
       { ledger, personTurnSeq: context?.personTurnSeq },
     );
     const question = !res.ok && res.errorCode === 'spoken_decision_required' ? readQuestion(sessionId, requestRecord) : null;
-    return serializeVoiceActionExecuteResult('session.user_action.answer', !res.ok ? {
+    return serializeVoiceActionExecuteResult(actionId, !res.ok ? {
       ...res,
       details: { ...asPlainObject(res.details), nextStep: question ? `${notAnswered} ${question.nextStep}`
         : res.errorCode === 'permission_request_not_found' ? gone : notAnswered },
     } : res, {
+      canonicalResult,
       failurePayload: { sessionId, requestId },
       executedPayload: { status: 'done', sessionId, requestId },
     });
@@ -1200,9 +1228,9 @@ export function createVoiceToolHandlers(
       return JSON.stringify({ ok: false, errorCode: 'action_unavailable', error: 'action_unavailable' });
     }
     if (actionId === ACTION_INVOKE_ACTION_ID) return invokeAction(target.input, context, true);
+    if (actionId === SESSION_USER_ACTION_ANSWER_ACTION_ID_V1) return answerUserActionRequest(target.input, context, true);
     // Reuse the same executor and host-captured turn origin for Voice overrides.
-    if (!handler || (actionId !== SESSION_USER_ACTION_ANSWER_ACTION_ID_V1
-      && handler !== readCurrentUiContext && handler !== invokeCurrentUiCommand)) {
+    if (!handler || (handler !== readCurrentUiContext && handler !== invokeCurrentUiCommand)) {
       return execute(actionId, target.input, context, true);
     }
     const result: unknown = JSON.parse(await handler(target.input, context));

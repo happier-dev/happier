@@ -98,7 +98,9 @@ const coldEncryptedSend = 'sends by name to a cold encrypted Session';
 const coldEncryptedSendKey = createSessionDataKeyFixture();
 
 async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol/actions/actionIds').ActionId,
-  input: unknown, actionRequestId: string, turnOrigin: 'person' | 'synthetic' = 'person') {
+  input: unknown, actionRequestId: string, turnOrigin: 'person' | 'synthetic' = 'person',
+  signal: AbortSignal = new AbortController().signal, observedRequestKey?: string,
+  playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback) {
   const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
   const actionAccount = await captureLazyActionAccountContext(homeA);
   const { DaemonVoiceAgentClient } = await import('@/voice/agent/daemonVoiceAgentClient');
@@ -109,12 +111,20 @@ async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol
     actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
     toolTurnContext: { current: { turnOrigin } },
   };
+  if (observedRequestKey) {
+    const { readLocalVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const ledger = readLocalVoiceSpokenDecisionLedger(handle)!;
+    ledger.beginPersonTurn();
+    ledger.recordRequestObserved(observedRequestKey);
+    ledger.markReadoutBegun();
+    handle.toolTurnContext!.current = { turnOrigin, personTurnSeq: ledger.beginPersonTurn(), playHostText };
+  }
   try {
     const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
     return await createVoiceRunActionReverseHandler(handle, 'voice-refusal-control')({ v: 1, actionId, input,
       voiceRun: { runId: handle.voiceAgentId, sessionId: handle.rpcSessionId, occurrenceId: 'refusal-occurrence',
         turnId: 'refusal-turn', actionRequestId },
-    }, { signal: new AbortController().signal });
+    }, { signal });
   } finally { actionAccount.dispose(); }
 }
 
@@ -1497,6 +1507,56 @@ describe('voice tool handlers', () => {
     }
   });
 
+  it.each([
+    ['named', false], ['named', true], ['generic', false], ['generic', true],
+  ] as const)('continues a realtime send batch only after acceptance (%s, rejected=%s)', async (route, rejected) => {
+    if (rejected) pendingEnqueue.mockResolvedValueOnce(Response.json({ code: 'session_input_invalid' }, { status: 422 }));
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1' }),
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    try {
+      const { results } = await barrier.run({ responseId: 'message-batch', turnOrigin: 'person',
+        calls: ['s1', 's2'].map((sessionId, order) => {
+          const input = { sessionId, message: 'Run the checks' };
+          return { v: 1, responseId: 'message-batch', callId: 'send-' + sessionId, order,
+            toolName: route === 'named' ? 'sendSessionMessage' : 'action_execute',
+            arguments: route === 'named' ? input : { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input } };
+        }),
+      });
+      const receipt = rejected ? { status: 'rejected', code: 'session_input_invalid' } : { status: 'accepted' };
+      expect(results[0]).toMatchObject({ status: 'success',
+        output: route === 'named' ? { ok: true, ...receipt } : { ok: true, result: receipt } });
+      expect(pendingEnqueue.mock.calls.map(([request]) => request.sessionId)).toEqual(rejected ? ['s1'] : ['s1', 's2']);
+    } finally { barrier.dispose(); }
+  });
+
+  it.each([
+    ['refused', () => pendingEnqueue.mockResolvedValueOnce(Response.json({ error: 'forbidden' }, { status: 403 }))],
+    ['unconfirmed', () => pendingEnqueue.mockRejectedValueOnce(new Error('connection lost'))],
+  ] as const)('sends nothing further after an addressed Session message was %s', async (_outcome, answerFirst) => {
+    answerFirst();
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1' }),
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    try {
+      const { results } = await barrier.run({ responseId: 'addressed-batch', turnOrigin: 'person',
+        calls: ['s1', 's2'].map((sessionId, order) => ({ v: 1, responseId: 'addressed-batch', callId: 'send-' + sessionId, order,
+          toolName: 'action_execute', arguments: { actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: {
+            sessionId: { selector: 'sessions', addresses: [{ serverId: homeA, sessionId }] }, message: 'Run the checks' } } })),
+      });
+      expect(results[0]?.status, JSON.stringify(results[0])).toBe('success');
+      expect([...new Set(pendingEnqueue.mock.calls.map(([request]) => request.sessionId))]).toEqual(['s1']);
+    } finally { barrier.dispose(); }
+  });
+
   it('preserves an execution-run recipient through canonical Voice Message admission', async () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({
@@ -1731,6 +1791,42 @@ describe('voice tool handlers', () => {
     open = null;
     expect(JSON.parse(await tools.readCurrentUiContext({}))).not.toHaveProperty('session');
     expect(await commit()).not.toHaveProperty('details.openSession');
+  });
+
+  it('keeps pending Git requests attached to their own Session', async () => {
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'git-call',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: false });
+    const { createScmCapabilities, ScmStatusSnapshotResponseSchema } = await import('@happier-dev/protocol/scm');
+    daemonRpc.mockImplementation(async ({ method }) => {
+      if (method !== RPC_METHODS.SCM_STATUS_SNAPSHOT) throw new Error(`Unexpected Git RPC: ${method}`);
+      return ScmStatusSnapshotResponseSchema.parse({ success: true, snapshot: {
+        projectKey: 'm1:/repo', fetchedAt: 1,
+        repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' },
+        capabilities: createScmCapabilities(),
+        branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false },
+        hasConflicts: false,
+        entries: [{ path: 'changed.txt', kind: 'modified', includeStatus: '.', pendingStatus: 'M', hasPendingDelta: true }],
+        totals: { includedFiles: 0, pendingFiles: 1, untrackedFiles: 0, includedAdded: 0, includedRemoved: 0,
+          pendingAdded: 1, pendingRemoved: 0 },
+      } });
+    });
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1',
+      currentSessionAddress: { serverId: homeA, sessionId: 's1' } });
+    const commit = async (sessionId: string, effectId: string) => {
+      const result = JSON.parse(await tools.action_execute!({ actionId: 'scm.commit.create',
+        input: { sessionId, message: 'Save the changes', scope: { kind: 'all-pending' } },
+      }, { effectId, serverId: homeA, turnOrigin: 'person' }));
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+      return result.result;
+    };
+    const first = await commit('s1', 'commit-first');
+    const second = await commit('s2', 'commit-second');
+    expect(second.artifactId).not.toBe(first.artifactId);
+    expect(await commit('s1', 'commit-first-again')).toEqual(first);
+    expect(artifactCreateRequests).toHaveBeenCalledTimes(2);
   });
 
   it('does not expose current UI read or command tools when UI context sharing is off', async () => {
@@ -3371,6 +3467,7 @@ describe('voice tool handlers', () => {
     { name: 'consequential complete', tool: 'generic', decision: 'approve', enabled: true, origin: 'person', playback: 'completed', expected: 'done' },
     { name: 'consequential cancel', tool: 'named', decision: 'approve', enabled: true, origin: 'person', playback: 'cancelled', expected: 'withdrawn' },
     { name: 'OFF', tool: 'generic', decision: 'approve', enabled: false, origin: 'person', playback: 'completed', expected: 'approval' },
+    { name: 'named OFF', tool: 'named', decision: 'approve', enabled: false, origin: 'person', playback: 'completed', expected: 'approval' },
     { name: 'app turn', tool: 'named', decision: 'approve', enabled: true, origin: 'synthetic', playback: 'completed', expected: 'refused' },
     { name: 'initial turn', tool: 'named', decision: 'approve', enabled: true, origin: 'before_person_input', playback: 'completed', expected: 'refused' },
     { name: 'End', tool: 'generic', decision: 'approve', enabled: true, origin: 'person', playback: 'end', expected: 'cancelled' },
@@ -3417,11 +3514,108 @@ describe('voice tool handlers', () => {
         expect(result, JSON.stringify(response)).toMatchObject(scenario.expected === 'approval'
           ? { ok: true, kind: 'approval_request_created', actionId: 'session.user_action.answer' }
           : { ok: false, errorCode: ({ refused: 'present_user_required', withdrawn: 'approval_canceled', cancelled: 'cancelled' } as const)[scenario.expected] });
-        if (scenario.expected === 'approval') expect(artifactCreateRequests).toHaveBeenCalledOnce();
+        if (scenario.expected === 'approval') {
+          const { isVoiceActionApprovalPending, splitVoiceApprovalAsk } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+          const { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } =
+            await import('@happier-dev/protocol/actions/actionExecutionResult');
+          expect(isVoiceActionApprovalPending(response)).toBe(true);
+          expect(splitVoiceApprovalAsk(response).ask.voiceApprovalGuidance).toBe('tap_required');
+          if (scenario.tool === 'generic') {
+            const canonical = ActionExecuteResultSchema.parse(splitVoiceApprovalAsk(response).body);
+            expect(ActionApprovalRequestCreatedResultSchema.parse(canonical.ok ? canonical.result : undefined))
+              .toMatchObject({ kind: 'approval_request_created', actionId: 'session.user_action.answer' });
+          }
+          expect(artifactCreateRequests).toHaveBeenCalledOnce();
+        }
         expect(daemonRpc).not.toHaveBeenCalled();
         expect(state.sessions.s1.agentState.requests.req_plan).toBeDefined();
       }
     } finally { resetVoiceSessionStoreForTests(); }
+  });
+
+  it.each([
+    ['run', 'approve'], ['run', 'reject'], ['realtime', 'approve'], ['realtime', 'reject'],
+  ] as const)('waits for a tap before answering a coding Session question (%s, %s)', async (surface, decision) => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: false });
+    account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
+    const agentState = { ...storage.getState().sessions.s1.agentState, requests: {
+      req_plan: { id: 'req_plan', tool: 'ExitPlanMode', kind: 'user_action' as const, arguments: {} },
+    } };
+    storage.getState().sessions.s1.agentState = agentState;
+    sessionDetailReplies.set('s1', createSessionFixture({ ...storage.getState().sessions.s1, agentState }));
+    const { executeOwnMachineApprovalDecisionBoundary } = await import('@/dev/testkit/harness/approvalInbox');
+    const answer = vi.fn(async () => ({ ok: true }));
+    const machineId = storage.getState().sessions.s1.metadata!.machineId!;
+    const http = account.request.getMockImplementation()!;
+    account.request.mockImplementation(async (request, init) => {
+      if (new URL(String(request)).pathname !== '/v1/actions/approval.request.decide') return http(request, init);
+      return Response.json(await executeOwnMachineApprovalDecisionBoundary({
+        serverId: homeA, machineId, body: JSON.parse(String(init?.body)), signal: init?.signal, sessionUserActionAnswer: answer,
+      }));
+    });
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'answer-tap',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const key = 'user_action:s1:req_plan';
+    const spoken = await readOutSpokenDecision(key);
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: createVoiceToolHandlers({ resolveSessionId: () => 's1', currentServerId: homeA, decisionLedger: spoken.ledger }),
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    const input = { sessionId: 's1', requestId: 'req_plan', decision: 'approve' };
+    const effect = { actionId: 'session.user_action.answer', input } as const;
+    const waiting = createDeferred<void>();
+    if (surface === 'realtime') account.artifacts.afterNextCreate(async () => { waiting.resolve(); });
+    const controller = new AbortController();
+    const pending = surface === 'run'
+      ? executeReverseVoiceAction(effect.actionId, effect.input, 'tap-answer-run', 'person', controller.signal, key, async () => {
+        waiting.resolve();
+        return { status: 'completed' };
+      })
+      : barrier.run({ responseId: 'tap-answer', turnOrigin: 'person', personTurnSeq: spoken.replyTurn, calls: [
+        { v: 1, responseId: 'tap-answer', callId: 'answer', order: 0, toolName: 'action_execute', arguments: effect },
+        { v: 1, responseId: 'tap-answer', callId: 'send', order: 1, toolName: 'sendSessionMessage',
+          arguments: { sessionId: 's2', message: 'Continue after approval' } },
+      ] });
+    try {
+      const beforeTap = await Promise.race([waiting.promise, pending]);
+      if (surface === 'run') expect(beforeTap).toBeUndefined();
+      const { ApprovalRequestSchema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+      const approvals = account.artifacts.list().filter(row =>
+        ApprovalRequestSchema.safeParse(JSON.parse(account.artifacts.readPlainBody(row.id) ?? 'null')).success);
+      expect(approvals, JSON.stringify(beforeTap)).toHaveLength(1);
+      expect(answer).not.toHaveBeenCalled();
+      expect(daemonRpc).not.toHaveBeenCalled();
+      expect(pendingEnqueue).not.toHaveBeenCalled();
+      const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+      const result = await createDefaultActionExecutor().execute('approval.request.decide', {
+        artifactId: approvals[0].id, decision,
+      }, { surface: 'ui', serverId: homeA });
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' },
+      });
+      const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+      publishHomeAccountChange(homeA, [approvals[0].id], { changeKinds: ['artifact'] });
+      const outcome = await pending;
+      if ('execution' in outcome) {
+        expect(outcome.execution).toMatchObject(decision === 'approve' ? { ok: true } : { ok: false });
+      } else {
+        expect(outcome.results[0]).toMatchObject({ status: 'success', output: { ok: true, result: {
+          kind: 'approval_request_created', artifactId: approvals[0].id,
+        } } });
+      }
+      expect(answer).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0);
+      if (decision === 'approve') expect(answer).toHaveBeenCalledWith(expect.objectContaining(input));
+      expect(pendingEnqueue).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      barrier.dispose();
+      account.request.mockImplementation(http);
+    }
   });
 
   it.each([

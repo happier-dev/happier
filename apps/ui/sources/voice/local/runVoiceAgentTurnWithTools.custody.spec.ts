@@ -597,6 +597,96 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
     expect(new Set(wireTurns.map(turn => turn.runId)).size).toBe(1);
   });
 
+  it.each([
+    ['named', false], ['named', true], ['generic', false], ['generic', true],
+  ] as const)('continues a local send batch only after acceptance (%s, rejected=%s)', async (route, rejected) => {
+    await prepareSession();
+    if (rejected) localVoicePendingEnqueue.mockResolvedValueOnce(Response.json({ code: 'session_input_invalid' }, { status: 422 }));
+    turns.push(streamId => [
+      ...['First message', 'Second message'].map((message, seq): ExecutionRunTurnStreamEvent => ({
+        t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq, effectId: 'send-' + seq,
+          action: route === 'named' ? { t: 'sendSessionMessage', args: { message } }
+            : { t: 'action_execute', args: { actionId: 'session.message.send', input: { message } } } },
+      })),
+      finalEvent(streamId, 2),
+    ]);
+    queueFinal();
+    const result = await run('Send those messages');
+    const receipt = rejected ? { status: 'rejected', code: 'session_input_invalid' } : { status: 'accepted' };
+    expect(result.toolResultBatches[0]?.[0]?.result).toMatchObject(
+      route === 'named' ? { ok: true, ...receipt } : { ok: true, result: receipt });
+    expect(targetPendingRequests()).toHaveLength(rejected ? 1 : 2);
+  });
+
+  it.each(['approve', 'reject'] as const)('leaves later Local writes behind a pending question answer (%s)', async decision => {
+    await prepareSession();
+    const storage = await getStorage();
+    const current = storage.getState();
+    const settings = { ...current.settings, voice: { ...current.settings.voice, canApproveRequests: false } };
+    const session = createSessionFixture({ ...current.sessions.s1, agentState: {
+      ...current.sessions.s1.agentState,
+      requests: { req_plan: { id: 'req_plan', tool: 'ExitPlanMode', kind: 'user_action', arguments: {} } },
+    } });
+    storage.__setState({ settings, sessions: { ...current.sessions, s1: session } });
+    replaceLocalVoiceSessionHttpSeed('s1',
+      SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(session).session));
+    const { executeOwnMachineApprovalDecisionBoundary } = await import('@/dev/testkit/harness/approvalInbox');
+    const answer = vi.fn(async () => ({ ok: true }));
+    setLocalVoiceHttpResponder(async request => {
+      if (request.path === '/v2/account/settings' && request.method === 'GET') {
+        return Response.json({ version: 1, content: { t: 'plain', v: settings } });
+      }
+      if (request.path === '/v1/actions/approval.request.decide') {
+        return Response.json(await executeOwnMachineApprovalDecisionBoundary({
+          serverId: localVoiceHomeId, machineId: session.metadata!.machineId!, body: request.body,
+          sessionUserActionAnswer: answer,
+        }));
+      }
+      return undefined;
+    });
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      status: 'connected', mode: 'listening', canStop: true });
+    turns.push(streamId => [
+      { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 0, effectId: 'tap-answer',
+        action: { t: 'action_execute', args: { actionId: 'session.user_action.answer',
+          input: { sessionId: 's1', requestId: 'req_plan', decision: 'approve' } } } } },
+      { t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq: 1, effectId: 'dependent-send',
+        action: { t: 'sendSessionMessage', args: { message: 'Continue after approval' } } } },
+      finalEvent(streamId, 2),
+    ]);
+    queueFinal();
+    const { beginLocalVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { ledger, dispose } = beginLocalVoiceSpokenDecisionLedger();
+    ledger.beginPersonTurn();
+    ledger.recordRequestObserved('user_action:s1:req_plan');
+    ledger.markReadoutFinished();
+    const speechTurnSeq = ledger.beginPersonTurn();
+    try {
+      const outcome = await run('Approve the plan', { speechTurnSeq });
+      const { ActionApprovalRequestCreatedResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+      const { splitVoiceApprovalAsk } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+      const raw = outcome.toolResultBatches[0]?.[0]?.result;
+      expect(raw).toMatchObject({ ok: true, result: { voiceApprovalGuidance: 'tap_required' } });
+      const { body } = splitVoiceApprovalAsk((raw as { result: Record<string, unknown> }).result);
+      const receipt = ActionApprovalRequestCreatedResultSchema.parse(body);
+      expect(answer).not.toHaveBeenCalled();
+      expect(targetPendingRequests()).toHaveLength(0);
+      const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+      const result = await createDefaultActionExecutor().execute('approval.request.decide', { artifactId: receipt.artifactId, decision },
+        { surface: 'ui', serverId: localVoiceHomeId });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
+      expect(answer).toHaveBeenCalledTimes(decision === 'approve' ? 1 : 0);
+      if (decision === 'approve') expect(answer).toHaveBeenCalledWith(expect.objectContaining({
+        sessionId: 's1', requestId: 'req_plan', decision: 'approve',
+      }));
+      expect(targetPendingRequests()).toHaveLength(0);
+    } finally {
+      dispose();
+      resetVoiceSessionStoreForTests();
+    }
+  });
+
   it('preserves a known pre-dispatch failure instead of misreporting outcome_unknown', async () => {
     await prepareSession(); queueSend('effect-known-failure', 'Cannot dispatch', { sessionId: 'missing-session' }); queueFinal();
     const result = await run('send it');
