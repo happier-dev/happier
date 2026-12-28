@@ -380,8 +380,9 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     await expect(fixture.parent.activity.read()).resolves.toEqual({ items: [], coverage: 'complete' });
   });
 
-  it.each(['open', 'source', 'source confirmed refusal', 'source uncertain rollback'] as const)('opens a signed personal persistent Sync through registered Project ingress and the production relationship owner (%s)', async entry => {
+  it.each(['open', 'source', 'source git', 'source confirmed refusal', 'source uncertain rollback'] as const)('opens a signed personal persistent Sync through registered Project ingress and the production relationship owner (%s)', async entry => {
     const sourceEntry = entry !== 'open';
+    const gitWorktreeSeed = entry === 'source git';
     const failNativeCreate = entry === 'source confirmed refusal' || entry === 'source uncertain rollback';
     const settlementLog = vi.spyOn(logger, 'warnLocalFile');
     onTestFinished(() => settlementLog.mockRestore());
@@ -408,18 +409,19 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     let sourceCredentialExistedBeforeRefusal = false;
     onTestFinished(() => {
       if (!sourceEntry) return;
+      // Git also releases the finite seed export through the same-Account machine RPC.
       expect(sourceVerificationReads, JSON.stringify({ sourceReads: sourceVerificationReads.length,
         sourceAdmissions: transport?.observed.sourceAdmissionChecks,
         phases: transport?.observed.phaseOutcomes.map(value => ({ phase: value.phase, errorCode: value.errorCode,
           result: value.result && typeof value.result === 'object' && 'kind' in value.result ? value.result.kind : undefined })) }))
-        .toEqual([]);
+        .toHaveLength(gitWorktreeSeed ? 1 : 0);
       expect(transport?.observed.sourceAdmissionChecks).toBe(0);
       expect(transport?.observed.releaseReasons, JSON.stringify({
         phases: transport?.observed.phaseOutcomes.map(value => ({ phase: value.phase, errorCode: value.errorCode,
           result: value.result && typeof value.result === 'object' && 'kind' in value.result ? value.result.kind : undefined })),
         sourceReads: sourceVerificationReads.length })).toContain(failNativeCreate ? 'abort' : 'relationship_committed');
     });
-    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
+    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true, gitWorktreeSeed,
       ...(failNativeCreate ? {
         nativeCreateFailure: new Error('External synchronization agent version handshake failed: version mismatch'),
         onNativeCreate: async () => {
@@ -430,6 +432,10 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
         },
       } : {}),
       ...(sourceEntry ? { separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
+        callWorkspaceSeedExport: async (descriptor, context) => {
+          if (!transport) throw new Error('The installed SOURCE transport is unavailable');
+          return await transport.callSeed(descriptor, context);
+        },
         requesterMachineAdmissionBoundary: { machineId: 'source-parent', get daemonToken() { return sourceDaemonToken; },
           isHomeCurrent: () => true, readInstallation: () => sourceInstallation ?? null },
         callWorkspaceTargetPhase: async (descriptor, context) => {
@@ -474,7 +480,8 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       source: { kind: 'workspace', workspaceId: fixture.sourceRef.id, checkout: { serverId: fixture.serverId,
         workspaceId: fixture.sourceRef.id, machineId: fixture.sourceRef.machineId, rootPath: fixture.sourceRef.rootPath } },
       materialization: { kind: 'sync', targetPath: fixture.targetPath,
-        workspaceAction: { kind: 'create_relationship', mode: 'keep_both_in_sync', contentPolicy, flushBeforeCommit: true } } });
+        workspaceAction: { kind: 'create_relationship', mode: 'keep_both_in_sync',
+          contentPolicy: gitWorktreeSeed ? fixture.prepareInput.action.contentPolicy : contentPolicy, flushBeforeCommit: true } } });
     const envelope = { v: 1 as const, requestId: 'personal-sync-open',
       target: { kind: 'machine' as const, machineId: receiver.machineId }, input: StrictJsonValueSchema.parse(request) };
     sourceCredentialPath = requesterSessionCredentialPath({

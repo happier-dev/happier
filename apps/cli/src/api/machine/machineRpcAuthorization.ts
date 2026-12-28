@@ -645,9 +645,10 @@ export function doesWorkspaceSyncSeedRootMatchRouting(
   if (!seedProof) return false;
   const sourceOperationId = seed.sourceWriterTarget.source.operationId;
   if (operationId !== undefined && operationId !== sourceOperationId) {
-    // Project Open derives the relationship transfer id and signs it on the target prepare.
+    // Project Open derives the relationship transfer id; its signed target prepare names that link or the operation that makes it.
     if (operationId !== deriveWorkspaceSyncRelationshipId(sourceOperationId)
-      || (seedProof !== 'writer_target' && operationId !== seed.target.operationId)) return false;
+      || (seedProof !== 'writer_target' && seed.target.operationId !== operationId
+        && seed.target.operationId !== sourceOperationId)) return false;
   }
   if (authorization.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1
       && authorization.binding.custodianAccountId !== authorization.binding.accountId

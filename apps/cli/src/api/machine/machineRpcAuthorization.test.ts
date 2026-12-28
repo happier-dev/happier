@@ -1706,11 +1706,16 @@ describe('authorizeMachineRpcRequest', () => {
       },
     });
     expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, openSeed, openSourceExec, 'open-op')).toBe(true);
-    expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, openSeed, openSourceExec, deriveWorkspaceSyncRelationshipId('open-op'))).toBe(false);
+    expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, openSeed, openSourceExec, deriveWorkspaceSyncRelationshipId('other-op'))).toBe(false);
 
-    // A Project Open relationship prepare names the derived id on the signed
-    // target phase. Its reverse export must use that same transfer id.
+    // A Project Open relationship prepare is signed with the operation or with the link it makes.
+    // Its reverse export names the link in both cases, and no other target phase stands in for it.
     const relationshipId = deriveWorkspaceSyncRelationshipId('open-op');
+    expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, openSeed, openSourceExec, relationshipId)).toBe(true);
+    const otherTarget = { ...openSeed.target, operationId: 'other-op' };
+    const otherSeed = WorkspaceSyncSeedRoutingV1Schema.parse({ ...openSeed, target: otherTarget,
+      sourceWriterTarget: { ...openSeed.sourceWriterTarget, target: { ...openTargetPhase, operationId: 'other-op' } } });
+    expect(doesWorkspaceSyncSeedRootMatchRouting(openAuthorization, otherSeed, openSourceExec, relationshipId)).toBe(false);
     const relationshipTarget = { ...openSeed.target, operationId: relationshipId };
     const relationshipSeed = WorkspaceSyncSeedRoutingV1Schema.parse({ ...openSeed, target: relationshipTarget,
       sourceWriterTarget: { ...openSeed.sourceWriterTarget, target: { ...openTargetPhase, operationId: relationshipId } } });

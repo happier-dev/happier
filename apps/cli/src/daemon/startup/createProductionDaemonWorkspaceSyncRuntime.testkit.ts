@@ -1298,7 +1298,9 @@ export async function composeInstalledBindTargetTransport(
           sessionActionOrigin: sourceRouting.sourceContext!.sessionActionOrigin } : {}) };
       identityBoundary.mockReturnValue(installedAt(destinationMachineId));
       try {
-        if (fixture.projectRowsFromHttp) {
+        // The seed runs inside the active SOURCE operation. Refreshing and settling
+        // SOURCE Project rows in this transport would wait on the operation itself.
+        if (fixture.projectRowsFromHttp && !seed) {
           // These installed recipients are separate daemon processes in the
           // product. Scope this in-process network fixture through the real
           // owner's HTTP reader, never by adding TARGET rows to P1's graph.
@@ -1321,7 +1323,7 @@ export async function composeInstalledBindTargetTransport(
           ...(seed?.carrierPublicKey ? { workspaceSyncSeedCarrier: fixture.mintAdmittedSeedCarrier(seed.carrierPublicKey) } : {}) };
       } finally {
         identityBoundary.mockReturnValue(installedAt(machineId));
-        if (fixture.projectRowsFromHttp) {
+        if (fixture.projectRowsFromHttp && !seed) {
           await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => readProjectAccountRows({
             credentials, serverId: fixture.serverId, publication: 'installed',
           }));
