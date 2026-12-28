@@ -7528,6 +7528,119 @@ describe('WorkflowEditorHostScreen composition', () => {
             }
         });
 
+        it.each(['edited', 'removed', 'replaced by an import'] as const)(
+            'reopens a direct scheduled example with the schedule %s', async intent => {
+                const definition = createWorkflowDefinitionFixture({ defaults: {
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                } });
+                await serveMountedDraftActionHome(definition);
+                const source = { kind: 'new', exampleKey: 'restore-drill' } as const;
+                let screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+                const readTriggers = () => {
+                    const section = readBodyProps()!.triggersSection;
+                    if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing personal triggers');
+                    return section.props;
+                };
+                const schedule = { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'cron', scheduleExpr: '0 17 * * 2', everyMs: null, timezone: 'UTC' } } as const;
+                const name = 'My recovery workflow';
+                try {
+                    await waitForHomeGovernance(() => expect(readTriggers().draft.adds).toEqual([
+                        expect.objectContaining({ trigger: expect.objectContaining({ kind: 'schedule', enabled: false }) }),
+                    ]));
+                    const { clientId } = readTriggers().draft.adds[0]!;
+                    if (intent === 'replaced by an import') {
+                        const { setStringAsync } = await import('expo-clipboard');
+                        await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, title: name, definition }));
+                        await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
+                        await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get().name).toBe(name));
+                        expect(readTriggers().draft.adds).toEqual([]);
+                    } else {
+                        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name }, 'Rename'));
+                        const triggers = readTriggers();
+                        await act(async () => triggers.onChangeDraft(editWorkflowTriggerDraft(triggers.draft, intent === 'edited'
+                            ? { kind: 'add', clientId, trigger: schedule } : { kind: 'discardAdd', clientId })));
+                    }
+                    await screen.unmount();
+                    screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+                    await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get().name).toBe(name));
+                    expect(readTriggers().draft.adds.map(add => add.trigger)).toEqual(intent === 'edited' ? [schedule] : []);
+                } finally {
+                    await screen.unmount();
+                }
+            },
+        );
+
+        it('keeps an imported draft on Cancel and clears it on Discard in a retained workspace tab', async () => {
+            const boundary = await serveMountedDraftActionHome();
+            const definition = createWorkflowDefinitionFixture({ defaults: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            } });
+            const source = { kind: 'new', definitionDraftSeedId: storeWorkflowDefinitionDraftSeed({
+                name: 'Previous draft', definition,
+            }) } as const;
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+            const { setStringAsync } = await import('expo-clipboard');
+            const readTriggers = () => {
+                const section = readBodyProps()!.triggersSection;
+                if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(section)) throw new Error('Missing personal triggers');
+                return section.props;
+            };
+            const schedule = { kind: 'schedule', enabled: true,
+                schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' } } as const;
+            let departures = 0;
+            const requestDeparture = () => act(async () => { void runGuardedNavigation(() => { departures += 1; }); });
+            try {
+                await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Edited previous draft' }));
+                await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1, title: 'Imported to discard',
+                    description: 'Imported description', definition }));
+                await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect());
+                await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+                await pressConfirmation(true);
+                await waitForHomeGovernance(() => expect(readBodyProps()!.draftStore.get().name).toBe('Imported to discard'));
+                const imported = readBodyProps()!.draftStore.get();
+                await act(async () => readBodyProps()!.onChange({ ...imported, name: 'Edited import' }, 'Rename'));
+                const triggers = readTriggers();
+                await act(async () => triggers.onChangeDraft(editWorkflowTriggerDraft(triggers.draft, {
+                    kind: 'add', clientId: 'import-schedule', trigger: schedule,
+                })));
+                const undoLabel = readBodyProps()!.history?.undoLabel;
+                expect(undoLabel).toBeTruthy();
+
+                await requestDeparture();
+                await pressAlertButton('cancel');
+                expect(departures).toBe(0);
+                expect(readBodyProps()!.draftStore.get().name).toBe('Edited import');
+                expect(readBodyProps()!.description).toBe('Imported description');
+                expect(readTriggers().draft.adds.map(add => add.trigger)).toEqual([schedule]);
+                expect(readBodyProps()!.history?.undoLabel).toBe(undoLabel);
+
+                await requestDeparture();
+                await pressAlertButton('destructive');
+                expect(departures).toBe(1);
+                const fresh = readBodyProps()!.draftStore.get();
+                expect(fresh.draftId).not.toBe(imported.draftId);
+                expect(fresh.name).toBe('');
+                expect(fresh.blocks.some(block => block.id === imported.blocks[0]!.id)).toBe(false);
+                expect(readBodyProps()!.description).toBe('');
+                expect(readTriggers().draft.adds).toEqual([]);
+                expect(readBodyProps()!.history?.undoLabel).toBeNull();
+                expect(readBodyProps()!.history?.redoLabel).toBeNull();
+                expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(false);
+                expect(getPersistenceStorage().getAllKeys().filter(key => key.startsWith(WORKFLOW_DEVICE_DRAFT_PREFIX))).toEqual([]);
+                expect(boundary.creates).toHaveLength(0);
+
+                await act(async () => readBodyProps()!.onChange({ ...fresh,
+                    name: 'Fresh after Discard', blocks: definition.blocks, defaults: definition.defaults }));
+                await saveDirectlyFromUi();
+                expect(boundary.creates).toHaveLength(1);
+                expect(readArtifactMutation(boundary.creates[0]).request.metadata.title).toBe('Fresh after Discard');
+                expect(boundary.automationCreates).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
         it.each(['replace', 'cancel'] as const)('saves only the current draft’s schedule after import %s', async decision => {
             const definition = createWorkflowDefinitionFixture({ defaults: {
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },

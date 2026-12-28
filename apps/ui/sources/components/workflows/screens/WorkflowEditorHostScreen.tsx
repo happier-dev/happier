@@ -446,13 +446,14 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const routeSourceKey = workflowEditorSourceKey(props.source);
     const unsavedSourceKey = JSON.stringify([routeSourceKey, destinationInstanceKey]);
     const sourceScopeKey = JSON.stringify([unsavedSourceKey, accountScopeKey]);
-    const [importedSource, setImportedSource] = React.useState<Readonly<{
+    const [sourceOverride, setSourceOverride] = React.useState<Readonly<{
         key: string;
         source: Extract<WorkflowEditorSource, { kind: 'new' }>;
     }> | null>(null);
-    const activeImport = importedSource?.key === sourceScopeKey ? importedSource.source : null;
-    if (importedSource !== null && activeImport === null) setImportedSource(null);
-    const source = activeImport ?? props.source;
+    const activeSourceOverride = sourceOverride?.key === sourceScopeKey ? sourceOverride.source : null;
+    if (sourceOverride !== null && activeSourceOverride === null) setSourceOverride(null);
+    const isInPlaceImport = activeSourceOverride?.definitionDraftSeedId !== undefined;
+    const source = activeSourceOverride ?? props.source;
     const newSource = source.kind === 'new' ? source : null;
     const authoringRouteKey = workflowEditorSourceKey(source);
     // A new document that Save created is that saved definition from then on, before any route promotion.
@@ -541,13 +542,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const onStoreCopySaved = definitionDraftSeed?.onStoreCopySaved;
     const privateSeeds = [reviewedRunSeedState, definitionDraftSeedState, newSessionSeedState, triggerSeedState];
     const privateDraftSeedUnavailable = privateSeeds.some(({ id, seed }) => id !== null && seed === null);
-    const catalogExample = activeImport === null ? props.starterExample : undefined;
+    const catalogExample = activeSourceOverride === null ? props.starterExample : undefined;
     const catalogSeed = catalogExample ?? (newSource?.builtinId === undefined ? undefined
         : getBuiltinWorkflowCatalogV1().find((entry) => entry.id === newSource.builtinId));
 
     // The device snapshot preserves an import's document identity across reopen.
     const recoveredDraftId = deviceDraft.recovered?.snapshot.draft.draftId;
-    const importedDraft = activeImport === null ? undefined : definitionDraftSeed?.draft;
+    const importedDraft = isInPlaceImport ? definitionDraftSeed?.draft : undefined;
     const runSourceKey = importedDraft?.draftId
         ?? (recoveredDraftId?.startsWith(WORKFLOW_IMPORT_DRAFT_ID_PREFIX) ? recoveredDraftId : undefined);
     const runNow = useWorkflowRunNowController(accountLifetime, source.kind === 'saved' || destinationInstanceKey !== null
@@ -886,11 +887,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setInitializedKey(initializationKey);
         setCreatedDefinition(null);
         // An import replaces the document, not where the person chose to save it.
-        if (activeImport === null) setCreateOwner(initialCreateOwner);
+        if (!isInPlaceImport) setCreateOwner(initialCreateOwner);
         pendingRetargetRef.current = withdrawn ? null : triggerSeed?.retarget ?? null;
         setRetargetFailed(false);
         stageDraftDuringRender(next);
-        initialDraftBaselineRef.current = activeImport === null ? next : null;
+        initialDraftBaselineRef.current = !isInPlaceImport ? next : null;
         savedDraftRef.current = null;
         setSaved(null);
         checkedStoreCopyOpenRef.current = null;
@@ -933,7 +934,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const nextExecutionTarget = withdrawn ? 'session' : definitionDraftSeed?.executionTarget ?? nextReviewedRunSeed?.executionTarget.kind ?? 'session';
         setExecutionTarget(nextExecutionTarget);
         savedExecutionTargetRef.current = nextExecutionTarget;
-        setHandledRecoveryKey(activeImport === null ? null : deviceDraft.key);
+        setHandledRecoveryKey(isInPlaceImport ? deviceDraft.key : null);
         deviceDraftBasisRef.current = null;
         setWarnPrivateRecovery(false);
         setTriggerRecoveryIssue(null);
@@ -1034,8 +1035,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
         [triggers.triggerEvents, triggers.valuesNeedSetup]);
     const triggerInputs = useWorkflowEditorSelector(draftStore, readTriggerInputs);
+    const hasRecoveredDraft = deviceDraft.recovered !== null;
     React.useEffect(() => {
-        if (privateSeedWithdrawn || saved !== null) return;
+        if (hasRecoveredDraft || privateSeedWithdrawn || saved !== null) return;
         if (definitionDraftSeed?.triggers !== undefined) {
             triggers.restoreSnapshot(definitionDraftSeed.triggers);
             // Beside a draft they are the person's own edits, carried over from the page before.
@@ -1053,7 +1055,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (trigger === undefined) return;
         triggers.startWith(editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: randomUUID(), trigger,
             ...(definitionDraftSeed?.payloadSchema === undefined ? {} : { payloadSchema: definitionDraftSeed.payloadSchema }) }));
-    }, [initializationKey, definitionDraftSeed?.trigger, definitionDraftSeed?.payloadSchema, definitionDraftSeed?.triggers,
+    }, [initializationKey, hasRecoveredDraft, definitionDraftSeed?.trigger, definitionDraftSeed?.payloadSchema, definitionDraftSeed?.triggers,
         definitionDraftSeed?.draft, catalogExample?.trigger, newSessionSeed, privateSeedWithdrawn, saved?.definitionId, triggers.setDraft,
         triggers.startWith, triggers.readDraft, triggers.restoreSnapshot]);
     {
@@ -1061,7 +1063,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         snapshotRef.current = current === null ? null : { draft: current, description, projectTarget, executionTarget,
             triggers: triggers.captureSnapshot(), incompleteTriggers: triggers.incomplete };
     }
-    const recoveryPending = deviceDraft.recovered !== null && handledRecoveryKey !== deviceDraft.key;
+    const recoveryPending = hasRecoveredDraft && handledRecoveryKey !== deviceDraft.key;
     const applyDeviceRecovery = useEventCallback(() => {
         const recovered = deviceDraft.recovered;
         if (!recoveryPending || recovered === null || initializedKey !== initializationKey
@@ -2062,7 +2064,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const initialPromptFocusConsumedRef = React.useRef(false);
     React.useEffect(() => {
         if (Platform.OS === 'web' || isPhone || initialPromptFocusConsumedRef.current) return;
-        if (newSource === null || activeImport !== null || reviewedRunSeed !== null || newSource.requestImport === true) return;
+        if (newSource === null || isInPlaceImport || reviewedRunSeed !== null || newSource.requestImport === true) return;
         const draft = draftStore.get();
         if (draft === null) return;
         const first = draft.blocks[0];
@@ -2071,7 +2073,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (commands === null) return;
         initialPromptFocusConsumedRef.current = true;
         commands.focusPrompt(first.id);
-    }, [activeImport, draftId, draftStore, isPhone, newSource, reviewedRunSeed]);
+    }, [draftId, draftStore, isInPlaceImport, isPhone, newSource, reviewedRunSeed]);
 
     const triggersEdited = triggers.isEdited();
     const readDraftDirty = useEventCallback((documentDraft: WorkflowEditorDraft | null, documentDescription: string) => documentDraft !== null
@@ -2103,7 +2105,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 } } as never);
                 return;
             }
-            setImportedSource({ key: sourceScopeKey, source: {
+            setSourceOverride({ key: sourceScopeKey, source: {
                 kind: 'new', teamCreation, definitionDraftSeedId,
             } });
         };
@@ -2653,6 +2655,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const baseline = savedDraftRef.current ?? initialDraftBaselineRef.current;
         const before = snapshotRef.current;
         void clearDeviceDraft();
+        if (baseline === null && isInPlaceImport) {
+            // The import replaced the previous source, so reopen this tab with a blank draft.
+            setSourceOverride({ key: sourceScopeKey, source: { kind: 'new', teamCreation } });
+            return;
+        }
         if (baseline === null || before === null) return;
         // A retained workspace tab outlives its departure. Discard must retire
         // the host's edits and recovery history, not only the guard's dirty ref.
@@ -2671,7 +2678,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setSaveConflict(null);
         setSaveFailure(undefined);
         setRetargetFailed(false);
-    }, [captureTriggerSnapshot, clearDeviceDraft, resetHistory, setTriggerDraft, startingTriggers, updateIncompleteTriggers]);
+    }, [captureTriggerSnapshot, clearDeviceDraft, isInPlaceImport, resetHistory, setTriggerDraft, sourceScopeKey,
+        startingTriggers, teamCreation, updateIncompleteTriggers]);
     const captureDraftDecisionCurrentness = React.useCallback(() => {
         const lifetime = accountLifetime;
         const sourceIsCurrent = captureSourceGeneration();
