@@ -219,9 +219,7 @@ export async function refreshMachineAgents(input: Readonly<{ serverId: string; m
     const readDefinitions = (): ReturnType<typeof projectAcpCatalogForMachineInventory> => {
         if (!needsDefinitions) return {};
         const current = getAcpCatalogSnapshot(lifetime.scope);
-        const inventory = projectAcpCatalogForMachineInventory(current?.catalog, current?.data?.definitions);
-        return { ...inventory, ...(inventory.definitions ? { definitions: inventory.definitions.filter(definition =>
-            !definitionId || definition.definitionId === definitionId) } : {}) };
+        return projectAcpCatalogForMachineInventory(current?.catalog, current?.data?.definitions);
     };
     const admittedDefinitions = catalogRefresh ? undefined : readDefinitions();
     const hasAdmittedInventory = requestedAgents.length > 0 || Boolean(admittedDefinitions?.definitions?.length);
