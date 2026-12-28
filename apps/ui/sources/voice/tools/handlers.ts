@@ -831,22 +831,22 @@ export function createVoiceToolHandlers(
     }
     let executedPayload: Record<string, unknown> | undefined;
     if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && res.ok) {
-      const delivery = SessionMessageSendActionResultV1Schema.safeParse(res.result);
+      const delivery = SessionMessageSendActionResultV1Schema.safeParse(res.result).data;
       const arrived = ({ status }: SessionMessageSendResultV1) => status === 'accepted' || status === 'alreadyAccepted'
         || status === 'held' || status === 'replied';
-      if (delivery.success && 'kind' in delivery.data) {
-        if (!delivery.data.results.every(({ result }) => result.ok && arrived(result.result))) ctx?.stopFurtherEffects?.();
-      } else if (delivery.success) {
-        if (!arrived(delivery.data)) ctx?.stopFurtherEffects?.();
-        else if (delivery.data.status !== 'held') {
-          const receipt = delivery.data.status === 'replied' ? delivery.data.inputMessageRef?.session : undefined;
+      if (delivery && 'kind' in delivery) {
+        if (!delivery.results.every(({ result }) => result.ok && arrived(result.result))) ctx?.stopFurtherEffects?.();
+      } else if (delivery) {
+        if (!arrived(delivery)) ctx?.stopFurtherEffects?.();
+        else if (delivery.status !== 'held') {
+          const receipt = delivery.status === 'replied' ? delivery.inputMessageRef?.session : undefined;
           const sessionId = receipt?.sessionId ?? (normalizeId(asPlainObject(actionInput)?.sessionId) || defaultSessionId);
           const target = sessionId
             ? normalizeSessionAddress(serverId ?? receipt?.serverId ?? actionExecuteOptions.resolveServerIdForSessionId(sessionId), sessionId)
             : null;
           if (target) {
             const title = readSendRecipientTitle(target);
-            if (title) executedPayload = { ...delivery.data, title };
+            if (title) executedPayload = { ...delivery, title };
           }
         }
       }
