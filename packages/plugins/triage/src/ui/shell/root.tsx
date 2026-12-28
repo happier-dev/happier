@@ -919,6 +919,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     query: surface.search.query,
   });
 
+  const [searchDraft, setSearchDraft] = React.useState<Readonly<{ value: string }> | null>(null);
   /**
    * The one submission and settlement path for an optimistic press, a mounted
    * command that awaits the host, or a saved-view rollback.
@@ -953,6 +954,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           if (!superseded) {
             route.intent = answer;
             if (answer !== intent) {
+              if (answer.state.search.query !== intent.state.search.query) setSearchDraft(null);
               dispatch({ kind: 'settledRouteApplied', state: answer.state });
             } else if (applyOnSettle !== null) {
               dispatch(applyOnSettle);
@@ -984,7 +986,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const unchanged = (next === surface && !(action.kind === 'detailDismissed' && located !== null)) || (action.kind === 'savedViewApplied'
       && surface.selectedViewId === next.selectedViewId && surface.search.composing === next.search.composing
       && sameTriageSavedViewLensV1(readTriageRouteLensV1(surface), lens));
-    if (unchanged && route.intent === route.settled) return Promise.resolve(route.settled);
+    if (unchanged && route.intent === route.settled) {
+      if (action.kind === 'savedViewApplied') setSearchDraft(null);
+      return Promise.resolve(route.settled);
+    }
 
     const preflight = preflightTriageRouteLensV1(lens);
     if (preflight.kind === 'refused') {
@@ -1003,8 +1008,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       }
       dispatch(action);
     }
-    return submitRoute({ subPath: preflight.subPath, state: unchanged ? surface : next },
+    const settled = submitRoute({ subPath: preflight.subPath, state: unchanged ? surface : next },
       lens, optimistic || unchanged ? null : action, routeOptions);
+    if (action.kind === 'savedViewApplied') void settled.then(accepted => {
+      if (accepted !== null) setSearchDraft(null);
+    });
+    return settled;
   }, [reduceSurface, releasedClaimVersions, route, routeRefused, settledSortSources, submitRoute, surface, window.setLens]);
 
   const applyLensEdit = React.useCallback((
@@ -1055,6 +1064,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     route.settled = answer;
     route.intent = answer;
     if (routeWriteFailure !== null) setRouteWriteFailure(null);
+    if (state.search.query !== previous.state.search.query) setSearchDraft(null);
     if (pendingOpen) return subPath;
     dispatch({ kind: 'settledRouteApplied', state });
     return undefined;
@@ -1197,18 +1207,16 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const changeSmartPolicy = React.useCallback((smartPolicy: CorpusSmartPolicyV1) => {
     applyLensEdit({ kind: 'smartPolicyChanged', smartPolicy }, 'lens');
   }, [applyLensEdit]);
-  const surfaceSearchQueryRef = React.useRef(surface.search.query);
-  surfaceSearchQueryRef.current = surface.search.query;
-  const [searchDraft, setSearchDraft] = React.useState<Readonly<{ value: string; base: string }> | null>(null);
-  const searchInputValue = searchDraft !== null && searchDraft.base === surface.search.query
-    ? searchDraft.value
-    : surface.search.query;
+  const searchInputValue = searchDraft?.value ?? surface.search.query;
   /** The settled query follows the same preflighted path as every routed lens edit. */
   const changeSearch = React.useCallback((query: string) => {
-    setSearchDraft({ value: query, base: surfaceSearchQueryRef.current });
+    const draft = { value: query };
+    setSearchDraft(draft);
     React.startTransition(() => {
       // A refused search keeps the typed text beside its notice.
-      if (requestLensEdit({ kind: 'searchChanged', query }, 'lens', true) !== null) setSearchDraft(null);
+      void requestLensEdit({ kind: 'searchChanged', query }, 'lens', true)?.then(accepted => {
+        if (accepted !== null) setSearchDraft(current => current === draft ? null : current);
+      });
     });
   }, [requestLensEdit]);
   /**
