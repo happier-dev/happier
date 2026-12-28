@@ -14,9 +14,19 @@ import {
     preflightHomeProfileAdoption,
     type ServerProfile,
 } from './serverProfiles';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMutationLock';
 
 type HomeProfileAdoptionInput = Parameters<typeof adoptHomeProfile>[0];
+
+async function completeCommittedCredentialWrite(
+    complete: HomeCredentialWriteRollback['complete'],
+    serverUrl: string,
+): Promise<void> {
+    const notification = complete?.(serverUrl);
+    fireAndForget(notification, { tag: 'adoptHomeProfile.completeCredentialWrite' });
+    await notification?.catch(() => undefined);
+}
 
 export type AdoptHomeProfileWithCredentialsInput = HomeProfileAdoptionInput & Readonly<{
     credentials: AuthCredentials;
@@ -215,7 +225,7 @@ async function migrateExistingHomeCanonicalUrlUnderMutationAuthority(
             profile,
         );
     }
-    await credentialWrite.complete?.(toCanonicalServerUrl);
+    await completeCommittedCredentialWrite(credentialWrite.complete, toCanonicalServerUrl);
 
     // Cleanup targets the obsolete URL scope only. A Home that now occupies that URL
     // owns its own credentials, so the obsolete slot is left to its owner instead.
@@ -269,7 +279,7 @@ export async function finalizeRetainedHomeProfileAdoption(
         );
         if (retained?.token !== credentials.token || shouldCancel?.()) return null;
         const profile = await adoptHomeProfileUnderMutationAuthority(adoption, authority);
-        await failure.completeCredentialWrite?.(profile.serverUrl);
+        await completeCommittedCredentialWrite(failure.completeCredentialWrite, profile.serverUrl);
         return profile;
     });
 }
@@ -358,6 +368,6 @@ async function adoptHomeProfileWithCredentialsUnderAuthority(
         }
         throw adoptionError;
     }
-    await credentialWrite.complete?.(profile.serverUrl);
+    await completeCommittedCredentialWrite(credentialWrite.complete, profile.serverUrl);
     return profile;
 }

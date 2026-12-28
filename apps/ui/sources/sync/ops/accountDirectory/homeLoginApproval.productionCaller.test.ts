@@ -85,6 +85,7 @@ describe('Directory enrollment production composition', () => {
         restoreLocalStorage = null;
         if (previousScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = previousScope;
+        vi.unstubAllGlobals();
         endpointFetchMock.mockReset();
         acquireIrohHomeRuntimeOriginMock.mockReset();
     });
@@ -343,9 +344,16 @@ describe('Directory enrollment production composition', () => {
         });
     });
 
-    it.each(['fresh', 'same-account', 'different-account'] as const)(
+    it.each(['fresh', 'same-account', 'same-account-desktop', 'different-account'] as const)(
         'keeps the different-Account cause visible without refusing valid Home HTTP redemption (%s)', async (custody) => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `directory_account_conflict_${Date.now()}_${Math.random()}`;
+        const sameAccount = custody === 'same-account' || custody === 'same-account-desktop';
+        const nativeInvoke = vi.fn(async (command: string) => {
+            throw new Error(`Unexpected desktop command: ${command}`);
+        });
+        if (custody === 'same-account-desktop') {
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: nativeInvoke, metadata: { currentWindow: { label: 'main' } } });
+        }
         const fixture = createDirectoryHttpFixture({ sameServiceHome: true });
         fixture.state.approval = 'approved';
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -354,7 +362,7 @@ describe('Directory enrollment production composition', () => {
         await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor, source: 'manual' });
         const incumbent = {
             token: `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({
-                sub: custody === 'same-account' ? 'account-directory' : 'incumbent-account', refresh: 1,
+                sub: sameAccount ? 'account-directory' : 'incumbent-account', refresh: 1,
             })), 'base64url')}.signature`,
             // The key belongs to the Account; the refresh credential belongs to the sign-in being replaced.
             secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'), refreshCredential: 'hpr1.previous-sign-in.secret',
@@ -389,8 +397,12 @@ describe('Directory enrollment production composition', () => {
         await expect(TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl,
             { serverId: fixture.home.homeServerIdentityId })).resolves.toEqual(
                 custody === 'different-account' ? incumbent
-                    : { token: fixture.token, ...(custody === 'same-account' ? { secret: incumbent.secret, custody: incumbent.custody } : {}) },
+                    : { token: fixture.token, ...(sameAccount ? { secret: incumbent.secret, custody: incumbent.custody } : {}) },
             );
+        if (custody === 'same-account-desktop') {
+            expect(nativeInvoke.mock.calls.filter(([command]) =>
+                command === 'desktop_app_windows_auth_changed' || command === 'desktop_app_windows_teardown')).toEqual([]);
+        }
     });
 
     it('fails closed before Home contact when the production caller receives the wrong signed destination digest', async () => {

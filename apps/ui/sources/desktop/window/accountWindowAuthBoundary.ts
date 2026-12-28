@@ -96,10 +96,16 @@ export async function completeDesktopAccountCredentialReplacement(scopes: readon
     if (desktopHostKind() !== 'tauri' || scopes.length === 0) return;
     try {
         await retireDesktopAccountWindowsBeforeCredentialChange(scopes);
-    } finally {
+    } catch (teardownError) {
         // Credentials have committed even if native destruction only partly succeeded.
-        await publishDesktopAccountCredentialMutation([mutation]);
+        try {
+            await publishDesktopAccountCredentialMutation([mutation]);
+        } catch (notificationError) {
+            throw new AggregateError([teardownError, notificationError]);
+        }
+        throw teardownError;
     }
+    await publishDesktopAccountCredentialMutation([mutation]);
 }
 
 /** Every app realm consumes the committed mutation through its existing local subscribers. */

@@ -4,6 +4,7 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { RELEASED_SERVER_V0_2_1_FEATURES_JSON } from '@/dev/testkit/fixtures/releasedServerV021Compatibility';
 
 const boundary = vi.hoisted(() => ({ fetch: vi.fn() }));
@@ -1162,9 +1163,18 @@ describe('connectHomeAtAddress', () => {
     });
 
     it.each([
-        { oldUrl: 'https://old-home.example.test', newUrl: canonicalUrl },
-        { oldUrl: 'http://qa-home.localhost:3010', newUrl: 'http://qa-home.localhost:3012' },
-    ])('reconnects the signed-in Home after its address changes from $oldUrl', async ({ oldUrl, newUrl }) => {
+        { oldUrl: 'https://old-home.example.test', newUrl: canonicalUrl, desktop: false },
+        { oldUrl: 'http://qa-home.localhost:3010', newUrl: 'http://qa-home.localhost:3012', desktop: false },
+        { oldUrl: 'https://old-home.example.test', newUrl: canonicalUrl, desktop: true },
+    ])('reconnects the signed-in Home after its address changes from $oldUrl (desktop: $desktop)', async ({ oldUrl, newUrl, desktop }) => {
+        const vault = createDesktopSecureStorageBoundary();
+        const nativeInvoke = vi.fn(async (command: string, args?: Readonly<Record<string, unknown>>) => {
+            if (command === 'desktop_app_windows_teardown') throw new Error('unexpected Account replacement');
+            return await vault.invoke(command, args);
+        });
+        if (desktop) {
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: nativeInvoke, metadata: { currentWindow: { label: 'main' } } });
+        }
         if (newUrl.startsWith('http:')) vi.stubGlobal('location', { protocol: 'http:' });
         const features = createRootLayoutFeaturesResponse({ capabilities: {
             server: { canonicalServerUrl: newUrl }, serverIdentity: { serverIdentityId: homeIdentity },
@@ -1201,6 +1211,10 @@ describe('connectHomeAtAddress', () => {
         expect(profiles.listServerProfiles()).toHaveLength(countBefore);
         expect(profiles.getActiveServerId()).toBe(activeBefore);
         expect(await TokenStorage.getCredentialsForServerUrl(newUrl, { serverId: homeIdentity })).toEqual(credentials);
+        if (desktop) {
+            expect(nativeInvoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_teardown')).toEqual([]);
+            expect(await TokenStorage.getCredentialsForServerUrl(oldUrl, {})).toBeNull();
+        }
     });
 
     it('leaves a saved Home intact after Keep and Continue when the reached Home publishes a stale canonical move', async () => {
