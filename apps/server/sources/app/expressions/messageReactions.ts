@@ -4,6 +4,7 @@ import {
     ReactionFactV1Schema,
     type MessageReactionMutationResponseV1,
     type MessageReactionMutationV1,
+    type SessionMessageReactionMutationV1,
     type ReactionFactV1,
     type ReactionTargetKindV1,
 } from '@happier-dev/protocol/expressions/reactionsV1';
@@ -101,7 +102,7 @@ type ReactionIdentity = Pick<ReactionFactV1, 'targetKind' | 'targetId' | 'actorI
 type ReactionEdit = Readonly<{
     identity: ReactionIdentity;
     mode: SessionEncryptionMode;
-    request: MessageReactionMutationV1;
+    request: SessionMessageReactionMutationV1;
     wake?: ReactionWakeMutation;
 }>;
 type StoredReaction = Readonly<{ fact: ReactionFactV1; wakeLocalId?: string | null }>;
@@ -131,7 +132,9 @@ async function editMessageReactionInTx(input: ReactionEdit, rows: ReactionRows):
     };
 
     if (request.operation === 'remove') {
-        if (!existing) return { ok: true, changed: false, value: { facts } };
+        if (!existing || (request.wakeLocalId !== undefined && existing.wakeLocalId !== request.wakeLocalId)) {
+            return { ok: true, changed: false, value: { facts } };
+        }
         const wakeStatus = await remove(existing);
         return { ok: true, changed: true, value: {
             facts: facts.filter(fact => fact !== existing.fact),

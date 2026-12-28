@@ -212,6 +212,25 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             const wakeRow = rows.find((row: { localId: string }) => row.localId !== ordinaryRow.localId);
             expect(wakeRow.reactionWakeAdmitted).toBe(true);
             expect(wakeRow).not.toHaveProperty('inputAdmissionReceipt');
+            expect(wakeRow.localId).not.toBe(queued[0]?.localId);
+
+            const undo = async (wakeLocalId: string) => {
+                const response = await ownerReact({ operation: 'remove', equalityToken: ownerReaction.equalityToken, wakeLocalId });
+                expect(response.statusCode, response.body).toBe(200);
+                return MessageReactionMutationResponseV1Schema.parse(response.json());
+            };
+            const staleUndo = await undo(queued[0]!.localId);
+            expect(staleUndo.facts).toEqual(expect.arrayContaining([
+                expect.objectContaining({ actorId: owner.id, equalityToken: ownerReaction.equalityToken }),
+            ]));
+            const refreshedPending = await app.inject({ url: pendingUrl, headers: accountHeaders(owner.id) });
+            expect(refreshedPending.statusCode, refreshedPending.body).toBe(200);
+            expect(refreshedPending.json().pending).toEqual(rows);
+
+            expect(await undo(wakeRow.localId)).toEqual({ facts: result.json().facts, wakeStatus: 'removed' });
+            const settledPending = await app.inject({ url: pendingUrl, headers: accountHeaders(owner.id) });
+            expect(settledPending.statusCode, settledPending.body).toBe(200);
+            expect(settledPending.json().pending).toEqual([ordinaryRow]);
         });
     });
 

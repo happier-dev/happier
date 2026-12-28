@@ -1,5 +1,5 @@
 import { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from '../../actionIds.js';
-import { MessageReactionChangeV1Schema, SessionMessageReactionActionResultV1Schema } from '../../../expressions/reactionsV1.js';
+import { SessionMessageReactionActionResultV1Schema, SessionMessageReactionChangeV1Schema } from '../../../expressions/reactionsV1.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
 import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
@@ -247,7 +247,7 @@ export const SessionMessageReplyInputSchema = lazyZodSchema(() => z.strictObject
 const sessionMessageReactionInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema),
   messageId: z.string().check(z.minLength(1)),
-  change: MessageReactionChangeV1Schema,
+  change: SessionMessageReactionChangeV1Schema,
   targetPosition: z.optional(SessionReactionTargetPositionV1Schema),
   quote: z.optional(z.string()),
 }));

@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
+import { PendingLocalIdSchema } from '../sessions/pending/pendingLocalId.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PackAssetExpressionRefV1Schema, packAssetKey } from './expressionRefV1.js';
 
@@ -43,6 +44,12 @@ export const MessageReactionChangeV1Schema = lazyZodSchema(() => z.discriminated
 ]));
 export type MessageReactionChangeV1 = z.infer<typeof MessageReactionChangeV1Schema>;
 
+export const SessionMessageReactionChangeV1Schema = lazyZodSchema(() => {
+  const [add, remove, replace] = MessageReactionChangeV1Schema.def.options;
+  return z.discriminatedUnion('operation', [add, z.extend(remove, { wakeLocalId: z.optional(PendingLocalIdSchema) }), replace]);
+});
+export type SessionMessageReactionChangeV1 = z.infer<typeof SessionMessageReactionChangeV1Schema>;
+
 export const MessageReactionPayloadV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   StrictSessionStoredMessageContentEnvelopeSchema.def.options[0],
   z.strictObject({ t: z.literal('plain'), v: MessageReactionV1Schema }),
@@ -77,6 +84,12 @@ export const MessageReactionMutationV1Schema = lazyZodSchema(() => z.discriminat
   z.strictObject({ operation: z.literal('remove'), equalityToken: MessageReactionEqualityTokenV1Schema }),
 ]));
 export type MessageReactionMutationV1 = z.infer<typeof MessageReactionMutationV1Schema>;
+
+export const SessionMessageReactionMutationV1Schema = lazyZodSchema(() => {
+  const [add, remove] = MessageReactionMutationV1Schema.def.options;
+  return z.discriminatedUnion('operation', [add, z.extend(remove, { wakeLocalId: z.optional(PendingLocalIdSchema) })]);
+});
+export type SessionMessageReactionMutationV1 = z.infer<typeof SessionMessageReactionMutationV1Schema>;
 
 export const MessageReactionMutationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   facts: z.array(ReactionFactV1Schema),

@@ -6530,6 +6530,12 @@ function deferActionPort<T>(create: () => T): () => T {
         targetPosition: input.targetPosition,
         home: accountContext.accountLifetime.scope, signal,
       });
+      if (outcome.kind === 'succeeded' && input.change.operation === 'remove' && input.change.wakeLocalId && !outcome.wakeStatus) {
+        const { accountLifetime } = accountContext;
+        fireAndForget(sync.fetchPendingMessages(input.sessionId, accountLifetime.scope, undefined, {
+          accountLifetime, invalidateSnapshot: true,
+        }), { tag: 'sessionMessageReactionMutate.fetchPendingMessages' });
+      }
       return outcome.kind === 'failed' ? { ok: false, errorCode: outcome.errorCode, error: outcome.errorCode } : outcome;
     },
     sessionMessageReply: async ({ sessionId, requestLocalId, reply, reviewDecision, context, serverId, signal }) => {

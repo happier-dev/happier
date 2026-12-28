@@ -2,8 +2,8 @@ import * as React from 'react';
 import {
     buildSessionMessageReactionsPathV1,
     MessageReactionMutationResponseV1Schema,
-    MessageReactionMutationV1Schema,
-    type MessageReactionChangeV1,
+    SessionMessageReactionMutationV1Schema,
+    type SessionMessageReactionChangeV1,
     type MessageReactionV1,
     type OpenedMessageReactionV1,
     type ReactionFactV1,
@@ -235,7 +235,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
     encryptionMode: 'plain' | 'e2ee';
     encryption: SessionReactionEncryption | null;
     request: SessionReactionRequest;
-    change: MessageReactionChangeV1;
+    change: SessionMessageReactionChangeV1;
     targetPosition?: SessionReactionTargetPositionV1;
     quote?: string;
     signal?: AbortSignal;
@@ -279,7 +279,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
                 wake,
             };
         }
-        const mutation = MessageReactionMutationV1Schema.safeParse(body);
+        const mutation = SessionMessageReactionMutationV1Schema.safeParse(body);
         if (!mutation.success) return { kind: 'failed', errorCode: 'invalid_parameters' };
         const response = await request(buildSessionMessageReactionsPathV1(sessionId, messageId), {
             method: 'PUT',
@@ -333,7 +333,7 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
     sessionId: string;
     messageId: string;
     targetPosition?: SessionReactionTargetPositionV1;
-    change: MessageReactionChangeV1;
+    change: SessionMessageReactionChangeV1;
     /** Already-admitted Session encryption mode from the loaded Session context, avoiding a redundant pre-action read. */
     encryptionMode?: 'plain' | 'e2ee';
     quote?: string;

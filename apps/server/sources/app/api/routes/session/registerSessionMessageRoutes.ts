@@ -90,7 +90,7 @@ export function computeSessionMessagePageStructuralEtag(
     return makeHttpEntityTag(acc);
 }
 import { z } from "zod/mini";
-import { SESSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
+import { SESSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, SessionMessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionHistoricalTranscriptImportV3Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
 import { SessionMessageDeliveryResolutionV1Schema, SessionMessageNotDeliveredV1Schema, readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
@@ -289,7 +289,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                 sessionId: z.string().check(z.minLength(1)),
                 messageId: z.string().check(z.minLength(1)),
             }),
-            body: MessageReactionMutationV1Schema,
+            body: SessionMessageReactionMutationV1Schema,
             response: { 200: MessageReactionMutationResponseV1Schema, '4xx': reactionFailureResponse, '5xx': reactionFailureResponse },
         },
     }, async (request, reply) => {

@@ -860,10 +860,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const canSendAsNew = message.pendingRecovery?.canSendAsNew === true || message.pendingExternalHandoffUnconfirmed === true;
         const reactionWake = presentation.reactionWake;
         const reactionTarget = reactionWake?.target;
-        const reactionUndo = reactionTarget && visualState.kind === 'queued' && accountActorViewerScope
+        const reactionUndo = reactionTarget && message.localId && visualState.kind === 'queued' && accountActorViewerScope
             && message.accountActor?.serverId === accountActorViewerScope.serverId
             && message.accountActor.accountId === accountActorViewerScope.accountId
-            ? { target: reactionTarget, scope: accountActorViewerScope } : null;
+            ? { target: reactionTarget, scope: accountActorViewerScope, wakeLocalId: message.localId } : null;
 
 	        // One ordered list feeds the menu and the row's inline actions, so both read alike: the way forward after Copy,
 	        // Remove last.
@@ -969,10 +969,10 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             if (!presentation.canMutate) return;
             setOpenMenuKey(null);
             if (itemId === 'undoReaction' && reactionUndo) {
-                const { target: { messageId, equalityToken }, scope: { serverId, accountId } } = reactionUndo;
+                const { target: { messageId, equalityToken }, scope: { serverId, accountId }, wakeLocalId } = reactionUndo;
                 await runPendingDeliveryAction(message, async () => {
                     const outcome = await executeSessionMessageReactionAction({ serverId, accountId, sessionId: props.sessionId,
-                        messageId, change: { operation: 'remove', equalityToken } });
+                        messageId, change: { operation: 'remove', equalityToken, wakeLocalId } });
                     reportMessageReactionMutationOutcome(messageId, outcome);
                 });
                 return;

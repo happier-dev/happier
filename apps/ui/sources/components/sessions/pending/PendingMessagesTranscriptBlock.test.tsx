@@ -392,7 +392,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                     v: 1, sessionId: decodeURIComponent(turns[1]!), updatedAt: 1, turns: [],
                 });
                 if (request.method === 'PUT' && request.path === buildSessionMessageReactionsPathV1('s1', 'committed-1')) {
-                    return Response.json({ facts: [], wakeStatus: 'removed' });
+                    return Response.json({ facts: [] });
                 }
                 if (request.method === 'GET' && request.path.includes('/messages/by-local-id/')) return storedMessageResponse?.();
                 if (request.path.includes('/pending')) {
@@ -512,8 +512,15 @@ describe('PendingMessagesTranscriptBlock', () => {
         await screen.pressByTestIdAsync('pendingMessages.undoReaction:own-wake');
         await vi.waitFor(() => expect(home.requests).toContainEqual(expect.objectContaining({ home: 'b', accountId: 'account-b',
             method: 'PUT', path: buildSessionMessageReactionsPathV1('s1', 'committed-1'),
-            body: { operation: 'remove', equalityToken },
+            body: { operation: 'remove', equalityToken, wakeLocalId: ownWake.localId },
         })));
+        await vi.waitFor(() => {
+            const put = home.requests.findIndex(request => request.method === 'PUT'
+                && request.path === buildSessionMessageReactionsPathV1('s1', 'committed-1'));
+            expect(home.requests.slice(put + 1)).toContainEqual(expect.objectContaining({
+                home: 'b', accountId: 'account-b', method: 'GET', path: expect.stringContaining('/sessions/s1/pending'),
+            }));
+        });
         expect(pendingWrites).toEqual([]);
     });
 
