@@ -11,7 +11,8 @@ import TurndownService from 'turndown';
 import type { EmailContentOptions } from './parse.js';
 
 const signatureSelector = '#Signature, .gmail_signature, .AppleMailSignature, .moz-signature';
-const historySelector = '.gmail_quote, blockquote, .moz-cite-prefix, #divRplyFwdMsg, #appendonsend';
+const outlookHistoryBoundary = '#divRplyFwdMsg, #appendonsend';
+const historySelector = `.gmail_quote, blockquote, .moz-cite-prefix, ${outlookHistoryBoundary}`;
 const forwardMarker = /-{2,}\s*(?:Forwarded message|Message transf[\u00E9e]r[\u00E9e]|Weitergeleitete Nachricht)|Begin forwarded message\s*:|D\u00E9but du message (?:transf\u00E9r\u00E9|r\u00E9exp\u00E9di\u00E9)\s*:|(?:Weitergeleitete Nachricht|Message transf\u00E9r\u00E9)\s*:/i;
 const forwardedSubject = /^\s*(?:fwd?|tr|wg)\s*:/i;
 const replyLine = /^\s*(?:On\b.+\bwrote\s*:|Le\b.+\ba \u00E9crit\s*:|Am\b.+\bschrieb\b.*:|[- ]*(?:Original Message|Message d'origine|Urspr\u00FCngliche Nachricht)[- ]*)\s*$/i;
@@ -199,6 +200,10 @@ export function shapeEmailBody(body: { html: string | null; text: string; subjec
   if (!forwarded && !body.isReply && forwardMarker.test($.root().text())) {
     const candidate = $('body').clone();
     candidate.find('blockquote').remove();
+    candidate.find(outlookHistoryBoundary).each((_index, boundary) => {
+      $(boundary).nextAll().remove();
+      $(boundary).remove();
+    });
     forwarded = forwardMarker.test(candidate.text());
   }
   if (forwarded) {
@@ -206,7 +211,7 @@ export function shapeEmailBody(body: { html: string | null; text: string; subjec
       const quote = $(element);
       if (explicitForward || forwardMarker.test(quote.text())) {
         quote.attr('data-email-forwarded', 'true');
-        if (quote.is('#divRplyFwdMsg, #appendonsend')) quote.nextAll().attr('data-email-forwarded', 'true');
+        if (quote.is(outlookHistoryBoundary)) quote.nextAll().attr('data-email-forwarded', 'true');
       }
     });
     // Some clients put the forward delimiter outside their quote wrapper.
@@ -236,7 +241,7 @@ export function shapeEmailBody(body: { html: string | null; text: string; subjec
     $(historySelector).each((_index, element) => {
       const history = $(element);
       if (history.closest('[data-email-forwarded]').length || history.find('[data-email-forwarded]').length) return;
-      if (history.is('#divRplyFwdMsg, #appendonsend')) history.nextAll().not('[data-email-forwarded]').remove();
+      if (history.is(outlookHistoryBoundary)) history.nextAll().not('[data-email-forwarded]').remove();
       history.remove();
     });
   }

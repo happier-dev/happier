@@ -193,7 +193,9 @@ There are three content options on the connection:
 | `bodyFormat` | `markdown` (default) preserves links, lists and tables; `text` supplies plain text. |
 
 Forwards retain their discussion and carry forwarded provenance. A reply
-quoting an earlier forward follows the quoted-history setting. Raw HTML does
+quoting an earlier forward follows the quoted-history setting, including when
+Outlook marks the start of the quoted history in HTML and omits the reply header.
+Raw HTML does
 not become Agent input: hidden content, scripts, styles and tracking pixels are
 removed during shaping. A forwarded `.eml` contributes its discussion inline
 and exposes its files; calendar invites are attachments.
