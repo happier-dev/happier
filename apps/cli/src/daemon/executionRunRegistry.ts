@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DaemonExecutionRunMarkerPersistenceReadSchema, DaemonExecutionRunMarkerOwnerWriteSchema, DaemonExecutionRunMarkerSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import type { DaemonExecutionRunEntry, DaemonExecutionRunMarker, DaemonExecutionRunMarkerPersistenceRead, DaemonExecutionRunMarkerOwnerWrite } from '@happier-dev/protocol';
-import { ExecutionRunSessionUpdateStateSchema, projectExecutionRunAttentionKinds } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunSessionUpdateStateSchema, isExecutionRunActive, projectExecutionRunAttentionKinds } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { WorkerUpdateV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
@@ -79,7 +79,7 @@ const markerProjections = new Map<string, ExecutionRunMarkerProjection>();
 
 export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
   const listeners = new Set<() => void>();
-  type RetainedWork = Readonly<{ runId: string; state: LiveWorkItemV1['state']; attribution?: RequesterWorkAttributionV1 }>;
+  type RetainedWork = Readonly<{ runId: string; turnInFlight?: boolean; state: LiveWorkItemV1['state']; attribution?: RequesterWorkAttributionV1 }>;
   const retainedProjections = new Map<string, RetainedExecutionRunProjection<RetainedWork>>();
   let invalidated = true;
   let pending: Promise<Awaited<ReturnType<LiveWorkProducerV1['read']>>> | undefined;
@@ -177,7 +177,8 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
             dirStat: sharedDirStat,
             projections: retainedProjections,
             project: record => ({ runId: record.state.runId,
-              state: record.state.status === 'running' || record.terminalEventId ? 'active' as const : 'settled' as const,
+              turnInFlight: record.state.turnInFlight,
+              state: keepsComputerBusy(record.state) || record.terminalEventId ? 'active' as const : 'settled' as const,
               attribution: record.requesterWorkAttributionV1 }),
           }),
           readPendingExecutionRunWorkerUpdates(incomplete, [], { entries: sharedEntries, dirStat: sharedDirStat }),
@@ -194,8 +195,11 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
           attribution: compatible && attribution ? attribution : { kind: 'unknown' }, state });
       };
       const [markers, retained, deliveries] = observations;
+      // The marker carries no turn; its retained record says whether a kept Run works or rests.
+      const turns = new Map(retained.status === 'fulfilled' ? retained.value.map(record => [record.runId, record.turnInFlight]) : []);
       if (markers.status === 'fulfilled') for (const marker of markers.value) {
-        put(marker.runId, isRunningMarker(marker) || marker.executionRunConnectedServicesCleanupReceiptV1 ? 'active' : 'settled', marker.requesterWorkAttributionV1);
+        put(marker.runId, isRunningMarker(marker) && keepsComputerBusy({ ...marker, turnInFlight: turns.get(marker.runId) })
+          || marker.executionRunConnectedServicesCleanupReceiptV1 ? 'active' : 'settled', marker.requesterWorkAttributionV1);
       }
       if (retained.status === 'fulfilled') for (const record of retained.value) {
         put(record.runId, record.state, record.attribution);
@@ -1096,6 +1100,11 @@ function shouldReplaceRecoveredMarker(params: Readonly<{
 function isTerminalMarker(marker: ExecutionRunMarker): boolean {
   if (marker.status !== 'running') return true;
   return typeof marker.finishedAtMs === 'number';
+}
+
+/** A kept Run that answered can rest without its computer; a voice call between two utterances can't. */
+function keepsComputerBusy(run: Parameters<typeof isExecutionRunActive>[0] & Readonly<{ intent?: string }>): boolean {
+  return isExecutionRunActive(run) || run.status === 'running' && run.intent === 'voice_agent';
 }
 
 function isRunningMarker(marker: ExecutionRunMarker): boolean {

@@ -4086,6 +4086,59 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     }
   });
 
+  it.each([
+    { sessionId: null, now: 'resting' }, { sessionId: null, now: 'working' },
+    { sessionId: 'parent_session_1', now: 'resting' }, { sessionId: 'parent_session_1', now: 'working' },
+  ] as const)('leaves a $now Run of Session $sessionId alone when another Session closes', async ({ sessionId, now }) => {
+    let finishTurn!: () => void;
+    const turnStillInFlight = new Promise<void>(resolve => { finishTurn = resolve; });
+    const openHost = (hostSessionId: string | null, working = false) => createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      runtimeAccountId: managerFixtureAccountId,
+      createRuntime: () => createPromptRuntime((runtime, _sessionId, prompt) => {
+        runtime.emitMessage({ type: 'model-output', fullText: `reply:${prompt}` });
+      }, { resumeSupported: true, providerSessionId: 'vendor_echo_session',
+        ...(working ? { onWaitForTurnCompletion: () => turnStillInFlight } : {}) }),
+      ...(hostSessionId ? { sessionInteractionHost: createManagerParentHost(hostSessionId) } : {}),
+      sendAcp: async () => {},
+    });
+    const first = openHost(sessionId);
+    let other: ReturnType<typeof openHost> | undefined;
+    let successor: ReturnType<typeof openHost> | undefined;
+    try {
+      const { runId } = await first.start({
+        sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming', bootstrapMode: 'none',
+        requesterWorkAttributionV1: { accountId: managerFixtureAccountId, machineId: 'machine', serverId: 'home', installationId: 'installation' },
+        admittedAccountId: managerFixtureAccountId,
+      });
+      await expect(first.send(runId, { message: 'first question', localInputId: 'first-input' })).resolves.toMatchObject({ ok: true });
+      await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state)
+        .toMatchObject({ status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed' } } }), { timeout: 15_000 });
+      await first.dispose('host_shutdown');
+      other = openHost('other_session');
+      await other.recoverRetainedRuns();
+      expect(other.get(runId)).toMatchObject({ status: 'running' });
+      if (now === 'working') {
+        successor = openHost(sessionId, true);
+        await successor.recoverRetainedRuns();
+        await expect(successor.send(runId, { message: 'second question', localInputId: 'second-input' })).resolves.toMatchObject({ ok: true });
+        await vi.waitFor(async () => expect((await readRetainedExecutionRunRecord(runId))?.state)
+          .toMatchObject({ status: 'running', turnInFlight: true }), { timeout: 15_000 });
+      }
+      const before = await readRetainedExecutionRunRecord(runId);
+
+      await other.dispose('session_closed');
+
+      expect(await readRetainedExecutionRunRecord(runId)).toEqual(before);
+    } finally {
+      finishTurn();
+      await Promise.all([first.dispose(), other?.dispose(), successor?.dispose()]);
+    }
+  });
+
   it.each(['shutdown', 'stop'] as const)('keeps the partial words when %s ends an in-flight turn', async (ending) => {
     let finishTurn!: () => void;
     const turnStillInFlight = new Promise<void>(resolve => { finishTurn = resolve; });

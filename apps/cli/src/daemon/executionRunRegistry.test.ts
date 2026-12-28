@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -579,8 +579,19 @@ describe('executionRunRegistry', () => {
       startedAtMs: state.startedAtMs, updatedAtMs: 2, requesterWorkAttributionV1: state.requesterWorkAttributionV1,
     });
     const before = await registry.readRetainedExecutionRunRecord(state.runId);
+    const inventory = createManagedActivityInventory({ producers: [registry.createExecutionRunLiveWorkProducer()] });
+    onTestFinished(() => inventory.dispose());
+    const readComputer = async () => { await inventory.read(); return (await inventory.readDecision()).kind; };
+    // A finite Run still owns its outcome after the last turn; a kept Run that answered waits for the person.
+    await vi.waitFor(async () => expect(await readComputer()).toBe(working || runClass === 'bounded' ? 'busy' : 'idle'));
     await registry.gcExecutionRunMarkers({ nowMs: 3, terminalTtlMs: 1_000,
       isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    if (expected === 'running') {
+      await vi.waitFor(async () => expect(await readComputer()).toBe('idle'));
+      await registry.gcExecutionRunMarkers({ nowMs: 90 * 86_400_000, terminalTtlMs: 1_000,
+        isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+      await vi.waitFor(async () => expect(await readComputer()).toBe('idle'));
+    }
     const recovered = await registry.readRetainedExecutionRunRecord(state.runId);
     expect(recovered?.state.status).toBe(expected);
     if (expected === 'running') {
@@ -595,6 +606,24 @@ describe('executionRunRegistry', () => {
     } else {
       expect(recovered?.state.latestToolResult).toBe(last.result.value);
     }
+  });
+
+  it('keeps the computer busy in a pause of a voice call until its host is gone', async () => {
+    const registry = executionRunRegistry;
+    const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+    const call = { runId: 'voice-pause', callId: 'call', sidechainId: 'side', intent: 'voice_agent',
+      retentionPolicy: 'ephemeral', runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1 } as const;
+    await registry.retainExecutionRunState({ ...call, sessionId: null, depth: 0, backendId: 'codex', backendTarget,
+      instructions: '', permissionMode: 'read_only', turnInFlight: false });
+    await registry.writeExecutionRunMarker({ ...call, pid: process.pid, happySessionId: null,
+      backendTarget: readBackendTargetRefV2(backendTarget), updatedAtMs: 2 });
+    const inventory = createManagedActivityInventory({ producers: [registry.createExecutionRunLiveWorkProducer()] });
+    onTestFinished(() => inventory.dispose());
+    const readComputer = async () => { await inventory.read(); return (await inventory.readDecision()).kind; };
+    await vi.waitFor(async () => expect(await readComputer()).toBe('busy'));
+    await registry.gcExecutionRunMarkers({ nowMs: 3, terminalTtlMs: 1_000,
+      isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    await vi.waitFor(async () => expect(await readComputer()).toBe('idle'));
   });
 
   it('notifies Follow from the retained terminal original and from recovered host loss', async () => {

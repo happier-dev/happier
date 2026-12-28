@@ -5385,8 +5385,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       const recoveryInputs = [...this.boundedRecoveryInputs.values()];
       this.boundedRecoveryInputs.clear();
       await Promise.all(recoveryInputs.map(entry => entry.consumer?.dispose()));
+      // Every host reads the resting Runs of this computer; ending a host leaves those of other owners alone.
+      const ownSessionId = this.sessionInteractionHost?.session.sessionId ?? null;
       const runningRunIds = [...this.runs.values()]
-        .filter((run) => run.status === 'running')
+        .filter((run) => run.status === 'running' && (this.controllers.has(run.runId)
+          || run.sessionId === ownSessionId || !isRestingExecutionRunAfterHostLoss(run)))
         .map((run) => run.runId);
 
       await Promise.allSettled(runningRunIds.map(async (runId) => {
