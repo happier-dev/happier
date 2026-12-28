@@ -23,6 +23,7 @@ import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerTermsAcceptanceRoutes } from '@/app/legal/termsAcceptanceRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { admitDueAutomationScheduleTriggerTx } from '@/app/automations/automationRunQueueService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
 import { auth } from '@/app/auth/auth';
 import { setHomeSettings } from '@/app/home/settings/homeSettings';
@@ -495,7 +496,7 @@ it.each([
     expect(creates[0]).not.toHaveProperty('ttlMinutes');
 });
 
-it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'cancelled-after-enrollment-with-rejection', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
+it.each(['consented', 'quiet-stop', 'deadline-stop', 'provider-paused', 'deleted-while-away', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'scheduled-cancelled-during-install', 'cancelled-after-enrollment-with-rejection', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'home-without-providers'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reachUrl = 'https://reach.example.test';
@@ -528,9 +529,9 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
             const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
                 headers: { 'x-test-user-id': account.id }, payload: {
                     homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
-                    contentEncryptionMode: 'plain', retention: scenario === 'cancelled-after-enrollment-with-rejection'
-                        ? { kind: 'until-delete' } : { kind: 'unused', afterMs: 60_000,
-                            effect: scenario === 'quiet-stop' || scenario === 'deleted-while-away' ? 'stop' : 'delete' },
+                    contentEncryptionMode: 'plain', retention: scenario === 'cancelled-after-enrollment-with-rejection' || scenario === 'provider-paused'
+                        ? { kind: 'until-delete' } : { kind: 'unused', afterMs: scenario === 'deadline-stop' ? 30 * 60_000 : 60_000,
+                            effect: scenario === 'quiet-stop' || scenario === 'deadline-stop' || scenario === 'deleted-while-away' ? 'stop' : 'delete' },
                     wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'E2B sandbox',
                         ...(scenario === 'missing-ref' || scenario === 'home-without-providers'
                             ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
@@ -564,12 +565,22 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
         const automation = await db.automation.create({ data: { accountId: account.id, name: 'E2B Run',
             enabled: true, templateVersion: 2, templateCiphertext: recipe.serialized } });
         const now = new Date();
-        const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
+        const scheduleRun = async () => {
+            const due = new Date();
+            const trigger = await db.automationTrigger.create({ data: {
+                automationId: automation.id, kind: 'schedule', enabled: true, revision: 1,
+                scheduleKind: 'interval', everyMs: 60_000, nextRunAt: due,
+            } });
+            return inTx(tx => admitDueAutomationScheduleTriggerTx({ tx, triggerId: trigger.id,
+                expectedRevision: trigger.revision, expectedNextRunAt: due, now: due }));
+        };
+        const scheduledInstall = scenario === 'scheduled-cancelled-during-install';
+        const admitted = scenario === 'deadline-stop' || scheduledInstall ? await scheduleRun() : await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id,
             automationId: automation.id, cause: { kind: 'manual', invokedAt: now.getTime() },
             manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
             }));
-        expect(admitted.kind).toBe('admitted');
-        if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
+        expect(admitted?.kind).toBe('admitted');
+        if (admitted?.kind !== 'admitted') throw new Error('Run admission failed');
         const checkHostedTerms = scenario === 'terms-required' || scenario === 'terms-consented';
         const termsEnv = { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' };
         if (checkHostedTerms) {
@@ -615,7 +626,7 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
             JSON.parse((await runGuestNode('./apps/cli/src/index.ts', 'machine', 'installation-public-key', '--format=installation')).stdout))
             : createHostedPlainGuest(homeId, sandboxKeys);
         const calls: string[] = [];
-        let interruptBootstrap = scenario === 'interrupted' || scenario === 'concurrent';
+        let interruptBootstrap = scenario === 'interrupted' || scenario === 'concurrent' || scheduledInstall;
         let allocationAtBootstrap: unknown;
         const releaseInterruptedBootstrap = deferred();
         const frame = (value: unknown, flags = 0) => {
@@ -633,6 +644,7 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
         const recoveryEntered = deferred();
         const releaseRecovery = deferred();
         let recoverySignal: AbortSignal | undefined;
+        let deleteAttempts = 0;
         let deleted = false;
         let sandboxState: 'running' | 'paused' = 'running';
         let createdForSeconds: number | undefined;
@@ -659,6 +671,7 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                     await releaseRecovery.promise;
                     return Response.json([]);
                 }
+                if (scenario === 'unresolved-cancelled' && recoverReads === 2) return new Response(null, { status: 503 });
                 if (scenario === 'unresolved-late' && recoverReads <= 3
                     || scenario === 'unresolved-transient' && recoverReads === 1) return Response.json([]);
                 const row = await db.managedMachine.findFirstOrThrow({ where: { presetId }, select: { id: true } });
@@ -687,7 +700,7 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
             if (scenario === 'stopped-before-create' && !acquireRequests && location.pathname === '/v2/sandboxes' && init?.method === 'GET') return Response.json([]);
             if (location.origin === 'https://api.e2b.app' && location.pathname === '/sandboxes/sandbox-1') {
                 if (init?.method === 'DELETE') {
-                    if (refuseDelete) return new Response(null, { status: 503 });
+                    if (refuseDelete || (scheduledInstall && ++deleteAttempts === 1)) return new Response(null, { status: 503 });
                     deleted = true;
                     return new Response(null, { status: 204 });
                 }
@@ -720,7 +733,11 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 if (interrupted) {
                     const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
                     allocationAtBootstrap = readStoredOpaquePresetLaunch(row.launch).content;
-                    if (scenario === 'concurrent') await releaseInterruptedBootstrap.promise;
+                    if (scheduledInstall) {
+                        recoverySignal = init?.signal ?? undefined;
+                        recoveryEntered.resolve();
+                    }
+                    if (scenario === 'concurrent' || scheduledInstall) await releaseInterruptedBootstrap.promise;
                 }
                 const { process } = JSON.parse(new TextDecoder().decode((init?.body as Uint8Array).subarray(5)));
                 let stdout: string;
@@ -756,7 +773,9 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
 
         const previousCanonicalUrl = process.env.HAPPIER_CANONICAL_SERVER_URL;
         if (checkHostedTerms) process.env.HAPPIER_CANONICAL_SERVER_URL = termsEnv.HAPPIER_CANONICAL_SERVER_URL;
-        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError, provisionSandbox: async input => {
+        const worker = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError,
+            ...(scenario === 'unresolved-cancelled' || scheduledInstall ? { serverRole: 'all' as const, fallbackPollMs: 100 } : {}),
+            provisionSandbox: async input => {
             if (input.job.presetId === presetId && scenario === 'edited-after-admission') {
                 const row = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
                 const snapshot = readStoredOpaquePresetLaunch(row.launch);
@@ -793,9 +812,12 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 expect(sandboxState).toBe('paused');
                 return;
             }
-            if (scenario === 'unresolved-cancelled') {
+            if (scenario === 'unresolved-cancelled' || scheduledInstall) {
                 await Promise.race([recoveryEntered.promise, worker.settled()]);
                 expect(recoverySignal).toBeDefined();
+                if (scheduledInstall) {
+                    expect(allocationAtBootstrap).toMatchObject({ t: 'plain', v: { nativeResult: { kind: 'bound' } } });
+                }
                 const api = createAuthenticatedTestApp();
                 registerAutomationV3Routes(api);
                 try {
@@ -810,20 +832,17 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 } finally { await api.close(); }
                 expect(recoverySignal?.aborted).toBe(true);
                 releaseRecovery.resolve();
+                releaseInterruptedBootstrap.resolve();
                 await worker.settled();
-                expect(recoverReads).toBe(1);
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
-                const machine = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
-                expect(machine).toMatchObject({ allocation: 'may-exist', enrolledMachineId: null });
-                await worker.stop();
-                const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
-                try {
-                    await restarted.settled();
-                    expect(deleted).toBe(true);
-                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } }))
-                        .toMatchObject({ allocation: 'confirmed-absent', creationState: 'canceled' });
-                    expect(acquireRequests).toBe(0);
-                } finally { await restarted.stop(); }
+                await vi.waitFor(async () => {
+                    expect(await db.managedMachine.findFirstOrThrow({ where: { presetId } }))
+                        .toMatchObject({ allocation: 'confirmed-absent', creationState: 'canceled', enrolledMachineId: null });
+                });
+                if (scheduledInstall) expect(deleteAttempts).toBeGreaterThanOrEqual(2);
+                else expect(recoverReads).toBeGreaterThanOrEqual(3);
+                expect(deleted).toBe(true);
+                expect(acquireRequests).toBe(scheduledInstall ? 1 : 0);
                 return;
             }
             if (scenario === 'stopped-before-create') {
@@ -1073,7 +1092,8 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
                 } finally { await restarted.stop(); }
                 return;
             }
-            if (scenario !== 'consented' && scenario !== 'quiet-stop' && scenario !== 'deleted-while-away' && !recoverSubmitted
+            if (scenario !== 'consented' && scenario !== 'quiet-stop' && scenario !== 'deadline-stop' && scenario !== 'provider-paused'
+                && scenario !== 'deleted-while-away' && !recoverSubmitted
                 && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'home-without-providers' ? 'acquisition_disabled'
@@ -1115,6 +1135,61 @@ it.each(['consented', 'quiet-stop', 'deleted-while-away', 'retention-delete', 'u
             });
             if (!recoverSubmitted)
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
+            if (scenario === 'deadline-stop' || scenario === 'provider-paused') {
+                await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+                const readMachine = () => db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+                const start = async () => {
+                    const asleep = await readMachine();
+                    await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                        action: 'machines.managed.power.set', requestId: randomUUID(), input: { homeId, managedId: row.id,
+                            intent: 'resume', when: 'now', expectedRevision: asleep.intentRevision } } });
+                };
+                if (scenario === 'deadline-stop') {
+                    const ordinary = { kind: 'unused', afterMs: 30 * 60_000, effect: 'stop' };
+                    expect(projectManagedMachine(await readMachine()).retention).toEqual(ordinary);
+                    let arrivingRun: Awaited<ReturnType<typeof scheduleRun>>;
+                    let pauses = 0;
+                    duringPause = async () => {
+                        pauses++;
+                        duringPause = undefined;
+                        arrivingRun = await scheduleRun();
+                        expect(arrivingRun?.kind).toBe('admitted');
+                        emitHostedPresetWake({ kind: 'run', runId: arrivingRun!.run.id });
+                    };
+                    await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                        action: 'machines.managed.retention.update', requestId: randomUUID(), input: { homeId, managedId: row.id,
+                            retention: { kind: 'deadline', at: Date.now() - 1, effect: 'stop' }, wakeOnAcceptedMessage: true,
+                            expectedRevision: row.intentRevision } } });
+                    // The guest announces itself after the normal provider resume.
+                    await vi.waitFor(async () => {
+                        expect(pauses).toBe(1);
+                        expect(sandboxState).toBe('running');
+                        await markEnrolledMachinesReady();
+                    });
+                    await worker.settled();
+                    expect(projectManagedMachine(await readMachine()).retention).toEqual(ordinary);
+                    expect(await db.automationRunAssignment.findFirst({ where: { runId: arrivingRun!.run.id } }))
+                        .toMatchObject({ machineId: enrolled.id });
+                    expect(acquireRequests).toBe(1);
+                    return;
+                }
+                await worker.stop();
+                sandboxState = 'paused';
+                await db.machine.update({ where: { id: enrolled.id }, data: { active: false, daemonStateVersion: 1, lastActiveAt: new Date(Date.now() - 3 * 60_000) } });
+                await db.managedMachine.update({ where: { id: row.id }, data: { observation: {
+                    ...row.observation as object, observedAt: Date.now() - 4 * 60_000,
+                } } });
+                const watching = startWorkerAnHourAgo({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                try {
+                    await watching.settled();
+                    expect(sandboxState).toBe('paused');
+                    expect(serializeManagedInputRuntime({ id: enrolled.id, managedResource: await readMachine() })).toMatchObject({ state: 'asleep' });
+                    await start();
+                    await watching.settled();
+                    expect(sandboxState).toBe('running');
+                } finally { await watching.stop(); }
+                return;
+            }
             if (scenario === 'deleted-while-away') {
                 await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
                 await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {

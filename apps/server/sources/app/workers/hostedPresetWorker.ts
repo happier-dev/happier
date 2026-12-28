@@ -280,8 +280,8 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
         signal: input.signal, fetch: input.fetch, ...policy,
         bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, account),
     });
-    // Providers word this failure differently, so the answer comes from the one question they all have: does it still exist?
-    const inspectForAbsence = async (error?: unknown): Promise<void> => {
+    // The provider confirms existence and power even when its guest can't answer.
+    const inspectResource = async (error?: unknown) => {
         const inspect = provisioner.actions?.inspect;
         if (inspect && !input.signal.aborted && readActionErrorCodeV1(error) !== 'credential_unavailable') {
             const seen = await invoke(inspect, { resource }).then(MachineProvisionerObservationV1Schema.parse).catch(() => undefined);
@@ -293,19 +293,23 @@ async function runHostedLifecycleNativeEffect(input: Readonly<{
                 if (keyUnchanged) throw new HostedMachineGoneError(id, error);
                 throw new ManagedMachineNativeRefusal('resource_absent_under_current_key', undefined, undefined, undefined, error);
             }
+            return seen;
         }
     };
     if (input.effect === 'inspect') {
-        await inspectForAbsence();
+        await inspectResource();
         return undefined;
     }
     const failed = async (error: unknown): Promise<never> => {
-        await inspectForAbsence(error);
+        await inspectResource(error);
         throw error;
     };
     if (typeof input.effect === 'function') {
-        // The key of an encrypted computer is for its power and its time alone, not for working inside it. Whether it still exists is asked all the same.
-        if (isSealed) return await failed(new ManagedMachineNativeRefusal('provider_unavailable'));
+        const seen = await inspectResource();
+        if (seen?.availability === 'present' && seen.storage === 'retained'
+            && (seen.power === 'stopped' || seen.power === 'suspended')) return 'stopped';
+        // The key of an encrypted computer is for its power and its time alone.
+        if (isSealed) throw new ManagedMachineNativeRefusal('provider_unavailable');
         await input.effect().catch(failed);
         return undefined;
     }
@@ -394,6 +398,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
     homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch; retryDelayMs: number; providerRefusals: ProviderRefusals;
     onSlotFreed(): void;
     activeRunIds?: ReadonlySet<string>;
+    cancelledRunOnly?: true;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>) => Promise<boolean>;
     now?: () => Date;
 }>, onError: (error: unknown) => void): Promise<number | undefined> {
@@ -424,8 +429,10 @@ async function reapHostedPresetOrphans(input: Readonly<{
                 select: { id: true, accountId: true, state: true },
             }));
         }
-        const ended = new Map(runs.filter(run => isTerminalAutomationRunState(run.state)).map(run => [run.id, run.accountId]));
-        for (const row of eligible) {
+        // A terminal hint also arrives for failed starts, whose failure handler already reaps the orphan.
+        const ended = new Map(runs.filter(run => input.cancelledRunOnly ? run.state === 'cancelled'
+            : isTerminalAutomationRunState(run.state)).map(run => [run.id, run.accountId]));
+        if (!input.cancelledRunOnly) for (const row of eligible) {
             const { homeCreation } = readManagedAdmissionState(row.admittedInput);
             if (homeCreation && (homeCreation.errorCode || row.creationState === 'canceled' || row.desired === 'delete')
                 || row.allocation === 'confirmed-absent' && (row.desired === 'delete' || row.archivedAt !== null)) {
@@ -1108,6 +1115,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
             row: HostedLifecycleRow,
             stopOptions: Readonly<{
                 endedAt?: Date;
+                alreadyStopped?: true;
+                suspendDeadline?: number;
                 buildHostedLifecycle?: (endedAtMs: number) => ManagedHostedLifecycleV1;
                 queuedRunErrorCode?: SandboxCreditError['code'] | 'provider_unavailable' | 'daemon_not_running';
                 /** The computer worked before, so a Run that waits for it gets another one when this one is gone. */
@@ -1133,37 +1142,39 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const { homeCreation } = readManagedAdmissionState(row.admittedInput);
                 if (homeCreation?.pending && (row.enrolledMachine && isNeverReportedMachine(row.enrolledMachine) || readHeldRunStart(homeCreation.agentStart))) await settleManagedHomeCreationInTx(tx, row.id, errorCode);
             };
-            if (!await inTx(tx => submitHomeManagedStopInTx(tx, row.id, isFundedHostedMachine(row) ? undefined : row.intentRevision))) return;
-            try {
-                if (input.stopHostedMachine && row.enrolledMachineId) {
-                    await input.stopHostedMachine({
-                        homeId: row.homeId,
-                        managedId: row.id,
-                        enrolledMachineId: row.enrolledMachineId,
-                        signal: input.signal,
-                    });
-                } else {
-                    await runHostedLifecycleNativeEffect({
-                        row,
-                        effect: 'stop',
-                        signal: input.signal,
-                        fetch: input.fetch,
-                    });
-                }
-            } catch (error) {
-                noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs);
-                await inTx(async tx => {
-                    await withdrawHomeManagedStopInTx(tx, row.id);
-                    if (error instanceof HostedMachineGoneError && !stopOptions.retryRunWhenGone) {
-                        await failQueuedRunInTx(tx, (input.now ?? (() => new Date()))());
-                    } else if (error instanceof ManagedMachineNativeRefusal && LASTING_HOSTED_STOP_REFUSAL_CODES.has(error.code)) {
-                        // Trying again can't help until the person changes the key or deletes this computer.
-                        await failQueuedRunInTx(tx, (input.now ?? (() => new Date()))(), error.code);
-                        // Nobody else can end a computer with included hours.
-                        if (!isFundedHostedMachine(row)) await noteRefusedStopInTx(tx, row, error.code);
+            if (!stopOptions.alreadyStopped) {
+                if (!await inTx(tx => submitHomeManagedStopInTx(tx, row.id, isFundedHostedMachine(row) ? undefined : row.intentRevision))) return;
+                try {
+                    if (input.stopHostedMachine && row.enrolledMachineId) {
+                        await input.stopHostedMachine({
+                            homeId: row.homeId,
+                            managedId: row.id,
+                            enrolledMachineId: row.enrolledMachineId,
+                            signal: input.signal,
+                        });
+                    } else {
+                        await runHostedLifecycleNativeEffect({
+                            row,
+                            effect: 'stop',
+                            signal: input.signal,
+                            fetch: input.fetch,
+                        });
                     }
-                }).catch(input.onError);
-                throw error;
+                } catch (error) {
+                    noteProviderRefusal(input.providerRefusals, row, error, input.retryDelayMs);
+                    await inTx(async tx => {
+                        await withdrawHomeManagedStopInTx(tx, row.id);
+                        if (error instanceof HostedMachineGoneError && !stopOptions.retryRunWhenGone) {
+                            await failQueuedRunInTx(tx, (input.now ?? (() => new Date()))());
+                        } else if (error instanceof ManagedMachineNativeRefusal && LASTING_HOSTED_STOP_REFUSAL_CODES.has(error.code)) {
+                            // Trying again can't help until the person changes the key or deletes this computer.
+                            await failQueuedRunInTx(tx, (input.now ?? (() => new Date()))(), error.code);
+                            // Nobody else can end a computer with included hours.
+                            if (!isFundedHostedMachine(row)) await noteRefusedStopInTx(tx, row, error.code);
+                        }
+                    }).catch(input.onError);
+                    throw error;
+                }
             }
             const lifecyclePoolSelections = input.readMachinePresence && row.enrolledMachineId
                 ? await prepareMachineRunsEndPoolSelections({ machineId: row.enrolledMachineId,
@@ -1172,6 +1183,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 await noteRefusedStopInTx(tx, row, null);
                 const current = await tx.managedMachine.findUnique({ where: { id: row.id } });
                 if (!current || current.archivedAt !== null) return;
+                if (stopOptions.alreadyStopped && current.intentRevision !== row.intentRevision) return;
                 // Somebody pressed Start or a Run took it while it was being stopped: it is stopped now, and that start comes next.
                 const startNext = current.intentRevision !== row.intentRevision && current.desired === 'start' && !isFundedHostedMachine(current);
                 // It is off now, whoever asked; only a computer meant to be on for something newer isn't recorded as stopped.
@@ -1187,6 +1199,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 });
                 await reportManagedStoppedObservationInTx(tx, current, { observedAt: endedAt.getTime() }, {
                     hostedRetentionStop: true, lifecyclePoolSelections, ...(startNext ? { startNext } : {}),
+                    ...(stopOptions.suspendDeadline === undefined ? {} : { suspendDeadline: stopOptions.suspendDeadline }),
                     ...(stopOptions.buildHostedLifecycle ? { hostedLifecycle: stopOptions.buildHostedLifecycle(endedAt.getTime()) } : {}),
                 });
                 await failQueuedRunInTx(tx, endedAt);
@@ -1271,8 +1284,13 @@ async function runHostedLifecycleSweep(input: Readonly<{
             try {
                 const signal = AbortSignal.any([input.signal, AbortSignal.timeout(presenceTimeoutMs)]);
                 // The question whether it still exists may come after that time is over.
-                await runHostedLifecycleNativeEffect({ row, signal: input.signal, fetch: input.fetch,
+                const result = await runHostedLifecycleNativeEffect({ row, signal: input.signal, fetch: input.fetch,
                     effect: () => startHostedGuest(row, { env: process.env, fetch: input.fetch, signal }) });
+                if (result === 'stopped') {
+                    await stopHostedMachineAndCommit(row, { alreadyStopped: true,
+                        ...(isFundedHostedMachine(row) ? { buildHostedLifecycle: buildStoppedHostedLifecycle } : {}) });
+                    return;
+                }
                 await inTx(async tx => {
                     const current = await tx.managedMachine.findUnique({ where: { id: row.id }, select: { intentRevision: true } });
                     // It has the time of any other start to report.
@@ -1404,13 +1422,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     const stopLapsedAt = 'lapsedAt' in decision ? decision.lapsedAt : undefined;
                     const stopReason = 'reason' in decision ? decision.reason : undefined;
                     const stop = () => stopHostedMachineAndCommit(row, {
+                        ...('at' in decision ? { suspendDeadline: decision.at } : {}),
                         ...(isFunded ? { buildHostedLifecycle: (endedAt: number) => buildStoppedHostedLifecycle(endedAt, stopDeleteAt, stopLapsedAt) } : {}),
                         // A Run that never reached this computer cannot start on it any more: say so instead of leaving it queued.
                         ...(stopReason === 'lease_expired' ? { queuedRunErrorCode: ('renewalRefusal' in decision ? decision.renewalRefusal : undefined) ?? 'lease_unavailable' }
                             // It reported before, and the provider did start it: its Happier is what doesn't answer.
                             : stopReason === 'silent' && !isNeverReportedMachine(row.enrolledMachine!) ? { queuedRunErrorCode: 'daemon_not_running' as const }
                             : stopReason === 'never_connected' || stopReason === 'silent' || stopReason === 'quiet' ? { queuedRunErrorCode: 'provider_unavailable' as const } : {}),
-                        retryRunWhenGone: stopReason === 'silent',
+                        retryRunWhenGone: stopReason === 'silent' || stopReason === 'deadline',
                     });
                     input.nextRenewAt.delete(row.id);
                     const updating = input.guestUpdates.running.get(row.id);
@@ -2665,13 +2684,17 @@ export function startHostedPresetWorker(options: Readonly<{
         changedMachineIds.clear();
         const scanLifecycle = fullLifecyclePending || (lifecycleNextAt !== undefined && lifecycleNextAt <= Date.now());
         fullLifecyclePending = false;
+        const stoppedOrphanIds: string[] = [];
         if (!scanLifecycle) {
             for (const runIds of portableQueryChunks({ values: stoppedIds, bindingsPerValue: 1, fixedBindings: 4 })) {
                 const computers = await db.managedMachine.findMany({ where: {
-                    homeId, admittedActionRequestId: { in: [...runIds] }, allocation: 'bound',
-                    desired: 'start', enrolledMachineId: { not: null }, archivedAt: null,
-                }, select: { enrolledMachineId: true } });
-                for (const { enrolledMachineId } of computers) machineIds.add(enrolledMachineId!);
+                    homeId, admittedActionRequestId: { in: [...runIds] },
+                    OR: [{ enrolledMachineId: null }, { allocation: 'bound', desired: 'start', archivedAt: null }],
+                }, select: { id: true, enrolledMachineId: true } });
+                for (const { id, enrolledMachineId } of computers) {
+                    if (enrolledMachineId) machineIds.add(enrolledMachineId);
+                    else stoppedOrphanIds.push(id);
+                }
             }
         }
         if (scanJobs || runIds.length > 0) {
@@ -2726,15 +2749,17 @@ export function startHostedPresetWorker(options: Readonly<{
             now: clockNow, readMachinePresence: options.readMachinePresence, stopHostedMachine: options.stopHostedMachine,
             wakeStoppedMachine: options.wakeStoppedMachine,
             destroyHostedMachine: options.destroyHostedMachine, changePower, powering, settleIfGone, onSlotFreed: wakeForFreedSlot, onMachineReady, onError });
-        if (scanLifecycle) {
-            lifecycleNextAt = undefined;
-            const deleteTryAt = await reapHostedPresetOrphans({ homeId, onSlotFreed: wakeForFreedSlot, activeRunIds: new Set(jobs.keys()),
+        if (scanLifecycle) lifecycleNextAt = undefined;
+        const reap = (managedId?: string) => reapHostedPresetOrphans({ homeId, onSlotFreed: wakeForFreedSlot, activeRunIds: new Set(jobs.keys()),
+                ...(managedId ? { managedId, cancelledRunOnly: true } : {}),
                 signal: controller.signal, retryDelayMs: recoveryDelayMs, providerRefusals,
                 fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError);
-            considerLifecycleAt(deleteTryAt);
+        if (scanLifecycle) {
+            considerLifecycleAt(await reap());
             considerLifecycleAt(await sweep());
-        } else if (machineIds.size > 0) {
-            considerLifecycleAt(await sweep([...machineIds]));
+        } else {
+            for (const tryAt of await Promise.all(stoppedOrphanIds.map(id => reap(id)))) considerLifecycleAt(tryAt);
+            if (machineIds.size > 0) considerLifecycleAt(await sweep([...machineIds]));
         }
         if (scanLifecycle || machineIds.size > 0) {
             const now = Date.now();

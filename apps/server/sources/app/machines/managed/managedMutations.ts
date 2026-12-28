@@ -9,7 +9,7 @@ import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedM
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
     projectManagedMachineForActorInTx, readManagedPairingBinding, revokePendingManagedPairingInTx } from './managedRead';
-import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETENTION_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineV1Schema, type ManagedHostedLifecycleV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -22,7 +22,8 @@ import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { isMachineRetentionPolicySupportedV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
-import { validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
+import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
+import { readHomeMadePresetRetentionInTx, validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
 import { createSavedSecretResourceInTx } from "@/app/account/savedSecrets/savedSecretResourceService";
@@ -594,6 +595,7 @@ export async function admitManagedControl(params: Readonly<{
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
         if (!params.admittedCreationRecovery
             && (homePower && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now' && current.desired !== 'delete'
+                || homePower && request.action === MANAGED_RETENTION_UPDATE_ACTION_ID_V1 && !('creationScopeRetention' in request.input)
                 || doesHomeDeleteManagedMachine(row) && (current.desired === 'delete' || isRemovalOfGone))) {
             // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
@@ -675,7 +677,7 @@ export async function withdrawHomeManagedStopInTx(tx: Tx, managedId: string): Pr
 /** Publish the provider's stopped fact from an installed controller's Project read. */
 export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredManagedMachine,
     report: Pick<ManagedControllerStoppedObservationV1, 'observedAt'>,
-    options: Readonly<{ hostedRetentionStop?: true; startNext?: true; hostedLifecycle?: ManagedHostedLifecycleV1;
+    options: Readonly<{ hostedRetentionStop?: true; suspendDeadline?: number; startNext?: true; hostedLifecycle?: ManagedHostedLifecycleV1;
         lifecyclePoolSelections?: WorkflowLifecyclePoolSelections }> = {}) {
     if (!hasBoundManagedLifecycle(row) || row.creationState !== 'active' || row.archivedAt !== null || row.desired === 'delete') {
         throw new ManagedMachineError('resource_mismatch');
@@ -692,6 +694,9 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
     const nextAdmittedInput = options.hostedLifecycle !== undefined
         ? { ...(clearWakeSubmission ? retained : admitted), hostedLifecycle: options.hostedLifecycle }
         : clearWakeSubmission ? retained : undefined;
+    const policy = options.suspendDeadline === undefined ? undefined : RetentionV1Schema.parse(row.retention);
+    const ordinaryRetention = policy?.kind === 'deadline' && policy.effect === 'stop' && policy.at === options.suspendDeadline
+        ? await readHomeMadePresetRetentionInTx(tx, row) : undefined;
     // A wake that already reached running cannot become pending again when a Project sees a later vendor Stop.
     // A read of an already asleep workspace above leaves a newly submitted wake to its own operation.
     await tx.managedMachine.update({ where: { id: row.id }, data: {
@@ -699,6 +704,7 @@ export async function reportManagedStoppedObservationInTx(tx: Tx, row: StoredMan
             // The provider confirmed its own parked state, which keeps the disk for the next start.
             ...(options.hostedRetentionStop ? { storage: 'retained' as const } : {}) },
         ...(options.hostedRetentionStop && !options.startNext ? { desired: 'stop', desiredWhen: 'now', desiredAfterMs: null } : {}),
+        ...(ordinaryRetention ? { retention: ordinaryRetention } : {}),
         ...(nextAdmittedInput !== undefined ? { admittedInput: nextAdmittedInput } : {}),
     } });
     await invalidateManagedMachineInTx(tx, row);

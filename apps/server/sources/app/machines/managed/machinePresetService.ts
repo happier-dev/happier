@@ -4,6 +4,7 @@ import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/tea
 import type { Prisma } from "@prisma/client";
 import { isDeepStrictEqual } from 'node:util';
 import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema, ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetRecipientCensusInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema, type AccountEncryptionMigrateManagedMachinePresetsDirectiveV1, type ManagedMachinePresetAccountEncryptionMigrationInventoryV1, type ManagedMachinePresetV1, type ManagedMachinePresetCreateInputV1, type ManagedMachinePresetRecipientCensusInputV1, type ManagedMachinePresetRecipientCensusResultV1, type ManagedMachinePresetUpdateInputV1, type ManagedMachinePresetRevisionInputV1, type ManagedMachinePresetGetInputV1, type ManagedMachinePresetListInputV1, type ManagedMachinePresetGetResultV1, type ManagedMachinePresetListResultV1, type PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { resolveHomeMadeMachineRetentionV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isManagedResizeActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readHostedPresetLaunchRefusalV1 } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -149,6 +150,16 @@ function projectPreset(row: StoredPreset, lastUsedAt?: number): ManagedMachinePr
         ...(row.archivedAt !== null ? { archivedAt: row.archivedAt.getTime() } : {}),
         ...(lastUsedAt !== undefined ? { lastUsedAt } : {}),
     });
+}
+
+/** The ordinary policy of a Home-managed machine once its temporary deadline is spent. */
+export async function readHomeMadePresetRetentionInTx(tx: Tx, machine: Pick<StoredManagedMachine, 'homeId' | 'presetId'>) {
+    const row = machine.presetId
+        ? await tx.managedMachinePreset.findFirst({ where: { id: machine.presetId, homeId: machine.homeId } })
+        : null;
+    const preset = row ? projectPreset(row) : undefined;
+    const retention = preset?.retention;
+    return resolveHomeMadeMachineRetentionV1(retention?.kind === 'deadline' ? undefined : retention, preset?.stopWhenQuiet);
 }
 
 type PresetAccessOperation = 'read' | 'manage' | 'archive';
