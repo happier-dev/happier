@@ -4239,7 +4239,7 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement, handoffs, observeSaves }: { observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, onImplement, handoffs, observeSaves, sameLayersInCheckout }: { sameLayersInCheckout?: boolean; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
         openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>;
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
@@ -4273,6 +4273,7 @@ describe('Studio editing commands', () => {
             layer.styles = { ...layer.styles, translate: '12px 3px', transform: 'rotate(15deg) scale(1.2)' };
             if (locked) layer.attributes['data-design-lock'] = 'full';
         }
+        if (sameLayersInCheckout) work.frames.checkout!.layerTree = structuredClone(tree);
         let packageBytes = image ? encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image] }) : undefined;
         const opened: DesignArtifactEditorOpened = {
             artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work, canEdit: true,
@@ -5029,6 +5030,29 @@ describe('Studio editing commands', () => {
         await f.reload();
         expect(f.status).not.toHaveBeenCalledWith(...offered);
         expect(f.persist).toHaveBeenCalledOnce();
+    });
+
+    it('gives back every waiting text when copies of one template share a layer', async () => {
+        const f = await studio({ device: true, sameLayersInCheckout: true });
+        const type = (frame: string, text: string) => act(async () => {
+            const layer = [...f.host.querySelectorAll(`[data-dce-placement^="${frame}:"]`)]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer.textContent = text;
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        f.conflict(offline());
+        await type(f.frameId, 'Pricing, first try');
+        await type(f.frameId, 'Pricing, waiting');
+        await type('checkout', 'Checkout, waiting');
+        f.recover();
+        await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }]);
+        await f.editFromAnotherStudio([{ op: 'delete', nodeId: f.layerId }], 'checkout');
+        const writeText = vi.fn(async (_text: string) => {});
+        vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText } }));
+        await f.reload();
+        await act(async () => (f.status.mock.lastCall![1] as { run(): Promise<void> }).run());
+        expect(writeText).toHaveBeenLastCalledWith('Pricing, waiting\n\nCheckout, waiting');
     });
 
     it('keeps the next change when the device cannot be read while the one before is confirmed', async () => {

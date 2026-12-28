@@ -3756,7 +3756,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   /** Send again what an earlier visit left without an answer. A frame changed since then asks through Retry, like any late edit. */
   function restoreWaitingEdits(edits: readonly DesignWaitingEdit[]) {
     const continued = new Set<string>();
-    /** Text that has no place to go back to, by layer: the last one typed is the one to give back. */
+    /** Text that has no place to go back to, by frame and layer (copies of one template share layer ids): the last one typed is the one to give back. */
     const homeless = new Map<string, string>();
     const homelessEdits: string[] = [];
     for (const waiting of edits) {
@@ -3782,7 +3782,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         } catch {
           // Its layers are already here, or are gone or locked. Typed text isn't thrown away with them.
           const typed = operations.flatMap(operation => operation.op === 'set_text' && operation.text.trim() ? [operation] : []);
-          for (const { nodeId, text } of typed) homeless.set(nodeId, text);
+          for (const { nodeId, text } of typed) homeless.set(JSON.stringify([frameId, nodeId]), text);
           if (typed.length) { homelessEdits.push(id); continue; }
         }
         if (!changes) { waitingEdits.drop(id); continue; }
