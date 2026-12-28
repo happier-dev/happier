@@ -129,12 +129,13 @@ export function expandSpawnProfileEnvironment(
   processEnv: NodeJS.ProcessEnv,
   allowNativeAccountCredentials = true,
   literalNames?: ReadonlySet<string>,
+  onUnresolvedReferences?: (key: string, names: readonly string[]) => void,
 ): Record<string, string> {
   const sessionProfileEnv: Record<string, string> = profileId === undefined ? {} : { HAPPIER_SESSION_PROFILE_ID: profileId };
   return expandEnvironmentVariables(
     { ...profileEnv, ...sessionProfileEnv },
     allowNativeAccountCredentials ? processEnv : {},
-    { literalNames },
+    { literalNames, onUnresolvedReferences },
   );
 }
 
@@ -660,9 +661,10 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     ...params.savedSecretEnvironmentNames ?? [],
     ...params.grantedLiteralEnvironmentNames ?? [],
   ]);
+  const unresolvedProfileReferences = new Map<string, readonly string[]>();
   const expandedProfileEnv = expandSpawnProfileEnvironment(
     profileEnv, params.options.profileId, params.processEnv, params.allowNativeAccountCredentials,
-    literalEnvironmentNames,
+    literalEnvironmentNames, (key, references) => unresolvedProfileReferences.set(key, references),
   );
   // Connected Account materialization is producer-authored credential output,
   // not a profile template. Preserve its bytes exactly even when a secret
@@ -956,7 +958,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       && !literalEnvironmentNames.has(name)
     ));
   const missingVarDetails = findUnexpandedAuthEnvironmentReferences(
-    extraEnvForChild,
+    unresolvedProfileReferences,
     survivingProfileCredentialEnvironmentVariables,
   );
   if (missingVarDetails.length > 0) {

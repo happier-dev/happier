@@ -173,6 +173,18 @@ describe('buildProfileEnvOverlay', () => {
     }
   });
 
+  it('passes a literal required credential through the foreground profile overlay', async () => {
+    const { expandProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
+    const literal = 'value-${LITERAL_TEXT}';
+    const result = expandProfileEnvOverlay({
+      profile: makeDeepSeekProfile(),
+      envOverlayRaw: { ANTHROPIC_AUTH_TOKEN: '${DEEPSEEK_AUTH_TOKEN}' },
+      processEnv: { DEEPSEEK_AUTH_TOKEN: literal },
+      resolvedEnvironment: {},
+    });
+    expect(result.ANTHROPIC_AUTH_TOKEN).toBe(literal);
+  });
+
   it.each([
     { platform: 'win32', programs: 'machine-programs', setting: 'preset-setting' },
     { platform: 'linux', programs: '${PROGRAMFILES}', setting: 'machine-setting' },

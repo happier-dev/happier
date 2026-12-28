@@ -630,6 +630,20 @@ process.exit(auth.tokens.access_token === 'fixture-access' ? 0 : 1); } catch { p
       const admitted = await resolveSpawnChildEnvironment(params);
       if (!admitted.ok) expect(admitted.errorCode).toBe('agent_signed_out');
       expect(admitted).toMatchObject({ ok: true, extraEnvForChild: { CODEX_HOME: connectedHome } });
+      const literalReplacement = '${LITERAL_TEXT}';
+      const profileEnvironmentVariables = { OPENAI_API_KEY: '${UNSET_FIXTURE:-${FIXTURE_VALUE}}' };
+      const withProfile = { ...params, profileEnvironmentVariables };
+      await expect(resolveSpawnChildEnvironment({
+        ...withProfile, processEnv: { ...params.processEnv, FIXTURE_VALUE: literalReplacement },
+      })).resolves.toMatchObject({ ok: true, extraEnvForChild: { OPENAI_API_KEY: literalReplacement } });
+      await expect(resolveSpawnChildEnvironment(withProfile)).resolves.toMatchObject({
+        ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.AUTH_ENV_UNEXPANDED,
+        errorMessage: expect.stringContaining('FIXTURE_VALUE'),
+      });
+      await expect(resolveSpawnChildEnvironment({
+        ...withProfile, providerEnvironmentOverlay: [{ name: 'OPENAI_API_KEY', value: 'replacement', source: 'provider' }],
+      })).resolves.toMatchObject({ ok: true, extraEnvForChild: { OPENAI_API_KEY: 'replacement' } });
+
       const requester = await resolveSpawnChildEnvironment({ ...params, allowNativeAccountCredentials: false,
         connectedServiceAuth: { ...params.connectedServiceAuth!, targetMaterializedRoot: connectedHome },
         processEnv: { ...params.processEnv, OPENAI_API_KEY: 'custodian-key' },

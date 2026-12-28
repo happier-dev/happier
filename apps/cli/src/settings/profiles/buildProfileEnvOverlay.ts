@@ -160,12 +160,16 @@ export function expandProfileEnvOverlay(params: Readonly<{
     ...params.processEnv,
     ...params.resolvedEnvironment,
   };
-  const unresolvedDestinations = new Set<string>();
-  const envOverlayExpanded = expandEnvironmentVariables(params.envOverlayRaw, sourceEnv, {
-    warnOnUndefined: false,
-    literalNames: new Set(params.foregroundSatisfiedSecretRequirementNames),
-    onUnresolvedDestination: (key) => unresolvedDestinations.add(key),
-  });
+  const unresolvedOutputKeys = new Set<string>();
+  const envOverlayExpanded = expandEnvironmentVariables(
+    params.envOverlayRaw,
+    sourceEnv,
+    {
+      warnOnUndefined: false,
+      literalNames: new Set(params.foregroundSatisfiedSecretRequirementNames),
+      onUnresolvedReferences: (key) => unresolvedOutputKeys.add(key),
+    },
+  );
   const requiredEnvNames = new Set<string>(
     (params.profile.envVarRequirements ?? [])
       .filter((requirement) => requirement.required === true)
@@ -200,7 +204,7 @@ export function expandProfileEnvOverlay(params: Readonly<{
     }
   }
 
-  const unresolvedKeys = [...keysDependingOnRequired].filter((key) => unresolvedDestinations.has(key));
+  const unresolvedKeys = [...keysDependingOnRequired].filter(key => unresolvedOutputKeys.has(key));
 
   if (unresolvedKeys.length > 0) {
     throw new Error(
