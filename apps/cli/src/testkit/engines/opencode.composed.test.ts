@@ -20,6 +20,31 @@ const withOpenCodeV2Engine: typeof withOpenCodeEngine = run => withOpenCodeEngin
 describeEngine('OpenCode', withOpenCodeEngine, undefined, withOpenCodeEngine, { name: 'V2', withEngine: withOpenCodeV2Engine });
 describeEngineEffort('OpenCode V2', withOpenCodeV2Engine, 'default');
 
+it('settles an OpenCode V2 output limit with the partial result and accepts the next Run input', () => withOpenCodeV2Engine(async engine => {
+  const run = await startRun(engine, 'First prompt');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    await engine.vendor.say('Partial answer.');
+    engine.vendor.finishV2AtOutputLimit();
+    expect(await run.outcome()).toEqual({ status: 'completed', reason: 'The agent stopped at its output limit.' });
+    expect(run.readRun()).toMatchObject({
+      status: 'running',
+      turnInFlight: false,
+      inputTurns: { last: { state: 'completed', result: { kind: 'text', value: 'Partial answer.' },
+        error: { message: 'The agent stopped at its output limit.' },
+      } },
+    });
+    await run.send('Follow-up prompt');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
+    await engine.vendor.say('Complete answer.');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toEqual(COMPLETED);
+    expect(run.shown()).toContain('Complete answer.');
+  } finally {
+    await run.dispose();
+  }
+}));
+
 it.each(['with idle', 'before idle'] as const)('carries the same recorded OpenCode V1 paragraphs through a Run (%s)', idle => withOpenCodeEngine(async engine => {
   const thoughtDeltas: string[] = [];
   const answerDeltas: string[] = [];

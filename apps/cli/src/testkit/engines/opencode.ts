@@ -60,6 +60,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   holdNextCommandCatalog(until: () => Promise<void>): void;
   holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
+  finishV2AtOutputLimit(): void;
   readHistory: AgentExternalSessionsManagedEndpointRead;
   dropNextPromptResponse(): void;
   failNextPromptWithServerError(): void;
@@ -187,11 +188,11 @@ export const withOpenCodeEngine = (
     server.emit(`session.execution.${outcome}`, { sessionID, ...details });
   };
   /** Every message that waits in this turn gets the turn's last answer. */
-  const endTurn = (end: Row) => {
+  const endTurn = (end: Row, executionError = end.error) => {
     const running = readTurn();
     turn = null;
     closeAnswer(running, end);
-    if (v2) settleV2(running, end.error ? 'failed' : 'succeeded', end.error ? { error: end.error } : {});
+    if (v2) settleV2(running, executionError ? 'failed' : 'succeeded', executionError ? { error: executionError } : {});
     else if (end.error) running.server.emit('session.error', { sessionID: running.sessionID, error: end.error });
     setStatus(running, { type: 'idle' });
     for (const settle of running.waiting) settle(running.assistant);
@@ -558,6 +559,10 @@ export const withOpenCodeEngine = (
         };
         if (onStop) recordedStop = emit;
         else emit();
+      },
+      finishV2AtOutputLimit() {
+        // Recorded in oc2-run-output-limit.wire.jsonl: the step ends with length before the execution fails.
+        endTurn({ finish: 'length' }, { type: 'output-limit', message: 'Response still truncated after two output token limit continuations' });
       },
       async readHistory({ pathAndQuery }) {
         const path = new URL(pathAndQuery, 'http://127.0.0.1:4096').pathname;

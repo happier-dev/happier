@@ -1129,14 +1129,16 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.resetOrDisposeRuntime();
   });
 
-  it('fails a V2 native command when its execution fails before the callback returns', async () => {
+  it.each([
+    { type: 'output-limit', message: 'Native command exceeded the output limit' },
+    { type: 'api_error', message: 'Native command failed at the provider' },
+  ])('settles a V2 native command before the callback returns ($type)', async error => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
     vi.mocked(client.appCommands).mockResolvedValue([{ name: 'review' }]);
     const runtime = await createStartedRuntime({ ctx, harness, client, dialect: 'v2' });
     let acceptCommand!: () => void;
     vi.mocked(client.sessionCommand).mockImplementationOnce(() => new Promise<void>(resolve => { acceptCommand = resolve; }));
-    const error = { type: 'output-limit', message: 'Native command exceeded the output limit' };
     beginTestHostTurn(runtime);
     const send = runtime.sendTurnPrompt('/review').catch((cause: unknown) => cause);
     try {
@@ -1146,14 +1148,15 @@ describe('createOpenCodeServerRuntime', () => {
         { id: 'command-idle', type: 'idle', time: { created: Date.now() }, outcome: 'failed', error },
       ], 'ses-1'));
       await runtime.handleProviderEvent(normalizeOpenCodeV2Event('session.execution.failed', { sessionID: 'ses-1', error }));
-      // OpenCode ran the command, so its message arrived although the callback is still open.
-      await expect(send).resolves.toEqual({ providerUserMessageId: null });
-      acceptCommand?.();
+      // The execution settled even though the command callback is still open.
       expect(runtimeEvents.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed')).toEqual([
-        expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
-          sanitizedPreview: expect.stringContaining(error.message),
-        }) }),
+        error.type === 'output-limit'
+          ? expect.objectContaining({ kind: 'turn-complete', outputLimitReached: true })
+          : expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
+            sanitizedPreview: expect.stringContaining(error.message),
+          }) }),
       ]);
+      await expect(send).resolves.toEqual({ providerUserMessageId: null });
     } finally {
       acceptCommand?.();
       await runtime.resetOrDisposeRuntime();
@@ -8159,12 +8162,10 @@ describe('createOpenCodeServerRuntime', () => {
     await runtime.handleProviderEvent(frame);
     const terminal = runtimeEvents.filter(event =>
       event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'turn-cancelled');
-    expect(terminal).toEqual(outcome === 'succeeded'
-      ? [expect.objectContaining({ kind: 'turn-complete' })]
-      : [expect.objectContaining({
-          kind: 'turn-failed',
-          issue: expect.objectContaining({ sanitizedPreview: expect.stringContaining(error.message) }),
-        })]);
+    expect(terminal).toEqual([expect.objectContaining({
+      kind: 'turn-complete',
+      ...(outcome === 'failed' ? { outputLimitReached: true } : {}),
+    })]);
     expect(runtimeEvents).toContainEqual(expect.objectContaining({
       kind: 'transcript-agent-message-committed',
       turnId: terminal[0]?.turnId,
