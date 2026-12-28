@@ -131,15 +131,16 @@ export function teamsUnavailableHomeSettingsAction(
 
 export function teamsDirectoryHomeAction(
     home: TeamsDirectoryUnavailableHome,
-    refresh: () => void,
+    refreshHome: (serverId: string) => void,
     navigate: Parameters<typeof teamsUnavailableHomeSettingsAction>[1],
     testIDs: Readonly<{ retry: string; reload: string }>,
 ) {
+    const onPress = () => refreshHome(home.serverId);
     if (home.reason === 'cursor_expired') {
-        return { label: t('common.refresh'), onPress: refresh, testID: testIDs.reload };
+        return { label: t('common.refresh'), onPress, testID: testIDs.reload };
     }
     if (home.retryable) {
-        return { label: t('common.retry'), onPress: refresh, testID: testIDs.retry };
+        return { label: t('common.retry'), onPress, testID: testIDs.retry };
     }
     return teamsUnavailableHomeSettingsAction(home, navigate);
 }

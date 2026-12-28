@@ -161,7 +161,7 @@ const HomeTeams = React.memo(function HomeTeams(
             ? () => router.push(homeAdministrationFeaturesPath(serverId) as never)
             : undefined;
         const directoryFailure = <HomeTeamsDirectoryFailure testID="home-teams" home={activeFailure}
-            serverIds={serverIds} refresh={directory.refresh} openFeatures={openFeatures} />;
+            serverIds={serverIds} refreshHome={directory.refreshHome} openFeatures={openFeatures} />;
         const directoryFailed = directory.rows.length === 0 && directory.partial;
         if (directoryFailed) {
             // The section and its create action stay; the unknown list is never an empty Home.
@@ -257,7 +257,7 @@ const HomeTeams = React.memo(function HomeTeams(
                             testID="home-teams-archived"
                             home={archivedFailure}
                             serverIds={serverIds}
-                            refresh={archived.refresh}
+                            refreshHome={archived.refreshHome}
                             openFeatures={openFeatures}
                         />
                     </ItemGroup>

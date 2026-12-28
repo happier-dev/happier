@@ -125,6 +125,37 @@ afterEach(() => {
 });
 
 describe('People page teammates (owner ruling Q6)', () => {
+  it('retries the Home named in the People directory failure', async () => {
+    const visibleTeam = (id: string, name: string) => teamSummaryFixture({
+      id, name, capabilities: teamCapabilitiesFixture({ viewRoster: true }),
+      counts: { members: 1, suspendedMembers: 0, groups: 0, waitingInvitations: null },
+    });
+    const homeA = await memberHome(visibleTeam('alpha', 'Alpha'));
+    const homeB = await harness.addHome({ name: 'Workshop', serverUrl: 'https://workshop.example' });
+    await harness.selectHomes([homeA, homeB]);
+    const featurePaths = ['/v1/features', '/v1/features/authenticated'];
+    for (const path of featurePaths) harness.answer(homeB, path, { status: 503 });
+    harness.answer(homeB, TEAMS_LIST_PATH, { body: {
+      items: [visibleTeam('beta', 'Beta')], nextCursor: null,
+    } });
+    const { ItemList } = await import('@/components/ui/lists/ItemList');
+    const screen = await renderScreen(<ItemList><TeamPeopleSections /></ItemList>);
+    const recovery = `people-teams-unavailable:${homeB}`;
+    await vi.waitFor(() => {
+      expect(screen.findByTestId(recovery)).not.toBeNull();
+      expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(`people-team:${homeA}:alpha`);
+    });
+    const listReadsA = () => harness.requestsFor(TEAMS_LIST_PATH).filter(request => request.serverId === homeA).length;
+    const before = listReadsA();
+    const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+    for (const path of featurePaths) harness.answer(homeB, path, {
+      body: createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }),
+    });
+    await screen.pressByTestIdAsync(`${recovery}-action`);
+    await vi.waitFor(() => expect(collectRenderedTestIds(screen.tree.toJSON())).toContain(`people-team:${homeB}:beta`));
+    expect(listReadsA()).toBe(before);
+  });
+
   it('lists each Team’s members from the roster owner and opens each person and the full roster', async () => {
     const home = await memberHome(
       teamSummaryFixture({

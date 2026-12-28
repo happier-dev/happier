@@ -15,11 +15,11 @@ export function HomeTeamsDirectoryFailure(props: Readonly<{
     testID: string;
     home: TeamsDirectoryUnavailableHome | undefined;
     serverIds: readonly string[];
-    refresh: () => void;
+    refreshHome: (serverId: string) => void;
     openFeatures?: () => void;
 }>) {
     const router = useRouter();
-    const { testID, home, serverIds, refresh, openFeatures } = props;
+    const { testID, home, serverIds, refreshHome, openFeatures } = props;
     if (!home || home.reason === 'offline' || home.reason === 'error') {
         return (
             <ItemLoadStateRows
@@ -27,7 +27,7 @@ export function HomeTeamsDirectoryFailure(props: Readonly<{
                 state={{
                     kind: 'failed',
                     reason: t('homeGovernance.invite.teamsFailed'),
-                    onRetry: home?.retryable ? refresh : undefined,
+                    onRetry: home?.retryable ? () => refreshHome(home.serverId) : undefined,
                     homeServerIds: serverIds,
                 }}
             />
@@ -35,7 +35,7 @@ export function HomeTeamsDirectoryFailure(props: Readonly<{
     }
     const action = home.reason === 'disabled' && openFeatures
         ? { label: t('homeGovernance.teamsDisabledAction'), onPress: openFeatures, testID: `${testID}-features` }
-        : teamsDirectoryHomeAction(home, refresh, (href) => router.push(href), {
+        : teamsDirectoryHomeAction(home, refreshHome, (href) => router.push(href), {
             retry: `${testID}-retry`,
             reload: `${testID}-reload`,
         });

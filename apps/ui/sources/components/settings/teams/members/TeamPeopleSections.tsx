@@ -76,7 +76,7 @@ export const TeamPeopleSections = React.memo(function TeamPeopleSections(props: 
             reason={directory.multiHome ? teamsUnavailableHomeReason(home) : undefined}
             action={
               home.retryable
-                ? { label: t('common.retry'), onPress: directory.refresh }
+                ? { label: t('common.retry'), onPress: () => directory.refreshHome(home.serverId) }
                 : undefined
             }
           />

@@ -14,7 +14,7 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { readCurrentServerCredentialAccountScopeLifetime, retryServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { useTeamsSettingsAdmission } from '@/hooks/teams/useTeamsSettingsAdmission';
-import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { readKnownServerFeaturesSnapshot, retryServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     serverAccountScopeListKey,
     type ServerAccountScope,
@@ -51,6 +51,7 @@ export type TeamsDirectoryBinding = TeamsDirectoryViewState & Readonly<{
     /** Whether a further page exists on any contributing Home. */
     hasMore: boolean;
     refresh: () => void;
+    refreshHome: (serverId: string) => void;
     loadMore: () => void;
 }>;
 
@@ -236,18 +237,31 @@ export function useTeamsDirectory(options?: Readonly<{
         [queryKeys, readScopeList, snapshotsVersion],
     );
 
-    const unreadableServerIdsKey = JSON.stringify(homes
-        .filter((home) => home.state === 'unresolved' && home.reason === 'credential_unreadable')
-        .map((home) => home.serverId));
+    const retryHome = React.useCallback((home: TeamsHomeAdmissionEntry) => {
+        const { serverId } = home;
+        if (home.state === 'unresolved') {
+            if (home.reason === 'credential_unreadable') {
+                retryServerCredentialAccountScope(serverId);
+            } else if (home.reason === 'unreachable' || home.reason === 'error') {
+                void retryServerFeaturesSnapshot({ serverId });
+            }
+            return;
+        }
+        if (home.state !== 'capable') return;
+        const resolution = scopeResolutions.get(resolveServerProfileScopeIdForIdentifier(serverId));
+        if (resolution?.kind === 'bound') {
+            for (const input of inputs) void refreshTeamsDirectory(resolution.scope, input);
+        }
+    }, [inputs, scopeResolutions]);
+
     const refresh = React.useCallback(() => {
-        for (const scope of scopes) {
-            for (const input of inputs) void refreshTeamsDirectory(scope, input);
-        }
-        for (const serverId of JSON.parse(unreadableServerIdsKey) as string[]) {
-            retryServerCredentialAccountScope(serverId);
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [inputs, scopesKey, unreadableServerIdsKey]);
+        for (const home of homes) retryHome(home);
+    }, [homes, retryHome]);
+
+    const refreshHome = React.useCallback((serverId: string) => {
+        const home = homes.find(entry => entry.serverId === serverId);
+        if (home) retryHome(home);
+    }, [homes, retryHome]);
 
     const loadMore = React.useCallback(() => {
         for (const scope of scopes) {
@@ -257,7 +271,7 @@ export function useTeamsDirectory(options?: Readonly<{
     }, [inputs, scopesKey]);
 
     return React.useMemo(
-        () => Object.freeze({ ...state, scopes, hasMore, refresh, loadMore }),
-        [state, scopes, hasMore, refresh, loadMore],
+        () => Object.freeze({ ...state, scopes, hasMore, refresh, refreshHome, loadMore }),
+        [state, scopes, hasMore, refresh, refreshHome, loadMore],
     );
 }

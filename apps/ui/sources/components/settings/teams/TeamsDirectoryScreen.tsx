@@ -48,7 +48,7 @@ const UnavailableHomes = React.memo(function UnavailableHomes(props: Readonly<{
     homes: readonly TeamsDirectoryUnavailableHome[];
     /** At least one other Home answered, so these are gaps in a list that is shown. */
     partial: boolean;
-    onRetry: () => void;
+    onRetry: (serverId: string) => void;
     /**
      * Distinguishes the active list's report from the archived list's, because
      * both can name the same Home and a surface that identified them the same
@@ -196,7 +196,7 @@ const TeamsCollectionLanding = React.memo(function TeamsCollectionLanding() {
             {answeredUnavailableHomes.length === 0 ? (
                 <TeamsEmptyState collection={collection} onCreate={() => router.push(teamsCreatePath() as never)} />
             ) : (
-                <UnavailableHomes homes={answeredUnavailableHomes} partial={active.answered} onRetry={active.refresh} />
+                <UnavailableHomes homes={answeredUnavailableHomes} partial={active.answered} onRetry={active.refreshHome} />
             )}
         </ItemList>
     );
@@ -364,7 +364,7 @@ function useTeamsDirectoryRows(input: Readonly<{
 
         if (answeredUnavailableHomes.length > 0) {
             add('unavailable-homes', () => (
-                <UnavailableHomes homes={answeredUnavailableHomes} partial={active.answered} onRetry={active.refresh} />
+                <UnavailableHomes homes={answeredUnavailableHomes} partial={active.answered} onRetry={active.refreshHome} />
             ));
         }
 
@@ -409,7 +409,7 @@ function useTeamsDirectoryRows(input: Readonly<{
                         homes={archived.unavailableHomes}
                         // The archived list sits under active Teams that were shown.
                         partial
-                        onRetry={archived.refresh}
+                        onRetry={archived.refreshHome}
                         testIDPrefix="teams-archived-home-unavailable"
                         retryTestID="teams-directory-archived-retry"
                     />

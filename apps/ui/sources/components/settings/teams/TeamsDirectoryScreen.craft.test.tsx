@@ -139,6 +139,26 @@ describe('TeamsDirectoryScreen craft', () => {
         }
     });
 
+    it('retries an unavailable archive beside the empty wide directory', async () => {
+        directoryWidth = 1440;
+        const home = await memberHome(0);
+        const archived = (input: unknown) => (input as { archived?: string }).archived === 'archived';
+        const empty = { items: [], nextCursor: null };
+        harness.answer(home, TEAMS_LIST_PATH, { body: empty,
+            select: (input) => archived(input) ? { status: 503 } : undefined });
+        const screen = await renderDirectory();
+        await vi.waitFor(() => expect(screen.findByTestId('teams-directory-toggle-archived')).not.toBeNull());
+        await screen.pressByTestIdAsync('teams-directory-toggle-archived');
+        await vi.waitFor(() => expect(screen.findByTestId(`teams-archived-home-unavailable:${home}`)).not.toBeNull());
+        expect(screen.findByTestId(`teams-home-unavailable:${home}`)).toBeNull();
+
+        harness.answer(home, TEAMS_LIST_PATH, { body: empty, select: (input) => archived(input) ? {
+            body: { items: [teamSummaryFixture({ id: 'archived', archivedAt: 1_700_000_000_000 })], nextCursor: null },
+        } : undefined });
+        await screen.pressByTestIdAsync('teams-archived-home-unavailable-retry');
+        await vi.waitFor(() => expect(screen.findByTestId(`teams-row:${home}:archived`)).not.toBeNull());
+    });
+
     it('offers no search over an empty Teams list', async () => {
         await memberHome(0);
         const screen = await renderDirectory();
