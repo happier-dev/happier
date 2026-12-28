@@ -9,6 +9,25 @@ import { resolveMachineVitalsNextStepsV1, type MachineVitalsNavigationStepV1 } f
 
 export const MACHINES_COLLECTION_ROOT = '/settings/machines';
 export const MACHINES_RAIL_ROOT = '/machines';
+export const machineLegacyInstallablesTab = { id: 'setup', page: 'tools' } as const;
+
+/**
+ * Where a 0.2 `/machine/<id>[/installables]` link leads: the same machine in the rail door, keeping its Home and the
+ * tab the link names (`?tab=security&page=network`), or the tab that now holds a moved page (Tools: Setup › Tools).
+ */
+export function machineLegacyRouteHref(params: Readonly<Record<string, string | string[] | undefined>>, tab?: MachinePageTabParams): string {
+    const machineId = typeof params.id === 'string' ? params.id : '';
+    if (!machineId) return '/machines';
+    const serverId = typeof params.serverId === 'string' && params.serverId.trim() ? params.serverId.trim() : undefined;
+    const href = machinePageHref({ door: 'rail', target: { machineId, serverId }, tab });
+    if (tab) return href;
+    // The page reads its own tab params tolerantly, so the link's query is carried as it is.
+    const rest = Object.entries(params).filter((entry): entry is [string, string] =>
+        entry[0] !== 'id' && entry[0] !== 'serverId' && typeof entry[1] === 'string');
+    if (rest.length === 0) return href;
+    const query = rest.map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`).join('&');
+    return `${href}${href.includes('?') ? '&' : '?'}${query}`;
+}
 
 export function machinesIndexHref(door: MachinesDoor): typeof MACHINES_RAIL_ROOT | typeof MACHINES_COLLECTION_ROOT {
     return door === 'rail' ? MACHINES_RAIL_ROOT : MACHINES_COLLECTION_ROOT;

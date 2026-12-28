@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { openMarkdownLinkUrl, sanitizeEnrichedMarkdownLinkTargets } from './enrichedMarkdownLinkHandling';
 
 describe('Markdown app link dispatch', () => {
@@ -13,6 +14,30 @@ describe('Markdown app link dispatch', () => {
         expect(openAppHref).toHaveBeenCalledWith('/settings/machines/add?path=anotherComputer');
         expect(onLinkPress).not.toHaveBeenCalled();
         expect(openUrl).not.toHaveBeenCalled();
+        expect(unavailable).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['machine/m1?serverId=home-b&tab=security&page=network', '/machines/m1?serverId=home-b&tab=security&page=network'],
+        ['machine/m1/installables?serverId=home-b', '/machines/m1?serverId=home-b&tab=setup&page=tools'],
+    ])('opens %s at its Machine destination', async (legacy, canonical) => {
+        const catalog = resolveCompactAppDestinations({
+            pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false },
+        });
+        const unavailable = vi.fn();
+        const opened: string[] = [];
+        await openMarkdownLinkUrl(`happier://${legacy}`, async () => {}, {
+            openAppHref: (href) => {
+                const destination = resolveDestinationRefFromHref(catalog, href);
+                if (!destination) return false;
+                const route = hrefForDestinationRef(catalog, destination);
+                if (!route) return false;
+                opened.push(route);
+                return true;
+            },
+            unavailable,
+        });
+        expect(opened).toEqual([canonical]);
         expect(unavailable).not.toHaveBeenCalled();
     });
 

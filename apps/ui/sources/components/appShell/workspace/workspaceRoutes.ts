@@ -2,6 +2,7 @@ import { listSettingsRouteNames } from '@/components/settings/navigation/setting
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { TranslationKeyNoParams } from '@/text';
 import { createWorkspaceRouteMatcher } from './workspaceRouteMatch';
+import { machineLegacyInstallablesTab, machineLegacyRouteHref } from '@/components/machines/page/machinePageHref';
 import { isMachineSubPageId } from '@/components/machines/page/machineSubPages';
 import { resolvePluginAppPageRouteAlias } from '@/components/plugins/pages/pluginPageRouteAliases';
 import { PROJECT_PAGE_ROUTE_NAMES } from '@/components/workspaceCockpit/project/projectPages';
@@ -174,10 +175,17 @@ export function workspaceMachinePageRouteKey(routeKey: string): string | null {
     return key === 'machines' || key === 'machines/[id]' || key === 'machines/[id]/[page]' ? key : null;
 }
 
+const matchLegacyMachineRoute = createWorkspaceRouteMatcher(['machine/[id]', 'machine/[id]/installables']);
+
 /** Expo search params include path params; only the remaining params belong in the URL query. */
 export function workspaceRouteHref(pathname: string, params: Readonly<Record<string, string | string[] | undefined>>): string {
     const pluginPage = resolvePluginAppPageRouteAlias(pathname, params);
     if (pluginPage !== null) return pluginPage;
+    const legacyMachine = pathname.startsWith('/machine/') ? matchLegacyMachineRoute(pathname) : null;
+    if (legacyMachine) {
+        const tab = legacyMachine.routeKey === 'machine/[id]/installables' ? machineLegacyInstallablesTab : undefined;
+        return machineLegacyRouteHref({ ...params, ...legacyMachine.params }, tab);
+    }
     const route = matchWorkspaceDestinationRoute(pathname);
     // A machine's pushed page has one canonical path. Query deep links enter
     // that same route; Storage/Guard's own `page` values remain query state.
