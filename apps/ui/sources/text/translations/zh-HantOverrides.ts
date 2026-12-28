@@ -1334,6 +1334,7 @@ const sessionHandoffTranslationExtensions = {
       targetRequiresSandboxPreset: '這部機器會在沙盒中執行新的工作階段。請將工作階段移交至沙盒預設。',
       accountEncryptionModeMismatch: '這個工作階段使用的加密模式與帳戶不同。請在另一部電腦上啟動新的工作階段，以使用帳戶目前的加密設定繼續。',
       targetAgentVersion: '這部機器上的代理版本不同，無法開啟此對話。請在兩部機器上使用相同版本。',
+      transferStartedBeforeUpdate: '此次轉移是在更新前開始的。請從原工作階段重新開始轉移。',
       guestAgent: '此代理的工作階段只能在你自己的機器之間移動。',
       nothingMoved: "沒有移動任何內容。你的工作階段仍在原處執行。",
       chooseAnotherMachine: "選擇其他機器",

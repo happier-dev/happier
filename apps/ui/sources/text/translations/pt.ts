@@ -1370,6 +1370,7 @@ const sessionHandoffTranslationExtensions = {
       targetRequiresSandboxPreset: 'Esta máquina executa novas sessões em um ambiente isolado. Transfira a sessão para uma configuração predefinida desse ambiente.',
       accountEncryptionModeMismatch: 'Esta sessão usa um modo de criptografia diferente do modo da sua conta. Inicie uma nova sessão no outro computador para continuar com a configuração de criptografia atual da sua conta.',
       targetAgentVersion: 'O agente desta máquina tem outra versão e não consegue abrir esta conversa. Use a mesma versão nas duas máquinas.',
+      transferStartedBeforeUpdate: 'Esta transferência foi iniciada antes da atualização. Inicia-a novamente a partir da sessão original.',
       guestAgent: 'As sessões deste agente só podem ser movidas de e para a sua própria máquina.',
       nothingMoved: "Nada foi movido. Sua sessão continua em execução onde estava.",
       chooseAnotherMachine: "Escolher outra máquina",

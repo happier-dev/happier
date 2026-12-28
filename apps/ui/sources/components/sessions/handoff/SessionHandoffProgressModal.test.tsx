@@ -93,6 +93,40 @@ describe('SessionHandoffProgressModal', () => {
         expect(inventory()).toEqual([]);
         expect(current.resolveCurrentUiCommand(detailsAddress)).toBeNull();
     });
+    it('directs a transfer interrupted by the update back to the original Session', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal
+            onClose={vi.fn()}
+            requestFailure={{ ok: false, errorCode: 'handoff_transfer_started_before_update',
+                error: 'This transfer was started before the update. Start it again from the original Session.' }}
+        />);
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
+            .toContain('sessionHandoff.failure.transferStartedBeforeUpdate');
+        expect(screen.findByTestId('session-handoff-progress-resume')).toBeNull();
+    });
+
+    it('uses the upgrade refusal instead of stale Resume controls', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const screen = await renderScreen(<SessionHandoffProgressModal
+            onClose={vi.fn()}
+            serverId={home.id}
+            status={{ handoffId: 'handoff-1', jobId: 'job-1', status: 'failed', phase: 'staging_target', recoveryActions: [],
+                failure: { code: 'handoff_transfer_started_before_update',
+                    message: 'This transfer was started before the update. Start it again from the original Session.' } }}
+            operation={{
+                version: 1, operationId: 'operation-1', requestId: 'request-1', revision: 1,
+                actionId: 'session.handoff', state: 'running', title: 'Hand off session',
+                scope: { accountId: home.accountId, machineId: 'source', sessionId: 'session-1' },
+                domainRef: { kind: 'handoff', id: 'handoff-1', targetMachineId: 'target' },
+                progress: { kind: 'phase', phase: 'awaiting_user_resume', label: 'Waiting for Resume' },
+                createdAt: 1, startedAt: 1, cancellation: 'supported',
+            }}
+        />);
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
+            .toContain('sessionHandoff.failure.transferStartedBeforeUpdate');
+        expect(screen.findByTestId('session-handoff-progress-resume')).toBeNull();
+    });
+
     it('shows the destination Provider refusal alongside source recovery', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const screen = await renderScreen(<SessionHandoffProgressModal

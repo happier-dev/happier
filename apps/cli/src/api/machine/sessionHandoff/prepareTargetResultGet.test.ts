@@ -1,7 +1,8 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
+import { resolvePrepareTargetJobPath } from '@/session/handoff/prepare/jobMutation';
+import { createSessionHandoffPrepareTargetJobStore, recoverSessionHandoffPrepareTargetJobsAfterRestart } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { buildPrepareJobId, buildSourceExportOnlyPrepareJobId, readPersistedPrepareJob, isTerminalHandoffStatus } from './prepareTargetState';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -15,6 +16,40 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('prepareTargetResultGet typed native-import failures', () => {
+  it.each([
+    ['providerBundleTransferPublication', { ok: false, errorCode: 'handoff_transfer_started_before_update',
+      error: 'This transfer was started before the update. Start it again from the original Session.' }],
+    ['agentBundleTransferPublication', { status: { status: 'awaiting_user_resume' } }],
+  ] as const)('projects the post-restart outcome of a stored %s', async (publicationKey, expected) => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-result-upgrade-'));
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    try {
+      const handoffId = 'handoff-interrupted';
+      const jobId = buildPrepareJobId(handoffId);
+      const jobPath = resolvePrepareTargetJobPath(activeServerDir, jobId);
+      await mkdir(join(activeServerDir, 'session-handoff', 'prepare-target-jobs'), { recursive: true });
+      // Released cli-v0.2.28 V1 prepare journal, with the current publication key as the control.
+      await writeFile(jobPath, JSON.stringify({
+        schemaVersion: 1, handoffId, jobId, createdAtMs: 1, updatedAtMs: 1,
+        status: { handoffId, jobId, status: 'in_progress', phase: 'staging_target', recoveryActions: [] },
+        prepareTargetRequest: {
+          handoffId, sourceMachineId: 'source', targetMachineId: 'target',
+          negotiatedTransportStrategy: 'direct_peer', sourceSessionStorageMode: 'persisted',
+          targetPath: '/target', endpointCandidates: [],
+          handoffMetadataV2: { [publicationKey]: {
+            transferId: `session-handoff:${handoffId}:provider-bundle-file`, sizeBytes: 4, manifestHash: `sha256:${'1'.repeat(64)}`,
+          } },
+        },
+      }));
+      await recoverSessionHandoffPrepareTargetJobsAfterRestart({ activeServerDir, nowMs: 2 });
+      const handler = createSessionHandoffPrepareTargetResultGetActionHandler({ prepareJobStore, readPersistedPrepareJob,
+        isTerminalHandoffStatus, invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }) });
+      const result = await handler({ handoffId, observe: {} }, { signal: new AbortController().signal });
+      expect(result).toMatchObject(expected);
+      expect(SessionHandoffPrepareTargetResultGetResponseSchema.safeParse(result).success).toBe(true);
+    } finally { await rm(activeServerDir, { recursive: true, force: true }); }
+  });
+
   it('delivers the next target change and terminal refusal from the prepare job writer', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-result-observation-'));
     const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });

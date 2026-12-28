@@ -117,6 +117,18 @@ describe('resumeActionOperationHandoff', () => {
         }
     });
 
+    it('surfaces the original Session restart instruction from persisted handoff status', async () => {
+        const message = 'This transfer was started before the update. Start it again from the original Session.';
+        machineRpcWithServerScope.mockResolvedValue({
+            handoffId: 'handoff-1',
+            status: { handoffId: 'handoff-1', jobId: 'job-1', status: 'failed', phase: 'staging_target',
+                recoveryActions: [], failure: { code: 'handoff_transfer_started_before_update', message } },
+        });
+        await expect(resumeActionOperationHandoff({ serverId, handoffId: 'handoff-1', sessionId: 'session-1',
+            targetMachineId: 'machine-target' })).resolves.toEqual({ kind: 'failed', message });
+        expect(machineRpcWithServerScope).toHaveBeenCalledOnce();
+    });
+
     it('does not guess resume material when canonical status is no longer resumable', async () => {
         machineRpcWithServerScope.mockResolvedValue({
                 handoffId: 'handoff-1',

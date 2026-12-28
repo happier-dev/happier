@@ -1337,6 +1337,7 @@ const sessionHandoffTranslationExtensions = {
       targetRequiresSandboxPreset: 'Ta maszyna uruchamia nowe sesje w piaskownicy. Przekaż sesję do ustawienia wstępnego piaskownicy.',
       accountEncryptionModeMismatch: 'Ta sesja korzysta z innego trybu szyfrowania niż Twoje konto. Rozpocznij nową sesję na drugim komputerze, aby kontynuować z aktualnym ustawieniem szyfrowania konta.',
       targetAgentVersion: 'Agent na tej maszynie ma inną wersję i nie może otworzyć tej rozmowy. Użyj tej samej wersji na obu maszynach.',
+      transferStartedBeforeUpdate: 'To przenoszenie rozpoczęto przed aktualizacją. Rozpocznij je ponownie z pierwotnej sesji.',
       guestAgent: 'Sesje tego agenta można przenosić tylko z własnej maszyny i na własną maszynę.',
       nothingMoved: "Nic nie zostało przeniesione. Sesja nadal działa tam, gdzie była.",
       chooseAnotherMachine: "Wybierz inną maszynę",
