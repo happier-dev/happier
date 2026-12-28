@@ -76,9 +76,10 @@ describe('CLI Account mode downgrade pin', () => {
       await expect(m.currentness.fetchAccountEncryptionCurrentnessFromServer({ token: bearer, credentials, serverBaseUrl: 'https://home.test',
         request: async () => ({ status: 200, data: plainCurrentness }) })).rejects.toMatchObject(DOWNGRADE);
       // The same for a Session of that Run: its next input is never written in clear.
-      const { resolveCredentialSessionContentCrypto } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const { resolveCredentialSessionContentCrypto, resolveExactSessionOrCredentialCryptoContext } = await import('@/session/transport/encryption/sessionEncryptionContext');
       const session = { id: 'step', encryptionMode: 'plain', dataEncryptionKey: null };
-      expect(() => resolveCredentialSessionContentCrypto(credentials, session)).toThrow(expect.objectContaining(DOWNGRADE));
+      await expect(resolveExactSessionOrCredentialCryptoContext({ credentials }, 'step', session)).rejects.toMatchObject(DOWNGRADE);
+      expect(resolveCredentialSessionContentCrypto(credentials, session)).toEqual({ crypto: null, errorCode: DOWNGRADE.code });
       expect(resolveCredentialSessionContentCrypto({ token: bearer, encryption: null }, session).crypto).toEqual({ mode: 'plain', ctx: null });
     });
   });
