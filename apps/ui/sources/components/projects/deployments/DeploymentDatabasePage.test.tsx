@@ -2011,7 +2011,19 @@ describe('Environment → Database → Move', () => {
     } finally { await move.dispose(); }
   });
 
-  it('omits the Guest section when the source Link has no Guests', async () => {
+  it.each(['destination only', 'on both Links'])('shows guests who are already included (%s)', async (placement) => {
+    const move = await openGuestMove({
+      source: placement === 'on both Links' ? [{ accountId: 'guest-a', accessLevel: 'view' }] : [],
+      present: ['guest-a'],
+    });
+    try {
+      expect(move.view.screen.findByTestId('project-deployments.move.guests.present.account:guest-a')).not.toBeNull();
+      expect(move.view.screen.findByTestId(move.guestId('guest-a'))).toBeNull();
+      expect(move.view.screen.findByTestId('project-deployments.move.guests')).toBeNull();
+    } finally { await move.dispose(); }
+  });
+
+  it('omits the Guest section when neither Link has Guests', async () => {
     const move = await openGuestMove({ source: [] });
     try {
       expect(move.view.screen.findByTestId('project-deployments.move.guests')).toBeNull();
