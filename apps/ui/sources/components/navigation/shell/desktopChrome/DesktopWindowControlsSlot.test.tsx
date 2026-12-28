@@ -52,6 +52,7 @@ vi.mock('@/utils/platform/desktopHost', () => ({
     invokeDesktopHost: (command: string) => command === 'desktop_get_window_chrome_policy'
         ? Promise.resolve({ strategy: 'native-macos-traffic-lights' })
         : desktopWindowBridgeState.invoke(command),
+    listenDesktopHostEvent: async () => () => {},
 }));
 
 describe('DesktopWindowControlsSlot', () => {

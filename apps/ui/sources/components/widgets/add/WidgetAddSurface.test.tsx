@@ -504,7 +504,8 @@ describe('WidgetAddSurface', () => {
         expect(screen.findAllByTestId(`${id}.added`)).toHaveLength(0);
     });
 
-    it('picks a Session on Home from the sessions source, listing one the viewer cannot read without letting it be chosen', async () => {
+    /** The Session summary's setup on a Home whose list holds one Session the viewer can read and one they can't. */
+    async function renderSessionSummaryChoices() {
         await homes.reset();
         const serverId = await homes.addHome({ name: 'Picker', serverUrl: 'https://picker.test', accountId: 'me' });
         homes.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
@@ -546,6 +547,11 @@ describe('WidgetAddSurface', () => {
         await flushHookEffects({ cycles: 4 });
         const field = () => screen.findAllByType(HappierInputField).find(node => node.props.field.path === 'session')!;
         await vi.waitFor(() => expect(field().props.options).toHaveLength(2));
+        return { screen, rec, home, field };
+    }
+
+    it('picks a Session on Home from the sessions source, listing one the viewer cannot read without letting it be chosen', async () => {
+        const { screen, rec, home, field } = await renderSessionSummaryChoices();
         const items = field().props.options as ReadonlyArray<{ label: string; description?: string; disabled?: boolean }>;
         expect(items.map(item => [item.label, item.description, item.disabled === true])).toEqual([
             ['Fix settings modal remount', 'Needs you', false],
@@ -564,11 +570,7 @@ describe('WidgetAddSurface', () => {
     });
 
     it('moves the focus to the first input still needed when ↵ or ⌘↵ cannot add yet', async () => {
-        const summary = selectBuiltinWidgetCandidates().find((candidate) => candidate.definition?.kind === 'builtin' && candidate.definition.id === 'session_summary')!;
-        const rec = recorder();
-        const screen = await renderPanel({ serverId: 'home', sections: [{ id: 'builtins', title: 'Built in', entries: [widgetEntry(summary, rec)] }] });
-        await act(async () => { screen.pressByTestId(`add.entry.${summary.key}`); });
-        await flushHookEffects({ cycles: 3 });
+        const { screen, rec } = await renderSessionSummaryChoices();
         const choicesOpen = () => screen.findAllHostsByTestId('add.detail.field.session.control').some(node => node.props.role === 'radiogroup');
         expect(choicesOpen()).toBe(false);
         await act(async () => { screen.findByTestId('add.search')!.props.onKeyPress({ nativeEvent: { key: 'Enter' }, preventDefault: () => {} }); });
