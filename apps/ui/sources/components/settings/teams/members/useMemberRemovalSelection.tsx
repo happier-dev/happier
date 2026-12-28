@@ -59,6 +59,10 @@ export function useMemberRemovalSelection(input: Readonly<{
                 { confirmText: t('common.remove'), destructive: true },
             );
             if (!confirmed) return;
+            const viewerIndex = members.findIndex(member => member.accountId === scope.accountId);
+            if (viewerIndex >= 0 && viewerIndex < members.length - 1) {
+                members.push(...members.splice(viewerIndex, 1));
+            }
             setResults(new Map());
             for (const member of members) {
                 const name = resolveAccountDisplayName({ profile: member.account, accountId: member.accountId,

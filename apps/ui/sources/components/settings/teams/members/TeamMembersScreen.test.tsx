@@ -214,6 +214,41 @@ describe('TeamMembersScreen', () => {
         }
     });
 
+    it.each(['page', 'rail'] as const)('removes the selected peers before leaving from the %s', async surface => {
+        const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) }));
+        const capabilities = { ...teamMembershipFixture().capabilities, remove: true };
+        const memberships = [
+            teamMembershipFixture({ id: 'self', accountId: 'account-ada', capabilities }),
+            teamMembershipFixture({ id: 'first-peer', accountId: 'first-peer', capabilities }),
+            teamMembershipFixture({ id: 'second-peer', accountId: 'second-peer', capabilities }),
+        ];
+        harness.answer(serverId, MEMBERS_LIST_PATH, { body: { items: memberships, nextCursor: null } });
+        harness.answer(serverId, '/v1/teams/members/get', { select: input => ({
+            body: memberships.find(member => member.id === (input as { membershipId: string }).membershipId),
+        }) });
+        const completed: string[] = [];
+        harness.answer(serverId, '/v1/teams/members/remove', { select: input => {
+            if (completed.includes('self')) return { status: 403, body: { error: 'team_forbidden' } };
+            const { membershipId } = input as { membershipId: string };
+            completed.push(membershipId);
+            return { body: { status: 'removed', membershipId } };
+        } });
+        const screen = surface === 'page' ? await renderMembers(serverId)
+            : await renderScreen(<TeamMembersCollectionRail address={{ serverId, teamId: 'team-1' }} selectedMembershipId={null} />);
+        const prefix = surface === 'page' ? 'team-members-row:' : 'team-members-rail-row:';
+        await waitForTestId(screen, `${prefix}self`);
+        const { HappierListItem } = await import('@happier-dev/plugin-ui/presentation');
+        for (const id of ['self', 'second-peer', 'first-peer']) {
+            const row = screen.findAllByType(HappierListItem).find(item => item.props.testID === `${prefix}${id}`)!;
+            act(() => { expect(row.props.rovingCollectionItem.onKeyDown('x', {})).toBe(true); });
+        }
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockClear().mockResolvedValue(true);
+        await screen.pressByTestIdAsync('team-members-bulk-remove');
+        await vi.waitFor(() => expect(completed).toEqual(['second-peer', 'first-peer', 'self']));
+        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+    });
+
     it('reads the seats for the billing owner before asking to remove several people', async () => {
         const serverId = await addHome(teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners: true }) }));
         const capabilities = { ...teamMembershipFixture().capabilities, remove: true };
