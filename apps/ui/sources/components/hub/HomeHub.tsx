@@ -92,7 +92,7 @@ import { usePersonalHomeBootstrapCovered } from '@/components/personalHome/boots
 import { HomeBotMoons } from './HomeBotMoons';
 import { homePlanetDrawnHeight, type HomePane } from '@/components/atmosphere/homePlanetPlacement';
 import { planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
-import { useHomeLoadingMoment } from '@/components/atmosphere/moments/homeLoadingMoment';
+import { useHomeLoadingMoment, type HomeMomentReport } from '@/components/atmosphere/moments/homeLoadingMoment';
 import { useActiveHomeUnavailable } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { AtmosphereTopChips } from '@/components/atmosphere/AtmosphereCreditChip';
@@ -689,10 +689,11 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const launchBodyReady = homeUnavailable || layoutRecovery || homeArrived || warmFrame;
     useLaunchCurtainHold(arrivalPresented && !arriving && !launchBodyReady);
     useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || arriving || launchBodyReady), launchPathname);
-    const homeReport = React.useMemo(() => ({ waiting: homeLoading, target: momentTarget, drawn: homePlanetDrawn }),
-        [homeLoading, homePlanetDrawn, momentTarget]);
+    const homeReport = React.useMemo<HomeMomentReport>(() => ({
+        waiting: homeLoading, target: layoutRecovery ? { kind: 'none' } : momentTarget, drawn: homePlanetDrawn,
+    }), [homeLoading, homePlanetDrawn, layoutRecovery, momentTarget]);
     const loadingMoment = useHomeLoadingMoment({
-        waiting: homeLoading && isAtmosphereMomentOn(atmosphere.moments, 'loading'), start: 'mount', abort: homeUnavailable || firstArrival !== null || arriving || launchCurtain, paused: false,
+        waiting: homeLoading && isAtmosphereMomentOn(atmosphere.moments, 'loading'), start: 'mount', abort: homeUnavailable || layoutRecovery || firstArrival !== null || arriving || launchCurtain, paused: false,
         reducedMotion: atmosphere.reducedMotion, theme: homeTheme, pane: hubPane,
         home: homeReport, cover: <ItemList testID="home-hub.loading-cover">{null}</ItemList>,
     });
