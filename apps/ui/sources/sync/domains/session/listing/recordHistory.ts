@@ -5,11 +5,12 @@ import {
     type SessionRecordHistoryRowV1,
     type SessionRecordRefV1,
 } from '@happier-dev/protocol/sessions/listing/recordHistory';
+import { clearRecoverySelectedResealHistory, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
-import { fetchAccountEncryptionIdentity, fetchOperationAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
+import { fetchOperationAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { AccountStorageCurrentnessUnavailableError, resolveAccountStorageOpeningMaterial } from '@/sync/encryption/accountStorageContext';
+import { AccountStorageCurrentnessUnavailableError, resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import { serverFetch } from '@/sync/http/client';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
@@ -38,22 +39,33 @@ async function withAdmittedRecordAssociation<T>(input: RecordSessionLookup, usag
         if (!credentials) throw new AccountStorageCurrentnessUnavailableError(
             new Error('Captured Account credentials are unavailable'), 'scope-retired',
         );
-        const { material } = await resolveAccountStorageOpeningMaterial(credentials, {
+        const transport = { readTransport: authority.readTransport, request: authority.request, signal: guard.signal };
+        const { material, readPredecessorHistory } = await resolveAccountScopedStorageContext(credentials, {
+            ...transport,
             serverId: authority.scope.serverId,
-            readIdentity: () => {
-                const options = { readTransport: authority.readTransport, request: authority.request, signal: guard.signal };
-                return usage === 'identity'
-                    ? fetchOperationAccountEncryptionIdentity(credentials, options)
-                    : fetchAccountEncryptionIdentity(credentials, { ...options, usage });
-            },
+            serverUrl: authority.context.targetServerUrl,
+            usage,
+            readIdentity: () => fetchOperationAccountEncryptionIdentity(credentials, transport),
         });
         guard.check();
-        const accountContentKey = material ? resolveAccountContentSecretKey(material) : undefined;
+        let accountContentKey: Uint8Array | undefined;
+        let history: RecoverySelectedResealHistory | null | undefined;
         let associationKey: string;
         try {
-            associationKey = deriveSessionRecordAssociationKeyV1({ accountId: authority.scope.accountId, record: input.record, accountContentKey });
+            if (material?.type === 'contentRoot') {
+                history = await readPredecessorHistory?.();
+                guard.check();
+                if (!history) throw new AccountStorageCurrentnessUnavailableError(undefined, 'encryption-material-unavailable');
+            } else if (material) {
+                accountContentKey = resolveAccountContentSecretKey(material);
+            }
+            associationKey = deriveSessionRecordAssociationKeyV1({
+                accountId: authority.scope.accountId, record: input.record,
+                accountContentKey: history?.legacyContentKey ?? accountContentKey,
+            });
         } finally {
             accountContentKey?.fill(0);
+            clearRecoverySelectedResealHistory(history);
         }
         return await operation({ authority, associationKey, signal: guard.signal, checkCurrent: guard.check });
     }));

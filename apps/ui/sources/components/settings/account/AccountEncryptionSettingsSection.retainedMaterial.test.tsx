@@ -5,6 +5,7 @@ import { createDeferred, renderSettingsView, standardCleanup } from '@/dev/testk
 import { closeCustomModal } from '@/dev/testkit/harness/closeCustomModal';
 import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
+import { resolveBootCredentials } from '@/boot/resolveBootCredentials';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -158,6 +159,7 @@ async function mount(params: Readonly<{
     managedMachinePresetsInventory?: ManagedMachinePresetAccountEncryptionMigrationInventoryV1;
     /** This device's custody of its keys; a plain fixture defaults to retained history. */
     initialCustody?: 'active' | 'historical';
+    refreshCredential?: string;
     /** A Plain Account gives another device a sign-in and no key. */
     signedInWithoutKey?: true;
     currentnessOverride?: () => ReturnType<typeof createPlainAccountEncryptionCurrentnessFixture> | null;
@@ -195,7 +197,8 @@ async function mount(params: Readonly<{
     const accountVersion = () => committedAccountVersion ?? params.readAccountVersion?.() ?? 1;
     const createdSessions: Array<Omit<ReturnType<typeof retainedSession>, 'dataEncryptionKey'> & { dataEncryptionKey: string | null }> = [];
     const token = 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.signature';
-    const initialCredentials: AuthCredentials = params.signedInWithoutKey ? { token } : { token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
+    const initialCredentials: AuthCredentials = params.signedInWithoutKey ? { token } : {
+        token, ...(params.refreshCredential ? { refreshCredential: params.refreshCredential } : {}), secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url'),
         ...((params.initialCustody ?? (mode === 'plain' ? 'historical' : 'active')) === 'historical' ? { custody: 'historical' as const } : {}) };
     const seed = new Uint8Array(32).fill(7);
     const contentBinding = await buildContentKeyBinding(seed);
@@ -1052,6 +1055,33 @@ describe('Account encryption historical material custody', () => {
             await h.expectCredentialsUnchanged();
             expect(Modal.alertAsync).toHaveBeenCalled();
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('restores a renewable sign-in after forgetting the older key and reloading', async () => {
+        const refreshCredential = 'test-device-refresh';
+        const h = await mount({ refreshCredential });
+        try {
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            await forgetWithReview(h.screen);
+            const saved = await h.readCredentials();
+            expect(Object.keys(saved ?? {}).sort()).toEqual(['refreshCredential', 'token']);
+            expect(saved?.refreshCredential === refreshCredential).toBe(true);
+        } finally {
+            await h.screen.unmount();
+            try {
+                const reloaded = await resolveBootCredentials('web', { serverId: h.restored.home.id, accountId: 'account-a' });
+                expect(reloaded).not.toBeNull();
+                const screen = await renderSettingsView(<AuthProvider initialCredentials={reloaded}>{null}</AuthProvider>);
+                try {
+                    expect(getCurrentAuth()?.isAuthenticated).toBe(true);
+                    expect(getCurrentAuth()?.credentials?.refreshCredential === refreshCredential).toBe(true);
+                    expect(Object.keys(getCurrentAuth()?.credentials ?? {}).sort()).toEqual(['refreshCredential', 'token']);
+                } finally {
+                    await screen.unmount();
+                    await disconnectActiveServerConnection();
+                }
+            } finally { await h.restored.dispose(); }
+        }
     });
 
     it('does not adopt token-only credentials when the Home changes during Forget confirmation', async () => {

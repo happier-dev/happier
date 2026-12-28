@@ -71,7 +71,9 @@ export async function forgetHistoricalEncryptionKey(params: Readonly<{
         const latest = await fetchAccountEncryptionCurrentness(credentials, { request: captured.request });
         if (!captured.isCurrent()) return scopeChanged();
         if (latest.mode !== 'plain') return { ok: false, errorCode: 'account_encryption_mode_mismatch', error: 'account_encryption_mode_mismatch' };
-        const replacementCredentials = { token };
+        const replacementCredentials = {
+            token, ...(credentials.refreshCredential ? { refreshCredential: credentials.refreshCredential } : {}),
+        };
         captured.prepareCredentialAdoption(replacementCredentials);
         const replacement = await auth.loginWithCredentials(replacementCredentials,
             { target: captured.target, expectedCredentials: credentials, discardHistoricalEncryption: true });

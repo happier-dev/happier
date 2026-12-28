@@ -9,6 +9,8 @@ import * as z from 'zod/mini';
 import { describe, expect, it, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDataKeyAccountEncryptionCurrentnessFixture, createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -376,9 +378,14 @@ describe('captured Machine recipient preparation transport', () => {
         } finally { await home.dispose(); }
     });
 
-    it.each(['dataKey', 'legacy', 'mixed-legacy', 'malformed-present', 'lost-ack'] as const)('prepares %s custody under the resource Home and preserves edited content', async variant => {
+    it.each(['dataKey', 'legacy', 'mixed-legacy', 'malformed-present', 'lost-ack', 'paired-after-rotation'] as const)('prepares %s custody under the resource Home and preserves edited content', async variant => {
         const secret = new Uint8Array(32).fill(27);
-        const usesDataKey = variant === 'dataKey' || variant === 'lost-ack';
+        const previousSecret = new Uint8Array(32).fill(26);
+        const rotated = variant === 'paired-after-rotation'
+            ? await createRotatedRecoveryAccountFixture({ homeId, accountId: 'alice', previousSecret, currentSecret: secret })
+            : null;
+        const firstGrant = variant === 'mixed-legacy' || rotated !== null;
+        const usesDataKey = variant === 'dataKey' || variant === 'lost-ack' || rotated !== null;
         const owner = usesDataKey ? nacl.box.keyPair() : nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret));
         const recipient = nacl.box.keyPair();
         const signing = nacl.sign.keyPair();
@@ -392,11 +399,14 @@ describe('captured Machine recipient preparation transport', () => {
             envelope: decodeBase64(envelope), purpose: 'machine', recipient: xWing!, kem });
         // Observed ../0.2 f2dd8f01185784676b639cec5cf8a5ed79973301 legacy factory:
         // recovery-secret ciphertext, encryptionVariant='legacy', dataEncryptionKey=null.
-        let ownerEnvelope: string | null = usesDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: owner.secretKey, recipientPublicKey: owner.publicKey, randomBytes: nacl.randomBytes }))
+        let ownerEnvelope: string | null = rotated ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            purpose: 'machine', suite: 'self', contentRoot: deriveAccountContentRootV2(previousSecret),
+            dataKey: owner.secretKey, randomBytes: nacl.randomBytes,
+        })) : usesDataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: owner.secretKey, recipientPublicKey: owner.publicKey, randomBytes: nacl.randomBytes }))
             : variant === 'malformed-present' ? encodeBase64(new Uint8Array([0, 1, 2])) : null;
         const ownMetadata = { host: 'host', platform: 'linux', happyCliVersion: '0.2', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier', displayName: 'Edited workstation', username: 'alice' };
         // The grant itself writes the first share record; the other computers are already shared.
-        const editedMetadata = variant === 'mixed-legacy' ? ownMetadata : await shareWithTeam('machine', secret, ownMetadata);
+        const editedMetadata = firstGrant ? ownMetadata : await shareWithTeam('machine', secret, ownMetadata);
         const editedState = { status: 'running', pid: 42, httpPort: 4321 };
         let metadata = encodeBase64(usesDataKey ? (await new AES256Encryption(owner.secretKey).encrypt([editedMetadata]))[0]! : encryptLegacy(editedMetadata, secret));
         let daemonState = encodeBase64(usesDataKey ? (await new AES256Encryption(owner.secretKey).encrypt([editedState]))[0]! : encryptLegacy(editedState, secret));
@@ -414,7 +424,7 @@ describe('captured Machine recipient preparation transport', () => {
         const row = () => ({ id: 'machine', installationId, dataEncryptionKey: ownerEnvelope, metadata, metadataVersion: revision, daemonState, daemonStateVersion: revision,
             keyBasis: { dataEncryptionKey: ownerEnvelope, metadataVersion: revision, daemonStateVersion: revision },
             access: { custodian: { accountId: 'alice', displayName: 'Alice' }, role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const } });
-        const homeSocket = variant === 'mixed-legacy' ? await serveHomeSocket() : null;
+        const homeSocket = firstGrant ? await serveHomeSocket() : null;
         homeSocket?.server.on('connection', socket => socket.on('machine-update-metadata', (raw, acknowledge) => {
             const write = MachineUpdateMetadataRequestSchema.parse(raw);
             if (write.expectedVersion !== revision || write.expectedDataEncryptionKey !== ownerEnvelope) {
@@ -427,14 +437,17 @@ describe('captured Machine recipient preparation transport', () => {
         }));
         const home = await serveAccountHomes({ homes: [
             { key: 'resource', serverUrl: homeSocket?.serverUrl ?? 'https://machine-custodian.test', serverIdentityId: homeId, accountId: 'alice', accountMode: 'e2ee',
-                encryptionCurrentness: () => usesDataKey
+                encryptionCurrentness: () => rotated?.currentness ?? (usesDataKey
                     ? createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: owner.secretKey, publicKey: owner.publicKey })
-                    : createLegacyAccountEncryptionCurrentnessFixture({ secret }),
-                credentials: usesDataKey ? { token: createAccountTokenForTests('alice'), encryption: { publicKey: encodeBase64(owner.publicKey), machineKey: encodeBase64(owner.secretKey), contentRoot: encodeBase64(contentRoot) } }
+                    : createLegacyAccountEncryptionCurrentnessFixture({ secret })),
+                credentials: rotated ? { token: createAccountTokenForTests('alice'), rotatedContent: {
+                    contentRoot: encodeBase64(contentRoot), recoveryLocator: encodeBase64(rotated.locator),
+                } } : usesDataKey ? { token: createAccountTokenForTests('alice'), encryption: { publicKey: encodeBase64(owner.publicKey), machineKey: encodeBase64(owner.secretKey), contentRoot: encodeBase64(contentRoot) } }
                     : { token: createAccountTokenForTests('alice'), secret: encodeBase64(secret) } },
             { key: 'focused', serverUrl: 'https://machine-focused-custodian.test', accountId: 'cara' },
         ], route: async request => {
             if (request.home !== 'resource') return undefined;
+            if (rotated && request.path === ACCOUNT_RECOVERY_HISTORY_PATH_V1) return Response.json(rotated.historyResponse);
             // A Home reached over plain HTTP proves its saved identity first.
             if (request.path === '/v1/features') return Response.json(FeaturesResponseSchema.parse({ features: {},
                 capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
@@ -506,7 +519,7 @@ describe('captured Machine recipient preparation transport', () => {
                 return;
             }
             const scope = { serverId: home.homes.resource!.id, accountId: 'alice' };
-            if (variant === 'mixed-legacy') {
+            if (firstGrant) {
                 if (isSharingRace) {
                     const restoreExecutor = await installRealActionExecutorModuleLoader();
                     const hook = await renderHook(() => useMachineShareController({ machineId: 'machine', machineName: 'Devbox', scope }));
@@ -545,7 +558,7 @@ describe('captured Machine recipient preparation transport', () => {
             expect(delivered).not.toBeNull();
             expect(delivered).not.toEqual(owner.secretKey);
             expect(delivered).not.toEqual(secret);
-            expect((await new AES256Encryption(currentKey!).decrypt([decodeBase64(metadata)]))[0]).toEqual(variant === 'mixed-legacy'
+            expect((await new AES256Encryption(currentKey!).decrypt([decodeBase64(metadata)]))[0]).toEqual(firstGrant
                 ? { ...editedMetadata, ownerShareStatement: { t: 'encrypted', c: expect.any(String) } } : editedMetadata);
             expect((await new AES256Encryption(currentKey!).decrypt([decodeBase64(daemonState)]))[0]).toEqual(editedState);
             const physical = machineRequests();

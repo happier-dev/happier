@@ -1125,7 +1125,7 @@ export class Encryption {
         isCurrent: () => boolean;
         signal?: AbortSignal;
     }>): Promise<Readonly<{ row: MachinePublishedRowV1; encryptionMode: 'plain' | 'e2ee'; encryptionKey?: Uint8Array }>> {
-        type Opened = Readonly<{ row: MachinePublishedRowV1; encryptionMode: 'plain' | 'e2ee'; encryptionKey?: Uint8Array; legacy?: boolean }>;
+        type Opened = Readonly<{ row: MachinePublishedRowV1; encryptionMode: 'plain' | 'e2ee'; encryptionKey?: Uint8Array; legacy?: boolean; historical?: true }>;
         const scope = { accountId: params.custodianAccountId, signal: params.signal, shouldContinue: params.isCurrent };
         const rotatedFingerprint = this.rotatedContentKeyFingerprint;
         const legacyReader = this.beginLegacyMachineStoredContentRead(scope);
@@ -1165,7 +1165,10 @@ export class Encryption {
                     }
                     let opened: Opened;
                     if (resolution.status === 'plain') opened = { row, encryptionMode: 'plain' };
-                    else if (resolution.status === 'e2ee') opened = { row, encryptionMode: 'e2ee', encryptionKey: resolution.dataKey };
+                    else if (resolution.status === 'e2ee') opened = {
+                        row, encryptionMode: 'e2ee', encryptionKey: resolution.dataKey,
+                        ...(this.historicalDataKeys.has(resolution.dataKey) ? { historical: true } : {}),
+                    };
                     else if (historicalKey || rotatedFingerprint) opened = { row, encryptionMode: 'e2ee',
                         ...(historicalKey ? { encryptionKey: historicalKey } : {}), legacy: true };
                     else throw new MachineContentKeyPreparationErrorV1('encryption_material_unavailable');
