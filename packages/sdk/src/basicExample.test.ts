@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { createActionExecutor, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions';
 import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 
 const basicExamplePath = fileURLToPath(new URL('../examples/basic/index.ts', import.meta.url));
 const comprehensiveExamplePath = fileURLToPath(new URL('../examples/comprehensive/index.ts', import.meta.url));
@@ -277,7 +278,7 @@ function successfulActionResponse(actionId: string): Readonly<Record<string, unk
 }
 
 async function runBasicExample(
-  respond: (actionId: string) => Readonly<Record<string, unknown>>,
+  respond: (actionId: string, input: unknown) => Readonly<Record<string, unknown>>,
   options: Readonly<{
     endpointMode?: 'daemon' | 'server';
     machineId?: string;
@@ -311,7 +312,7 @@ async function runBasicExample(
       : undefined;
     const reply = envelope
       ? { v: 1, actionId, execution: await actionDiscovery.execute('action.spec.get', envelope.input, { surface: 'api' }) }
-      : respond(actionId);
+      : respond(actionId, requestBody.input);
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({
       ...reply,
@@ -510,12 +511,23 @@ describe('basic SDK example', () => {
 
 describe('external integration SDK example', () => {
   it('runs through the public generated and fluent Action surfaces only', async () => {
-    const result = await runBasicExample(successfulActionResponse, {
+    let instructions: string | undefined;
+    const result = await runBasicExample((actionId, input) => {
+      if (actionId === 'execution.run.start') {
+        const parsed = ExecutionRunStartRequestSchema.safeParse(input);
+        if (!parsed.success) {
+          return { v: 1, actionId, execution: { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } };
+        }
+        instructions = parsed.data.instructions;
+      }
+      return successfulActionResponse(actionId);
+    }, {
       examplePath: externalPluginExamplePath,
       machineId: 'machine-1',
     });
 
     expect(result.exitCode, result.stderr).toBe(0);
+    expect(instructions).toBe('Inspect the failing parser case.');
     expect(JSON.parse(result.stdout)).toEqual({
       discussionId: 'discussion-1',
       runId: 'run-1',
@@ -527,7 +539,6 @@ describe('external integration SDK example', () => {
     expect(result.actionIds).toEqual([
       'discussion.post',
       'execution.run.start',
-      'session.message.send',
       'action.spec.get',
       'session.message.send',
       'execution.run.get',

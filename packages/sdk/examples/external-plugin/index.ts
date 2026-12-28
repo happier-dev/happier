@@ -65,6 +65,7 @@ try {
     ...selection,
     sessionId,
     intent: 'delegate',
+    instructions: 'Inspect the failing parser case.',
     runClass: 'long_lived',
     retentionPolicy: 'resumable',
     ioMode: 'streaming',
@@ -75,7 +76,6 @@ try {
 
   const run = session.runs.get(started.runId);
   try {
-    await run.send('Inspect the failing parser case.');
     // Settles on this exact admitted turn. A lost correlation returns the
     // canonical `outcomeUnknown` result; it is never retried here.
     const settled = await run.sendAndWait('Summarize what you changed.', {
