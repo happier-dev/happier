@@ -18,6 +18,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'creationWaiting'; name: string }>
   /** A submitted create the provider has not bound yet, while its acquire runs. */
   | Readonly<{ kind: 'creating'; name: string }>
+  | Readonly<{ kind: 'joining'; name: string }>
   /** Provider calls run where the account lives; nothing is created until that machine is back. */
   | Readonly<{
       kind: 'controllerWaiting';
@@ -188,6 +189,8 @@ export function describeManagedLifecycleState(
         { detail: t('managedMachines.creation.creating', { name: state.name }) },
         [],
       ), word: t('managedMachines.creation.creatingShort') };
+    case 'joining':
+      return present('pending', { detail: t('managedMachines.creation.joining', { name: state.name }) }, []);
     case 'controllerWaiting':
       return present(
         'neutral',

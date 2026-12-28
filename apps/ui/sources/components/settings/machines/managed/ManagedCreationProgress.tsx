@@ -339,7 +339,7 @@ function FailedInstallationCard(props: Readonly<{
 }
 
 /** Creation states an install task's own stage already says; anything that blocks or may bill still speaks. */
-const QUIET_UNDER_OPERATION: ReadonlySet<ManagedLifecycleState['kind']> = new Set(['resourceReady', 'creating', 'creationWaiting', 'notCreated']);
+const QUIET_UNDER_OPERATION: ReadonlySet<ManagedLifecycleState['kind']> = new Set(['resourceReady', 'creating', 'creationWaiting', 'notCreated', 'joining']);
 const STATE_FROM_OPERATION: ReadonlySet<ManagedLifecycleState['kind']> = new Set(['busy', 'draining', 'activityUnknown']);
 
 /** A flat native value reads as one fact per line; anything nested keeps its JSON on that line. */

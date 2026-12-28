@@ -15,7 +15,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot, readManagedMachineBootstrapObservation } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
@@ -284,6 +284,12 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
     const operation = currentManagedCreationOperation(machine, context.operation, context);
     const observedOperation = operation?.observation === 'available' && !operation.isUnavailableProjection ? operation.snapshot : null;
     const bootstrap = readManagedBootstrapReasonV1(readManagedMachineBootstrapObservation(machine)?.reason);
+    // Rebuild publishes its exact replacement resource before the ordinary installer runs.
+    if (!machine.enrolledMachineId && machine.creationState === 'active' && machine.allocation === 'bound'
+        && machine.desired !== 'delete' && machine.archivedAt === undefined && context.providerAvailable !== false
+        && (!machine.observation || bootstrap?.step === 'bootstrap' && bootstrap.code === 'incomplete')
+        && observedOperation?.actionId === MANAGED_REBUILD_ACTION_ID_V1
+        && (observedOperation.state === 'accepted' || observedOperation.state === 'running')) return { kind: 'joining', name };
     const credentialRefused = bootstrap?.step !== 'policy' && observedOperation?.state === 'failed'
         && observedOperation.error?.errorCode === 'credential_unavailable';
     if (machine.observation?.availability === 'unavailable'
@@ -453,7 +459,7 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
     if (context.providerAvailable === false || machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.desired === 'delete'
         || machine.allocation !== 'bound' || machine.cleanup
         || lifecycle.kind === 'cleanupPending' || lifecycle.kind === 'absent' || lifecycle.kind === 'notFound' || lifecycle.kind === 'volumeLost'
-        || lifecycle.kind === 'credentialRefused') return null;
+        || lifecycle.kind === 'credentialRefused' || lifecycle.kind === 'joining') return null;
     const guestOnline = context.guestOnline ?? context.enrolledMachine?.online;
     const recovery: ManagedInstallationRecoveryKind | null = !machine.enrolledMachineId || isManagedMachineBootstrapIncomplete(machine)
         ? 'retryInstallation' : guestOnline === false && machine.observation?.power === 'running' && (lifecycle.kind === 'resourceReady' || lifecycle.kind === 'stopRefused')

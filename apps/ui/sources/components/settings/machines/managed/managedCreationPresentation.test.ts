@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { ManagedOpaquePresetMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedOpaquePresetMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import {
-  hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine,
+  hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine, settleManagedNativeIntent,
 } from '@happier-dev/cli-common/machines/managed';
 import { resolveManagedGuestCliBuildIdentity } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { ManagedControllerReportV1Schema, projectManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -28,6 +29,7 @@ import { resolveManagedInstallationRecovery,
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
+import { buildMachineCollection, managedMachineConsentKey } from '../collection/machineCollectionModel';
 
 import {
   ProviderObservationV1Schema,
@@ -154,6 +156,92 @@ const machine = {
 } satisfies ManagedMachineV1;
 
 describe('managed creation presentation', () => {
+  it('shows only the current replacement joining while Rebuild enrolls it', async () => {
+    const predecessor = { ...machine, enrolledMachineId: 'old-guest', bootstrapInstalled: true };
+    const newGuestId = 'new-guest';
+    const newResource = { ...machine.resource, value: { nativeId: 'replacement-container' } };
+    let retained: ManagedMachineFullV1 = predecessor;
+    let operation: ActionOperationProjection = {
+      serverId: machine.homeId, observation: 'available', isUnavailableProjection: false,
+      snapshot: { version: 1, operationId: 'rebuild', revision: 1, actionId: 'machines.managed.rebuild', state: 'running',
+        scope: { accountId: machine.custodianAccountId, machineId: machine.controller.machineId },
+        title: 'Rebuild', createdAt: 1, cancellation: 'supported',
+        domainRef: { kind: 'managedMachine', id: machine.id, resource: predecessor.resource, controller: machine.controller } },
+    };
+    const predecessorOperation = operation;
+    let duringEnrollment: { row: ManagedMachineFullV1; operation: ActionOperationProjection } | undefined;
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected boundary call'); };
+
+    await settleManagedNativeIntent({
+      invoke: async () => ({ result: { kind: 'bound' as const, resource: newResource } }),
+      // Home retains the reported resource and clears the previous enrollment before guest IO.
+      report: async ({ result }) => {
+        if (result.kind !== 'bound') throw new Error('Expected the provider to report a replacement');
+        retained = { ...retained, resource: result.resource, enrolledMachineId: undefined, bootstrapInstalled: undefined };
+      },
+      onReportFailure: (error) => { throw error; },
+    });
+
+    const joined = await reconcileManagedMachine({
+      machine: retained, action: 'machines.managed.rebuild', requestId: 'rebuild',
+      home: {
+        correlation: row => ({ homeId: row.homeId, managedId: row.id, requestId: 'rebuild',
+          expectedIntentRevision: row.intentRevision, controller: row.controller }),
+        projectEnrollmentCorrelation: projectManagedEnrollmentCorrelationV1,
+        preparePendingAcquireBoundReport: unexpected,
+        row: async (path, body) => {
+          if (path === 'enrollment-context') return retained;
+          expect(path).toBe('report');
+          const report = ManagedControllerReportV1Schema.parse(body);
+          retained = { ...retained, ...(report.observation ? { observation: report.observation } : {}),
+            ...(report.bootstrapInstalled ? { bootstrapInstalled: true } : {}) };
+          return retained;
+        },
+      },
+      createNative: () => ({ invoke: async (role): Promise<JsonValue | null> => {
+        if (role === 'bootstrap') return { kind: 'native', transport: {
+          contributionRef: newResource.contributionRef, schemaVersion: newResource.schemaVersion } };
+        if (role === 'inspect') return { observedAt: 3, availability: 'present', power: 'running' };
+        throw new Error(`Unexpected provider role: ${role}`);
+      } }),
+      onResource: row => {
+        operation = { ...operation, snapshot: { ...operation.snapshot, revision: 2,
+          domainRef: { kind: 'managedMachine', id: row.id, resource: row.resource, controller: row.controller } } };
+      },
+      bootstrap: { readCredential: unexpected, enroll: async ({ correlation, onInstalled }) => {
+        expect(correlation.resource).toEqual(newResource);
+        await onInstalled();
+        duringEnrollment = { row: retained, operation };
+        retained = { ...retained, enrolledMachineId: newGuestId };
+        return retained;
+      } },
+      waitForObservation: unexpected,
+    });
+
+    expect(joined.enrolledMachineId).toBe(newGuestId);
+    expect(joined.enrolledMachineId).not.toBe(predecessor.enrolledMachineId);
+    if (!duringEnrollment) throw new Error('Expected replacement enrollment');
+    const { row, operation: active } = duringEnrollment;
+    expect(resolveManagedInstallationRecovery(row, active)).toBeNull();
+    const collection = buildMachineCollection({
+      groups: [{ serverId: row.homeId, serverName: 'Home', accountScope: null, machines: [], status: 'idle' }],
+      groupedByHome: false,
+      managedByServerId: { [row.homeId]: [row] },
+      creationOperations: new Map([[managedMachineConsentKey(row.homeId, row.id), active]]),
+    });
+    expect(collection.sections.flatMap(section => section.rows)).toContainEqual(expect.objectContaining({
+      managedId: row.id, presence: t('managedMachines.creation.joining', { name: machine.launch.name }),
+    }));
+    const unrelated = { ...active, snapshot: { ...active.snapshot,
+      scope: { ...active.snapshot.scope, machineId: 'unrelated-machine' } } };
+    expect(currentManagedCreationOperation(row, predecessorOperation)).toBeNull();
+    expect(currentManagedCreationOperation(row, unrelated)).toBeNull();
+    expect(managedCreationState(row, { operation: unrelated }).kind).toBe('observationUnavailable');
+    expect(resolveManagedInstallationRecovery(row, { ...active, observation: 'unavailable' })).toBe('retryInstallation');
+    const failed = { ...active, snapshot: { ...active.snapshot, state: 'failed' as const, settledAt: 3 } };
+    expect(resolveManagedInstallationRecovery(row, failed)).toBe('retryInstallation');
+  });
+
   it('explains a refused guest payload on a freshly read creation without the daemon receipt', async () => {
     const { launch, resource: _resource, ...fields } = machine;
     let retained = ManagedOpaquePresetMachineV1Schema.parse({ ...fields, allocation: 'unsubmitted',
