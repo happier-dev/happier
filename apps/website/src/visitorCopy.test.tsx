@@ -36,8 +36,8 @@ describe('public page output', () => {
             const disclosure = section.querySelector<HTMLDetailsElement>('.dl-cli-box details')!;
             disclosure.open = true;
             expect(disclosure.querySelector(`a[href="${script}"]`)).not.toBeNull();
-            expect(disclosure.querySelector('pre:last-of-type')?.textContent).toContain(script);
-            expect(disclosure.querySelector('pre:last-of-type')?.textContent).toContain(reader);
+            const commands = Array.from(disclosure.querySelectorAll('pre code'), (block) => block.textContent);
+            expect(commands.find((block) => block?.includes(script))).toContain(reader);
         } finally {
             section.remove();
             vi.unstubAllGlobals();
