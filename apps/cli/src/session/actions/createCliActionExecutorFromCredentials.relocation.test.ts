@@ -10,6 +10,11 @@ const token = 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43);
 const credentials = { token, encryption: null, credentialProvenance: 'api_token' as const };
 const sourceRef = { id: 'source-ref', serverId: 'source-home', machineId: 'source-coordinator', rootPath: '/source', createdAtMs: 1 };
 const selectedTarget = { machineId: 'new-worker' };
+const prepare = { projectSourceId: 'source', sourceRevision: 1,
+  repository: { kind: 'github', deployment: 'https://github.com', repository: 'prepare/app' },
+  baseCommit: 'a'.repeat(40), workspace: { kind: 'workspace-ref', serverId: sourceRef.serverId, id: sourceRef.id },
+  sessionRef: { serverId: sourceRef.serverId, sessionId: 'preparation-session' },
+  target: { environmentId: 'staging', targetLinkId: 'staging-target', expectedTargetLinkRevision: 2 } };
 const input = { workspace: { serverId: 'source-home', refId: sourceRef.id }, sourceMachineId: sourceRef.machineId, serviceName: 'worker', requestId: 'move',
   currentTarget: { kind: 'managed_service', managedServiceId: 'native-instance', machineId: 'old-worker' },
   destination: { kind: 'workers', destination: { kind: 'machine', machineId: 'new-worker' } },
@@ -19,7 +24,7 @@ const input = { workspace: { serverId: 'source-home', refId: sourceRef.id }, sou
 const servers: Server[] = [];
 afterEach(async () => { for (const server of servers.splice(0)) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); });
 
-async function network(refs = [sourceRef]) {
+async function network(refs = [sourceRef], readRefusal?: Readonly<{ status: number; error: string }>) {
   const actions: unknown[] = [];
   const projectReads: unknown[] = [];
   const server = createServer(async (request, response) => {
@@ -35,6 +40,10 @@ async function network(refs = [sourceRef]) {
     }
     if (request.url?.startsWith('/v1/account/project-rows/')) {
       projectReads.push(body);
+      if (readRefusal) {
+        response.statusCode = readRefusal.status;
+        response.end(JSON.stringify({ error: readRefusal.error })); return;
+      }
       response.end(JSON.stringify(projectAccountRowsReadHttpResponse([
         ...refs.map(ref => createPlainProjectAccountRefRow(ref)),
         ...Array.from({ length: 1024 }, (_, index) => {
@@ -71,11 +80,6 @@ async function network(refs = [sourceRef]) {
 describe('CLI relocation source routing', () => {
   it('routes path-free Prepare through the accepted workspace using the real API-token SDK transport', async () => {
     const boundary = await network();
-    const prepare = { projectSourceId: 'source', sourceRevision: 1,
-      repository: { kind: 'github', deployment: 'https://github.com', repository: 'prepare/app' },
-      baseCommit: 'a'.repeat(40), workspace: { kind: 'workspace-ref', serverId: sourceRef.serverId, id: sourceRef.id },
-      sessionRef: { serverId: sourceRef.serverId, sessionId: 'preparation-session' },
-      target: { environmentId: 'staging', targetLinkId: 'staging-target', expectedTargetLinkRevision: 2 } };
     const executor = createCliActionExecutorFromCredentials({ credentials, serverId: sourceRef.serverId, serverApiUrl: boundary.endpoint });
     const result = await executor.execute('deployments.prepare', prepare, { surface: 'mcp' });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'handedOff' } });
@@ -191,13 +195,33 @@ describe('CLI relocation source routing', () => {
       .resolves.toMatchObject({ ok: true });
     expect(boundary.actions).toEqual([expect.objectContaining({ target })]);
   });
-  it('refuses an unavailable source or different Home without sending an Action or borrowing a default Machine', async () => {
+  const policy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
+  it.each([
+    ['workspace.sync.relationship.create', { v: 1, sourceWorkspaceRefId: sourceRef.id, targetMachineId: 'new-worker',
+      targetPath: '/copy', mode: 'keep_synced', purpose: 'worker_clean_copy',
+      destinationIntent: 'materialize_from_source_workspace',
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } }],
+    ['projects.service.relocate', input],
+    ['deployments.prepare', prepare],
+  ] as const)('carries the Home refusal for %s without dispatching', async (actionId, actionInput) => {
+    const boundary = await network([sourceRef], { status: 403, error: 'action_forbidden' });
+    const executor = createCliActionExecutorFromCredentials({ credentials, serverId: sourceRef.serverId, serverApiUrl: boundary.endpoint });
+    const result = await executor.execute(actionId, actionInput, { surface: 'cli' });
+    expect(boundary.projectReads).toEqual([{ key: prepare.workspace }]);
+    expect(boundary.actions).toEqual([]);
+    expect(result).toMatchObject({ ok: false, errorCode: 'action_forbidden', failureCause: {
+      phase: 'project_rows.read', errorClass: 'HttpStatusError', errorCode: 'action_forbidden', httpStatus: 403,
+    } });
+  });
+  it('distinguishes an absent source, a different Home and cancellation without dispatching', async () => {
     const boundary = await network();
     const executor = createCliActionExecutorFromCredentials({ credentials, serverId: 'source-home', serverApiUrl: boundary.endpoint });
     await expect(executor.prepare('projects.service.relocate', { ...input, workspace: { ...input.workspace, refId: 'unavailable-source' } }, { surface: 'cli' }))
       .resolves.toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'workspace_ref_unavailable' } });
     await expect(executor.prepare('projects.service.relocate', { ...input, workspace: { ...input.workspace, serverId: 'other-home' } }, { surface: 'cli' }))
       .resolves.toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'server_target_mismatch' } });
+    await expect(executor.prepare('projects.service.relocate', input, { surface: 'cli', signal: AbortSignal.abort() }))
+      .resolves.toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'cancelled' } });
     expect(boundary.actions).toEqual([]);
   });
 });

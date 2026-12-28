@@ -52,6 +52,75 @@ describe('standalone MCP machine placement', () => {
       settingsSecretsReadKeys: [], approvalProfileCatalog: [], loadedAtMs: 1 });
   }
 
+  it('returns the Home refusal for signed relocation before dispatching', async () => {
+    const actionId = 'projects.service.relocate';
+    const serverId = 'srv_test_home';
+    const token = 'signed-relocation-refusal-fixture';
+    const workspace = { serverId, refId: 'accepted-workspace' };
+    const destination = { kind: 'workers', destination: { kind: 'machine', machineId: 'new-worker' } };
+    const input = {
+      workspace, sourceMachineId: 'source-worker', serviceName: 'web', requestId: 'move-web',
+      currentTarget: { kind: 'managed_service', managedServiceId: 'instance', machineId: 'old-worker' },
+      destination, selectedTarget: { machineId: 'new-worker' },
+      desiredPlacement: { workspace, serviceName: 'web', expectedRevision: 'absent',
+        expected: { kind: 'absent' }, value: { runsOn: destination, unavailable: 'fail' } },
+    };
+    publishAccountPolicy(token, { v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] },
+      actions: { [actionId]: { enabled: true, toolExposureModes: { mcp: 'direct' } } } });
+    const calls: string[] = [];
+    const rowReads: unknown[] = [];
+    const home = createServer(async (request, response) => {
+      calls.push(request.url ?? '');
+      response.setHeader('content-type', 'application/json');
+      if (request.url === '/v1/account/encryption') {
+        response.end(JSON.stringify({ mode: 'plain', updatedAt: 0 }));
+      } else if (request.url === '/v1/account/project-rows/read') {
+        const body: Buffer[] = [];
+        for await (const chunk of request) body.push(Buffer.from(chunk));
+        rowReads.push(JSON.parse(Buffer.concat(body).toString('utf8')));
+        response.statusCode = 403;
+        response.end(JSON.stringify({ error: 'action_forbidden' }));
+      } else {
+        response.statusCode = 404;
+        response.end('{}');
+      }
+    });
+    home.listen(0, '127.0.0.1');
+    await once(home, 'listening');
+    const address = home.address();
+    if (!address || typeof address === 'string') throw new Error('Missing Home address');
+    const control = vi.mocked(daemonPost);
+    control.mockClear();
+    const { mcp } = runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => createExternalMcpServer({
+      credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+      machineId: 'local-machine',
+      daemonControlTarget: { pid: process.pid, httpPort: 1, controlToken: 'relocation-control', machineId: 'local-machine' },
+      serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+        features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } },
+      }) },
+    }));
+    const client = new Client({ name: 'signed-relocation-refusal', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      const outcome = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
+      const content = outcome.content.find(entry => entry.type === 'text');
+      expect(rowReads).toEqual([{ key: { kind: 'workspace-ref', serverId, id: workspace.refId } }]);
+      expect(calls).toEqual(['/v1/account/encryption', '/v1/account/project-rows/read']);
+      expect(control).not.toHaveBeenCalled();
+      expect(outcome.isError).toBe(true);
+      expect(content?.type === 'text' ? JSON.parse(content.text) : null).toMatchObject({
+        errorCode: 'action_forbidden', error: 'Project rows are unavailable',
+        failureCause: { phase: 'project_rows.read', errorClass: 'HttpStatusError', errorCode: 'action_forbidden', httpStatus: 403 },
+      });
+    } finally {
+      await client.close();
+      await mcp.close();
+      await new Promise<void>((resolve, reject) => home.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
   it.each([
     {
       actionId: 'plugins.sessionHooks.status.get',

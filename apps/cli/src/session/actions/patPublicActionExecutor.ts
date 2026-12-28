@@ -47,6 +47,7 @@ import type {
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
 import type { ActionTarget, HappierClient, PublicActionInputById } from '@happier-dev/sdk';
 
+import { readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { resolveCliApiTokenForSdk } from '@/auth/cliApiToken';
 import type { StoredCredentials } from '@/persistence';
 import { selectApprovalReplayCredentials } from '@/session/actions/approvals/replayCredentials';
@@ -317,7 +318,7 @@ export async function readAccountWorkspaceRef(params: Readonly<{
   serverIdentityId?: string;
   serverApiUrl: string;
   signal?: AbortSignal;
-}>): Promise<Readonly<{ ok: true; ref: WorkspaceRefV1 }> | Extract<CliActionMachineTarget, { ok: false }>> {
+}>): Promise<Readonly<{ ok: true; ref: WorkspaceRefV1 }> | ActionExecuteFailure> {
   const [
     { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId },
     { runWithServerHttpBaseUrl },
@@ -336,7 +337,7 @@ export async function readAccountWorkspaceRef(params: Readonly<{
     params.workspace.serverId !== params.serverIdentityId
     && !await isServerProfileHomeIdentity(params.serverId, params.workspace.serverId)
   ) {
-    return { ok: false, code: 'server_target_mismatch' };
+    return actionFailure('server_target_mismatch');
   }
   try {
     const rows = await runWithServerHttpBaseUrl(params.serverApiUrl, async () => await readProjectAccountRows({
@@ -346,19 +347,20 @@ export async function readAccountWorkspaceRef(params: Readonly<{
       selection: { key: { kind: 'workspace-ref', serverId: workspaceServerId, id: params.workspace.id } },
     }));
     const ref = resolveWorkspaceRefById(rows.workspaceRefs, params.workspace.id, workspaceServerId);
-    return ref ? { ok: true, ref } : { ok: false, code: 'workspace_ref_unavailable' };
-  } catch {
-    return { ok: false, code: params.signal?.aborted ? 'cancelled' : 'workspace_ref_unavailable' };
+    return ref ? { ok: true, ref } : actionFailure('workspace_ref_unavailable');
+  } catch (error) {
+    if (params.signal?.aborted) return actionFailure('cancelled');
+    return { ok: false, ...normalizeActionExecutorThrownError(error, 'project_rows.read', readHomeRefusalCode(error) ?? 'action_failed') };
   }
 }
 
 export async function resolveAccountWorkspaceMachine(
   params: Parameters<typeof readAccountWorkspaceRef>[0],
-): Promise<CliActionMachineTarget> {
+): Promise<Extract<CliActionMachineTarget, { ok: true }> | ActionExecuteFailure> {
   const selected = await readAccountWorkspaceRef(params);
   if (!selected.ok) return selected;
   return isManagedWorkspaceRefV2(selected.ref)
-    ? { ok: false, code: 'workspace_ref_unavailable' }
+    ? actionFailure('workspace_ref_unavailable')
     : { ok: true, machineId: selected.ref.machineId };
 }
 
@@ -452,7 +454,7 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
   if (workspace !== undefined) {
     if (!workspace) return { kind: 'settled', result: actionFailure('invalid_parameters') };
     const source = await resolveAccountWorkspaceMachine({ ...params, workspace, ...(signal ? { signal } : {}) });
-    if (!source.ok) return { kind: 'settled', result: actionResolutionFailure(source) };
+    if (!source.ok) return { kind: 'settled', result: source };
     const capturedTarget = params.context?.externalActionTarget;
     if (
       (params.machineId !== undefined && params.machineId !== source.machineId)

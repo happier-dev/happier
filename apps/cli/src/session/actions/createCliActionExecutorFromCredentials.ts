@@ -1675,7 +1675,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
             if (!parsed.success) return actionFailure('invalid_parameters');
             const selected = await resolveDeploymentMoveToRepositoryExecutionMachineIdV1(parsed.data, async workspace => {
               const resolved = await readAccountWorkspaceRef({ ...repositoryWorkspaceParams, workspace });
-              return resolved.ok ? admitDeploymentRepositoryCaptureWorkspaceV1(resolved.ref) : actionFailure(resolved.code);
+              return resolved.ok ? admitDeploymentRepositoryCaptureWorkspaceV1(resolved.ref) : resolved;
             });
             if (!selected.ok) return selected;
             target = { kind: 'machine', machineId: selected.machineId };
@@ -1693,10 +1693,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
               });
               const loaded = await deploymentAction!('deployments.environments.get', request, context);
               return isActionExecuteFailure(loaded) ? loaded : DeploymentEnvironmentGetResultV1Schema.parse(loaded);
-            }, async ({ workspace }) => {
-              const resolved = await resolveAccountWorkspaceMachine({ ...repositoryWorkspaceParams, workspace });
-              return resolved.ok ? resolved : actionFailure(resolved.code);
-            });
+            }, ({ workspace }) => resolveAccountWorkspaceMachine({ ...repositoryWorkspaceParams, workspace }));
             if (!selected.ok) return selected;
             target = { kind: 'machine', machineId: selected.machineId };
           }
@@ -2302,7 +2299,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const source = await resolveAccountWorkspaceMachine({ credentials, workspace, serverId: approvalServerId,
           ...(workspaceHomeId ? { serverIdentityId: workspaceHomeId } : {}),
           serverApiUrl: resolveActionServerApiUrl(), ...(signal ? { signal } : {}) });
-        if (!source.ok) return { context, invocation: createOneShotPatInvocation(async () => actionResolutionFailure(source)) };
+        if (!source.ok) return { context, invocation: createOneShotPatInvocation(async () => source) };
         const captured = context.externalActionTarget;
         if (params.machineId && params.machineId !== source.machineId
           || captured && (captured.kind !== 'machine' || captured.machineId !== source.machineId)) {

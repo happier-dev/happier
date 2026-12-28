@@ -325,7 +325,7 @@ export function createExternalMcpServer(params: Readonly<{
                   workspace: sourceWrite.workspace, serverId,
                   ...(serverIdentityId ? { serverIdentityId } : {}), serverApiUrl: serverHttpBaseUrl,
                   ...(context?.signal ? { signal: context.signal } : {}) });
-              if (!source.ok) return { ok: false as const, errorCode: source.code, error: source.code };
+              if (!source.ok) return source;
               const target = context?.externalActionTarget;
               if (target && (target.kind !== 'machine' || target.machineId !== source.machineId)) {
                 return { ok: false as const, errorCode: 'target_mismatch', error: 'target_mismatch' };
