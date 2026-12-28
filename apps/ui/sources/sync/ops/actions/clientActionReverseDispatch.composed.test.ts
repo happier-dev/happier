@@ -1980,12 +1980,14 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       surface: 'ui', authority: 'present_user', serverId, bypassApprovals: true, actionRequestId: 'settings-alias-request',
     });
     expect(result).toEqual({ ok: true, result: { anchor, value } });
-    const path = ownerId === 'home.settings.set' ? '/v1/home/settings/set' : followPath;
-    expect(homes.requestsFor(path).every(request => request.serverId === serverId)).toBe(true);
-    expect(homes.requestsFor(path)).toEqual(expect.arrayContaining([expect.objectContaining({ serverId,
-      input: ownerId === 'home.settings.set' ? { expectedRevision: 3, values: { [key]: 900 } }
-        : { defaultRules: { assigned: true, direct: true, team: false, group: true } },
-    })]));
+    const isHomeSetting = ownerId === 'home.settings.set';
+    const requests = homes.requestsFor(isHomeSetting ? '/v1/home/settings/set' : followPath);
+    expect(requests.every(request => request.serverId === serverId)).toBe(true);
+    const method = isHomeSetting ? 'POST' : 'PUT';
+    expect(requests.filter(request => request.method === method).map(request => request.input)).toEqual([
+      isHomeSetting ? { expectedRevision: 3, values: { [key]: 900 } }
+        : { defaultRules: { assigned: true } },
+    ]);
   });
   it('presents nested Account Home confirmation with the original requester and honors cancellation', async () => {
     const key = 'HAPPIER_API_CORS_MAX_AGE_SECONDS';
@@ -2028,11 +2030,13 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const draft = readNewSessionDraftProjectionFromRepository({ scope, draftId: acknowledgement.draftId });
     expect(draft?.draft).toMatchObject({
       input: 'Help me author this checkout.', selectedProfileId: 'profile-review',
-      selectedMachineId: 'machine-authoring', selectedPath: '/checkout',
+      selectedMachineId: 'machine-authoring', targetServerId: serverId, selectedPath: '/checkout',
+      executionTarget: { kind: 'machine', target: { serverId, machineId: 'machine-authoring' } },
     });
     expect(listNewSessionDraftProjections(scope)).toHaveLength(before + 1);
     expect(navigation.push).toHaveBeenLastCalledWith({ pathname: '/new', params: {
       draftId: acknowledgement.draftId, draftServerId: scope.serverId, draftAccountId: scope.accountId,
+      spawnServerId: serverId, machineId: 'machine-authoring',
     } });
     expect(storage.getState().sessions).toBe(sessionsBefore);
   });
