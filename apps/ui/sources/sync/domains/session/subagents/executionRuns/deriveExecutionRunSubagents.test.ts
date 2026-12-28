@@ -115,6 +115,27 @@ describe('deriveExecutionRunSubagents status derivation', () => {
         expect(row('running')).toMatchObject({ status: 'running', isActive: true });
     });
 
+    it('uses the recorded call start and finish when reopening a retained Run', () => {
+        const runId = 'run_elapsed';
+        const start = createRunToolMessage({
+            id: 'retained-run', runId, createdAt: 500, state: 'running',
+            input: { backendId: 'codex', intent: 'delegate', runClass: 'bounded' },
+        });
+        start.tool.startedAt = 1_000;
+        const running = findTranscriptExecutionRunState([start], runId)!;
+        expect(buildExecutionRunPublicStateFromTranscriptState(running)).toMatchObject({ startedAtMs: 1_000 });
+        expect(buildExecutionRunPublicStateFromTranscriptState(running)).not.toHaveProperty('finishedAtMs');
+
+        const end: ToolCallMessage = {
+            ...start,
+            tool: { ...start.tool, state: 'completed', completedAt: 17_000, result: { status: 'succeeded', runId } },
+        };
+        const finished = findTranscriptExecutionRunState([end], runId)!;
+        expect(buildExecutionRunPublicStateFromTranscriptState(finished)).toMatchObject({
+            status: 'succeeded', startedAtMs: 1_000, finishedAtMs: 17_000,
+        });
+    });
+
     it('projects additive launch-origin fields from retained transcript tool payloads', () => {
         const launchOrigin = {
             kind: 'discussion',
