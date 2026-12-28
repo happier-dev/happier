@@ -3270,7 +3270,7 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
       }
       const arrow = (view.lastOps()[0] as Extract<DesignLayerEditV1, { op: 'insert_layers' }>).layerTree.roots[0]!;
       await act(async () => view.element.querySelector<HTMLButtonElement>('[role="radiogroup"][aria-label="Stroke style"] button:last-child')!.click());
-      expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: arrow, styles: { 'stroke-dasharray': '14 10', 'stroke-dashoffset': null } }]);
+      expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: arrow, styles: { 'stroke-dasharray': '14 10', 'stroke-dashoffset': '0' } }]);
       await act(async () => view.button('Thicker').click());
       expect(view.lastOps()).toEqual([{ op: 'set_styles', nodeId: arrow, styles: { 'stroke-width': '5px' } }]);
     } finally { await view.unmount(); }

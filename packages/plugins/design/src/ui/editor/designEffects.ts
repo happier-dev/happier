@@ -742,9 +742,8 @@ export function designDashOf(
     : undefined;
 }
 export const designDashPatch = (dash: DesignDash | null): DesignStylePatch => ({
-  'stroke-dasharray': dash ? `${round(dash.dash)} ${round(dash.gap)}` : null,
-  'stroke-dashoffset':
-    dash && dash.offset !== 0 ? `${round(dash.offset)}` : null,
+  'stroke-dasharray': dash ? `${round(dash.dash)} ${round(dash.gap)}` : 'none',
+  ...(dash ? { 'stroke-dashoffset': String(round(dash.offset)) } : {}),
 });
 
 export const DESIGN_BLEND_MODES = [
