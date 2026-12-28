@@ -37,7 +37,8 @@ describe('FIN recovery and Discussion causes through the public Action surface',
     fixture = await startFinJourneyFixture({ testDir, serverEnv: features });
     owner = await fixture.createAccount('recovery-owner');
     other = await fixture.createAccount('other-account');
-    machine = await fixture.enrollDaemon(owner, { env: features });
+    // The App Start target comes from a Machine registered through recovery login.
+    machine = await fixture.enrollDaemon(owner, { env: features, recoverMachineContentRoot: true });
     await initGitRepo({ repoDir: machine.workspaceDir });
     await writeFile(join(machine.workspaceDir, 'README.md'), 'Recovery journey fixture\n');
     execGit(machine.workspaceDir, ['add', 'README.md']);
@@ -130,7 +131,7 @@ describe('FIN recovery and Discussion causes through the public Action surface',
       origin: { kind: 'discussion', discussion: { serverId: fixture!.serverId, discussionId: discussion.discussion.id },
         addressingMessageId: discussion.firstMessage.id }, onComplete: { kind: 'originating_discussion' } });
     const allowed = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', input()));
-    const otherMachine = await fixture!.enrollDaemon(other);
+    const otherMachine = await fixture!.enrollDaemon(other, { recoverMachineContentRoot: true });
     await ui!.close();
     ui = await connectUiPersonActionClient({ serverUrl: fixture!.actionServerApiUrl, accountSecret: other.auth.accountSigningSeed });
     const refused = await ui.executeConfirmed('workflow.run.start', input(), { surface: 'ui', authority: 'present_user',
