@@ -28,6 +28,16 @@ function context(ids: string[], sessions = ['s1']): ActionExecutorContext {
 }
 
 describe('ActionExecutor API token grant admission', () => {
+  it('does not offer the Inbox to a full token, only to the person’s own Agent', async () => {
+    const executor = createActionExecutor({} as unknown as ActionExecutorDeps);
+    const token = context([]);
+    const offered = async (ctx: ActionExecutorContext) => JSON.stringify(await executor.execute('action.spec.search', { query: 'inbox', limit: 100 }, ctx));
+    const full: ActionExecutorContext = { ...token, surface: 'mcp', externalActionCredential: { ...token.externalActionCredential!, grant: API_TOKEN_FULL_GRANT_V1 } };
+    expect(await offered(full)).not.toContain('"id":"inbox.get"');
+    expect(await executor.execute('action.spec.get', { id: 'inbox.get' }, full)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(await offered({ surface: 'agent', authority: 'account_automation' })).toContain('"id":"inbox.get"');
+  });
+
   it('keeps safe metadata in a Read-only token and refuses Actions returning sensitive content', () => {
     const grant = { ...API_TOKEN_FULL_GRANT_V1, approvalProfile: { profileId: 'builtin:read_only' as const } };
     const refused = [

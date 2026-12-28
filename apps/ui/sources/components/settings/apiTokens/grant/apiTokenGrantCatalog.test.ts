@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderBoundModelRefSchema, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/selection/v1';
 
-import { buildApiTokenGrantModelOptions, type ApiTokenGrantProviderModelGroup } from './apiTokenGrantCatalog';
+import { buildApiTokenGrantModelOptions, readApiTokenGrantActionCatalog, type ApiTokenGrantProviderModelGroup } from './apiTokenGrantCatalog';
 
 const AGENT = 'agent:claude/claude';
 const ref = (value: unknown): ProviderBoundModelRef => ProviderBoundModelRefSchema.parse(value);
@@ -19,6 +19,14 @@ const OPENROUTER: ApiTokenGrantProviderModelGroup = {
         descriptor: { id: OPENROUTER_REF.modelId, name: 'DeepSeek V4' },
     }],
 };
+
+describe('the Actions a key or an assistant can be given', () => {
+    it('leaves out the Inbox, which no key can read', () => {
+        const offered = readApiTokenGrantActionCatalog('mcp').byId;
+        expect(offered.has('session.work.get')).toBe(true);
+        expect(offered.has('inbox.get')).toBe(false);
+    });
+});
 
 describe('grant model options', () => {
     it('offers the provider-connected models of the model projection with their full provider-bound ref', () => {

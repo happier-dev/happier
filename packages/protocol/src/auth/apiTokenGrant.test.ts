@@ -493,9 +493,9 @@ describe('API token grant admission', () => {
       'session.retention.leaving.keep', 'session.tags.set', 'workflow.trigger.run_now',
     ]);
     // Without chosen Sessions or computers, every Action its person picked by name stays.
-    // Answering requests is a switch of its own, and a plugin Action is picked by its own name.
+    // Answering requests is a switch of its own, a plugin Action is picked by its own name, and the Inbox can't be picked.
     const byName = listActionSpecs().filter(({ id, surfaces }) => (surfaces.mcp || surfaces.api) && !isApprovalRequestObservationActionIdV1(id)
-      && !DECISION_ACTION_IDS.some(decision => decision === id) && id !== ACTION_INVOKE_ACTION_ID_V1);
+      && !DECISION_ACTION_IDS.some(decision => decision === id) && id !== ACTION_INVOKE_ACTION_ID_V1 && id !== 'inbox.get');
     for (const spec of byName) {
       expect(evaluate({ grant: grant({ actions: { families: [], ids: [spec.id] } }), actionId: spec.id, target: machine,
         ...(spec.id === 'deployments.deploy' ? { environmentId: 'staging' } : {}) }), spec.id).toEqual({ ok: true });
@@ -529,10 +529,15 @@ describe('API token grant admission', () => {
       'teams.setup.run',
     ]);
     // What the app shows, searches or exports of the whole Account stays with a full token.
-    for (const actionId of ['search.conversations', 'inbox.get', 'ui.current_context.read', 'workspace.tabs.list', 'session.list.view.get'] as const) {
+    for (const actionId of ['search.conversations', 'ui.current_context.read', 'workspace.tabs.list', 'session.list.view.get'] as const) {
       expect(evaluate({ grant: limited, actionId, target: session }), actionId).toEqual({ ok: false, reason: 'target_not_granted' });
       expect(evaluate({ grant: grant(), actionId, target: session }), actionId).toEqual({ ok: true });
     }
+    // Nobody but the person and their own Agents reads the Inbox, whatever the token was given.
+    expect(evaluate({ grant: grant(), actionId: 'inbox.get', target: session })).toEqual({ ok: false, reason: 'action_not_granted' });
+    // A saved token that names it keeps its other Actions.
+    const named = grant({ actions: { families: [], ids: ['session.list', 'inbox.get'] } });
+    expect(within(named, named)).toBe(true);
     // The opened input decides whose Sessions and computers the request reaches.
     expect(readApiTokenActionNamedTargetsV1('session.work.get', { sessionId: 's2' })).toEqual([{ kind: 'session', sessionId: 's2' }]);
     expect(readApiTokenActionNamedTargetsV1('search.conversations', { query: { scope: { type: 'global' } } })).toEqual([null]);

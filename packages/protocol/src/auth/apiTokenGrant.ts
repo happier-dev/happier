@@ -11,6 +11,7 @@ import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
+import { INBOX_GET_ACTION_ID_V1 } from '../actions/appShellActionIdsV1.js';
 import { PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1 } from '../actions/specs/projectWorkersActionIdsV1.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import type { AccountApiTokenApprovalProfileUpdateV1 } from './accountApiTokens.js';
@@ -201,6 +202,10 @@ export function isApiTokenGrantImplicitActionV1(actionId: string): boolean {
   return DISCOVERY_IDS.has(actionId) || APPROVAL_OBSERVATION_IDS.has(actionId) || actionId === ACTION_INVOKE_ACTION_ID_V1
     || (DECISION_ACTION_IDS as readonly string[]).includes(actionId);
 }
+/** The Inbox answers the person and their own Agents, never a token, whatever its grant names. */
+export function isActionWithheldFromApiTokensV1(actionId: string): boolean {
+  return actionId === INBOX_GET_ACTION_ID_V1;
+}
 const APPROVAL_OBSERVATION_IDS: ReadonlySet<string> = new Set(API_TOKEN_APPROVAL_OBSERVATION_ACTION_IDS_V1);
 function actionGranted(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string,
   contributedActionAdmission?: 'pre_open', contributedDefinition?: ReadOnlyActionDefinitionV1 | null,
@@ -239,7 +244,7 @@ function actionGranted(grant: ApiTokenGrantV1, actionId: string, contributedQual
 /** Whether the grant lets a token call this Action at all (operand restrictions are checked separately). */
 export function isApiTokenGrantActionAllowedV1(grant: ApiTokenGrantV1, actionId: string, contributedQualifiedId?: string,
   contributedDefinition?: ReadOnlyActionDefinitionV1 | null, surface?: ActionSurfaceKey): boolean {
-  return actionGranted(grant, actionId, contributedQualifiedId, undefined, contributedDefinition, surface);
+  return !isActionWithheldFromApiTokensV1(actionId) && actionGranted(grant, actionId, contributedQualifiedId, undefined, contributedDefinition, surface);
 }
 
 function placementsEqual(a: SessionOrganizationPlacementV1, b: SessionOrganizationPlacementV1): boolean {
@@ -313,7 +318,8 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   const { grant, actionId, target } = input;
   const availability = readApiTokenGrantAvailabilityV1(grant);
   if (availability) return { ok: false, reason: availability };
-  if (!actionGranted(grant, actionId, input.contributedQualifiedId, input.contributedActionAdmission, input.contributedDefinition, input.surface)) {
+  if (isActionWithheldFromApiTokensV1(actionId)
+    || !actionGranted(grant, actionId, input.contributedQualifiedId, input.contributedActionAdmission, input.contributedDefinition, input.surface)) {
     return { ok: false, reason: 'action_not_granted' };
   }
   // Scope Usage evidence before dispatch, including Actions that run on a
