@@ -7,6 +7,7 @@ import { ThemePreferenceTransitionHost } from './ThemePreferenceTransitionHost.n
 import { runThemePreferenceChange } from './themePreferenceTransition';
 
 const screenshot = vi.hoisted(() => ({
+    makeImage: vi.fn(async () => screenshot.image),
     captureFile: vi.fn(async () => 'file://theme-before.png'),
     image: { dispose: vi.fn(), width: () => 80, height: () => 60 },
     drawOldTheme: vi.fn(),
@@ -33,7 +34,7 @@ vi.mock('@shopify/react-native-skia', async () => {
             Shader: { MakeTwoPointConicalGradient: () => ({ dispose: noOp }) },
         },
         useTypeface: () => ({}),
-        makeImageFromView: async () => screenshot.image,
+        makeImageFromView: screenshot.makeImage,
         createPicture: (draw: (canvas: object) => void) => {
             draw(methods({ drawImageRect: screenshot.drawOldTheme, clipPath: screenshot.clipOldTheme, drawAtlas: screenshot.drawGlyphs }));
             return { dispose: noOp };
@@ -78,6 +79,44 @@ it('keeps the pre-auth wipe and composes the captured old appearance with the si
     expect(screenshot.image.dispose).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
     await screen.unmount();
+});
+
+it('releases the displaced reveal and lets the newest reveal finish', async () => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+    const first = { ...screenshot.image, dispose: vi.fn() };
+    const second = { ...screenshot.image, dispose: vi.fn() };
+    screenshot.makeImage.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+    const screen = await renderScreen(
+        <InjectedAuthProvider credentials={{ token: 'test-token', secret: 'test-secret' }}>
+            <ThemePreferenceTransitionHost><>{'app-content'}</></ThemePreferenceTransitionHost>
+        </InjectedAuthProvider>, { createNodeMock: () => ({}) },
+    );
+    await act(async () => screen.findAll(node => typeof node.props.onLayout === 'function')[0].props.onLayout({
+        nativeEvent: { layout: { width: 240, height: 320 } },
+    }));
+    const firstChange = runThemePreferenceChange({ currentPreference: 'light', nextPreference: 'dark',
+        platform: 'ios', reduceMotion: false, systemTheme: 'light', mutation() {} });
+    await flushHookEffects();
+    expect(screen.findAll(node => node.props.image === first).length).toBeGreaterThan(0);
+    await act(async () => { vi.advanceTimersByTime(32); await vi.dynamicImportSettled(); });
+    expect(first.dispose).not.toHaveBeenCalled();
+    const secondChange = runThemePreferenceChange({ currentPreference: 'dark', nextPreference: 'light',
+        platform: 'ios', reduceMotion: false, systemTheme: 'light', mutation() {} });
+    try {
+        await flushHookEffects();
+        expect(first.dispose).toHaveBeenCalledOnce();
+        expect(second.dispose).not.toHaveBeenCalled();
+        expect(screen.findAll(node => node.props.image === second).length).toBeGreaterThan(0);
+
+        await act(async () => { vi.advanceTimersByTime(32); await vi.dynamicImportSettled(); });
+        await act(async () => { vi.advanceTimersByTime(1600); });
+        expect(second.dispose).toHaveBeenCalledOnce();
+        await Promise.all([firstChange, secondChange]);
+        expect(first.dispose).toHaveBeenCalledOnce();
+        expect(vi.getTimerCount()).toBe(0);
+    } finally {
+        await screen.unmount();
+    }
 });
 
 it('avoids re-rendering the root transition host on idle layout events when no overlay is active', async () => {

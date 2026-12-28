@@ -449,14 +449,15 @@ export const transitionThemeRuntimeSelection = (requested: ApplyThemeRuntimeSele
     const previousCss = previous && readRuntimeCss(previous.input, previousMode);
     const visibleChanged = previous !== null && (previousMode !== mode || previous.themes[previousMode] !== themes[mode]
         || previousCss?.source !== css?.source || previousCss?.personal !== css?.personal);
-    if (previous && !visibleChanged && previous.themes.light === themes.light && previous.themes.dark === themes.dark) {
-        currentRuntimeSelection = { input, themes };
-        return Promise.resolve();
-    }
+    const alreadyPainted = previous !== null && !visibleChanged
+        && previous.themes.light === themes.light && previous.themes.dark === themes.dark;
     return defaultRunThemePreferenceChange({
         currentPreference: previousMode, nextPreference: mode, systemTheme,
-        platform: Platform.OS, reduceMotion: reduceMotion || input.preview?.transition === 'none',
+        platform: Platform.OS, reduceMotion: alreadyPainted || reduceMotion || input.preview?.transition === 'none',
         forceAnimate: visibleChanged,
-        mutation: () => { applyPreparedThemeRuntimeSelection(prepared); },
+        mutation: () => {
+            if (alreadyPainted) currentRuntimeSelection = { input, themes };
+            else applyPreparedThemeRuntimeSelection(prepared);
+        },
     });
 };
