@@ -76,6 +76,8 @@ export type PropertyChoiceDirectory = Readonly<{
   status: 'loading' | 'ready' | 'unavailable';
   /** The owner reads on demand: called each time the picker opens. */
   onOpen?(): void;
+  onSearchChange?(query: string): void;
+  continuation?: Readonly<{ label: string; loading: boolean; load(): void }>;
   /** Why no list can be shown, in one line. Defaults to "This list couldn't be loaded". */
   unavailableLabel?: string;
   /** Read it again; absent when there is nothing to retry. */
@@ -202,6 +204,7 @@ const PROPERTY_LABEL_WIDTH_PX = 96;
 const CLEAR_ID = '\u0000clear';
 const DIRECTORY_STATUS_ID = '\u0000directory';
 const DIRECTORY_RETRY_ID = '\u0000retry';
+const DIRECTORY_CONTINUE_ID = '\u0000continue';
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function validCalendarDay(text: string): boolean {
@@ -674,6 +677,7 @@ function PropertyChoiceMenu(
         : [{ id: DIRECTORY_STATUS_ID, label: directory.unavailableLabel
             ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded'), disabled: true },
           ...(directory.retry === undefined ? [] : [{ id: DIRECTORY_RETRY_ID, label: translate('happier.plugin-ui.propertyList.retry', 'Try again'), keepMenuOpen: true }])];
+    const continuation = directory?.continuation;
     return [
       ...readPropertyChoices(editor.choices).map((choice): MenuItem => ({
         ...propertyChoiceMenuItem(choice),
@@ -685,6 +689,8 @@ function PropertyChoiceMenu(
         ? [{ id: CLEAR_ID, label: clearLabel ?? translate('happier.plugin-ui.propertyList.clear', 'Clear'), keepMenuOpen: true }]
         : []),
       ...directoryItems,
+      ...(continuation === undefined ? [] : [{ id: DIRECTORY_CONTINUE_ID, label: continuation.label,
+        disabled: continuation.loading, keepMenuOpen: true }]),
     ];
   }, [open, editor.choices, selection, multiple, clearable, clearLabel, directory, translate]);
   const radioGroups = useMemo(() => multiple ? undefined
@@ -695,7 +701,7 @@ function PropertyChoiceMenu(
       open={open && !props.disabled}
       onOpenChange={(next) => {
         if (next && (props.disabled || write.busy)) return;
-        setQuery('');
+        if (!directory?.onSearchChange) setQuery('');
         setOpen(next);
         if (next) directory?.onOpen?.();
       }}
@@ -710,12 +716,20 @@ function PropertyChoiceMenu(
       triggerAccessibilityLabel={props.triggerAccessibilityLabel}
       sheet={{ title: item.label }}
       items={items}
-      {...(editor.searchable === true ? { search: { value: query, onValueChange: setQuery } } : {})}
+      {...(editor.searchable === true ? { search: {
+        value: query,
+        ...(directory?.onSearchChange ? { filter: false as const } : {}),
+        onValueChange: (value: string) => {
+          setQuery(value);
+          directory?.onSearchChange?.(value);
+        },
+      } } : {})}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
       {...(radioGroups === undefined ? {} : { radioGroups })}
       onSelect={(id) => {
         if (id === DIRECTORY_STATUS_ID) return;
         if (id === DIRECTORY_RETRY_ID) { directory?.retry?.(); return; }
+        if (id === DIRECTORY_CONTINUE_ID) { directory?.continuation?.load(); return; }
         if (editor.kind === 'choices') {
           const next = selected.has(id)
             ? editor.value.filter((value) => value !== id)

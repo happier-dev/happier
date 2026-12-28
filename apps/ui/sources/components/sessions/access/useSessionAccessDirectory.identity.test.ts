@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { usePluginUiPeopleDirectory } from '@/components/plugins/surfaces/usePluginUiPeopleDirectory';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { teamGroupFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -28,6 +30,74 @@ vi.mock('expo-router', async () => {
 import type { SessionAccessCandidateRowModel } from './sessionAccessEditorTypes';
 
 describe('shared directory viewer presentation', () => {
+    it('keeps the active people search and continues its page after a superseded response', async () => {
+        const oldSearch = createDeferred<Response>();
+        const user = (id: string, name: string) => ({
+            id, firstName: name, lastName: null, username: id, avatar: null, bio: null, status: 'friend', publicKey: null,
+        });
+        const page = (users: readonly ReturnType<typeof user>[], nextCursor: string | null = null) =>
+            Response.json({ users, nextCursor });
+        const home = await serveAccountHomes({
+            homes: [{ key: 'people', serverUrl: 'https://people-directory.test', accountId: 'owner' }],
+            route: request => {
+                if (request.path !== '/v1/user/search') return undefined;
+                const query = request.url.searchParams.get('query');
+                if (query === 'ada') return oldSearch.promise;
+                if (query === 'grace') return request.url.searchParams.has('cursor')
+                    ? page([user('grace-hopper', 'Grace Hopper')])
+                    : page([user('grace-jones', 'Grace Jones')], 'next-page');
+                return page(Array.from({ length: 10 }, (_, index) => user(`person-${index}`, `Person ${index}`)), 'first-page');
+            },
+        });
+        const scope = { serverId: home.homes.people!.id, accountId: 'owner' };
+        const hook = await renderHook(({ query }: { query: string }) => usePluginUiPeopleDirectory({ scope, enabled: true, query }),
+            { initialProps: { query: '' } });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().people.some(person => person.accountId === 'person-9')).toBe(true));
+            await hook.rerender({ query: 'ada' });
+            await vi.waitFor(() => expect(home.requests.some(request => request.url.searchParams.get('query') === 'ada')).toBe(true));
+            await hook.rerender({ query: 'grace' });
+            await vi.waitFor(() => expect(hook.getCurrent().people.some(person => person.accountId === 'grace-jones')).toBe(true));
+            await act(async () => { oldSearch.resolve(page([user('ada-lovelace', 'Ada Lovelace')])); });
+            expect(hook.getCurrent().people.some(person => person.accountId === 'ada-lovelace')).toBe(false);
+            await act(async () => { hook.getCurrent().continuation?.load(); });
+            await vi.waitFor(() => expect(hook.getCurrent().people.map(person => person.accountId))
+                .toEqual(['grace-jones', 'grace-hopper']));
+            expect(hook.getCurrent().continuation).toBeUndefined();
+        } finally {
+            oldSearch.resolve(page([]));
+            await hook.unmount();
+            await home.dispose();
+        }
+    });
+
+    it('keeps the viewer in searches by name or handle', async () => {
+        const home = await serveAccountHomes({
+            homes: [{ key: 'people', serverUrl: 'https://people-directory.test', accountId: 'owner',
+                profile: { firstName: 'Avery', lastName: 'Owner', username: 'avery-builds' } }],
+            route: request => request.path === '/v1/user/search' ? Response.json({ users: [], nextCursor: null }) : undefined,
+        });
+        const scope = { serverId: home.homes.people!.id, accountId: 'owner' };
+        const { profileScope, profile } = getStorage().getState();
+        const hook = await renderHook(({ query }: { query: string }) => usePluginUiPeopleDirectory({ scope, enabled: true, query }),
+            { initialProps: { query: '' } });
+        try {
+            const viewer = { accountId: 'owner', name: 'Avery Owner' };
+            await vi.waitFor(() => expect(hook.getCurrent().people).toEqual([expect.objectContaining(viewer)]));
+            for (const [query, matches] of [['OWN', true], ['@avery-b', true], ['avery-b', true], ['wner', false], ['ann', false]] as const) {
+                await hook.rerender({ query });
+                await vi.waitFor(() => {
+                    expect(hook.getCurrent().status).toBe('ready');
+                    expect(hook.getCurrent().people).toEqual(matches ? [expect.objectContaining(viewer)] : []);
+                });
+            }
+        } finally {
+            await hook.unmount();
+            getStorage().setState({ profileScope, profile });
+            await home.dispose();
+        }
+    });
+
     it('discovers Teams and Groups for a newly opened draft through the real Action front door', async () => {
         const releaseLoader = await installRealActionExecutorModuleLoader();
         const team = teamSummaryFixture();

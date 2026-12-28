@@ -15,12 +15,15 @@ export type HostPeopleDirectoryRequest = Readonly<{
   scope: Readonly<{ serverId: string; accountId: string }>;
   /** Read only while a picker demands it; nothing is read before. */
   enabled: boolean;
+  query?: string;
 }>;
 
 /** The people the viewer can name (themselves and the people they collaborate with), as the host reads them. */
 export type HostPeopleDirectory = Readonly<{
   status: 'idle' | 'loading' | 'ready' | 'failed';
   people: readonly HostPerson[];
+  searchable?: true;
+  continuation?: Readonly<{ label: string; loading: boolean; load(): void }>;
   retry(): void;
 }>;
 

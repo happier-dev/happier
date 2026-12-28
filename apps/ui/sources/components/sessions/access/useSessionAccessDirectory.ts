@@ -61,6 +61,7 @@ type Page = Readonly<{
     issue?: SessionAccessUiError;
     loadingMore?: boolean;
     query?: string;
+    scopeKey?: string;
 }>;
 
 type GroupTeamPage = Readonly<{
@@ -323,6 +324,7 @@ export type SessionAccessDirectory = Readonly<{
     activeTeamContexts: readonly SessionAccessDirectoryTeamContext[];
     teamDirectoryStatus: 'loading' | 'ready' | 'error';
     teamDirectoryComplete: boolean;
+    accountSearchPage?: Pick<Page, 'query' | 'rows' | 'nextCursor' | 'failed' | 'loadingMore'>;
     loadMore: (kind: SessionAccessDirectoryKind) => void;
     retry: (kind: SessionAccessDirectoryKind) => void;
 }>;
@@ -647,7 +649,7 @@ export function useSessionAccessDirectory(input: Readonly<{
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
         if (!scope) return [];
         const existing = pagesRef.current.account;
-        if (existing?.query === query && !existing.failed) return applyOperations(existing.rows);
+        if (existing?.scopeKey === scopeKey && existing.query === query && !existing.failed) return applyOperations(existing.rows);
         try {
             const page = await searchSessionAccessAccountPage({
                 scope,
@@ -667,12 +669,13 @@ export function useSessionAccessDirectory(input: Readonly<{
                 nextCursor: page.nextCursor,
                 failed: false,
                 query,
+                scopeKey,
             };
             setPages((current) => ({ ...current, account: next }));
             return applyOperations(next.rows);
         } catch (error) {
             if (currentScope.current === scopeKey && !signal.aborted) {
-                setPages((current) => ({ ...current, account: { ...EMPTY_PAGE, query, failed: true, issue: presentSessionAccessFailure(error) } }));
+                setPages((current) => ({ ...current, account: { ...EMPTY_PAGE, query, scopeKey, failed: true, issue: presentSessionAccessFailure(error) } }));
                 // The section carries the failure and its Retry; the results only say they are incomplete.
                 if (reportIncomplete) {
                     reportIncomplete();
@@ -1003,13 +1006,15 @@ export function useSessionAccessDirectory(input: Readonly<{
     const teamDirectoryComplete = teamDirectoryStatus === 'ready'
         && sharedTeamPage?.nextCursor === null;
 
+    const accountSearchPage = enabled && !teamAddress && pages.account?.scopeKey === scopeKey ? pages.account : undefined;
     return React.useMemo(() => ({
         sections,
         teamContexts,
         activeTeamContexts,
         teamDirectoryStatus,
         teamDirectoryComplete,
+        accountSearchPage,
         loadMore,
         retry,
-    }), [activeTeamContexts, loadMore, retry, sections, teamContexts, teamDirectoryComplete, teamDirectoryStatus]);
+    }), [accountSearchPage, activeTeamContexts, loadMore, retry, sections, teamContexts, teamDirectoryComplete, teamDirectoryStatus]);
 }

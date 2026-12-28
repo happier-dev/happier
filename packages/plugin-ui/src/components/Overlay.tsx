@@ -707,7 +707,7 @@ export type MenuProps = Omit<PopoverProps, 'children' | 'floatingRole'> & MenuCo
    * A controlled query that finds rows by label and supporting text; absent menus have no search field. `when: 'long'`
    * shows the field only once the menu's rows no longer fit at a glance (the shared add-menu threshold).
    */
-  search?: Readonly<{ value: string; onValueChange(value: string): void; when?: 'always' | 'long'; placeholder?: string }>;
+  search?: Readonly<{ value: string; onValueChange(value: string): void; when?: 'always' | 'long'; placeholder?: string; filter?: false }>;
   onSelect(id: string, selection?: Pick<PluginUiPopoverContentControls, 'anchorRef'>): void;
 }>;
 
@@ -759,7 +759,7 @@ function MenuRows({
     () => resolveHappierMenuRadioGroups({ items: sourceContent.items, radioGroups }),
     [sourceContent.items, radioGroups],
   );
-  const query = search?.value;
+  const query = search?.filter === false ? undefined : search?.value;
   const content = useMemo(() => {
     if (query === undefined || query.trim() === '') return sourceContent;
     const matches = (item: MenuItem) => matchesHappierMenuQuery({

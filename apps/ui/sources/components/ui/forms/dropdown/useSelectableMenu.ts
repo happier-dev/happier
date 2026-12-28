@@ -54,12 +54,13 @@ export function useSelectableMenu(params: {
     /** Titles for the named category keys; other categories stay untitled sections. */
     categoryTitles?: Readonly<Record<string, string>>;
     /** The caller owns the query when searching a directory beyond the loaded rows. */
-    searchControl?: Readonly<{ value: string; onValueChange(value: string): void }>;
+    searchControl?: Readonly<{ value: string; onValueChange(value: string): void; filter?: false }>;
 }) {
     const [localSearchQuery, setLocalSearchQuery] = useState('');
     const [highlightOrigin, setHighlightOrigin] = useState<'opening' | 'keyboard' | 'pointer'>('opening');
     const searchQuery = params.searchControl?.value ?? localSearchQuery;
     const onSearchChange = params.searchControl?.onValueChange;
+    const filter = params.searchControl?.filter !== false;
     // A closed menu forgets its own query, so it reopens on the whole list (a caller-owned query stays the caller's).
     useEffect(() => {
         if (params.open === false) {
@@ -74,7 +75,7 @@ export function useSelectableMenu(params: {
     const filteredCategories = useMemo((): SelectableMenuCategory[] => {
         const query = searchQuery.trim().toLowerCase();
 
-        if (!query) {
+        if (!filter || !query) {
             return groupByCategory(allItemsRaw, params.categoryTitles);
         }
 
@@ -105,7 +106,7 @@ export function useSelectableMenu(params: {
             return [];
         }
         return groupByCategory(filtered, params.categoryTitles);
-    }, [allItemsRaw, params.categoryTitles, params.createItemFactory, params.onCreateItem, searchQuery]);
+    }, [allItemsRaw, filter, params.categoryTitles, params.createItemFactory, params.onCreateItem, searchQuery]);
 
     const { allItems, itemIndexById } = useMemo(() => {
         const allItems = filteredCategories.flatMap((c) => c.items);

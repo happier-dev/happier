@@ -14,6 +14,7 @@ import type {
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { t } from '@/text';
 
 const NO_OPERATIONS: Readonly<
   Record<string, SessionAccessGrantOperationModel>
@@ -21,12 +22,6 @@ const NO_OPERATIONS: Readonly<
 const NO_TEAMS = Object.freeze([]);
 const ACCOUNT_ONLY = Object.freeze(['account'] as const);
 const NO_ROWS: readonly SessionAccessCandidateRowModel[] = Object.freeze([]);
-
-type Read = Readonly<{
-  status: HostPeopleDirectory['status'];
-  rows: readonly SessionAccessCandidateRowModel[];
-}>;
-const IDLE: Read = Object.freeze({ status: 'idle', rows: NO_ROWS });
 
 function person(
   principal: SessionAccessCandidateRowModel['principal'],
@@ -46,12 +41,13 @@ function person(
 /**
  * The plugin-ui people directory, bound to the collaboration directory the share sheet uses: the viewer first,
  * then the Accounts they may name (accepted friends and current Team co-members), as that owner pages them. The
- * first page is read when a picker demands it and kept while it stays open; a failed read is retried on request.
+ * picker supplies its active query and continues the matching page through the same directory.
  */
 export function usePluginUiPeopleDirectory(
   request: HostPeopleDirectoryRequest,
 ): HostPeopleDirectory {
   const { enabled } = request;
+  const query = request.query?.trim() ?? '';
   const { serverId, accountId } = request.scope;
   const scope = React.useMemo(
     () => ({ serverId, accountId }),
@@ -70,28 +66,24 @@ export function usePluginUiPeopleDirectory(
   const resolve = directory.sections.find(
     (section) => section.kind === 'account',
   )?.resolveCandidates;
-  const [read, setRead] = React.useState<Read>(IDLE);
   const [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     if (!enabled || resolve === undefined) return;
     const controller = new AbortController();
-    setRead((previous) => ({ status: 'loading', rows: previous.rows }));
-    resolve('', controller.signal).then(
-      (rows) => {
-        if (!controller.signal.aborted) setRead({ status: 'ready', rows });
-      },
-      () => {
-        if (!controller.signal.aborted)
-          setRead((previous) => ({ status: 'failed', rows: previous.rows }));
-      },
-    );
+    void resolve(query, controller.signal).catch(() => undefined);
     return () => controller.abort();
-  }, [enabled, resolve, attempt]);
+  }, [enabled, resolve, query, attempt]);
+  const page = directory.accountSearchPage?.query === query ? directory.accountSearchPage : undefined;
+  const rows = page?.rows ?? NO_ROWS;
+  const status = !enabled ? 'idle' : page?.failed ? 'failed' : page ? 'ready' : 'loading';
   const retryAccounts = directory.retry;
+  const loadMoreAccounts = directory.loadMore;
   const retry = React.useCallback(() => {
     retryAccounts('account');
-    setAttempt((current) => current + 1);
-  }, [retryAccounts]);
+    if (!page?.nextCursor) setAttempt((current) => current + 1);
+  }, [page?.nextCursor, retryAccounts]);
+  const loadMore = React.useCallback(() => loadMoreAccounts('account'), [loadMoreAccounts]);
+  const continuationLabel = t(page?.loadingMore ? 'common.loading' : 'common.loadMore');
   const people = React.useMemo(() => {
     const viewer = person(presentSharePrincipal({
       ref: { kind: 'account', accountId },
@@ -99,9 +91,15 @@ export function usePluginUiPeopleDirectory(
       viewerProfile,
       viewerAccountId: accountId,
     }), viewerProfile)!;
+    // The Home searches collaborators. Match the separately presented viewer by the same name-word and username prefixes.
+    const search = query.toLowerCase();
+    const name = viewer.name.toLowerCase();
+    const username = viewerProfile?.username?.trim().toLowerCase();
+    const showViewer = name.startsWith(search) || name.includes(` ${search}`)
+      || username?.startsWith(search.replace(/^@/, '')) === true;
     return [
-      viewer,
-      ...read.rows.flatMap((row) => {
+      ...(showViewer ? [viewer] : []),
+      ...rows.flatMap((row) => {
         const profile = row.principalSummary?.kind === 'account' ? row.principalSummary : undefined;
         const candidate = person(row.principal, profile);
         return candidate === null || candidate.accountId === accountId
@@ -109,9 +107,14 @@ export function usePluginUiPeopleDirectory(
           : [candidate];
       }),
     ];
-  }, [accountId, read.rows, viewerProfile]);
-  return React.useMemo(
-    () => ({ status: enabled ? read.status : 'idle', people, retry }),
-    [enabled, people, read.status, retry],
-  );
+  }, [accountId, query, rows, viewerProfile]);
+  return React.useMemo(() => ({
+    status,
+    people,
+    retry,
+    searchable: true,
+    ...(page?.nextCursor && !page.failed
+      ? { continuation: { label: continuationLabel, loading: page.loadingMore === true, load: loadMore } }
+      : {}),
+  }), [continuationLabel, loadMore, page?.failed, page?.loadingMore, page?.nextCursor, people, retry, status]);
 }

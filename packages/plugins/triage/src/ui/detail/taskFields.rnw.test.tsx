@@ -631,6 +631,61 @@ it('picks a Happier task’s assignees from the host people directory, read only
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['grace-account'] }]);
 });
 
+async function typeAssigneeQuery(query: string) {
+  const search = document.querySelector<HTMLInputElement>('input[aria-label="Search"]')!;
+  await act(async () => {
+    search.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, query);
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it('keeps an assignee from a continued people page when the picker is reopened', async () => {
+  const { fixture, saved } = await mountAssigneeDraft({ internal: true, directory: (request) => {
+    const [continued, setContinued] = React.useState(false);
+    return {
+      status: request.enabled ? 'ready' : 'idle',
+      retry: () => undefined,
+      searchable: true,
+      people: !request.enabled ? [] : request.query === 'engineering' && continued
+        ? [{ accountId: 'grace-account', name: 'Grace Hopper', handle: '@grace' }]
+        : [{ accountId: 'viewer-account', name: 'Lee', handle: 'You' }],
+      ...(request.query !== 'engineering' || continued ? {}
+        : { continuation: { label: 'Load more', loading: false, load: () => setContinued(true) } }),
+    };
+  } });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
+  await typeAssigneeQuery('engineering');
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Load more' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Grace Hopper \u00b7 @grace' })); });
+  const picker = { name: 'Assignees, Grace Hopper' };
+  const grace = { name: 'Grace Hopper \u00b7 @grace' };
+  await act(async () => { await fixture.press(await fixture.getByRole('button', picker)); });
+  await expect(fixture.queryByRole('menuitemcheckbox', grace)).resolves.toBeUndefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', picker)); });
+  await expect(fixture.getByRole('menuitemcheckbox', { ...grace, state: { checked: true } })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['grace-account'] }]);
+});
+
+it('keeps a picked assignee named when the draft searches for someone else', async () => {
+  const { fixture, saved } = await mountAssigneeDraft({ internal: true, directory: (request) => ({
+    status: request.enabled ? 'ready' : 'idle',
+    retry: () => undefined,
+    searchable: true,
+    people: !request.enabled ? [] : request.query === 'ann'
+      ? [{ accountId: 'ann-account', name: 'Ann Lee' }]
+      : [{ accountId: 'bob-account', name: 'Bob Jones' }],
+  }) });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Bob Jones' })); });
+  await typeAssigneeQuery('ann');
+  await expect(fixture.getByRole('menuitemcheckbox', { name: 'Ann Lee' })).resolves.toBeDefined();
+  await expect(fixture.queryByRole('button', { name: 'Assignees, Bob Jones' })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ title: 'Pair on the release', assigneeIds: ['bob-account'] }]);
+});
+
 it('never offers a typed assignee field where the source has no people directory for a draft', async () => {
   const { fixture } = await mountAssigneeDraft({ internal: false });
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
@@ -763,6 +818,8 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   nativeLabel?: string; accountData?: boolean; relationRows?: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][];
   relationRowsLoading?: boolean;
   refuse?: boolean; viewerAccountId?: string; assigneeLabel?: string | null;
+  peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
+  internal?: true;
   labelOutcome?: 'refused' | 'uncertain';
   taskFieldChoices?: TriageTaskFieldChoicesV1;
   rereadFails?: boolean;
@@ -777,10 +834,12 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   notTask?: true;
   labelColors?: readonly Readonly<{ name: string; colorToken: string }>[] }> = {}) {
   const sourceFixture = createTriageSourceV1Fixture();
-  const source = { ...sourceFixture, configuredInstance: { ...sourceFixture.configuredInstance,
-    binding: options.accountData ? { purpose: sourceFixture.descriptor.purpose, source: 'accountData' as const } : sourceFixture.configuredInstance.binding } };
-  const entryRef = testkitEntryRef();
-  const base = testkitObservation();
+  const configuredInstance = options.internal ? INTERNAL_TASK_SOURCE_RECORD_V1.value.configured : {
+    ...sourceFixture.configuredInstance,
+    binding: options.accountData ? { purpose: sourceFixture.descriptor.purpose, source: 'accountData' as const } : sourceFixture.configuredInstance.binding,
+  };
+  const entryRef = testkitEntryRef(options.internal ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' } : {});
+  const base = testkitObservation(options.internal ? { sourceInstanceId: configuredInstance.instance.sourceInstanceId } : {});
   if (base.outcome.kind !== 'present') throw new Error('Expected a present fixture');
   const observation = { ...base, outcome: { ...base.outcome, snapshot: { ...base.outcome.snapshot,
     ...(options.version === undefined ? {} : { version: options.version }),
@@ -820,7 +879,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
           loading: options.relationRowsLoading === true,
         });
         setRelationWindow = setWindow;
-        const scoped = <TriageEditTaskScope row={detail.row ?? row} instance={source.configuredInstance} disabled={false}
+        const scoped = <TriageEditTaskScope row={detail.row ?? row} instance={configuredInstance} disabled={false}
           {...(options.reading ? { reading: true } : {})}
           taskFields={detail.exactRead?.taskFields} taskVersion={detail.exactRead?.taskVersion} taskFieldChoices={detail.exactRead?.taskFieldChoices} onApplied={async () => {
             rereads++;
@@ -845,7 +904,8 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
       }),
       surfaceContext: createSurfaceContextFixture({ targetedContributions: targeted,
         ...(options.viewerAccountId === undefined ? {} : { accountScope: { serverId: 'fixture-home', accountId: options.viewerAccountId } }) }),
-      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: scope }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: scope,
+        ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }) }),
       // Host Action transport is the genuine boundary; field drafts and capability decisions stay real.
       handlers: { openExternalLink: async ({ url }) => { opened.push(url); },
         notify: async ({ message }) => { notifications.push(message); }, executeAction: ({ action, input }) => {
@@ -883,7 +943,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
           }
           if (options.refuse) return { kind: 'refused', reason: 'unsupportedField' };
           return options.uncertain ? { kind: 'uncertain' } : { kind: 'applied', observation: {
-            ...source.getResult, kind: 'present', localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId: entryRef.entryId },
+            ...sourceFixture.getResult, kind: 'present', localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId: entryRef.entryId },
             locator: row.content!.outcome.locator, snapshot: row.content!.outcome.snapshot,
             viewer: { involvement: [] },
           } };
@@ -948,6 +1008,38 @@ it('names the viewing Account in Assignees through the Account display owner and
   expect(document.querySelector('[placeholder="Separate names with commas"]')).toBeNull();
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'octocat' })); });
   expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: [accountId] }]);
+});
+
+it('keeps names of multiple existing assignees visible while a new search loads', async () => {
+  const requests: HostPeopleDirectoryRequest[] = [];
+  let finishSearch!: React.Dispatch<React.SetStateAction<boolean>>;
+  const { fixture } = await mountEditor({
+    internal: true, viewerAccountId: 'viewer-account', fields: ['assigneeIds'],
+    values: { assigneeIds: ['bob-account', 'grace-account'] },
+    peopleDirectory: (request) => {
+      requests.push(request);
+      const [settled, setSettled] = React.useState(false);
+      finishSearch = setSettled;
+      return {
+        status: !request.enabled ? 'idle' : request.query && !settled ? 'loading' : 'ready',
+        retry: () => undefined,
+        searchable: true,
+        people: !request.enabled ? [] : request.query
+          ? (settled ? [{ accountId: 'ann-account', name: 'Ann Lee' }] : [])
+          : [{ accountId: 'bob-account', name: 'Bob Jones' }, { accountId: 'grace-account', name: 'Grace Hopper' }],
+      };
+    },
+  });
+  const unopened = await fixture.getByRole('button', { name: 'Assignees, bob-account, grace-account' });
+  expect(requests.every(request => !request.enabled)).toBe(true);
+  await act(async () => { await fixture.press(unopened); });
+  await expect(fixture.getByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
+  await typeAssigneeQuery('ann');
+  await expect(fixture.queryByRole('menuitemcheckbox', { name: 'Ann Lee' })).resolves.toBeUndefined();
+  await expect(fixture.queryByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
+  await act(async () => { finishSearch(true); });
+  await expect(fixture.getByRole('menuitemcheckbox', { name: 'Ann Lee' })).resolves.toBeDefined();
+  await expect(fixture.getByRole('button', { name: 'Assignees, Bob Jones, Grace Hopper' })).resolves.toBeDefined();
 });
 
 it.each(['Mara', null])('uses the shared task assignee display without exposing its Account id (name: %s)', async assigneeLabel => {
