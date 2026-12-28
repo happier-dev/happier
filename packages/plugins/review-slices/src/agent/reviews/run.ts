@@ -169,16 +169,19 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
     return names.filter(name => /^[A-Za-z0-9_-]+\.json$/u.test(name)).map(name => name.slice(0, -5)).sort();
   };
   const common = ['--no-input', '--root', input.cwd, '--state-dir', directory, '--json'];
+  const commonFiles: string[] = [];
   const providerArgs = [
     ...(input.provider ? ['--provider', input.provider] : []),
     ...(input.model ? ['--model', input.model] : []),
     ...(input.reasoningEffort ? ['--reasoning-effort', input.reasoningEffort] : []),
   ];
-  const invoke = async (args: readonly string[]) => {
+  const invoke = async (args: readonly string[], files: readonly string[] = []) => {
     checkCancellation(input.signal);
     input.onProgress?.();
+    const requiredFiles = [...commonFiles, ...files];
     const request = { executable: { kind: 'managedDependency', id: 'review-executable' } as const,
       args: [...args, ...common], cwd: input.cwd,
+      ...(requiredFiles.length ? { requiredFiles } : {}),
       // Clawpatch has no unlimited option. The containing Run ends a slice.
       env: { ...input.environment, CLAWPATCH_PROVIDER_TIMEOUT_MS: '2147483647' }, unsetEnvKeys: input.unsetEnvKeys };
     const options = { signal: input.signal, outputDelivery: 'invocation' } as const;
@@ -239,6 +242,7 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
       provider: { ...config.provider, codexConfig: input.codexConfig ?? {} },
     }));
     common.unshift('--config', configPath);
+    commonFiles.push(configPath);
   }
   // Mapping can drop deleted paths from an otherwise active slice.
   const previousPaths = new Map(defaultHunt && initialized
@@ -333,7 +337,8 @@ async function selectAndReview(input: RunClawpatchReviewInput, selectionDirector
     ...(input.mode === 'deslopify' ? ['--mode', input.mode] : []),
     ...(input.jobs === undefined ? [] : ['--jobs', String(input.jobs)]),
     ...(featureIds ? [] : scopeArgs),
-    ...(input.instructions ? ['--prompt-file', promptPath] : []), ...providerArgs]);
+    ...(input.instructions ? ['--prompt-file', promptPath] : []), ...providerArgs],
+    [...(featureIds ? [selectionPath] : []), ...(input.instructions ? [promptPath] : [])]);
   if (countOnly) {
     requireSuccess(result);
     return readDryRunFeatureIds(decode(result)).length;

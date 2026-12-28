@@ -386,6 +386,34 @@ describe('native clawpatch review', () => {
     await expect(readdir(state!)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await f.git('status', '--porcelain')).toBe('');
   });
+  it('declares the config, selection and prompt to the native launcher', async () => {
+    const f = await fixture();
+    const declared: string[][] = [];
+    const checkLaunch = async (request: Parameters<typeof f.exec.run>[0]) => {
+      if (request.executable.kind !== 'managedDependency') return;
+      const args = request.args ?? [];
+      const files = ['--config', '--feature-list', '--prompt-file'].flatMap(flag => {
+        const index = args.indexOf(flag);
+        return index === -1 ? [] : [args[index + 1]!];
+      });
+      if (!files.length) return;
+      expect(request.requiredFiles).toEqual(expect.arrayContaining(files));
+      declared.push(await Promise.all(files.map(path => readFile(path, 'utf8'))));
+    };
+    const result = await runClawpatchReview({
+      exec: {
+        async run(request, options) { await checkLaunch(request); return f.exec.run(request, options); },
+        async spawn(request, options) { await checkLaunch(request); return f.exec.spawn(request, options); },
+      },
+      fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a', signal: f.controller.signal,
+      codexConfig: { model_provider: 'chosen' }, featureIds: ['slice-a'], instructions: 'Check transaction recovery.',
+    });
+    expect(result.nativeRunId).toEqual(expect.any(String));
+    expect(declared).toEqual([
+      [expect.stringContaining('"model_provider":"chosen"')],
+      [expect.stringContaining('"model_provider":"chosen"'), 'slice-a\n', 'Check transaction recovery.'],
+    ]);
+  });
   it('lets the native process release an abandoned slice after Stop and start', async () => {
     const f = await fixture();
     const started = f.pauseNextReview();
