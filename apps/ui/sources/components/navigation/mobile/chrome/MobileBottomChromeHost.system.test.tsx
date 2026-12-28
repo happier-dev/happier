@@ -13,6 +13,8 @@ import { InboxSummaryProvider } from '@/hooks/inbox/useInboxSummary';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionNavigationCursor } from '@/sync/domains/session/navigation/sessionNavigationCursor';
 import { clearSessionNavigationCursor, publishSessionNavigationCursor } from '@/sync/domains/session/navigation/sessionNavigationCursorStore';
 import '@/sync/syncEngine';
@@ -28,6 +30,7 @@ import { resolveSessionCockpitMobileCatalog } from '@/components/workspaceCockpi
 import { WorkflowsDestinationIndex } from '@/components/workflows/library/WorkflowsDestinationIndex';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
+import * as retainedMessages from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import type { SystemTabItem } from './SystemTabBar';
 import type { DiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
 let sessionChrome: string | null = null;
@@ -56,6 +59,7 @@ const route = vi.hoisted(() => ({ pathname: '/', params: {} as Record<string, st
 const device = vi.hoisted(() => ({ width: 390, height: 844, isPad: false }));
 const keyboard = vi.hoisted(() => ({ listeners: new Map<string, Set<(event: unknown) => void>>() }));
 const native = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
+const announce = vi.hoisted(() => vi.fn());
 const navigation = vi.hoisted(() => ({ replace: vi.fn(), navigate: vi.fn(), dismissTo: vi.fn(), setParams: vi.fn(), push: vi.fn() }));
 
 vi.mock('expo-router', async () => {
@@ -70,6 +74,7 @@ vi.mock('expo-router', async () => {
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock(
     { platformOS: 'ios' }, {
         Platform: { get isPad() { return device.isPad; } },
+        AccessibilityInfo: { announceForAccessibility: announce },
         useWindowDimensions: () => ({ width: device.width, height: device.height, scale: 3, fontScale: 1 }),
         Keyboard: {
             addListener: (name: string, callback: (event: unknown) => void) => {
@@ -158,6 +163,8 @@ async function connect(workflowLibrary?: 'filled' | 'empty' | 'unavailable') {
 
 afterEach(async () => {
     clearSessionNavigationCursor();
+    setScreenSharingPrivacyActive(false);
+    vi.restoreAllMocks();
     standardCleanup(); projectChrome = null; discussionChrome = null; sessionChrome = null; await connection?.dispose(); connection = undefined;
 });
 
@@ -343,11 +350,24 @@ describe('system bottom chrome through the real host', () => {
 
     it('routes native swipes and accessibility steps through the Session order, respecting disabled and hidden input', async () => {
         const serverId = connection!.home.id;
-        const sessions = ['newer', 'current', 'older'].map(id => createSessionFixture({ id, serverId }));
-        storage.setState({ sessions: Object.fromEntries(sessions.map(session => [session.id, session])), settings: {
+        const sessions = ['newer', 'current', 'hidden', 'older'].map(id => createSessionFixture({
+            id, serverId, metadata: { name: id, path: '/work', host: 'dev' },
+        }));
+        const messages = Array.from({ length: 250 }, (_, i) => ({
+            id: `message-${i}`, kind: 'agent-text' as const, localId: null, createdAt: i, text: `Reply ${i}`,
+        }));
+        const history = createSessionMessagesFixture({ isLoaded: true,
+            messageIdsOldestFirst: messages.map(message => message.id),
+            messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+        });
+        storage.setState({ sessions: Object.fromEntries(sessions.map(session => [session.id, session])),
+            sessionMessages: Object.fromEntries(sessions.map(session => [session.id, history])), settings: {
             ...storage.getState().settings, sessionCockpitSwipeNavigationEnabled: true,
             sessionCockpitSwipeAlwaysSessionsEnabled: true, sessionCockpitSwipeSource: 'list',
+            sessionListHiddenTagIdsWhileRecording: { [serverId]: ['private'] },
         } });
+        storage.getState().setSessionTagAssignmentsOptimistic(serverId, 'hidden', ['private']);
+        setScreenSharingPrivacyActive(true);
         publishSessionNavigationCursor(buildSessionNavigationCursor({
             identity: { origin: 'session-list', sourceScopeKey: 'native-bar', storageKind: 'all' },
             items: sessions.map(session => ({ type: 'session', sessionId: session.id, serverId })), nowMs: 0,
@@ -361,6 +381,7 @@ describe('system bottom chrome through the real host', () => {
                 direction, source, translationX, translationY: 0, velocityX: 0, maxAbsTranslationX: distance,
             } }));
         };
+        const transcriptReads = vi.spyOn(retainedMessages, 'readStoredSessionMessagesForAddress');
         expect(bar().props.sessionSwipeEnabled).toBe(true);
         await send('next', 'swipe', 20);
         expect(navigation.navigate).not.toHaveBeenCalled();
@@ -388,6 +409,10 @@ describe('system bottom chrome through the real host', () => {
         expect(bar().props.sessionSwipeEnabled).toBe(false);
         expect(bar().props.sessionNavigationLabels).toBeNull();
         await send('next', 'accessibility'); expect(navigation.navigate).not.toHaveBeenCalled();
+        expect(announce.mock.calls).toEqual(['older', 'newer', 'older'].map(name => [
+            t('phoneNav.switcher.switchedTo', { name }),
+        ]));
+        expect(transcriptReads).toHaveBeenCalledTimes(0);
     });
 
     it('renders main definitions including Projects and preserves one anchor across keyboard, hidden routes and family changes', async () => {

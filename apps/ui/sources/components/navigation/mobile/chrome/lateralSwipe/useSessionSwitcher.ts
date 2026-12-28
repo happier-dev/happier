@@ -39,6 +39,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
     buildSessionSwitcherAddressIndex,
+    readFirstSessionSwitcherLanding,
     readSessionSwitcherRows,
     type SessionSwitcherRow,
     type SessionSwitcherTabPresentation,
@@ -86,7 +87,7 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
     latest.current = { ...params, routerOps, draftScope, navigateToSession };
     const burst = React.useRef<Burst | null>(null);
 
-    const prepare = React.useCallback((): SessionSwitcherPrepared => {
+    const readOrder = React.useCallback(() => {
         const { sessionId, serverId, routerOps: workspaceOps, draftScope: scope } = latest.current;
         const storeState = storage.getState();
         const state = storeState as unknown as Parameters<typeof readSessionSwitcherRows>[0]['state'];
@@ -147,6 +148,11 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
             : fastMru;
         const pool = resolveSessionSwitcherRecentPool({ currentKey, mruSessionKeys: normalizedMru, openTabs });
         const listSessionKeys = cursorEntries.map((entry) => entry.sessionKey);
+        return { state, scope, up, side, isSessionVisible, currentKey, listSessionKeys, pool, addressByKey, tabsById, tabsSynced: openTabs.length >= 2 } as const;
+    }, []);
+
+    const prepare = React.useCallback((): SessionSwitcherPrepared => {
+        const { state, scope, up, side, isSessionVisible, currentKey, listSessionKeys, pool, addressByKey, tabsById, tabsSynced } = readOrder();
         const nowMs = Date.now();
         const rowCache = new Map<string, SessionSwitcherRow | null>();
         const read = (entries: Parameters<typeof readSessionSwitcherRows>[0]['entries']): SessionSwitcherRow[] => {
@@ -187,12 +193,12 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
             },
             sources: { up, next: side, previous: side },
             current,
-            tabsSynced: openTabs.length >= 2,
-            flickOrder: { rows: flickRows, index: current ? previous.length : -1, cycle: up === 'recent' && openTabs.length >= 2 },
+            tabsSynced,
+            flickOrder: { rows: flickRows, index: current ? previous.length : -1, cycle: up === 'recent' && tabsSynced },
         };
-    }, [visibility]);
+    }, [readOrder, visibility]);
 
-    const open = React.useCallback((row: SessionSwitcherRow) => {
+    const open = React.useCallback((row: Pick<SessionSwitcherRow, 'target' | 'title'>) => {
         const { navigateToSession: navigate, routerOps: workspaceOps } = latest.current;
         const phone = workspaceOps?.read().phone ?? null;
         if (row.target.kind === 'tab') phone?.activateTab(row.target.tabId);
@@ -231,11 +237,13 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
     }, []);
 
     const step = React.useCallback((direction: SessionNavigationDirection): boolean => {
-        const row = prepare().rows[direction][0];
+        const { state, side, isSessionVisible, currentKey, listSessionKeys, pool, addressByKey, tabsById } = readOrder();
+        const entries = resolveSessionSwitcherDirectionalEntries({ source: side, direction, currentKey, listSessionKeys, pool });
+        const row = readFirstSessionSwitcherLanding(entries, { state, addressByKey, tabsById, isSessionVisible });
         if (!row) return false;
         open(row);
         return true;
-    }, [open, prepare]);
+    }, [open, readOrder]);
 
     return React.useMemo(() => ({ prepare, open, flick, step }), [flick, open, prepare, step]);
 }
