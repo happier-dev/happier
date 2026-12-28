@@ -575,10 +575,10 @@ describe('ArtifactEditor', () => {
     });
 
     it('publishes a settled unavailable Session title through real route hydration and workspace wiring', async () => {
-        await restoreEditorHome('https://missing-destination-title.test');
-        // The canonical hydration owner settles an unknown qualified Home as missing.
-        // It cannot be confused with an uncached Session on a known Home.
-        const serverId = 'unknown-home';
+        const serverId = await restoreEditorHome('https://missing-destination-title.test');
+        // A signed-in Home can mount the route and answer its Session read with authoritative absence.
+        homes.answer(serverId, 'GET /v2/sessions/missing', { status: 404, body: { error: 'Session not found' } });
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(homes.request);
         const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
         const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -610,6 +610,7 @@ describe('ArtifactEditor', () => {
         await vi.waitFor(() => expect(screen.root.findByType('MissingSessionRoute').props.state).toMatchObject({ kind: 'missing', sessionId: 'missing' }));
         expect(screen.root.findByType('MissingSessionTitle').props.title).toBe('errors.sessionDeleted');
         await screen.unmount();
+        fetch.mockRestore();
     });
 
     it('guards the mounted artifact tab and navigation, preserving a cancelled or refused draft and saving before departure', async () => {
