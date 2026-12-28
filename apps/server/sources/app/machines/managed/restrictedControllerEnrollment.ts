@@ -18,7 +18,7 @@ import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBro
 
 /** Foreground encrypted starts require Restricted enrollment and the sealed first start. */
 export function readEncryptedHomeComputerStartReadiness(): boolean {
-    return false;
+    return true;
 }
 
 type Issue = Extract<z.infer<typeof ManagedRestrictedEnrollmentActionV1Schema>['restrictedEnrollment'], { kind: 'issue' }>;
