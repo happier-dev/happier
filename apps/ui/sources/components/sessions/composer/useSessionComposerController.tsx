@@ -9099,7 +9099,8 @@ export function useSessionComposerController({
                                         if (!existingSessionComposerOwner.holdSubmitted(semanticDraftSnapshot.composerCurrentness, sentMessage.localId)) return;
                                         if (composerPresentationMountedRef.current) setComposerDocumentRenderEpoch((current) => current + 1);
                                         if (sessionAccountScope) {
-                                            return flushSessionDraftLocally({ scope: sessionAccountScope, address: sessionComposerRef });
+                                            // Send doesn't wait for this device's storage; a failed save shows in the draft's status.
+                                            flushSessionDraftLocally({ scope: sessionAccountScope, address: sessionComposerRef }).catch(() => {});
                                         }
                                     },
                                     restore: (errorCode) => returnUnarrivedSend({
