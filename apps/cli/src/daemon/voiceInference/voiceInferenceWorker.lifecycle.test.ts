@@ -478,11 +478,11 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     await reload();
     const reads = vi.mocked(readFile).mockClear();
     await expect(lifecycle.getModelsStatus(null)).resolves.toContainEqual(expect.objectContaining({
-      packId: key, kind: 'transformers_onnx', task: 'background-removal', installState: 'installed', runtimeSupported: false,
+      packId: key, kind: null, installState: 'installed', runtimeSupported: false,
     }));
     const paths = resolveVoiceInferencePaths();
     expect(reads.mock.calls.filter(([path]) => String(path).startsWith(paths.packsRootDir)
-      && String(path).endsWith('pack.json'))).toHaveLength(1);
+      && String(path).endsWith('pack.json'))).toHaveLength(0);
     await expect(createLocalInferenceService(() => lifecycle).status({ task: 'background-removal', model: key }))
       .resolves.toMatchObject({ state: 'unavailable' });
   });

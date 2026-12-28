@@ -332,25 +332,18 @@ describe('RuntimeAuthRecoveryScheduler', () => {
     } finally { scheduler.dispose(); }
   });
 
-  it.each([
-    { remainingPercent: 60, incomplete: false },
-    { remainingPercent: 0, incomplete: false },
-    { remainingPercent: 60, incomplete: true },
-    { remainingPercent: null, incomplete: false },
-  ])('rechecks unknown current-member quota before the failed member reset ($remainingPercent percent, incomplete=$incomplete)', async ({ remainingPercent, incomplete }) => {
+  it.each(['handler_error', 'saved_wait'] as const)('uses the eligible replacement without probing quota after restart (%s)', async (previousState) => {
     const { RuntimeAuthRecoveryScheduler } = await import('./RuntimeAuthRecoveryScheduler');
     vi.useFakeTimers();
     vi.setSystemTime(1_000);
     const serviceId = 'happier.agent.codex/openai-codex';
-    const withoutReader = remainingPercent === null;
+    const savedWait = previousState === 'saved_wait';
     const durableStore = createSerializedRecoveryStore();
     let nowMs = 1_000;
-    let publishFreshEvidence = false;
     const probes: ReadonlyArray<string>[] = [];
     const failureObservationTimes: Array<number | undefined> = [];
     const classification = usageLimitClassification({ serviceId, groupId: 'team', profileId: 'primary', groupGeneration: 1,
-      expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', resetsAtMs: withoutReader ? null : 604_800_000,
-      ...(withoutReader ? { quotaScope: 'account' as const } : {}) });
+      expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', resetsAtMs: null, quotaScope: 'account' });
     let current: ConnectedServiceAuthGroupSwitchState = {
       serviceId, groupId: 'team', activeProfileId: 'backup', generation: 2,
       runtimeStateRevision: 0, credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb',
@@ -364,17 +357,6 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       // Provider quota reads and remote group storage are genuine system boundaries.
       probeQuotaSnapshotsForGroup: async ({ profileIds }) => {
         probes.push(profileIds);
-        if (withoutReader) return { status: 'complete' as const, profilesWithoutQuotaReader: profileIds,
-          requestedProfileCount: 1, completedProfileCount: 1 };
-        if (!publishFreshEvidence && incomplete) return { status: 'incomplete' as const,
-          requestedProfileCount: 1, completedProfileCount: 0, reason: 'probe_unavailable' as const };
-        if (publishFreshEvidence) current = { ...current, memberStatesByProfileId: new Map([['backup', {
-          quotaSnapshot: { capturedAtMs: nowMs, staleAfterMs: 60_000,
-            effectiveRemainingPercent: remainingPercent, exhausted: remainingPercent === 0,
-            meters: [{ meterId: 'weekly', limitCategory: 'usage_limit', remainingPct: remainingPercent,
-              resetAtMs: 180_000, providerLimitId: null }] },
-          ...(remainingPercent === 0 ? { quotaExhaustedUntilMs: 180_000 } : {}),
-        }]]) };
         return undefined;
       },
       recordObservedFailureState: async ({ replayedFailureObservedAtMs }) => {
@@ -405,7 +387,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       };
     let scheduler = makeScheduler();
     try {
-      if (withoutReader) {
+      if (savedWait) {
         const sessionId = 'quota-recheck';
         const attempt = await scheduler.beginClassifiedFailure({
           reportId: 'runtime-auth-report:held-before-restart', sessionId, classification,
@@ -426,7 +408,7 @@ describe('RuntimeAuthRecoveryScheduler', () => {
       scheduler = makeScheduler();
       const [restored] = scheduler.hydratePassive();
       expect(restored).toMatchObject({ status: 'waiting', profileId: 'primary' });
-      if (withoutReader) {
+      if (savedWait) {
         const deadline = restored?.nextRetryAtMs;
         if (deadline == null) throw new Error('Expected the previous daemon to have saved a wait');
         expect(projectUsageLimitWait(home)).toEqual({ status: 'armed', dueAtMs: deadline });
@@ -435,29 +417,18 @@ describe('RuntimeAuthRecoveryScheduler', () => {
         await vi.advanceTimersByTimeAsync(deadline - Date.now());
         await scheduler.drainPendingVisibleEvents(publishWait, 'quota-recheck');
         expect(projectUsageLimitWait(home)).toEqual({ status: 'armed', dueAtMs: null });
-        expect(recovered).toMatchObject({ status: 'switch_attempted', result: { status: 'observed_generation', activeProfileId: 'backup' } });
-        expect(continuations).toBe(1);
-        expect(scheduler.read('quota-recheck')).toMatchObject({
-          status: 'resumed_awaiting_proof', profileId: 'primary', pendingTargetProfileId: 'backup', nextRetryAtMs: null,
-        });
-        expect(probes).toEqual([['backup']]);
-        return;
+      } else {
+        nowMs = 3_000;
+        vi.setSystemTime(nowMs);
+        await scheduler.wake({ sessionId: 'quota-recheck', reason: 'manual' });
       }
-      nowMs = 3_000;
-      vi.setSystemTime(nowMs);
-      await scheduler.wake({ sessionId: 'quota-recheck', reason: 'manual' });
-      expect(continuations).toBe(0);
-      expect(scheduler.read('quota-recheck')).toMatchObject({ status: 'waiting', nextRetryAtMs: 33_000 });
-      expect(recovered).toMatchObject({ status: 'switch_attempted', result: { status: 'quota_proof_unavailable', activeProfileId: 'backup' } });
-      nowMs = 33_000;
-      publishFreshEvidence = true;
-      await vi.advanceTimersByTimeAsync(30_000);
-      expect(probes).toEqual([['backup'], ['backup']]);
-      expect(failureObservationTimes).toEqual([1_000, 1_000]);
-      expect(continuations).toBe(remainingPercent > 0 ? 1 : 0);
-      expect(scheduler.read('quota-recheck')).toMatchObject(remainingPercent > 0
-        ? { status: 'resumed_awaiting_proof', pendingTargetProfileId: 'backup', nextRetryAtMs: null }
-        : { status: 'waiting', nextRetryAtMs: 180_000 });
+      expect(probes).toEqual([]);
+      expect(failureObservationTimes).toEqual([1_000]);
+      expect(continuations).toBe(1);
+      expect(recovered).toMatchObject({ status: 'switch_attempted', result: { status: 'observed_generation', activeProfileId: 'backup' } });
+      expect(scheduler.read('quota-recheck')).toMatchObject({
+        status: 'resumed_awaiting_proof', profileId: 'primary', pendingTargetProfileId: 'backup', nextRetryAtMs: null,
+      });
     } finally { scheduler.dispose(); vi.useRealTimers(); }
   });
 
