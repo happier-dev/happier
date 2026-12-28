@@ -875,13 +875,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     // authority: the Home answers only for the ones this viewer may open.
     const previousMentionedSessionAddressesRef = React.useRef<readonly Readonly<{ serverId: string; sessionId: string }>[]>([]);
     const mentionedSessionAddresses = React.useMemo(() => {
-        const nextIds = [...new Set(messages.flatMap((message) => [
-            ...(message.content ? readDiscussionMentionedParticipantIdsV1(message.content).mentionedSessionIds : []),
-            ...(message.participantDeliveryV1?.map((delivery) => delivery.participantSessionId) ?? []),
-            // Every Agent answer's byline names the Session that answered (a Bot asked by a person, a reviewer
-            // a Workflow started, a suggested edit's author), through the same title projection.
-            ...(message.producerV1?.kind === 'agent' ? [message.producerV1.sessionId] : []),
-        ]))];
+        const nextIds = [...new Set([
+            ...messages.flatMap((message) => [
+                ...(message.content ? readDiscussionMentionedParticipantIdsV1(message.content).mentionedSessionIds : []),
+                ...(message.participantDeliveryV1?.map((delivery) => delivery.participantSessionId) ?? []),
+                // Every Agent answer's byline names the Session that answered (a Bot asked by a person, a reviewer
+                // a Workflow started, a suggested edit's author), through the same title projection.
+                ...(message.producerV1?.kind === 'agent' ? [message.producerV1.sessionId] : []),
+            ]),
+            ...Object.values(snapshot.mutations).flatMap(item => item.discussionId === discussionId && item.status !== 'observed_success'
+                ? item.mentionedSessionIds ?? [] : []),
+        ])];
         const prev = previousMentionedSessionAddressesRef.current;
         if (prev.length === nextIds.length && prev.every((entry, index) => entry.serverId === props.scope.serverId && entry.sessionId === nextIds[index])) {
             return prev;
@@ -889,7 +893,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const next = nextIds.map((sessionId) => ({ serverId: props.scope.serverId, sessionId }));
         previousMentionedSessionAddressesRef.current = next;
         return next;
-    }, [messages, props.scope.serverId]);
+    }, [discussionId, messages, props.scope.serverId, snapshot.mutations]);
     // A Session nobody has listed or opened here has no readable name yet, so the thread asks for the ones it names.
     useSessionContentDemand(mentionedSessionAddresses, { tag: 'discussion.hydrateNamedSessions', hydrate: 'unsettled',
         contentDemand: 'list-display', active: threadViewed && !accessRevoked });

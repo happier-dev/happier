@@ -16,6 +16,8 @@ import { attachSessionHumanPresenceSocket } from '@/sync/domains/session/humanPr
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import type { DiscussionRepositoryClient } from '@/sync/ops/discussions/discussionRepository';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
@@ -403,6 +405,26 @@ describe('DiscussionDetailsView visible read', () => {
         await act(async () => { (transcriptProps.current!.onStartReached as () => void)(); });
         await vi.waitFor(() => expect(shownSeqs()).toEqual(rows.map(row => row.seq)));
         expect(scrollToIndex).toHaveBeenCalledTimes(reveals.length);
+    });
+
+    it('names a readable Session in the waiting preview of a submitted post', async () => {
+        const { post } = installNetwork(() => [message(1, true)]);
+        post.mockResolvedValueOnce({ kind: 'failed', errorCode: 'discussion_access_forbidden', missingAccountIds: ['alex'] });
+        const sessionId = 'waiting-review-session';
+        const session = createSessionFixture({ id: sessionId, serverId: address.serverId });
+        getStorage().setState({ sessions: { [sessionId]: { ...session, metadata: { ...session.metadata!, name: 'Release review' } } } });
+        const content: DiscussionMessageContentV1 = { v: 1, parts: [
+            { t: 'text', text: 'Could you check this, ' },
+            { t: 'mention', participant: { kind: 'session', sessionId } },
+        ] };
+        const screen = await renderScreen(<DiscussionDetailsView target={target} active standaloneSurface />);
+        await vi.waitFor(() => expect(composerProps.current).not.toBeNull());
+        await act(async () => { composerProps.current!.onSend(content); });
+        await vi.waitFor(() => expect(post.mock.calls[0]?.[0].content).toEqual(content));
+        await vi.waitFor(() => {
+            const preview = screen.findAllByType(MarkdownView).find(node => node.props.markdown?.includes('Could you check this'));
+            expect(preview?.props.inlineReferences.resolve(`session:${sessionId}`)).toMatchObject({ label: 'Release review' });
+        });
     });
 
     it('opens route focus for navigation without turning a new post into a reply', async () => {
