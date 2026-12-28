@@ -19796,12 +19796,18 @@ describe('installed Session widget through the mounted plugin controller', () =>
             await import('@/components/appShell/panes/details/surfaces/pluginDetailsDestination');
         const { storage } = await import('@/sync/domains/state/storage');
         const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PluginOpenableContentViewerContributionV1Schema } = await import('@happier-dev/protocol/plugins/openableContentViewerV1');
         const ui = plugin.manifest.contributes.ui;
-        const viewer = plugin.manifest.contributes.openableContentViewers?.find(viewer => viewer.extensions?.includes('.sqlite')
-            && ui?.views?.some(view => view.id === viewer.destination && view.container === 'detailsTab' && view.target.kind === kind));
+        const viewer = plugin.manifest.contributes.openableContentViewers
+            ?.map(viewer => PluginOpenableContentViewerContributionV1Schema.parse(viewer))
+            .filter(viewer => 'destination' in viewer)
+            .find(viewer => viewer.extensions?.includes('.sqlite')
+                && ui?.views?.some(view => view.id === viewer.destination && view.container === 'detailsTab' && view.target.kind === kind));
         const view = ui?.views?.find(view => view.id === viewer?.destination);
         const renderer = ui?.renderers?.find(renderer => renderer.id === view?.renderer);
-        if (!viewer || !view || renderer?.kind !== 'reactNative') throw new Error('Missing Database file viewer');
+        if (!viewer || !view || renderer?.kind !== 'reactNative' || typeof renderer.artifact !== 'string') {
+            throw new Error('Missing Database file viewer');
+        }
         const { rawProjection, occurrenceId, sourceCustody } = await mountedCiReadFixture(kind, '', {
             manifest: plugin.manifest, artifactId: renderer.artifact, rendererId: renderer.id,
         });
@@ -20278,7 +20284,9 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const ui = plugin.manifest.contributes.ui;
         const view = ui?.views?.find(view => view.container === 'appPage' && view.placement?.kind === 'rail');
         const renderer = ui?.renderers?.find(renderer => renderer.id === view?.renderer);
-        if (!ui || !view || renderer?.kind !== 'reactNative') throw new Error('Expected the Databases rail page');
+        if (!ui || !view || renderer?.kind !== 'reactNative' || typeof renderer.artifact !== 'string') {
+            throw new Error('Expected the Databases rail page');
+        }
         const localId = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
         const { artifactGraph, manifest, rawProjection } = await mountedCiReadFixture('app', localId, {
             // This harness mounts the catalogue directly, outside the route and its navigation bindings.

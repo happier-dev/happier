@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkflowCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { WorkflowStepSchema, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -26,18 +27,23 @@ const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMe
 const { WorkflowConditionEditor } = await import('./WorkflowConditionEditor');
 const { WorkflowEventValueContext } = await import('./WorkflowEventValueContext');
 
-const check = { kind: 'step' as const, id: 'check', name: 'Check the build',
+const check = WorkflowStepSchema.parse({
+    kind: 'step', id: 'check', name: 'Check the build',
     document: { text: 'Check it', references: [], attachments: [] },
-    result: { kind: 'json' as const, schema: { type: 'object' as const, additionalProperties: false, required: ['passed', 'failures', 'tests', 'verdict'], properties: {
-        passed: { type: 'boolean' as const },
-        failures: { type: 'array' as const, items: { type: 'string' as const } },
-        tests: { type: 'number' as const },
-        verdict: { type: 'string' as const, enum: ['ship', 'hold'] },
-    } } } };
-const consumer = { kind: 'if' as const, id: 'gate', when: { kind: 'exists' as const, value: { kind: 'literal' as const, value: true } },
-    then: [{ kind: 'step' as const, id: 'fix', document: { text: 'Fix it', references: [], attachments: [] } }], otherwise: [] };
+    result: { kind: 'json', schema: { type: 'object', additionalProperties: false, required: ['passed', 'failures', 'tests', 'verdict'], properties: {
+        passed: { type: 'boolean' },
+        failures: { type: 'array', items: { type: 'string' } },
+        tests: { type: 'number' },
+        verdict: { type: 'string', enum: ['ship', 'hold'] },
+    } } },
+});
+const consumer = {
+    kind: 'if', id: 'gate', when: { kind: 'exists', value: { kind: 'literal', value: true } },
+    then: [WorkflowStepSchema.parse({ kind: 'step', id: 'fix', document: { text: 'Fix it', references: [], attachments: [] } })],
+    otherwise: [],
+} satisfies WorkflowBlock;
 const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'd', name: 'W', definition: createWorkflowDefinitionFixture({
-    blocks: [check, consumer] as never,
+    blocks: [check, consumer],
     inputs: [{ name: 'branch', valueType: 'string', required: true }],
 }) });
 const passed = { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: ['passed'] };

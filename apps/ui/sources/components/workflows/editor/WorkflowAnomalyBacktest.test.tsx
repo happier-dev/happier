@@ -43,8 +43,8 @@ it('says it is checking while a check the person pressed runs', async () => {
 });
 
 it.each([
-    { kind: 'anomaly', robustScoreThreshold: 3 },
-    { kind: 'percent_change', direction: 'increase', percentThreshold: 45 },
+    { kind: 'anomaly', robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 },
+    { kind: 'percent_change', direction: 'increase', percentThreshold: 45, minAbsoluteChange: 5, minPercentChange: 10 },
     { kind: 'threshold', direction: 'above', threshold: 50 },
 ] as const)('backtests $kind from the Workflow editor through its Machine series Action', async (policy) => {
     const action = WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1;
@@ -96,7 +96,6 @@ it.each([
 
     const condition = {
         ...policy, series: { kind: 'result', producer: { blockId: 'series', scope: { kind: 'current' } }, path: [] },
-        ...(policy.kind === 'threshold' ? {} : { minAbsoluteChange: 5, minPercentChange: 10 }),
         seasonality: 'none', cooldownMs: 0,
     } satisfies WorkflowCondition;
     const draft = buildWorkflowEditorDraftFromDefinition({

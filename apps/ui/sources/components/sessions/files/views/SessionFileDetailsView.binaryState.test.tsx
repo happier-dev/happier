@@ -10,6 +10,7 @@ installSessionFilesViewBoundaries({ confirmResult: true });
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
 const filePath = 'bin.dat';
+const accountId = 'alice';
 
 // Load the real shared graph at collection, outside the File journey's operation budget.
 await prepareSessionFilesViewTestkit();
@@ -17,6 +18,7 @@ beforeEach(async () => {
     standardCleanup();
     transfer = createSessionFileNativeTransferBoundary({ bytes: new Uint8Array([0, 1, 0, 2]), name: filePath });
     fixture = await createSessionFilesViewFixture({
+        accountId,
         serverIdentityId: 'srv_binary_file_details',
         machineCarrierOrigin: transfer.origin,
         request: transfer.request,
@@ -66,8 +68,8 @@ describe('SessionFileDetailsView (binary)', () => {
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
         const { SessionFileDetailsView } = await import('./SessionFileDetailsView');
         const machine = { ...fixture.storage.getState().machines[fixture.scope.machineId]!, active: false };
-        installTransferProjection({ serverId: fixture.scope.serverId, session: fixture.session, machine });
-        await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: fixture.scope.accountId }, [machine]);
+        installTransferProjection({ serverId: fixture.scope.serverId, accountId, session: fixture.session, machine });
+        await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId }, [machine]);
         const screen = await fixture.render(<SessionFileDetailsView serverId={fixture.home.id} sessionId="s1"
             scopeId="session:s1" filePath={filePath} />);
         expect(screen.findByType(SurfaceStateCard).props).toMatchObject({

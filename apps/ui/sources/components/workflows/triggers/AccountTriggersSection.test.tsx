@@ -3909,7 +3909,10 @@ describe('Account Workflow Library and settings', () => {
             try {
                 const buildAutomations = (pendingSet: ReadonlySet<string>) => ({
                     accountLifetime: account.accountLifetime,
-                    read: { sets: [], healthSources: [], attachedPage: undefined, loadMore: () => {}, status: 'ready' as const, retry: () => {}, acknowledge: () => {} },
+                    read: {
+                        sets: [], focused: true, healthSources: [], attachedPage: undefined, status: 'ready',
+                        loadMore: () => {}, retry: () => {}, acknowledge: () => {}, readCurrentSets: () => [],
+                    },
                     editor: { ...stableEditorCallbacks, pending: pendingSet },
                     selectedRows: sampleRows, rows: sampleRows, also: [], skippedNotSharedCount: 0,
                     setLinkOpen: contentSetOpen,
