@@ -131,7 +131,9 @@ const ESC_TO_INTERRUPT = /esc to interrupt/i;
 // (`✻ Crunched for 6s`) have no parenthesized group and must NOT match.
 const GENERATING_SPINNER_LINE = /(?:^|\n)[^\S\n]*[✶✻✽✳·∗*][^\S\n]+\S+…[^\S\n]*\(/u;
 const QUEUED_MESSAGE_BANNER = /press up to edit queued messages/i;
-const SWITCH_MODEL_DIALOG = /switch model\?/i;
+// Dialog titles own their screen row. Transcript prose can quote the same words, so detection also
+// requires the visible choices (see `switchModelDialogVisible` / `effortChangeDialogVisible`).
+const SWITCH_MODEL_DIALOG = /^[^\S\n]*switch model\?[^\S\n]*$/im;
 // Claude renders the focused-row cursor according to terminal capabilities. Real captures include
 // Unicode `❯`, narrow Unicode `›`, and ASCII `>`; treat them as one terminal presentation detail
 // everywhere that parses a selection row. This is deliberately narrower than normalizing arbitrary
@@ -160,10 +162,10 @@ const USAGE_LIMIT_AUTOMATIC_OPTION = /^wait here, then continue automatically(?:
 // Live probe 2026-06-11 (Claude Code 2.1.173, tmux): `/effort <level>` on a conversation cached at a
 // different effort opens "Change effort level? … ❯ 1. Yes, switch to <level>  2. No, go back".
 // Escape / "No, go back" prints `Kept effort level as <current>` (incident cmq8y3nlx, L6).
-const EFFORT_CHANGE_DIALOG = /change effort level\?/i;
+const EFFORT_CHANGE_DIALOG = /^[^\S\n]*change effort level\?[^\S\n]*$/im;
 // 2.1.274 startup nudge ("Use Fable 5.1 at high effort by default?"): the same effort decision,
 // rendered as an unindexed chooser ("Keep xhigh" / "Switch Fable 5.1 to high effort").
-const EFFORT_DEFAULT_NUDGE_DIALOG = /\buse\s+\S.*?\s+at\s+([a-z]+)\s+effort by default\?/i;
+const EFFORT_DEFAULT_NUDGE_DIALOG = /^[^\S\n]*use\s+\S.*?\s+at\s+([a-z]+)\s+effort by default\?[^\S\n]*$/im;
 // Selection-dialog option shape shared by every observed confirmation dialog (2.1.170 Switch
 // model?, 2.1.173 Change effort level?): a terminal focus glyph directly on a numbered option line.
 // Used to fail closed on dialogs we do NOT recognize. Composer prompt echoes (`❯ <prompt>`) only
@@ -879,15 +881,16 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     : visibleTail;
   const usageLimitWaitVisible = USAGE_LIMIT_WAIT_FOOTER.test(currentFooter);
 
-  const switchModelDialogVisible = SWITCH_MODEL_DIALOG.test(text);
+  const switchModelDialogVisible = visibleDialogSelection !== null && SWITCH_MODEL_DIALOG.test(selectionTail);
   const usageLimitDialogVisible = usageLimitSemanticMatch && visibleDialogSelection !== null;
   const resumeChoiceDialogOptions = resolveResumeChoiceDialogOptions(text, visibleDialogSelection);
   const resumeChoiceDialogVisible = resumeChoiceDialogOptions.length > 0;
   const safeguardPauseDialogOptions = resolveSafeguardPauseDialogOptions(text, visibleDialogSelection);
   const safeguardPauseDialogVisible = safeguardPauseDialogOptions.length > 0;
-  const effortChangeDialogVisible = EFFORT_CHANGE_DIALOG.test(text) || EFFORT_DEFAULT_NUDGE_DIALOG.test(text);
+  const effortChangeDialogVisible = visibleDialogSelection !== null
+    && (EFFORT_CHANGE_DIALOG.test(selectionTail) || EFFORT_DEFAULT_NUDGE_DIALOG.test(selectionTail));
   const effortChangeDialogTarget = effortChangeDialogVisible
-    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(text)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(text)?.[1])?.toLowerCase() ?? null)
+    ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(selectionTail)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(selectionTail)?.[1])?.toLowerCase() ?? null)
     : null;
   const trustFolderPromptVisible = TRUST_FOLDER_PROMPT.test(selectionTail)
     || isWorkspaceTrustSelection(visibleDialogSelection?.options ?? [])

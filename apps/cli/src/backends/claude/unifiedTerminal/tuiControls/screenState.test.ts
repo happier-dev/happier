@@ -406,6 +406,48 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
     expect(state.switchModelDialogVisible).toBe(true);
   });
 
+  it.each([
+    ['switch model', 'some "Switch model?" dialogs may offer a choice the app cannot submit.', 'switchModelDialogVisible'],
+    ['effort change', 'the "Change effort level?" dialog asks before re-reading history.', 'effortChangeDialogVisible'],
+    ['effort default nudge', 'Claude may ask to use Fable 5.1 at high effort by default? Answer no.', 'effortChangeDialogVisible'],
+  ] as const)('does not mistake transcript prose quoting the %s title for an open dialog', (_name, prose, key) => {
+    const idle = parseClaudeScreenState([
+      `● ${prose}`,
+      '────────────────────',
+      '❯ ',
+      '────────────────────',
+      '  ⏵⏵ auto mode on (shift+tab to cycle)',
+    ].join('\n'));
+    expect(idle[key]).toBe(false);
+    expect(isClaudeScreenReadyForInput(idle)).toBe(true);
+
+    const otherChooser = parseClaudeScreenState([
+      `● ${prose}`,
+      '',
+      'Use the experimental cache?',
+      '❯ 1. No, keep current behavior',
+      '  2. Yes, enable it',
+    ].join('\n'));
+    expect(otherChooser[key]).toBe(false);
+    expect(otherChooser.unrecognizedConfirmationDialogVisible).toBe(true);
+  });
+
+  it.each([
+    ['switch model', 'Switch model?', 'switchModelDialogVisible'],
+    ['effort change', 'Change effort level?', 'effortChangeDialogVisible'],
+  ] as const)('requires visible choices when the %s title stands alone on a transcript line', (_name, title, key) => {
+    const state = parseClaudeScreenState([
+      '● The dialog title is:',
+      `  ${title}`,
+      '────────────────────',
+      '❯ ',
+      '────────────────────',
+      '  ⏵⏵ auto mode on (shift+tab to cycle)',
+    ].join('\n'));
+    expect(state[key]).toBe(false);
+    expect(isClaudeScreenReadyForInput(state)).toBe(true);
+  });
+
   it('detects the native permission prompt', () => {
     const state = parseClaudeScreenState(CLAUDE_2_1_170.permissionPrompt);
     expect(state.permissionPromptVisible).toBe(true);
