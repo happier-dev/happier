@@ -57,7 +57,7 @@ import { createTargetActionExecutor, type TargetActionCurrentIntentRequest, type
 import { readTargetActionSecretInputs } from '@/plugins/runtime/invocation/targetActionSecretInputs';
 import type { TargetActionOperationProgressPort } from '@/plugins/runtime/invocation/targetActionRegistry';
 import type { PluginExternalActionContext } from '@/plugins/runtime/invocation/services/types';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
+import { isActionEnabledByActionsSettings, type ActionArtifactApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { isCalledAsInternalStep, omitInternalStep } from './internalStepSettings';
 import { isSharedRequesterActionV1, readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
@@ -724,7 +724,7 @@ export async function executeContributedAction(params: Readonly<{
     ? (definition: ResolvedActionDefinition, surfaceDefault: boolean, actionInput: unknown,
         contributedActionWrites: boolean,
         environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1,
-        includeOriginProfile = true) => {
+        includeOriginProfile = true, artifactApprovalScope?: ActionArtifactApprovalScopeV1) => {
         const manifestDefault = guestAgentChild
           ? pluginActionRequiresPresentUserIntent(definition, 'agent', actionInput, declarationAuthority) : surfaceDefault;
         const context = { ...reviewContext, ...(boundApprovalProfile ? { approvalProfile: boundApprovalProfile } : {}), surface: admittedReviewOperation || ownPressChild ? reviewContext?.surface
@@ -739,7 +739,7 @@ export async function executeContributedAction(params: Readonly<{
         const routing = resolveActionApprovalRouting({ actionId: ACTION_INVOKE_ACTION_ID_V1, profileActionId: contributedActionSettingsId,
           contributedActionWrites,
           spec: getActionSpec(ACTION_INVOKE_ACTION_ID_V1), settings: accountActionsSettings,
-          approvalScope: environmentAdmission?.scope ?? undefined,
+          approvalScope: environmentAdmission?.scope ?? artifactApprovalScope,
           ...(environmentAdmission?.targetApproval ? { targetApproval: environmentAdmission.targetApproval } : {}),
           defaultSafety: definition.safety, input: admittedReviewOperation ? reviewedInput : actionInput,
           defaultUiConfirmation: manifestDefault,
@@ -752,7 +752,7 @@ export async function executeContributedAction(params: Readonly<{
         // The person also chose Ask for this Action's plugin callers; it asks them too.
         const pluginAsk = (ownPressChild || guestAgentChild) && readExplicitActionApprovalPreferenceV1(contributedActionSettingsId,
           includeOriginProfile ? profiledActionsSettings : accountActionsSettings,
-          { ...context, surface: 'plugin' }, environmentAdmission?.scope ?? undefined) === true;
+          { ...context, surface: 'plugin' }, environmentAdmission?.scope ?? artifactApprovalScope) === true;
         return { routing, required: routing.deciderRequirement ?? (routing.required || routing.uiConfirmationRequired === true || pluginAsk) };
       }
     : undefined;
@@ -1385,10 +1385,12 @@ export async function executeContributedAction(params: Readonly<{
       ...(sourceAdmittedPolicy ? { isApprovalRequiredByActionSettings: () => sourceAdmittedPolicy.approvalRequired }
         : resolveContributedApproval ? {
           isApprovalRequiredByActionSettings: (manifestDefault: boolean, parsedInput?: unknown,
-            environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean) => {
+            environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean,
+            artifactApprovalScope?: ActionArtifactApprovalScopeV1) => {
             // The target owner parsed this invocation and decided whether it only reads before asking policy.
             // Consent binds its semantic operand, not schema-produced defaults.
-            const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, !isReadOnly, environmentAdmission);
+            const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, !isReadOnly,
+              environmentAdmission, true, artifactApprovalScope);
             approvalProfileSource = approval.routing.approvalProfileSource;
             return approval.required || (approval.routing.answeredBySavedAllow ? 'answeredBySavedAllow' : false);
           },

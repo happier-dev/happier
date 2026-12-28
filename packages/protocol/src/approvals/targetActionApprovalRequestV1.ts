@@ -22,7 +22,7 @@ import { DeviceLabelSchema } from '../auth/deviceLabel.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { PluginActionConfirmationInputFieldV2Schema } from '../plugins/actions/v2.js';
 import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
-import { AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
+import { ActionArtifactApprovalScopeV1Schema, AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 
 export const TARGET_ACTION_APPROVAL_LIMITS_V1 = Object.freeze({
@@ -71,6 +71,7 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   environmentApprovalScope: z.optional(z.nullable(z.extend(AdmittedActionEnvironmentApprovalScopeV1Schema, {
     inheritedEnvironmentId: z.optional(boundedId),
   }))),
+  artifactApprovalScope: z.optional(ActionArtifactApprovalScopeV1Schema),
   replayPlacement: z.optional(TargetActionApprovalReplayPlacementV1Schema),
   executionOriginV1: z.optional(ApprovalExecutionOriginV1Schema),
   /** Immutable host admission. Older target requests retain ordinary approval delegation. */

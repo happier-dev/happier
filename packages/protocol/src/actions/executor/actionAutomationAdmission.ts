@@ -241,7 +241,7 @@ function projectActionAutomationSubjectsWithKeysV1(args: ActionAutomationSelectA
     && (!sessionTargets || (sessionTargets.length === 1 && sessionTargets[0]?.sessionId === externalTarget.sessionId))) subjects.push({ role: 'context', subject: {
     kind: 'machine', serverId, machineId: sessionMachineId,
   } });
-  if (serverId && args.approvalScope) {
+  if (serverId && args.approvalScope && args.approvalScope.kind !== 'artifact') {
     const scope = args.approvalScope;
     subjects.push({ role: 'operand', subject: scope.kind === 'machine'
       ? { kind: 'machine', serverId, machineId: scope.machineId }

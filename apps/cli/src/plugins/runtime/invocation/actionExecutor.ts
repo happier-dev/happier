@@ -55,6 +55,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   answeredBySavedAllow?: ActionApprovalRoutingDecision['answeredBySavedAllow'];
   askedForSavedData?: TargetActionApprovalRequestV1['askedForSavedData'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
+  artifactApprovalScope?: import('@happier-dev/protocol/actions/actionSettings').ActionArtifactApprovalScopeV1;
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
   sourceCustody: PluginSourceCustodyV1;
   policyFingerprint: string;

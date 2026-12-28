@@ -108,6 +108,9 @@ vi.mock('@/text', async () => {
             if (key === 'actionPresentation.title' && params?.actionId === SECRET_REQUEST_ACTION_ID_V1) {
                 return actualText.t(key, params as Parameters<typeof actualText.t<'actionPresentation.title'>>[1]);
             }
+            if (key === 'sessionRemotePermissionGrants.consent.onTarget' && typeof params?.target === 'string') {
+                return actualText.t(key, { target: params.target });
+            }
             if (key === 'managedWake.starting') {
                 return actualText.t(key, params as Parameters<typeof actualText.t<'managedWake.starting'>>[1]);
             }
@@ -1758,6 +1761,75 @@ describe('ApprovalPromptCard', () => {
             expect(screen.findByTestId('approval-prompt-execution-failure')).toBeTruthy();
             expect(screen.getTextContent()).not.toContain('approval_execution_failed');
         }
+    });
+
+    it('saves On this Design when the Session owner approves a contributed Action', async () => {
+        const status = 'open';
+        const approval = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'session-1' }, requestedSurface: 'agent',
+            qualifiedActionId: 'happier.design/actions/work/update',
+            input: { ref: { serverId: 'srv_stable-home-a', artifactId: 'design-artifact' },
+                title: 'Revised pricing', expectedRevision: { headerVersion: 1, bodyVersion: 1 } },
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), approvalInputCustody: 'live_only',
+            replayPlacement: { serverId: homeId, machineId: 'machine-exact' },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 },
+                serverId: homeId, serverIdentityId: 'srv_stable-home-a', accountId: 'account-1', machineId: 'machine-exact',
+                sessionId: 'session-1', actionId: 'action.invoke', requestId: 'request-1' },
+            summary: 'Save the Design?', artifactApprovalScope: { kind: 'artifact', artifactId: 'design-artifact' },
+        });
+        const header = buildTargetActionApprovalArtifactHeaderV1(approval);
+        const seeded = await home.artifacts(homeId).handle('/v1/artifacts', {
+            method: 'POST', body: JSON.stringify({
+                id: 'approval-1', header: encodePlainArtifactStoredContent(header),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify(approval) }),
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            }),
+        });
+        expect(seeded?.ok).toBe(true);
+        home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => ({
+            body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
+                requestId: ExternalActionRequestEnvelopeV1Schema.parse(body).requestId,
+                execution: { ok: true, result: { status: 'executed', execution: { executedAtMs: 2, ok: true } } } }),
+        }) });
+        storage.setState({ sessions: { 'session-1': createSessionFixture({
+            id: 'session-1', serverId: homeId, access: createSessionAccessFixture('owner'),
+        }) } });
+        const previous = getAppliedActiveServerSnapshot();
+        const available = isAppliedActiveServerRuntimeAvailable();
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        onTestFinished(() => publishAppliedActiveServerSnapshot(previous, available));
+        storage.setState({ profileScope: { serverId: homeId, accountId: 'account-1' } });
+        storage.getState().addArtifact({
+            id: 'design-artifact', title: 'Pricing Design', header: { title: 'Pricing Design' },
+            isDecrypted: true, ownerAccountId: 'account-1', access: 'owner', sourceServerId: homeId,
+            storageMode: 'plain', bodyVersion: 1, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+        const screen = await renderWithSessionTranscriptSource(<ApprovalPromptCard
+            artifact={{ id: 'approval-1', header: { ...header, serverId: homeId } }}
+            approval={approval} sessionId="session-1" canApprove chrome="inline"
+        />, { ...createApprovalTestSource(), serverId: homeId });
+        const option = 'approvals.session-consent:scoped';
+        await vi.waitFor(() => {
+            expect(screen.findByTestId('approvals.session-consent:ask')?.props.accessibilityState?.checked,
+                screen.getTextContent()).toBe(true);
+            expect(screen.getTextContent()).toContain('On Pricing Design');
+            expect(screen.findByTestId(option)).toBeTruthy();
+            expect(screen.findByTestId(option)?.props.disabled).toBeFalsy();
+        });
+        await screen.pressByTestIdAsync(option);
+        expect(screen.findByTestId(option)?.props.accessibilityState?.checked).toBe(true);
+        expect(screen.findByTestId('approval-prompt-approve')?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync('approval-prompt-approve');
+        await vi.waitFor(() => expect(home.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1));
+        await vi.waitFor(() => {
+            const row = home.artifacts(homeId).list().find(row => row.kindHint === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1);
+            expect(JSON.parse(row ? home.artifacts(homeId).readPlainBody(row.id) ?? 'null' : 'null'))
+                .toMatchObject({ rows: [{ actionId: approval.qualifiedActionId, audience: 'agent',
+                    scope: { kind: 'artifact', artifactId: 'design-artifact' }, mode: 'allowed' }] });
+        });
     });
 
     it.each([

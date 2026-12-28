@@ -501,6 +501,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         surfaces?: DesignAccountAction['surfaces'];
         confirmation?: DesignAccountAction['confirmation'];
         checkoutDestination?: 'ref' | 'target';
+        editsRefArtifact?: true;
         /** The facts the usual question shows; the rest of the input stays in its details. */
         confirmationFields?: NonNullable<DesignAccountAction['confirmation']>['inputFields'];
         confirmVerb?: DesignAccountAction['confirmVerb'];
@@ -530,6 +531,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
                 ...(options.confirmationFields ? { inputFields: options.confirmationFields } : {}),
                 ...(checkoutConfirmation ? { variant: { ...checkoutConfirmation, when: { op: 'eq', path: 'ref.kind', value: 'repo' } } } : {}),
             }) } : {}),
+        ...(options.editsRefArtifact ? { approvalScope: { kind: 'artifact' as const, field: 'ref' } } : {}),
         ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
         ...(options.personOnly ? { personOnly: true as const } : {}),
         ...(write && !options.personOnly
@@ -776,7 +778,7 @@ export const designActions = {
         }
         return save(context, placed, { ...rest, ...(breakpoints ? { breakpoints } : {}),
             ...(input.parameters === undefined ? {} : { parameters: input.parameters }) }, input.title);
-    }, { invokingUi: true, checkoutDestination: 'ref' }),
+    }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref' }),
     [ids.templateApply]: action(ids.templateApply, { key: 'plugins.design.actions.template.apply', fallback: 'Apply Design template' }, DesignParameterBatchInputSchema.extend({
         ref, revision: revision.optional(), repoSaveBasis: designRepoSaveBasis.optional(), title: z.string().min(1),
         confirmUnsupportedMarkup: DesignRepoMarkupConfirmationSchema.optional(),
@@ -851,7 +853,7 @@ export const designActions = {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         const frames = Object.fromEntries(Object.entries(basis.work.frames).filter(([id]) => input.nodes[id]?.kind === 'frame'));
         return save(context, basis, { ...basis.work, roots: input.roots, nodes: input.nodes, frames });
-    }, { invokingUi: true, checkoutDestination: 'ref' }),
+    }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref' }),
     [ids.frame]: action(ids.frame, { key: 'plugins.design.actions.frame.put', fallback: 'Put Design frame' }, z.union([
         putDesignFrameInput,
         // Insert another Work as a template: its frames are copied with the media, tokens and fields they use.
@@ -869,17 +871,17 @@ export const designActions = {
         const viewports = insert.hasFixedViewport ? await inheritedViewportsBeforeFixedFrame(context, basis) : basis.work.viewports;
         const copied = editDesignWithLinkedTokens({ ...basis.work, viewports }, linkedTokenModes(basis), insert.copyTo);
         return { ...await save(context, basis, copied.work, undefined, copied.media), frameIds: copied.frameIds };
-    }, { invokingUi: true, settings: true, checkoutDestination: 'ref' }),
+    }, { invokingUi: true, editsRefArtifact: true, settings: true, checkoutDestination: 'ref' }),
     [ids.layout]: action(ids.layout, { key: 'plugins.design.actions.layout.update', fallback: 'Update frame layout' }, z.strictObject({
         ...frameMutation, styles: z.record(z.string(), z.union([z.string(), z.null()])),
     }), true, (input, context) => mutateFrame(context, input, [{ op: 'set_frame_styles', styles: input.styles }]),
-        { invokingUi: true, settings: true, checkoutDestination: 'ref' }),
+        { invokingUi: true, editsRefArtifact: true, settings: true, checkoutDestination: 'ref' }),
     [ids.viewports]: action(ids.viewports, { key: 'plugins.design.actions.viewports.update', fallback: 'Update Design viewports' }, z.strictObject({
         ...mutation, viewports: z.array(DesignViewportV1Schema),
     }), true, async (input, context) => {
         const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
         return save(context, basis, setDesignWorkViewports(basis.work, input.viewports, nextWorkRevision(basis)));
-    }, { invokingUi: true, checkoutDestination: 'ref' }),
+    }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref' }),
     [ids.modes]: action(ids.modes, { key: 'plugins.design.actions.modes.update', fallback: 'Update Design modes' }, z.strictObject({
         ...mutation, themeModes: DesignTokenModesV1Schema,
     }), true, async (input, context) => {
@@ -890,7 +892,7 @@ export const designActions = {
             return { work: { ...advanceDesignFrameRevisions(work, nextWorkRevision(basis),
                 frame => frame.modeId !== undefined && changed.has(frame.modeId)), themeModes: input.themeModes } };
         }).work);
-    }, { invokingUi: true, checkoutDestination: 'ref' }),
+    }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref' }),
     [ids.layers]: action(ids.layers, { key: 'plugins.design.actions.layers.read', fallback: 'Read frame layers' }, z.strictObject(frameAddress), false, async (input, context) => {
         const basis = await openWork(context, input.ref, { includeAssets: false });
         return { ...readSourceBasis(basis), frame: readDesignFrame(basis.work, input.frameId) };
@@ -939,7 +941,7 @@ export const designActions = {
         return { ...await mutateFrame(context, input, input.operations, input.allowLocked, 'image' in input ? input.image : undefined,
             'source' in input ? { source: input.source, pickedImage: input.pickedImage } : undefined),
             mutationId: input.mutationId, verdict: 'committed' };
-    }, { invokingUi: true, settings: true, checkoutDestination: 'ref',
+    }, { invokingUi: true, editsRefArtifact: true, settings: true, checkoutDestination: 'ref',
         description: 'Add to or change what a frame shows. Read the Design work first for its revision and frame ids. '
             + 'To add elements: { ref, expectedRevision, mutationId, edits: [{ frameId, operations: [{ op: "insert_html", parentId: null, html: "<h1 style=\\"font-size: 48px\\">Title</h1>" }] }] }. '
             + 'A null parentId is the top level of the frame, and mutationId is any new id. '
@@ -983,7 +985,7 @@ export const designActions = {
         }
         const basis = decodeDesignWorkContent(artifact, bytes, { prepareSnapshotRewrite: true });
         return save(context, basis, setDesignWorkModeTokens(basis.work, input.modeId, input.tokens, artifact.revision.bodyVersion + 1));
-    }, { invokingUi: true, checkoutDestination: 'ref' }),
+    }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref' }),
     [ids.code]: action(ids.code, { key: 'plugins.design.actions.code.read', fallback: 'Read Design code' }, z.union([
         z.strictObject({ ref, format: z.literal('design-md') }),
         z.strictObject({ ...designCodeFrameAddress, format: z.enum(['react-inline', 'react-tailwind']) }),
@@ -1056,7 +1058,7 @@ export const designActions = {
         const restored = restoreDesignWork(basis.work, historical.work, basis.artifact.revision.bodyVersion + 1);
         return save(context, { ...basis, media: historical.media }, restored);
     }, {
-        invokingUi: true,
+        invokingUi: true, editsRefArtifact: true,
         description: 'Undo: puts a Design back exactly as it was in an earlier version. Pass { ref, expectedRevision, bodyVersion }: '
             + 'expectedRevision is the current revision, bodyVersion the version to go back to. '
             + 'An edit made on bodyVersion 9 is undone with bodyVersion 9.',

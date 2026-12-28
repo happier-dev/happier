@@ -141,6 +141,8 @@ export type PluginInvocationServicesSeed = Readonly<{
     reviewedParentByPress?: true;
     /** Exact parent operands a person confirmed while this invocation waited. */
     currentIntentParent?: PluginInvocationServicesSeed['reviewedParent'];
+    /** A saved Design Allow answers only the current Artifact update. */
+    scopedArtifactId?: string;
     /** The person who said yes to those operands, when the approval names one. */
     approvedBy?: Readonly<{ accountId: string }>;
     /** The handler admission owner's own-UI decision; host-private, never an SDK operand. */

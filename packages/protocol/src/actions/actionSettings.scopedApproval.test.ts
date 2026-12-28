@@ -20,6 +20,16 @@ describe('scoped Actions approval preferences', () => {
       { op: 'set', key: 'actionsSettingsV1', value: repeated },
     ] }).status).toBe('unchanged');
   });
+  it('never restores an Artifact waiver from Account settings', () => {
+    const actionId = 'happier.design/actions/works/update';
+    const scope = { kind: 'artifact', artifactId: 'design-artifact' } as const;
+    const settings = owner.normalizeActionsSettingsV1({ v: 1, actions: {}, scopedApprovalPreferences: [
+      row, { actionId, scope, approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['agent'] },
+    ] });
+    expect(owner.readScopedActionApprovalPreference(settings, actionId, scope)).toBeUndefined();
+    expect(owner.readScopedActionApprovalPreference(settings, 'session.stop', machine)).toEqual(row);
+  });
+
   it('round-trips unknown Action rows and deduplicates scope keys without losing sibling policy', () => {
     const settings = owner.normalizeActionsSettingsV1({ v: 1, actions: {}, scopedApprovalPreferences: [row,
       { ...row, approvalRequiredSurfaces: ['mcp'] }, { ...row, actionId: 'future.action', scope: environment }] });

@@ -27,6 +27,7 @@ import { consumeApprovedEnvironmentApprovalScopeV1, readPersonsYesV1,
     type ActionApprovalRoutingDecision, type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { ActionArtifactApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
 import { withMachineLocalDatabaseAgentLevelV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import type { PluginAutomationSubjectKindDeclarationV1 } from '@happier-dev/protocol/automations/automationPluginSubjectV1';
@@ -276,7 +277,8 @@ export type InvokeTargetActionParams = Readonly<{
     approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
     /** Current host Action-settings policy, retaining a person-only approval when required. */
     isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
-        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow';
+        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1, isReadOnly?: boolean,
+        artifactApprovalScope?: ActionArtifactApprovalScopeV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow';
     resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     /** Present only when the daemon operation runner already owns this invocation. */
     operationProgress?: TargetActionOperationProgressPort;
@@ -619,7 +621,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
         correlationId: string,
         lifetime: PluginInvocationLifetime,
         sharedSaveAdmission?: PluginSharedSaveAdmission,
-        currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }> }>,
+        currentIntentAdmitted?: Readonly<{ approvedBy?: Readonly<{ accountId: string }>; scopedArtifactId?: string }>,
     ): Promise<TargetActionInvocationResult> {
         const { registration } = indexed;
         const admittedContext = invocation.approvalContext;
@@ -1402,6 +1404,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                 actionId: qualifiedActionId,
                 declaration: indexed.registration.definition.approvalScope, input: preparedInput.input,
                 pluginId: invocation.pluginId, subjectKinds: params.subjectKinds,
+                secretInputPaths: indexed.registration.definition.secretInputPaths,
                 serverId: context.serverIdentityId ?? context.serverId,
             });
             if (!projected.ok) {
@@ -1412,7 +1415,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     message: projected.code, actionHandlerInvocation: 'notStarted' as const,
                 }) });
             }
-            const subjects = projected.subjects;
+            const { subjects, artifactApprovalScope } = projected;
             if (!invocation.requireCurrentIntent && automationPort && effectHookable && !invocation.readObservation
                 && invocation.approvalContext?.actionAutomationAdmission?.actionId !== qualifiedActionId) {
                 const selection = await automationPort.select({ actionId: qualifiedActionId, input: preparedInput.input, context,
@@ -1453,7 +1456,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                             invocation.invocationSurface ?? invocation.surface,
                             preparedInput.input,
                             invocation.confirmationAuthority ?? invocation.invocationAuthority,
-                        ), preparedInput.input, environmentAdmission, preparedInput.isReadOnly);
+                        ), preparedInput.input, environmentAdmission, preparedInput.isReadOnly, artifactApprovalScope);
                 } catch {
                     // A missing settings decision cannot let automation decide the approval.
                     approvalByActionSettings = 'person';
@@ -1491,6 +1494,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                     ...(availability ? { availability } : {}),
                     input: preparedInput.input,
                     ...(environmentAdmission ? { environmentApprovalScope: environmentAdmission.scope } : {}),
+                    ...(artifactApprovalScope ? { artifactApprovalScope } : {}),
                     ...(asksEveryTime ? { targetAsksEveryTime: true as const } : {}),
                     secretInputPaths: registration.definition.secretInputPaths ?? [],
                     ...(registration.definition.secretInputLabels === undefined ? {} : {
@@ -1587,7 +1591,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         sharedSaveAdmission ?? (args.reviewedChild
                             ? readReviewedSharedSaveAdmission(preparedInput.input, assertSharedSaveCurrent) : undefined),
                         // A saved Allow is the same yes as an answered question.
-                        args.currentIntentAdmitted ?? (action.answeredBySavedAllow ? {} : undefined),
+                        args.currentIntentAdmitted ?? (action.answeredBySavedAllow
+                            ? { scopedArtifactId: artifactApprovalScope?.artifactId } : undefined),
                     );
                 },
                 ...(params.redactDiagnosticText

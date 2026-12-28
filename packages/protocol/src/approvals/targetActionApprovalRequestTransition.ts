@@ -84,6 +84,7 @@ function subject(request: TargetActionApprovalRequestV1): unknown {
     policyFingerprint: request.policyFingerprint,
     subjectFingerprint: request.subjectFingerprint,
     environmentApprovalScope: request.environmentApprovalScope,
+    artifactApprovalScope: request.artifactApprovalScope,
     replayPlacement: request.replayPlacement,
     executionOriginV1: request.executionOriginV1,
     deciderRequirement: request.deciderRequirement,

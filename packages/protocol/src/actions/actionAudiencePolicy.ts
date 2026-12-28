@@ -2,7 +2,7 @@ import { ActionIdSchema } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { readActionSettingsEnablementV1, normalizeActionsSettingsV1, setActionApprovalOverride,
   normalizeActionSettingsActionId, isActionSettingsOptInPlacement, readScopedActionApprovalPreference,
-  setScopedActionApprovalPreference, removeScopedActionApprovalPreference, actionPolicyAudienceContextV1, type ActionPolicyAudienceV1, type ActionApprovalScopeV1,
+  setScopedActionApprovalPreference, removeScopedActionApprovalPreference, actionPolicyAudienceContextV1, type ActionPolicyAudienceV1,
   type ActionsSettingsV1, type ActionSettingsActionId, type ActionSettingsOverride, type ActionSurfaceKey } from './actionSettings.js';
 import type { ActionUiPlacement } from './actionUiPlacements.js';
 import { applyApprovalProfileActionRowsV1, type ApprovalProfileV1 } from './approvalProfiles.js';
@@ -188,7 +188,7 @@ export function setActionAudienceEnabled(settings: ActionsSettingsV1, actionId: 
 }
 
 export function readActionAudiencePolicy(settings: ActionsSettingsV1, actionId: string, audience: ActionPolicyAudienceV1,
-  scope?: ActionApprovalScopeV1): ActionAudiencePolicyResult {
+  scope?: ActionAudiencePolicyResult['scope']): ActionAudiencePolicyResult {
   const admittedId = normalizeActionSettingsActionId(actionId);
   if (!admittedId || admittedId !== actionId) throw new Error('invalid_action_id');
   const normalized = settings.profileActionDefaults ? settings : normalizeActionsSettingsV1(settings);

@@ -418,6 +418,7 @@ const PluginActionCliV2Schema = lazyZodSchema(() => z.strictObject({
 export const PluginActionApprovalScopeV2Schema = lazyZodSchema(() => z.union([
   z.literal('environment'),
   z.literal('healthCheck'),
+  z.strictObject({ kind: z.literal('artifact'), field: ActionInputPathSchema }),
   PluginSubjectProjectionV1Schema,
 ]));
 export type PluginActionApprovalScopeV2 = z.infer<typeof PluginActionApprovalScopeV2Schema>;
@@ -432,7 +433,7 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   description: z.optional(PluginLocalizedStringV2Schema),
   icon: z.optional(PluginActionIconV2Schema),
   scopes: z.array(PluginActionScopeV2Schema).check(z.minLength(1)),
-  /** Declares the admitted Environment or plugin-owned operand for this Action. */
+  /** Declares the Environment or resource operand used for this Action's approval. */
   approvalScope: z.optional(PluginActionApprovalScopeV2Schema),
   /** Retains executable operands only in the existing live approval waiter. */
   approvalInputCustody: z.optional(z.literal('live_only')),

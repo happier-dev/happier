@@ -142,6 +142,20 @@ describe('Session › Allowed › Actions', () => {
     expect(screen.getTextContent()).toContain(t('sessionRemotePermissionGrants.consent.browserTabs'));
   });
 
+  it('removes just the allowed Design from the Session', async () => {
+    const { writes, write } = recordingWriter();
+    const scope = { kind: 'artifact', artifactId: 'design-artifact' } as const;
+    const screen = await renderScreen(group({ status: 'ready',
+      rows: [{ actionId: publish, audience: 'agent', scope, mode: 'allowed' }],
+    }, write, CATALOG));
+    expect(screen.getTextContent()).toContain(t('sessionRemotePermissionGrants.consent.onTarget', {
+      target: t('approvals.publicLinkFields.document'),
+    }));
+    const key = JSON.stringify([publish, scope.kind, scope.artifactId]);
+    await screen.pressByTestIdAsync(`session-allowed-action:${key}:mode:default`);
+    expect(writes).toEqual([{ actionId: publish, audience: 'agent', scope, mode: 'default' }]);
+  });
+
   it('changes and removes a row with one write each, keeping a removed row in place for this visit', async () => {
     const { writes, write } = recordingWriter();
     const stored = {

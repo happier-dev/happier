@@ -14294,6 +14294,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, contributed Actions may declare an Artifact approval target.
+Updated hosts carry the optional scope in target approval requests and the
+existing Session consent record. Requests and records with earlier scopes remain
+readable. Earlier strict development readers need matching App, daemon and
+bundled declaration versions to read the new scope. No wire epoch changes.
+
 In unreleased 0.3, the closed Channels provider setup result can include the
 optional `canonicalSetupInput`. Channels stores that provider-owned input for
 Retest and uses the versioned provider configuration to compare equivalent

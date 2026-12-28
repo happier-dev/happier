@@ -1246,9 +1246,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(launchProfile ? { launchProfile } : {}),
       ...(args.handoffTargetReplacementApproval ? { handoffTargetReplacementApproval: args.handoffTargetReplacementApproval } : {}),
       // The effective scope the preference reader answers on: an inherited Environment template keys the rung.
-      ...(args.approvalScope ? { approvalScope: args.approvalScope.kind === 'machine'
-        ? { kind: 'machine' as const, machineId: args.approvalScope.machineId }
-        : projectEffectiveEnvironmentApprovalScopeV1(args.approvalScope) } : {}),
+      ...(args.approvalScope ? { approvalScope: args.approvalScope.kind === 'environment'
+        ? projectEffectiveEnvironmentApprovalScopeV1(args.approvalScope)
+        : args.approvalScope } : {}),
       ...(automaticChecks ? { automaticChecks } : {}),
       approval: args.approval, actionId, actionArgs: args.actionArgs,
       summary: buildApprovalSummary(getActionSpec(actionId), input, args.preview), preview: args.preview,

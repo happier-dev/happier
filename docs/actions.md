@@ -12287,8 +12287,11 @@ same profile accepts its full overlay.
 
 In unreleased 0.3 source, a person can answer an Action's Ask for one Session with
 two more rungs on the same approval-preference ladder. The first allows this
-Action in this Session; the second allows this Action on one Machine or
-Environment in this Session. The Session's rows live in one private Account
+Action in this Session; the second allows this Action on one Machine,
+Environment, or supported Artifact in this Session. Design edit Actions declare
+their one existing Artifact target. The host takes the Artifact ID from the
+parsed input only when the declaration points to an Artifact on the call's Home.
+The Home still enforces edit access on the write. The Session's rows live in one private Account
 Artifact of kind `approval_session_consents.v1`, bound to the Session by the
 server-gated `approvalSessionId`. The body is `{ v, kind, sessionId, rows }`, and
 each row is `{ actionId, audience, scope?, mode: 'allowed' | 'ask_first' }`.

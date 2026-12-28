@@ -77,7 +77,7 @@ export type ActionApprovalRoutingDecision = Readonly<{
 
 /** Host-private scope and inheritance proved at admission; never caller-authored. */
 export type ActionApprovalPolicyScopeV1 =
-  | Extract<ActionApprovalScopeV1, { kind: 'machine' }>
+  | Exclude<ActionApprovalScopeV1, { kind: 'environment' }>
   | (Extract<ActionApprovalScopeV1, { kind: 'environment' }> & Readonly<{ inheritedEnvironmentId?: string }>);
 
 /** Host-private result of current Environment admission. */
@@ -979,8 +979,13 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && workflowCaller.discussionModelReservation === undefined
     && requiredByPolicy && settings !== args.settings && !readSettingsApproval(args.settings);
 
-  const answeredBySavedAllow = !required && settings != null && publishesReviewDecisionV1(args.input) && isOwnWorkflowStepV1(args.context?.actionCaller)
-    && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === false;
+  const answeredBySavedAllow = !required && settings != null && (
+    args.approvalScope?.kind === 'artifact'
+      ? args.context?.callerSurface !== 'foreign_session_html'
+        && readExplicitActionApprovalPreferenceFromSettingsV1(policyActionId, settings, args.context, args.approvalScope, true) === false
+      : publishesReviewDecisionV1(args.input) && isOwnWorkflowStepV1(args.context?.actionCaller)
+        && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === false
+  );
 
   return {
     required: required === true,

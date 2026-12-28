@@ -105,9 +105,11 @@ export function useApprovalRequestSessionConsentChoice(input: Readonly<{
   const answersChecks = Boolean(readApprovalAutomaticChecksDecision(checks));
   const address = React.useMemo(() => serverId && askingSessionId && viewerOwnsSession && !answersChecks
     ? { serverId, sessionId: askingSessionId } : null, [answersChecks, askingSessionId, serverId, viewerOwnsSession]);
-  const environment = request && isTargetApproval(request) ? request.environmentApprovalScope : null;
+  const target = request && isTargetApproval(request) ? request : null;
+  const environment = target?.environmentApprovalScope;
+  const artifact = target?.artifactApprovalScope;
   const scope = React.useMemo(() => environment ? projectEffectiveEnvironmentApprovalScopeV1(environment)
-    : builtInV2?.approvalScope ?? null, [builtInV2?.approvalScope, environment]);
+    : artifact ?? builtInV2?.approvalScope ?? null, [artifact, builtInV2?.approvalScope, environment]);
   return useApprovalSessionConsentChoice({
     requestKey: input.artifactId,
     actionId,
