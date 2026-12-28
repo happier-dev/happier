@@ -8,6 +8,7 @@ import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { PluginDeclarativeDocumentV1Schema } from '@happier-dev/protocol/plugins/contributions/ui/declarative-document-authoring';
+import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board';
 import { freezePluginDeclarativeDataNodeV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -40,7 +41,10 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it('publishes the frozen preview when the desktop popover primary receives a pointer click', async () => {
+it.each([
+    { name: 'publishes the frozen preview from the desktop popover', loseReply: false },
+    { name: 'recovers a posted snapshot after losing the reply and allows a separate new post', loseReply: true },
+])('$name', async ({ loseReply }) => {
     await harness.reset();
     const accountId = 'snapshot-pointer-owner';
     const sessionId = 'snapshot-pointer-session';
@@ -73,7 +77,11 @@ it('publishes the frozen preview when the desktop popover primary receives a poi
     harness.answer(serverId, 'POST /v2/sessions/read-batch', { body: SessionReadBatchResponseV1Schema.parse({
         results: [{ sessionId, detail: { status: 200, body: sessionDetail } }],
     }) });
-    harness.answer(serverId, `GET /v2/sessions/${sessionId}/system-records/record`, { body: { record: null } });
+    const items = new Map<string, unknown>();
+    harness.answer(serverId, `GET /v2/sessions/${sessionId}/system-records/record`, { select: (_input, request) => {
+        const itemId = new URL(request.url).searchParams.get('localId');
+        return { body: { record: itemId === null ? null : items.get(itemId) ?? null } };
+    } });
     harness.answer(serverId, `/v2/sessions/${sessionId}/system-records/record?owner=host&namespace=surface&kind=layout.v1&localId=layout`, {
         body: { record: {
             id: 'snapshot-layout', address: { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' },
@@ -81,9 +89,17 @@ it('publishes the frozen preview when the desktop popover primary receives a poi
             revision, createdAt: '2026-11-02T00:00:00.000Z', updatedAt: '2026-11-02T00:00:00.000Z',
         } },
     });
-    harness.answer(serverId, `PUT ${boardPath}`, { select: input => ({ body: {
-        operation: 'upsert_item', itemId: Reflect.get(input as object, 'itemId'), outcome: 'created', itemRevision: revision, layoutRevision: revision,
-    } }) });
+    harness.answer(serverId, `PUT ${boardPath}`, { select: input => {
+        const mutation = SessionBoardMutationV1Schema.parse(input);
+        if (mutation.operation !== 'upsert_item') throw new Error('Expected a snapshot write');
+        const { itemId, itemContent } = mutation;
+        items.set(itemId, {
+            id: itemId, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: itemId },
+            content: itemContent, revision, createdAt: '2026-11-02T00:00:00.000Z', updatedAt: '2026-11-02T00:00:00.000Z',
+        });
+        if (loseReply && items.size === 1 && harness.requestsFor(boardPath).length === 1) return { dispatchThenFail: true };
+        return { body: { operation: 'upsert_item', itemId, outcome: 'created', itemRevision: revision, layoutRevision: revision } };
+    } });
     await harness.requireUiApproval(serverId, []);
 
     const documentSource = PluginDeclarativeDocumentV1Schema.parse({ version: 1, root: {
@@ -135,6 +151,14 @@ it('publishes the frozen preview when the desktop popover primary receives a poi
             primary!.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }));
             primary!.click();
         });
+        if (loseReply) {
+            await vi.waitFor(() => {
+                expect(items.size).toBe(1);
+                expect(document.querySelector('[data-testid="snapshot-pointer.note"]')?.textContent).toBeTruthy();
+                expect(primary!.getAttribute('aria-disabled')).not.toBe('true');
+            });
+            await act(async () => primary!.click());
+        }
         await vi.waitFor(async () => {
             await act(async () => {});
             expect(done).toHaveBeenCalledOnce();
@@ -150,6 +174,13 @@ it('publishes the frozen preview when the desktop popover primary receives a poi
         } } });
         expect(JSON.stringify(writes[0]?.input)).not.toContain('private-unselected');
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
+        if (loseReply) {
+            expect(items.size).toBe(1);
+            await act(async () => root.render(<ModalProvider><Confirm key="new-post" /></ModalProvider>));
+            await act(async () => document.querySelector<HTMLElement>('[data-testid="snapshot-pointer.primary"]')!.click());
+            await vi.waitFor(() => expect(done).toHaveBeenCalledTimes(2));
+            expect(items.size).toBe(2);
+        }
     } finally {
         await act(async () => root.unmount());
         measure.mockRestore(); unregister(); container.remove(); standardCleanup();

@@ -43,7 +43,8 @@ type CommandId = Extract<ActionId,
     | 'widgets.item.size.set'
     | 'widgets.item.network.set'
     | 'widgets.item.refresh'
-    | 'widgets.snapshot.post'>;
+    | 'widgets.snapshot.post'
+    | 'session.board.get'>;
 
 /** The exact Home and Account the person is acting in; a call never drifts to another. */
 export type WidgetCommandTarget = Readonly<{ serverId: string; accountId: string }>;
