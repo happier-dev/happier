@@ -43,7 +43,7 @@ const SOURCE_CONTRIBUTION = Object.freeze({
 
 const OBSERVED_AT_MS = 1_760_000_700_000;
 
-function launchInput(): JsonValue {
+function launchInput(head?: string): JsonValue {
   return {
     v: 1,
     instance: {
@@ -82,6 +82,7 @@ function launchInput(): JsonValue {
         scopeLabel: 'octo-org/example-app',
         state: { presentation: 'active', nativeLabel: 'Open' },
         facts: [],
+        ...(head === undefined ? {} : { reviewRevision: { baseSha: 'a'.repeat(40), headSha: head, nativeRevision: head } }),
       },
       viewer: { involvement: ['reviewRequested'] },
     },
@@ -159,7 +160,7 @@ function PageFrame({ children }: Readonly<{ children: React.ReactNode }>) {
 }
 
 async function mountDetail(firstPage: JsonValue = FIRST_PAGE,
-  hostScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>): Promise<PluginUiTestkit> {
+  hostScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>, head?: string): Promise<PluginUiTestkit> {
   const scope = createTriageEphemeralSharedScopeFixture();
   let fixture!: PluginUiTestkit;
   await act(async () => {
@@ -171,7 +172,7 @@ async function mountDetail(firstPage: JsonValue = FIRST_PAGE,
         : defineUiSurface(context => <PageFrame><SourcePanelActionsFixture scope={scope}>{renderSurface(context)}</SourcePanelActionsFixture></PageFrame>),
       surfaceContext: createSurfaceContextFixture(),
       adapter: createPluginUiRnwSemanticSurfaceAdapter(hostScope === undefined ? {} : { ephemeralSharedScope: hostScope }),
-      launchInput: launchInput(),
+      launchInput: launchInput(head),
       handlers: {
         executeAction: async ({ action, input, signal }) => {
           const localId = typeof action === 'string' ? action : action.localId;
@@ -440,18 +441,40 @@ describe('the mounted GitHub Files panel across a tab leave', () => {
 // last settled walk the host scope kept for this entry: its rows at once, no placeholder and no second read.
 it('redraws a remounted Files panel from the host-kept walk for the same entry without re-reading it', async () => {
   const hostScope = createTriageEphemeralSharedScopeFixture();
-  const docked = await mountDetail(SECOND_PAGE, hostScope);
+  const head = 'b'.repeat(40);
+  const docked = await mountDetail(SECOND_PAGE, hostScope, head);
   await openTab(docked, 'Files');
   await vi.waitFor(() => expect(listedText()).toContain('src/gamma.ts'));
   const reads = readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles);
   await docked.dispose();
   mounted.splice(mounted.indexOf(docked), 1);
 
-  const modal = await mountDetail(SECOND_PAGE, hostScope);
+  const modal = await mountDetail(FIRST_PAGE, hostScope, head);
   await openTab(modal, 'Files');
   expect(listedText()).toContain('src/gamma.ts');
   expect(document.querySelector('[aria-label="Reading the changed files from GitHub"]')).toBeNull();
   expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(reads);
+});
+
+it('opens Files against the new head without a retained row or diff from the previous head', async () => {
+  const hostScope = createTriageEphemeralSharedScopeFixture();
+  const firstPage = {
+    kind: 'changedFiles',
+    rows: [{ path: 'src/old.ts', status: 'modified', additions: 1, deletions: 1, changes: 2, diffAvailable: true,
+      evidence: { state: 'available', patch: '@@ -1 +1 @@\n-old\n+new' } }],
+    omittedRowCount: 0, projectionTruncated: false,
+  } satisfies JsonValue;
+  const docked = await mountDetail(firstPage, hostScope, 'b'.repeat(40));
+  await openTab(docked, 'Files');
+  await expectFiles(docked, ['src/old.ts']);
+  const reads = readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles);
+  await docked.dispose();
+  mounted.splice(mounted.indexOf(docked), 1);
+
+  const modal = await mountDetail(SECOND_PAGE, hostScope, 'c'.repeat(40));
+  await openTab(modal, 'Files');
+  await expectFiles(modal, ['src/gamma.ts']);
+  expect(readCount(GITHUB_TRIAGE_DETAIL_ACTION_IDS_V1.listChangedFiles)).toBe(reads + 1);
 });
 
 // QB-72: the native detail entry must consume List, not the Session review host.

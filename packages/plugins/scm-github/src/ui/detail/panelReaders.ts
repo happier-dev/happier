@@ -426,6 +426,7 @@ export function useGithubChangedFilesReader(
   const { execute } = useExecutePluginAction(action);
   const { instance, localRef } = useTriageDetailRequest(input);
   const routingToken = useGithubRoutingToken(input);
+  const head = input.observation.snapshot.reviewRevision?.headSha;
   // A walk answers for one exact entry and route: another one clears its rows in the reader itself.
   const authority = useMemo(() => ({ instance, localRef, routingToken }), [instance, localRef, routingToken]);
 
@@ -458,7 +459,7 @@ export function useGithubChangedFilesReader(
     }) };
   }, [execute, instance, localRef, routingToken]);
 
-  const retained = useGithubFilesWalkRetention<GithubChangedFileViewV1>(JSON.stringify(authority));
+  const retained = useGithubFilesWalkRetention<GithubChangedFileViewV1>(JSON.stringify(authority), head);
   return useGithubPagedWalk(readPage, routingToken !== null, ROUTE_UNAVAILABLE, null, { activity, authority, retained });
 }
 
