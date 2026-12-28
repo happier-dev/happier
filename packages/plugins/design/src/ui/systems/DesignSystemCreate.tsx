@@ -299,7 +299,9 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const [synthesis, setSynthesis] = useState<'waiting' | 'running' | 'done' | 'blocked'>('waiting');
     const [blendError, setBlendError] = useState<string>();
     const run = useRef<SourceRun | null>(null);
-    const [sourceSessions, setSourceSessions] = useState<readonly SourceSession[]>();
+    const [sessionPage, setSessionPage] = useState<{ sessions: readonly SourceSession[]; nextCursor: string | null }>();
+    const [requestedCursor, setRequestedCursor] = useState<string>();
+    const sourceSessions = sessionPage?.sessions;
     const [sessionError, setSessionError] = useState<string>();
     const [selectedSessionId, setSelectedSessionId] = useState('');
     const needsSession = references.some(reference => reference.kind === 'website' || reference.kind === 'window');
@@ -312,25 +314,34 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const sourceMachine = chosenSource?.machineId;
     const windowMachine = !props.machineId || sourceMachine === props.machineId ? sourceMachine : undefined;
 
+    const shouldReadSessions = (listsSessions && !sessionPage) || requestedCursor !== undefined;
     useEffect(() => {
-        if (!listsSessions || sourceSessions) return;
+        if (!shouldReadSessions) return;
         const controller = new AbortController();
         const active = AbortSignal.any([signal, controller.signal]);
         void (async () => {
             try {
-                const result = SessionListActionResultV1Schema.parse(await executeAction('session.list', project ? { project } : {}, { signal: active }));
+                const result = SessionListActionResultV1Schema.parse(await executeAction('session.list', {
+                    ...(project ? { project } : {}), ...(requestedCursor === undefined ? {} : { cursor: requestedCursor }),
+                }, { signal: active }));
                 if (active.aborted) return;
                 setSessionError(undefined);
-                setSourceSessions('view' in result ? [] : result.sessions.flatMap(row =>
+                const sessions = 'view' in result ? [] : result.sessions.flatMap(row =>
                     'serverId' in row && row.serverId === serverId
                         ? [{ address: { serverId: row.serverId, sessionId: row.id }, title: row.title ?? row.id,
-                            ...('machineId' in row && typeof row.machineId === 'string' && row.machineId ? { machineId: row.machineId } : {}) }] : []));
+                            ...('machineId' in row && typeof row.machineId === 'string' && row.machineId ? { machineId: row.machineId } : {}) }] : []);
+                setSessionPage(previous => ({
+                    sessions: requestedCursor === undefined ? sessions : [...(previous?.sessions ?? []), ...sessions],
+                    nextCursor: 'view' in result ? null : result.nextCursor ?? null,
+                }));
             } catch (error) {
                 if (!active.aborted) setSessionError(errorMessage(error, say('plugins.design.ui.couldNotListSessions', 'Could not list Sessions {sessionScopeLabel}.', { sessionScopeLabel })));
+            } finally {
+                if (!active.aborted) setRequestedCursor(undefined);
             }
         })();
         return () => controller.abort();
-    }, [executeAction, listsSessions, project, serverId, sessionScopeLabel, signal, sourceSessions]);
+    }, [executeAction, project, requestedCursor, serverId, sessionScopeLabel, shouldReadSessions, signal]);
 
     useEffect(() => () => run.current?.controller.abort(), []);
 
@@ -515,13 +526,23 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         );
     }
 
+    const nextSessionCursor = sessionPage?.nextCursor;
     const sessionPicker = listsSessions ? (
-                        sessionError ? <p role="alert">{sessionError}</p> : !sourceSessions ? <p role="status">{say('plugins.design.ui.findingSessions', 'Finding Sessions {sessionScopeLabel}…', { sessionScopeLabel })}</p>
-                            : sourceSessions.length === 0 ? <p role="status">{say('plugins.design.ui.openASessionToRead', 'Open a Session {sessionScopeLabel} to read the website or window.', { sessionScopeLabel })}</p>
-                            : <label>{say('plugins.design.ui.sourceSession', 'Source Session')} <select aria-label={say('plugins.design.ui.sourceSession', 'Source Session')} value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
-                                {!chosenSession ? <option value="">{say('plugins.design.ui.chooseASession', 'Choose a Session')}</option> : null}
-                                {sourceSessions.map(session => <option key={session.address.sessionId} value={session.address.sessionId}>{session.title}</option>)}
-                            </select></label>
+        <>
+            {sessionError ? <p role="alert">{sessionError}</p> : null}
+            {sourceSessions?.length ? (
+                <label>{say('plugins.design.ui.sourceSession', 'Source Session')} <select aria-label={say('plugins.design.ui.sourceSession', 'Source Session')} value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
+                    {!chosenSession ? <option value="">{say('plugins.design.ui.chooseASession', 'Choose a Session')}</option> : null}
+                    {sourceSessions.map(session => <option key={session.address.sessionId} value={session.address.sessionId}>{session.title}</option>)}
+                </select></label>
+            ) : sessionError || nextSessionCursor ? null : sourceSessions
+                ? <p role="status">{say('plugins.design.ui.openASessionToRead', 'Open a Session {sessionScopeLabel} to read the website or window.', { sessionScopeLabel })}</p>
+                : <p role="status">{say('plugins.design.ui.findingSessions', 'Finding Sessions {sessionScopeLabel}…', { sessionScopeLabel })}</p>}
+            {nextSessionCursor ? <button type="button" className="dce-btn secondary" disabled={requestedCursor !== undefined} onClick={() => {
+                if (chosenSession) setSelectedSessionId(chosenSession.sessionId);
+                setRequestedCursor(nextSessionCursor);
+            }}>{requestedCursor === undefined ? say('plugins.design.ui.loadMore', 'Load more') : say('plugins.design.ui.loading2', 'Loading…')}</button> : null}
+        </>
     ) : null;
     return (
         <>

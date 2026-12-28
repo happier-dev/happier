@@ -172,6 +172,56 @@ describe('Design system sources and the run', () => {
         } finally { await view.unmount(); }
     });
 
+    it('finds a window on a later page of Source Sessions', async () => {
+        const requests: unknown[] = [];
+        const captures: unknown[] = [];
+        const address = { serverId: 'home', sessionId: 'studio' };
+        const row = (id: string, serverId: string, machineId: string) => ({
+            id, serverId, machineId, title: id, active: true, presence: null, updatedAt: 1,
+        });
+        const executeAction: ExecuteDesignAction = async (id, input, options) => {
+            if (id === 'session.list') {
+                requests.push(input);
+                return requests.length === 1
+                    ? { sessions: [row('laptop', 'home', 'laptop-machine')], nextCursor: 'older', hasNext: true }
+                    : { sessions: [row('studio', 'other-home', 'foreign-machine'), row('studio', 'home', 'studio-machine')], nextCursor: null, hasNext: false };
+            }
+            if (id === 'computer.targets.list') {
+                return { targets: options.sessionAddress?.sessionId === address.sessionId && options.sessionAddress.serverId === address.serverId
+                    ? [{ target: { kind: 'window', displayId: 'display', pid: 7, windowId: 3 }, appName: 'Pricing preview' }] : [] };
+            }
+            if (id === DESIGN_ACTION_IDS.extract) {
+                captures.push({ input, address: options.sessionAddress });
+                return { evidence: siteEvidence };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={false} onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            await act(async () => view.button('App on this Machine').click());
+            const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Source Session"]')!;
+            expect(select.value).toBe('laptop');
+            expect(view.button('Pricing preview')).toBeUndefined();
+            expect(requests).toEqual([{}]);
+            expect(view.button('Load more')).toBeDefined();
+            await act(async () => view.button('Load more').click());
+            expect(requests).toEqual([{}, { cursor: 'older' }]);
+            expect([...select.options].map(option => option.value)).toEqual(['laptop', 'studio']);
+            expect(select.value).toBe('laptop');
+            await act(async () => { select.value = 'studio'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+            await act(async () => view.button('Pricing preview').click());
+            await act(async () => view.button('Add').click());
+            await act(async () => view.button('Extract').click());
+            expect(captures).toEqual([{
+                input: { kind: 'window', machineId: 'studio-machine', displayId: 'display', pid: 7, windowId: 3, sessionId: 'studio' },
+                address,
+            }]);
+        } finally { await view.unmount(); }
+    });
+
     it.each(['drop', 'paste'] as const)('sends a screenshot from %s through the extraction and blend Actions', async eventType => {
         const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=';
         const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
