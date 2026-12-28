@@ -413,11 +413,12 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
     });
 
     app.post('/v1/machines/:id/content-key/transition', {
-        preHandler: app.authenticate,
+        preHandler: [app.authenticate, refuseOtherComputerSignIn],
         schema: {
             params: z.strictObject({ id: z.string().check(z.minLength(1)) }),
             body: z.unknown(),
-            response: { 200: MachineContentKeyTransitionResultV1Schema, 400: z.object({ error: z.literal("invalid-params") }) },
+            response: { 200: MachineContentKeyTransitionResultV1Schema, 400: z.object({ error: z.literal("invalid-params") }),
+                403: PresentUserRequiredResponseSchema },
         },
     }, async (request, reply) => {
         const parsed = MachineContentKeyTransitionInputV1Schema.safeParse(request.body);
