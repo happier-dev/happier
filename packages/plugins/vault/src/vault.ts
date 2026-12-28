@@ -17,7 +17,7 @@ type Failure = PluginSecretSourceFailureV1;
 class Refusal extends Error {
     constructor(readonly code: Failure['code'], readonly repair?: Failure['repair'], readonly status?: number) { super(code); }
 }
-type Vault = Readonly<{ signal: AbortSignal; send(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Record<string, unknown>> }>;
+type Vault = Readonly<{ signal: AbortSignal; namespace: string; send(method: 'GET' | 'POST', path: string, body?: unknown): Promise<Record<string, unknown>> }>;
 type Mount = Readonly<{ path: string; versioned: boolean }>;
 
 function serverAddress(value: unknown): string | undefined {
@@ -58,12 +58,13 @@ async function withVault<Result>(context: PluginInvocationContext, account: stri
         const address = serverAddress(await saved(ADDRESS_SETTING));
         // The token goes only to the server in the person's own settings; a shared reference can't name another one.
         if (address === undefined || serverAddress(account) !== address) throw new Refusal('source_unavailable', 'configure');
-        const namespace = await saved(NAMESPACE_SETTING);
+        const savedNamespace = await saved(NAMESPACE_SETTING);
+        const namespace = typeof savedNamespace === 'string' ? savedNamespace.trim().replace(/^\/+|\/+$/g, '') : '';
         const token = await services.secrets.get(TOKEN_SETTING, { sourceKind: 'inline', signal })
             .catch((error: unknown) => { throw settingRefusal(error); });
         const headers = { 'x-vault-token': token.trim(),
-            ...(typeof namespace === 'string' && namespace.trim() ? { 'x-vault-namespace': namespace.trim() } : {}) };
-        return await run({ signal, async send(method, path, body) {
+            ...(namespace ? { 'x-vault-namespace': namespace } : {}) };
+        return await run({ signal, namespace, async send(method, path, body) {
             const write = method === 'POST';
             const response = await services.http.request({ url: `${address}/v1/${path}`, method, redirect: 'error',
                 headers: { ...headers, ...(write ? { 'content-type': 'application/json' } : {}) },
@@ -92,11 +93,18 @@ function encodePath(path: string): string {
     return segments.map(encodeURIComponent).join('/');
 }
 
-/** A reference is `<mount>/<path>#<field>`, percent-encoded where a name holds a special character. */
-function parseReference(reference: string): Readonly<{ path: string; field: string }> {
+/**
+ * A reference is `<mount>/<path>#<field>#<namespace>`, percent-encoded where a name holds a special character;
+ * the namespace is empty for the server's own.
+ */
+function formatReference(vault: Vault, path: string, field: string): string {
+    return `${encodePath(path)}#${encodeURIComponent(field)}#${encodeURIComponent(vault.namespace)}`;
+}
+/** The same path in another namespace is another secret, so a reference is read only in its own. One that names none can't be placed. */
+function parseReference(vault: Vault, reference: string): Readonly<{ path: string; field: string }> {
     try {
-        const [path, field, ...rest] = reference.split('#').map(decodeURIComponent);
-        if (path && field && rest.length === 0) return { path, field };
+        const [path, field, namespace, ...rest] = reference.split('#').map(decodeURIComponent);
+        if (path && field && namespace === vault.namespace && rest.length === 0) return { path, field };
     } catch { /* Malformed encoding is a reference that names nothing. */ }
     throw new Refusal('not_found', 'configure');
 }
@@ -143,7 +151,7 @@ async function listItems(vault: Vault, mount: Mount, denied: Refusal[]): Promise
 
 export function acquireVaultField(input: PluginSecretSourceRequestV1, context: PluginInvocationContext): Promise<PluginSecretSourceAcquisitionV1> {
     return withVault(context, input.account, async vault => {
-        const { path, field } = parseReference(input.reference);
+        const { path, field } = parseReference(vault, input.reference);
         const mount = await findMount(vault, path);
         if (!path.startsWith(`${mount.path}/`)) throw new Refusal('not_found', 'configure');
         const fields = await readFields(vault, mount, path.slice(mount.path.length + 1));
@@ -170,7 +178,7 @@ export function listVaultFields(input: PluginSecretSourceListRequestV1, context:
             const items = input.itemId ? [input.itemId] : await listItems(vault, mount, denied);
             fields.push(...(await mapWithConcurrency(items, LIST_CONCURRENCY, async item => {
                 const names = Object.keys(await visible(readFields(vault, mount, item), {}, denied));
-                return names.map(name => ({ account: input.account, reference: `${encodePath(`${mount.path}/${item}`)}#${encodeURIComponent(name)}`,
+                return names.map(name => ({ account: input.account, reference: formatReference(vault, `${mount.path}/${item}`, name),
                     vault: { id: mount.path, name: mount.path }, item: { id: item, title: item }, field: { id: name, title: name, kind: 'secret' } }));
             }, { signal: vault.signal })).flat());
         }
@@ -202,7 +210,7 @@ export function storeVaultField(input: PluginSecretSourceStoreRequestV1, context
         const ownName = `${name}-${crypto.randomUUID().slice(0, 8)}`;
         // Without versions two people can look at the same free name at once, so a new secret there always gets a name of its own.
         for (const item of mount.versioned ? [name, ownName] : [ownName]) {
-            if (await store(item)) return { ok: true, account: input.account, reference: `${encodePath(`${mount.path}/${item}`)}#${STORED_FIELD}` };
+            if (await store(item)) return { ok: true, account: input.account, reference: formatReference(vault, `${mount.path}/${item}`, STORED_FIELD) };
         }
         throw new Refusal('acquisition_failed');
     });
@@ -211,7 +219,7 @@ export function storeVaultField(input: PluginSecretSourceStoreRequestV1, context
 /** One metadata request; no secret is read. */
 export function verifyVaultConnection(input: PluginSecretSourceVerifyRequestV1, context: PluginInvocationContext): Promise<PluginSecretSourceVerifyResultV1> {
     return withVault(context, input.account, async vault => {
-        const path = input.reference === undefined ? input.vaultId : parseReference(input.reference).path;
+        const path = input.reference === undefined ? input.vaultId : parseReference(vault, input.reference).path;
         if (path === undefined) await vault.send('GET', 'auth/token/lookup-self');
         else await findMount(vault, path);
         return { ok: true, scope: path === undefined ? 'account' : 'vault' };

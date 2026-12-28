@@ -14257,9 +14257,13 @@ person's shared reference, so it is only compared with the configured address an
 never decides where a request goes: a different one returns
 `source_unavailable`/`configure` before any request. Redirects are refused, so a
 server cannot forward the sign-in either. References are percent-encoded paths,
-`<mount>/<path>#<field>` for Vault and
+`<mount>/<path>#<field>#<namespace>` for Vault and
 `<projectId>/<environment>/<folders>/<name>` for Infisical; empty and `.`/`..`
 parts are refused because URL resolution would turn them into another endpoint.
+The same Vault path in another namespace is another secret. A reference therefore
+keeps the namespace it was made in (empty for the server's own). If the setting
+now names another one, or the reference names none, the source returns
+`not_found`/`configure` before any request, so the App says to relink.
 Vault supports KV versions 1 and 2 with token sign-in. Its listing reads each
 readable secret to learn the field names, and only names leave the source. KV
 version 2 has a names-only `subkeys` endpoint, but it needs a permission of its
