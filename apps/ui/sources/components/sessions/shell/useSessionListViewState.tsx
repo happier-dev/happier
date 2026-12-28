@@ -1018,6 +1018,7 @@ export function useSessionListViewStateFromPaneState(
         searchItems,
         searchQuery.trim().length > 0,
         searchOrganization,
+        renderPaneState,
     );
     const inventoryMetadataMatchedSessionTargets = React.useMemo<ReadonlyArray<SessionListSearchOutsideMatch>>(() => {
         if (inventorySessionItems.length === 0) return [];

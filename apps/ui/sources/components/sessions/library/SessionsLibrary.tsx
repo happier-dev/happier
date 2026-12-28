@@ -118,7 +118,7 @@ export function SessionsLibrary() {
     const items = pane.visibleSessionListIndex ?? EMPTY;
     const searchQuery = filters.filters.searchQuery;
     const searching = searchQuery.trim().length > 0;
-    const searchText = useSessionListSearchTextByKey(items, active && searching);
+    const searchText = useSessionListSearchTextByKey(items, active && searching, undefined, pane);
     const searchedItems = React.useMemo(() => searching ? filterSessionListItemsForHeaderControls(items, {
         ...searchText, searchQuery, selectedTagIds: NO_TAG_SELECTION,
     }) : items, [items, searchQuery, searchText, searching]);
