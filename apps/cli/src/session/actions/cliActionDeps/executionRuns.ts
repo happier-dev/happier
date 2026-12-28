@@ -319,10 +319,13 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
   const readOwnProcessContext = async (code: string, sessionId: string, method: string, request: unknown, opts?: ExecutionRunActionTransportOptions) => {
     if (code !== 'encryption_material_unavailable' || !isAdmittedForSessionHere(sessionId, opts)) return null;
     const binding = opts?.externalActionExecutionAuthorization?.binding;
+    const waitsForAdmittedStart = method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
+      && binding?.actionId === EXECUTION_RUN_START_ACTION_ID_V1;
     const admitted: LocalSessionRpcActionContext | undefined = binding && isKeptRunContinuationActionIdV1(binding.actionId)
       ? readAdmittedResumeContext(sessionId, opts) : {
         ...projectExecutionRunContext(opts),
-        ...(method === SESSION_RPC_METHODS.EXECUTION_RUN_START && binding && isPersonRunRequest(EXECUTION_RUN_START_ACTION_ID_V1, opts)
+        ...((method === SESSION_RPC_METHODS.EXECUTION_RUN_START || waitsForAdmittedStart)
+          && binding && isPersonRunRequest(EXECUTION_RUN_START_ACTION_ID_V1, opts)
           ? { admittedSessionRunStarter: { sessionId, accountId: binding.accountId } } : {}),
       };
     if (!admitted || !resolveLocalSessionRpcRoute({ sessionId, method, request, token: params.token,
@@ -1280,19 +1283,25 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         return projectRetainedRunWaitSnapshot(retained.data, request) ?? executionRunActionFailure('execution_run_target_unavailable');
       }
       const transport = await resolveTransportForSession(sessionId, opts?.signal);
+      let waitTransport;
       if (!transport.ok) {
-        return { ok: false, code: transport.code, ...(transport.candidates ? { candidates: transport.candidates } : {}) };
-      }
-
-      if (!opts?.onSnapshot) {
-        const retained = await dispatchInactiveRunRead(EXECUTION_RUN_WAIT_ACTION_ID_V1, transport, request, opts);
-        if (retained) return retained.ok ? ExecutionRunWaitResultSchema.parse(retained.result) : retained;
+        const ownProcess = opts?.externalActionExecutionAuthorization?.binding.actionId === EXECUTION_RUN_START_ACTION_ID_V1
+          ? await readOwnProcessContext(transport.code, sessionId, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, request, opts) : null;
+        if (!ownProcess) {
+          return { ok: false, code: transport.code, ...(transport.candidates ? { candidates: transport.candidates } : {}) };
+        }
+        waitTransport = ownProcess;
+      } else {
+        if (!opts?.onSnapshot) {
+          const retained = await dispatchInactiveRunRead(EXECUTION_RUN_WAIT_ACTION_ID_V1, transport, request, opts);
+          if (retained) return retained.ok ? ExecutionRunWaitResultSchema.parse(retained.result) : retained;
+        }
+        waitTransport = transport;
       }
       const [{ waitForExecutionRun }, { normalizeExecutionRunWaitTimeoutMs }] = await Promise.all([import("@/session/services/executionRuns"), import("@/session/services/executionRunWaitTiming")]);
       return await waitForExecutionRun({
-        ...transport,
+        ...waitTransport,
         token: params.token,
-        sessionId: transport.sessionId,
         ...executionRunAuthorityCeiling(opts),
         ...admittedRunReader(opts),
         runId: request.runId,

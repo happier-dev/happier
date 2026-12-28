@@ -4,7 +4,12 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
+import axios from 'axios';
+import tweetnacl from 'tweetnacl';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { projectSocketRpcTargetAcknowledgementV1, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { createRequestOrigin, encodeRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -86,6 +91,8 @@ import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision
 import { captureProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/processIdentity';
 import type { RpcLocalActionContext } from '@/api/rpc/types';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createBuiltInQualifiedRefreshHarness } from '@/daemon/connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { ConnectedServiceRuntimeRegistry } from '@/daemon/connectedServices/runtimeRegistry/registry';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY, serializeConnectedServiceChildSelectionValues } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -229,9 +236,10 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     expect(relay.calls).toBe(1);
   });
 
-  it("reaches a person's own Session on somebody else's computer only for that person's admitted Run start", async () => {
+  it("starts and waits for a guest's Run in their own Session on somebody else's computer", async () => {
     const guest = token('acct-guest', 'account');
-    const admitted: RpcLocalActionContext = { surface: 'cli', authority: 'present_user', actionRequestId: 'guest-start' };
+    const admitted: RpcLocalActionContext = { surface: 'cli', authority: 'present_user', actionRequestId: 'guest-start',
+      admittedSessionRunStarter: { sessionId: SESSION, accountId: 'acct-guest' } };
     const created = createHost();
     const started: unknown[] = [];
     created.manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, async (input, context) => {
@@ -246,6 +254,10 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       started.push({ input, admitted: context?.localActionContext });
       return { ok: true };
     });
+    created.manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, async input => {
+      expect(input).toEqual({ runId: 'run-1' });
+      return { status: 'succeeded' };
+    });
     const retire = await registerLocalSessionRpcTarget({ sessionId: SESSION, credentialToken: guest, rpcCalls: false, admittedStarts: true,
       handleRequest: (request, localActionContext) => created.manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
       cancelRequest: requestId => created.manager.cancelTransportRequest(requestId), readTrustedCaller: async () => trusted.birth });
@@ -254,6 +266,13 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         call(SESSION_RPC_METHODS.EXECUTION_RUN_START, { instructions: 'Check it' }, extra);
       await expect(start({ token: guest, localActionContext: admitted })).resolves.toEqual({ runId: 'run-1' });
       expect(started).toEqual([{ input: { instructions: 'Check it' }, admitted }]);
+      const wait = (extra: Partial<Parameters<typeof callSessionRpc>[0]>) =>
+        call(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, { runId: 'run-1' }, extra);
+      await expect(wait({ token: guest, localActionContext: admitted })).resolves.toEqual({ status: 'succeeded' });
+      await expect(wait({ token: OWNER, localActionContext: admitted })).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
+      await expect(wait({ token: guest, localActionContext: {
+        ...admitted, admittedSessionRunStarter: { sessionId: SESSION, accountId: 'acct-other' },
+      } })).rejects.toMatchObject({ code: 'execution_run_target_unavailable' });
       // A new round starts the reviewer of a Review again; no other Action of a Run starts anything.
       const act = (actionId: string, extra: Partial<Parameters<typeof callSessionRpc>[0]>) =>
         call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, { runId: 'run-1', actionId }, extra);
@@ -291,6 +310,63 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(relay.calls).toBe(4);
       expect(created.seen).toHaveLength(seen + 1);
     } finally { await retire(); }
+  });
+
+  it.each(['encrypted guest', 'plain owner'] as const)('waits after an admitted start for the %s', async who => {
+    const guest = who === 'encrypted guest';
+    const accountId = guest ? 'acct-guest' : 'acct-owner';
+    const callerToken = token(accountId, 'account');
+    const mode = guest ? 'e2ee' as const : 'plain' as const;
+    const keys = tweetnacl.box.keyPair();
+    const credentials = { token: callerToken, encryption: guest
+      ? { type: 'dataKey' as const, publicKey: keys.publicKey, machineKey: keys.secretKey } : null };
+    const target = { kind: 'session' as const, sessionId: SESSION };
+    const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-start', binding: {
+      accountId, custodianAccountId: 'acct-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: mode, serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation-1',
+      actionId: EXECUTION_RUN_START_ACTION_ID_V1, requestId: 'start-1', requestEnvelopeDigest: 'a'.repeat(43), target,
+    } });
+    const externalActionExecutionAuthorization = { ...admitted, requesterAccountProjection: { [requesterActionContext]: {
+      authorization: admitted, credentials, serverHttpBaseUrl: 'https://home.test',
+      isCurrent: async () => true, resolveEncryption: async () => null,
+    } } };
+    const runtimeAccountContext = { surface: 'ui' as const, authority: 'present_user' as const,
+      externalActionExecutionAuthorization, externalActionTarget: target };
+    // The guest's browser opened the Session with its provisioned custody. The daemon's
+    // Account sign-in can read the stored record but does not open the browser's envelope.
+    const dataEncryptionKey = guest ? Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
+      dataKey: key, recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: tweetnacl.randomBytes })).toString('base64') : null;
+    const record = createSessionRecordFixture({ id: SESSION, active: true, encryptionMode: mode, dataEncryptionKey });
+    const home = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname } = new URL(String(url));
+      if (pathname === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+      }
+      if (pathname === `/v2/sessions/${SESSION}`) return { status: 200, data: { session: record } };
+      throw new Error(`Unexpected Home read: ${pathname}`);
+    });
+    const completed = { ok: true, status: 'succeeded', result: { run: { runId: 'run-1', callId: 'call-1',
+      sidechainId: 'call-1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, intent: 'delegate',
+      permissionMode: 'default', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 } } };
+    const manager = new RpcHandlerManager({ scopePrefix: SESSION, scopeKind: 'session', localMachineId: 'machine-1',
+      encryptionMode: mode, encryptionKey: key, encryptionVariant: 'legacy', logger: () => {} });
+    const wait = vi.fn(async () => completed);
+    manager.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, wait);
+    relay.forward = packet => manager.handleRequest({ ...packet, callerAuthority: 'present_user' });
+    const retire = await registerLocalSessionRpcTarget({ sessionId: SESSION, credentialToken: callerToken,
+      ...(guest ? { rpcCalls: false, admittedStarts: true } as const : {}),
+      handleRequest: (request, localActionContext) => manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
+      cancelRequest: requestId => manager.cancelTransportRequest(requestId), readTrustedCaller: async () => guest ? trusted.birth : null });
+    try {
+      const deps = createCliActionDeps({ token: callerToken, credentials, sessionId: 'cli-global', mode, ctx: null,
+        externalActionMachineInstallationId: 'installation-1', serverHttpBaseUrl: 'https://home.test',
+        machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: async () => { throw new Error('Unexpected Machine call'); } } });
+      await expect(deps.executionRunWait!(SESSION, { runId: 'run-1' }, { ...runtimeAccountContext, runtimeAccountContext }))
+        .resolves.toEqual(completed);
+      expect(wait).toHaveBeenCalledOnce();
+      expect(relay.calls).toBe(guest ? 0 : 1);
+    } finally { await retire(); home.mockRestore(); }
   });
 
   it('refuses an admitted start on a retained host without the private context capability', async () => {

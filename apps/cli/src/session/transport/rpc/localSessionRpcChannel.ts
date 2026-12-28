@@ -298,8 +298,17 @@ function isAdmittedRunLaunch(method: string, request: unknown, localActionContex
       && (!localActionContext.actionCaller || localActionContext.actionCaller.kind === 'host'));
 }
 
+function isAdmittedRunStartWait(method: string, sessionId: string, accountId: string,
+  localActionContext: LocalSessionRpcActionContext | undefined): boolean {
+  const starter = localActionContext?.admittedSessionRunStarter;
+  return method === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
+    && starter?.sessionId === sessionId && starter.accountId === accountId;
+}
+
 /** Admit one local packet into the exact shape the server forwards to a Session for its own Account. */
-function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registered: RegisteredTarget; request: SocketRpcRequestPayload }>
+function admitLocalPacket(current: Ingress, body: unknown): Readonly<{
+  registered: RegisteredTarget; request: SocketRpcRequestPayload; admittedRunStartWait: boolean;
+}>
   | Readonly<{ status: number; error: string; errorCode: string }> {
   const forbidden = { status: 403, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' } as const;
   if (!body || typeof body !== 'object' || Array.isArray(body)) return forbidden;
@@ -317,7 +326,9 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
   const registered = current.targets.get(sessionId);
   const unscopedMethod = method.slice(separator + 1);
   const admittedRunLaunch = isAdmittedRunLaunch(unscopedMethod, fields.params, localActionContext);
-  if (!registered || !registered.rpcCalls && !(registered.admittedStarts && admittedRunLaunch)) {
+  const admittedRunStartWait = registered !== undefined
+    && isAdmittedRunStartWait(unscopedMethod, sessionId, registered.accountId, localActionContext);
+  if (!registered || !registered.rpcCalls && !(registered.admittedStarts && (admittedRunLaunch || admittedRunStartWait))) {
     return { status: 404, error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' };
   }
   const authorization = isAdmittedAutomationPermissionLocalContext(unscopedMethod, localActionContext)
@@ -340,7 +351,7 @@ function admitLocalPacket(current: Ingress, body: unknown): Readonly<{ registere
     ...(fields.waitForResultOnCancel === true ? { waitForResultOnCancel: true } : {}),
     ...(fields.transportResponseEnvelopeVersion === 1 ? { transportResponseEnvelopeVersion: 1 as const } : {}),
   };
-  return { registered, request };
+  return { registered, request, admittedRunStartWait };
 }
 
 async function handleIngressRequest(current: Ingress, request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -473,7 +484,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     reply(response, admitted.status, { error: admitted.error, errorCode: admitted.errorCode });
     return;
   }
-  const { registered, request: packet } = admitted;
+  const { registered, request: packet, admittedRunStartWait } = admitted;
   if (!await isTrustedCaller(registered.target, request)) {
     reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
     return;
@@ -482,7 +493,7 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
   const admittedContext = (body as { localActionContext?: unknown }).localActionContext;
   const unscopedPacketMethod = packet.method.slice(registered.target.sessionId.length + 1);
   if (admittedContext !== undefined && (!admittedContext || typeof admittedContext !== 'object' || Array.isArray(admittedContext)
-    || (unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !isExecutionRunTurnSessionRpc(unscopedPacketMethod)
+    || (!admittedRunStartWait && unscopedPacketMethod !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !isExecutionRunTurnSessionRpc(unscopedPacketMethod)
       && !isAdmittedAutomationPermissionLocalContext(unscopedPacketMethod, admittedContext as LocalSessionRpcActionContext)))) {
     reply(response, 403, { error: 'Invalid local Action context', errorCode: 'RPC_FORBIDDEN' });
     return;
@@ -927,10 +938,11 @@ export function resolveLocalSessionRpcRoute(input: Readonly<{
   const credentialKind = readCredentialKind(input.token);
   if (!credentialKind || !LOCAL_ROUTE_CREDENTIAL_KINDS.has(credentialKind)) return null;
   const descriptor = readDescriptor(input.sessionId);
-  if (!descriptor || descriptor.rpcCalls === false && !(descriptor.admittedStarts && admittedRunLaunch)
-    || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
+  if (!descriptor || descriptor.accountId !== readAccountIdFromToken(input.token)) return null;
+  const admittedRunStartWait = isAdmittedRunStartWait(input.method, input.sessionId, descriptor.accountId, input.localActionContext);
+  if (descriptor.rpcCalls === false && !(descriptor.admittedStarts && (admittedRunLaunch || admittedRunStartWait))) return null;
   if (input.localActionContext && (descriptor.admittedStartContextVersion !== 1
-    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission
+    || (input.method !== SESSION_RPC_METHODS.EXECUTION_RUN_START && !admittedAutomationPermission && !admittedRunStartWait
       && !(descriptor.admittedRunTurnContextVersion === 1 && isExecutionRunTurnSessionRpc(input.method))))) return null;
   const callerAuthority = resolveSocketRpcCallerAuthority({ credentialKind,
     otherComputer: readOtherComputerSignIn(decodeJwtPayload(input.token)), authorityCeiling: input.authorityCeiling });
