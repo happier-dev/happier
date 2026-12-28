@@ -87,7 +87,7 @@ export function createTriageTaskListFactV1(input: Readonly<{
     if (item.agent !== null && item.agent.tone !== 'neutral') return input.renderAgent(item);
     const due = item.task == null ? null : readTriageTaskDueV1(item.task.dueDate, item.task.category, locale, Date.now(), text);
     if (due?.tone != null) return <Text variant="meta" tone={due.tone} value={due.label} numberOfLines={1} />;
-    const blocker = readBlockerProgress(text, item.task?.readiness);
+    const blocker = readTriageTaskBlockerLabelV1(text, item.task?.readiness);
     if (blocker !== null) {
       return <Text variant="meta" tone="secondary" value={blocker} numberOfLines={1} />;
     }
@@ -100,7 +100,7 @@ export function createTriageTaskListFactV1(input: Readonly<{
 /** A task's relation hint: what it says, and the share of sub-tasks done when the source counted them. */
 export type TriageTaskProgressV1 = Readonly<{ label: string; done?: Readonly<{ completed: number; total: number }> }>;
 
-function readBlockerProgress(text: PluginTranslate, readiness: TodoReadinessV1 | undefined, name?: string | null): string | null {
+export function readTriageTaskBlockerLabelV1(text: PluginTranslate, readiness: TodoReadinessV1 | undefined, name?: string | null): string | null {
   if (readiness?.ready !== false) return null;
   if (readiness.reason === 'blocker_unreadable') return text('plugins.triage.tasks.progress.blockerUnavailable', 'Blocker unavailable');
   if (readiness.reason !== 'blocker_not_terminal') return null;
@@ -120,7 +120,7 @@ export function readTriageTaskProgressV1(
   const blockers = relations?.blockedBy;
   const name = readiness?.ready === false && readiness.reason === 'blocker_not_terminal' && blockers?.length === 1
     ? nameOf?.(blockers[0]!) : undefined;
-  const blocker = readBlockerProgress(text, readiness, name);
+  const blocker = readTriageTaskBlockerLabelV1(text, readiness, name);
   if (blocker !== null) return { label: blocker };
   if (relations === null) return null;
   const children = relations.children;

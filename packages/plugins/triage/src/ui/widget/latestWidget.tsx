@@ -37,6 +37,7 @@ import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 }
 import { TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey, triageFacetScopeKeyV1 } from '../../projection/listWindow.js';
 import { projectTriageSourceDescriptorsV1, projectTriageSourceWorkflowSubjectV1 } from '../detail/sourceSurface.js';
 import { readTriageRowBylinePlaceV1, readTriageRowMarkV1, readTriageTaskDueV1, useTriageListAnatomyV1 } from '../list/rows.js';
+import { readTriageTaskBlockerLabelV1 } from '../list/taskColumns.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { projectTriageEntryDisplay } from '../window/entryDisplay.js';
 import { projectTriageListWindow } from '../window/mountedWindow.js';
@@ -404,10 +405,10 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
         // PRs & Issues.
         const snapshot = row.content?.outcome.snapshot;
         const category = snapshot === undefined ? null : triageTaskStatusCategoryV1(snapshot.state);
-        const blocked = (snapshot?.relations?.blockedBy?.length ?? 0) > 0;
+        const blocker = readTriageTaskBlockerLabelV1(text, snapshot?.taskReadiness);
         const due = readTriageTaskDueV1(snapshot?.dueDate, category, surfaceContext.locale, Date.now(), text);
         const loud = due !== null && due.tone !== null ? { detail: due.label, detailTone: due.tone }
-          : blocked ? { detail: text('plugins.triage.tasks.progress.blocked', 'Blocked') } : null;
+          : blocker === null ? null : { detail: blocker };
         return (
           <Item
             key={display.key}

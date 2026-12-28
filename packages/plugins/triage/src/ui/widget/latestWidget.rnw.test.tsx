@@ -2,6 +2,8 @@
 import * as React from 'react';
 import { act } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { resolveTodoReadinessV1 } from '@happier-dev/protocol/actions';
+import { projectInternalTaskScan, type TaskList } from '../../internalTasks/source.js';
 import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { PluginClientTestkit, PluginUiTestkit, PluginUiTestkitHostHandlers } from '@happier-dev/plugin-sdk/testing';
 import type { RenderSurface, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
@@ -60,7 +62,8 @@ const SOURCE = Object.freeze({ pluginId: 'happier.example.source', localId: 'exa
 const INSTANCE = '11111111-1111-4111-8111-111111111111';
 const TITLE = 'Replace the duplicated normalizer';
 
-function createListHarness(withTasks = false, mineFacts: Readonly<Record<string, unknown>> = {}, withPersonal = false,
+function createListHarness(withTasks = false, mineFacts: Readonly<Record<string, unknown>> = {},
+    withPersonal: boolean | (() => TaskList) = false,
     failing: Readonly<{ now: boolean; partial?: true; listed?: readonly string[] }> = { now: false }, morePullRequests = 0,
     /** The first pull request's own facts, as its source reports them. */
     pullRequest: Readonly<{ snapshot?: Record<string, unknown>; sourceUpdatedAtMs?: number; needsYou?: boolean; otherRepository?: string }> = {},
@@ -105,7 +108,8 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
         descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
         operations: { ...admitted[0]!.operations, scan: personalScan },
     } as unknown as TriageAdmittedSourceV1);
-    const executeScan: TriageAdmittedOperationExecutorV1 = async operation => failing.now && operation !== personalScan ? (failing.partial ? {
+    const executeScan: TriageAdmittedOperationExecutorV1 = async (operation, input) =>
+        operation === personalScan && typeof withPersonal === 'function' ? projectInternalTaskScan(input, withPersonal()) : failing.now && operation !== personalScan ? (failing.partial ? {
         kind: 'complete', observations: (failing.listed ?? []).map((title, index) => ({ kind: 'present' as const,
             localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: `${90 + index}` },
             locator: testkitLocator(), snapshot: testkitSnapshot({ title }), viewer: testkitViewer(), sourceUpdatedAtMs: 1_000 + index,
@@ -649,10 +653,36 @@ describe('the New for you widget', () => {
         await vi.waitFor(() => latest.getByText(TITLE));
         await expect(latest.getByRole('link', { name: 'Open PRs & Issues' })).resolves.toBeDefined();
     });
+    it('clears Blocked after the last dependency finishes and My tasks refreshes', async () => {
+        const scope = createTriageEphemeralSharedScopeOriginFixture();
+        const account = { serverId: 'home', accountId: 'account' };
+        let dependencyState: 'unstarted' | 'completed' = 'unstarted';
+        const task = { id: 'dependent', title: 'Dependent task', done: false, state: 'unstarted' as const,
+            createdAt: 1, updatedAt: 2, owner: account.accountId, blockedBy: ['dependency'] };
+        const harness = createListHarness(false, {}, () => ({
+            status: 'ok', scope: account, undoneOrder: [task.id], completedOrder: [],
+            todos: [{ ...task, readiness: resolveTodoReadinessV1(task, () => dependencyState) }],
+        }));
+        let mountId: string | undefined;
+        const widget = await mountWidget(scope, input => harness.executeAction(input), enrichment => {
+            mountId = (enrichment as { detail?: { mountedAction?: { mountId?: string } } }).detail?.mountedAction?.mountId;
+        }, { surface: renderTasksWidget, targetedContributions: harness.targetedContributions });
+        await vi.waitFor(() => widget.getByText('Blocked'));
+
+        dependencyState = 'completed';
+        const mountedAction = mountId;
+        if (mountedAction === undefined) throw new Error('Expected widget mountedAction');
+        await act(async () => {
+            await invokeTriageMountedUiAction(scope.forExecutionOrigin('fixture'), mountedAction, { kind: 'refresh' }, new AbortController().signal);
+        });
+        expect(await widget.getByText(task.title)).toBeDefined();
+        expect(await widget.queryByText('Blocked')).toBeUndefined();
+    });
     it('says an overdue task as its one loud fact, ahead of a blocker', async () => {
         const blocker = { source: SOURCE, kindId: 'issue', collisionScope: 'example/repository', entryId: 'issue-9' };
         // Six newer personal tasks fill the prefix; urgency must select this overdue source task first.
-        const harness = createListHarness(true, { dueDate: '2000-01-03', relations: { blockedBy: [blocker] } }, true);
+        const harness = createListHarness(true, { dueDate: '2000-01-03', relations: { blockedBy: [blocker] },
+            taskReadiness: { ready: false, reason: 'blocker_not_terminal' } }, true);
         const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => harness.executeAction(input),
             undefined, { surface: renderTasksWidget, targetedContributions: harness.targetedContributions });
         await vi.waitFor(() => widget.getByText('My assigned task'));
