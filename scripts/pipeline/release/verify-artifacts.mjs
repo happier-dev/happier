@@ -646,7 +646,8 @@ async function runBaseCliRuntimeSmoke({ root, scratch, artifact, archivePath, en
     expectedOutput: cliSplitRuntimeSmokePassed,
     env: { ...env, HAPPIER_HOME_DIR: splitRuntimeHome, NODE_OPTIONS: '', NODE_COMPILE_CACHE: '' },
   });
-  console.log(`[release] SEA split runtime smoke took ${((performance.now() - splitRuntimeStartedAt) / 1000).toFixed(3)} s`);
+  // Standard output carries only the JSON result.
+  console.error(`[release] SEA split runtime smoke took ${((performance.now() - splitRuntimeStartedAt) / 1000).toFixed(3)} s`);
 
   const rgPath = join(root, 'tools', 'unpacked', artifact.os === 'windows' ? 'rg.exe' : 'rg');
   await runRequiredTool({

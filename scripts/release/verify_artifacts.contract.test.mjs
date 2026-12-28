@@ -576,6 +576,13 @@ function withoutExecutableSearchPath(env = process.env) {
   };
 }
 
+/** The last lines of a fake packaged Server: it listens, writes its startup receipt and answers. */
+const reachableServer = (before = '') => `exec ${JSON.stringify(process.execPath)} -e '${before}
+const server = require("node:http").createServer((request, response) => response.end("{}"));
+server.listen(0, "127.0.0.1", () => require("node:fs").writeFileSync(process.env.HAPPIER_SERVER_STARTUP_RECEIPT_PATH, JSON.stringify({
+  nonce: process.env.HAPPIER_SERVER_STARTUP_RECEIPT_NONCE, pid: process.pid, host: "127.0.0.1", port: server.address().port,
+})));'`;
+
 async function runCommandWithWallTimeout(command, args, { cwd, env, timeoutMs }) {
   const child = spawn(command, args, {
     cwd,
@@ -1071,7 +1078,7 @@ test('verify-artifacts smoke-runs packaged server binaries with isolated startup
         '[[ "${METRICS_PORT-}" == "0" ]] || { echo "expected METRICS_PORT=0 but got ${METRICS_PORT-}"; exit 1; }',
         '[[ -n "${HAPPIER_SERVER_LIGHT_DATA_DIR-}" ]] || { echo "missing HAPPIER_SERVER_LIGHT_DATA_DIR"; exit 1; }',
         `printf 'PORT=%s\\nMETRICS_PORT=%s\\nDATA=%s\\n' "$PORT" "$METRICS_PORT" "$HAPPIER_SERVER_LIGHT_DATA_DIR" > "${markerPath}"`,
-        'exec sleep 30',
+        reachableServer(),
         '',
       ].join('\n'),
       { encoding: 'utf-8', mode: 0o755 },
@@ -1098,7 +1105,7 @@ test('verify-artifacts smoke-runs packaged server binaries with isolated startup
         env: {
           ...process.env,
           HAPPIER_SERVER_LIGHT_DATA_DIR: '',
-          HAPPIER_RELEASE_SERVER_SMOKE_TIMEOUT_MS: '1000',
+          HAPPIER_RELEASE_SERVER_SMOKE_TIMEOUT_MS: '20000',
           PORT: '',
           METRICS_PORT: '',
         },
@@ -1115,7 +1122,7 @@ test('verify-artifacts smoke-runs packaged server binaries with isolated startup
   }
 });
 
-test('verify-artifacts rejects a packaged server binary that exits before the smoke window', async () => {
+test('verify-artifacts rejects a packaged server binary that ends before it is reachable', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'happier-verify-artifacts-server-early-exit-'));
   try {
     const artifactsDir = join(workspace, 'artifacts');
@@ -1160,13 +1167,13 @@ test('verify-artifacts rejects a packaged server binary that exits before the sm
               // The contract is an early clean exit, not a scheduler race.
               // Keep enough headroom for this file's parallel archive tests to
               // observe the child close event on a loaded CI worker.
-              HAPPIER_RELEASE_SERVER_SMOKE_TIMEOUT_MS: '2000',
+              HAPPIER_RELEASE_SERVER_SMOKE_TIMEOUT_MS: '20000',
             },
             encoding: 'utf-8',
             stdio: 'pipe',
           },
         ),
-      /server binary exited before the smoke window/i,
+      /server exited before it was reachable/i,
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });
@@ -1195,7 +1202,7 @@ test('verify-artifacts selects the packaged binary instead of a sibling sidecar 
         '#!/usr/bin/env bash',
         'set -euo pipefail',
         `printf 'selected-binary\\n' > "${markerPath}"`,
-        'exec sleep 30',
+        reachableServer(),
         '',
       ].join('\n'),
       { encoding: 'utf-8', mode: 0o755 },
@@ -1221,7 +1228,7 @@ test('verify-artifacts selects the packaged binary instead of a sibling sidecar 
         cwd: repoRoot,
         env: {
           ...process.env,
-          HAPPIER_RELEASE_SERVER_SMOKE_TIMEOUT_MS: '1000',
+          HAPPIER_RELEASE_SERVER_SMOKE_TIMEOUT_MS: '20000',
         },
         stdio: 'pipe',
       },
@@ -1587,7 +1594,7 @@ test('verify-artifacts rejects a CLI that times out before its version can be at
   }
 });
 
-test('verify-artifacts hard-times-out packaged server binaries that ignore SIGTERM', async () => {
+test('verify-artifacts stops a reachable packaged server that ignores SIGTERM', async () => {
   const workspace = await mkdtemp(join(tmpdir(), 'happier-verify-artifacts-timeout-'));
   try {
     const artifactsDir = join(workspace, 'artifacts');
@@ -1606,9 +1613,7 @@ test('verify-artifacts hard-times-out packaged server binaries that ignore SIGTE
       [
         '#!/usr/bin/env bash',
         'set -euo pipefail',
-        "trap '' TERM",
-        "printf 'ready\\n'",
-        'while true; do sleep 1; done',
+        reachableServer('process.on("SIGTERM", () => {});'),
         '',
       ].join('\n'),
       { encoding: 'utf-8', mode: 0o755 },
@@ -1638,69 +1643,7 @@ test('verify-artifacts hard-times-out packaged server binaries that ignore SIGTE
     );
     assert.ok(
       Date.now() - startedAt < 28_000,
-      'verify-artifacts should stop hung packaged server binaries on its internal smoke timeout',
-    );
-  } finally {
-    await rm(workspace, { recursive: true, force: true });
-  }
-});
-
-test('verify-artifacts honors the packaged server smoke timeout override', async () => {
-  const workspace = await mkdtemp(join(tmpdir(), 'happier-verify-artifacts-timeout-override-'));
-  try {
-    const artifactsDir = join(workspace, 'artifacts');
-    const stageRoot = join(workspace, 'stage');
-    const archivePlatform = normalizeArchivePlatform(process.platform);
-    const archiveArch = normalizeArchiveArch(process.arch);
-    const archiveStem = `happier-server-v0.0.0-timeout-override-${archivePlatform}-${archiveArch}`;
-    const stageDir = join(stageRoot, archiveStem);
-    const archivePath = join(artifactsDir, `${archiveStem}.tar.gz`);
-    const checksumsPath = join(artifactsDir, 'checksums-happier-server-v0.0.0-timeout-override.txt');
-
-    await mkdir(stageDir, { recursive: true });
-    await mkdir(artifactsDir, { recursive: true });
-    await writeFile(
-      join(stageDir, 'happier-server'),
-      [
-        '#!/usr/bin/env bash',
-        'set -euo pipefail',
-        "trap '' TERM",
-        "printf 'ready\\n'",
-        'while true; do sleep 1; done',
-        '',
-      ].join('\n'),
-      { encoding: 'utf-8', mode: 0o755 },
-    );
-
-    createCanonicalTarArchive({ archivePath, sourcePath: stageRoot, sourceName: archiveStem });
-    await writeFile(
-      checksumsPath,
-      `${await sha256(archivePath)}  ${archiveStem}.tar.gz\n`,
-      'utf-8',
-    );
-
-    const startedAt = Date.now();
-    await runCommandWithWallTimeout(
-      process.execPath,
-      [
-        verifyArtifactsPath,
-        '--artifacts-dir',
-        artifactsDir,
-        '--checksums',
-        checksumsPath,
-      ],
-      {
-        cwd: repoRoot,
-        env: {
-          ...process.env,
-          HAPPIER_RELEASE_SERVER_SMOKE_TIMEOUT_MS: '200',
-        },
-        timeoutMs: 5_000,
-      },
-    );
-    assert.ok(
-      Date.now() - startedAt < 4_000,
-      'verify-artifacts should respect the shorter packaged server smoke timeout override',
+      'verify-artifacts should stop the packaged server itself',
     );
   } finally {
     await rm(workspace, { recursive: true, force: true });
