@@ -6,6 +6,7 @@ import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DesignSheet } from './designEditorParts.js';
 import { DesignIcon } from './designIcons.js';
 import { DesignMenu } from './DesignMenu.js';
+import type { DesignSystemFonts, DesignSystemFontSource } from './DesignFontPicker.js';
 import {
   DESIGN_WORK_CONTROLS_CSS, DesignPanelStartSheet, DesignViewportsPage, type DesignWorkPanel, type DesignWorkViewports,
 } from './DesignWorkControls.js';
@@ -26,8 +27,9 @@ export type DesignWorkPlacement = Readonly<{
   formats?: DesignWorkViewports;
   /** Start a Design panel (`panel/start`); absent outside a Session. */
   panel?: DesignWorkPanel;
-  /** Add a Google Fonts family to this Work (`fonts/add`) from the Typography font field; absent when it cannot write. */
-  addFont?(family: string, onAdded: () => void): void;
+  /** The Typography field adds a family to this Work through `fonts/add`. */
+  addFont?(family: string, onAdded: () => void, system?: DesignSystemFontSource): void;
+  readSystemFonts?(): Promise<DesignSystemFonts | undefined>;
 }>;
 
 /** The Projects a Work can be linked to, read each time its menu opens. */

@@ -28,6 +28,7 @@ import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
+import type { DesignSystemFontSource } from './editor/DesignFontPicker.js';
 import { listDesignArtifacts, readDesignSystemDocument, readListedDesignSystem, type DesignStoreCopy } from './designArtifactReads.js';
 import { designLibraryPreviews } from './editor/designLibraryPreviews.js';
 import { fileDesignArtifact } from './designArtifactFolder.js';
@@ -2847,7 +2848,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               : { projectKey: null }),
             onDuplicate: reportOperation(duplicateWork, say('plugins.design.ui.thisDesignCouldNotBeDuplicated', 'This design could not be duplicated.')),
             ...(input.copyToRepo ? { onCopyToRepo: reportOperation(startCopyToRepo, say('plugins.design.ui.theProjectsCouldNotBe', 'The Projects could not be opened.')) } : {}),
-            ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports }, addFont } : {}),
+            ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports }, addFont,
+              ...(input.readProjectLibrary ? { readSystemFonts } : {}),
+            } : {}),
             ...(canWrite() && designThemeModesWithDark(displayWork) ? { onAddDarkMode: addDarkMode } : {}),
             ...(input.sessionId || input.hostApi?.selectActionInput && input.hostApi.openNewSession ? { panel: {
               frames: designPanelFrames(work), listEngines: listPanelEngines, start: startPanel,
@@ -3247,11 +3250,27 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  /** Font picker: one `fonts/add` for a Google Fonts family, then the Work reopens with its faces. */
-  function addFont(family: string, onAdded: () => void) {
+  async function readSystemFonts() {
+    try {
+      const artifactId = await input.readProjectLibrary?.(input.signal);
+      if (!artifactId) return;
+      const binary = input.binary?.read && input.binary.releaseRead
+        ? { read: input.binary.read, releaseRead: input.binary.releaseRead }
+        : undefined;
+      const { revision, media } = await readDesignSystemDocument(input.executeAction, binary, artifactId, { includeAssets: true }, options);
+      return media ? { source: { artifactId, revision }, faces: readFonts(media) ?? [] } : undefined;
+    } catch (error) {
+      await presentActionFailure(error, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'));
+    }
+  }
+
+  /** Add the family, reopen the Work with its own faces, then edit the chosen layer. */
+  function addFont(family: string, onAdded: () => void, system?: DesignSystemFontSource) {
     enqueue(async (_snapshot, refuse) => {
       const { ref, revision } = artifactBasis();
-      const result = await input.executeAction(DESIGN_ACTION_IDS.fontsAdd, { artifactId: ref.artifactId, expectedRevision: revision, family }, options);
+      const result = await input.executeAction(DESIGN_ACTION_IDS.fontsAdd, {
+        artifactId: ref.artifactId, expectedRevision: revision, family, ...(system ? { system } : {}),
+      }, options);
       if (!await adoptMutation(result, 'font', undefined, refuse) || !root || input.signal.aborted) return;
       input.onStatus(say('plugins.design.ui.addedToThisWork', '{family} added to this design.', { family }));
       onAdded();

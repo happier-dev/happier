@@ -29,7 +29,7 @@
   "plugins.design.actions.assets.add": "Добавить изображение в дизайн-проект",
   "plugins.design.actions.assets.import-repo-folder": "Импортировать папку из репозитория в дизайн-проект",
   "plugins.design.actions.assets.import": "Импортировать ресурсы дизайна",
-  "plugins.design.actions.fonts.add": "Добавить шрифт Google Fonts в дизайн-проект",
+  "plugins.design.actions.fonts.add": "Добавить шрифт в дизайн-проект",
   "plugins.design.actions.assets.remove-background": "Удалить фон изображения",
   "plugins.design.actions.export.code": "Экспортировать код дизайн-проекта",
   "plugins.design.actions.export.tokens": "Экспортировать токены дизайна",

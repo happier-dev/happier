@@ -29,7 +29,7 @@
   "plugins.design.actions.assets.add": "Afegeix una imatge al disseny",
   "plugins.design.actions.assets.import-repo-folder": "Importa una carpeta del repositori a Disseny",
   "plugins.design.actions.assets.import": "Importa recursos de disseny",
-  "plugins.design.actions.fonts.add": "Afegeix una font de Google Fonts al disseny",
+  "plugins.design.actions.fonts.add": "Afegeix una font al disseny",
   "plugins.design.actions.assets.remove-background": "Suprimeix el fons de la imatge",
   "plugins.design.actions.export.code": "Exporta el codi del disseny",
   "plugins.design.actions.export.tokens": "Exporta els tokens de disseny",

@@ -1,7 +1,7 @@
 import { z } from 'zod/v4';
 import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { WorkspaceAddressV1Schema } from '@happier-dev/plugin-sdk/actions';
 
@@ -14,10 +14,11 @@ import {
 } from '../artifacts/designMediaImport.js';
 import { readDesignAssetImportFilesV1, type DesignAssetImportDiagnosticV1 } from '../artifacts/designAssetImportFiles.js';
 import { designId } from '../artifacts/designMarkup.js';
+import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import {
-    addRepoImage, conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignWorkContent,
+    addRepoImage, conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision, openDesignArtifact, openDesignWorkContent,
     openWork, saveDesignPackageContent,
 } from './designActions.js';
 import { DesignRepoCheckoutAddressSchema, DesignRepoRefSchema, DesignRepoSaveBasisSchema, type DesignRepoRef } from './designRepoContracts.js';
@@ -65,7 +66,12 @@ const importImage = z.union([
 ]);
 type DesignFileImport = Extract<z.infer<typeof importImage>, { path: string }>;
 const family = { family: z.string().min(1) };
-const addFont = z.union([artifactDestination.extend(family), repoDestination.extend(family)]);
+const addFont = z.union([
+    artifactDestination.extend({ ...family, system: z.strictObject({
+        artifactId: z.string().min(1), revision: designArtifactRevision,
+    }).optional() }),
+    repoDestination.extend(family),
+]);
 const addImage = z.union([
     z.strictObject({ ref: designArtifactRef, expectedRevision: designArtifactRevision, ...DesignUploadedImageV1Schema.shape }),
     repoDestination.extend(DesignUploadedImageV1Schema.shape),
@@ -186,12 +192,27 @@ export const designMediaActions = {
         },
     },
     [DESIGN_ACTION_IDS.fontsAdd]: {
-        ...mutation, title: { key: 'plugins.design.actions.fonts.add', fallback: 'Add Google Font to Design' }, cli: { path: ['design', 'fonts', 'add'] },
+        ...mutation, title: { key: 'plugins.design.actions.fonts.add', fallback: 'Add font to Design' }, cli: { path: ['design', 'fonts', 'add'] },
         confirmation: { title: { key: 'plugins.design.text.addFontQuestion', fallback: 'Add font?' }, body: { key: 'plugins.design.text.saveTheSelectedFontInThisDesign', fallback: 'Save the selected font in this Design Work.' }, confirmLabel: { key: 'bundledPlugins.shared.add', fallback: 'Add' } },
         hostAccess: [designCheckoutAccess.id], inputSchema: designActionJsonSchema(addFont),
         async run(value: JsonValue, context: PluginInvocationContext) {
             const input = addFont.parse(value);
-            return addDaemonMedia(context, input, () => readGoogleFontAssets(context.services.http, input, context.signal));
+            return addDaemonMedia(context, input, async () => {
+                const source = 'system' in input ? input.system : undefined;
+                if (!source) return readGoogleFontAssets(context.services.http, input, context.signal);
+                const { artifact, bytes } = await openDesignArtifact(context, source.artifactId, source.revision);
+                if (artifact.header.kind !== DESIGN_SYSTEM_ARTIFACT_KIND_V1) {
+                    throw new PluginError({ code: 'design_content_unavailable', message: 'The Design System could not be opened.' });
+                }
+                const { media } = openDesignSystemSnapshot(artifact.body, bytes);
+                const faces = media?.fontFaces.filter(face => face.family === input.family) ?? [];
+                if (!faces.length) {
+                    throw new PluginError({ code: 'design_content_unavailable', message: 'The selected font is unavailable in the Design System.' });
+                }
+                const ids = new Set(faces.map(face => face.assetId));
+                const assets = [...(media?.assets.values() ?? [])].filter(asset => ids.has(asset.assetId));
+                return { assets, faces };
+            });
         },
     },
 };

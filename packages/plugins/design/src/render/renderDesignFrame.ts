@@ -169,6 +169,59 @@ type RegisteredDesignFont = { face: FontFace; users: number };
 // FontFaceSet is document-scoped. The same font can serve several viewport renderers.
 const registeredFonts = new WeakMap<DesignFontRegistry['set'], Map<string, RegisteredDesignFont>>();
 
+/** Each consumer holds a reference to its faces for as long as it displays them. */
+export function createDesignFontRegistration(doc: Document, fontRegistry: DesignFontRegistry | null =
+  typeof FontFace === 'function' && doc.fonts ? { set: doc.fonts, FontFace } : null,
+) {
+  let fontKeys = new Set<string>();
+  function updateFonts(faces: readonly DesignFontFace[] = []) {
+    if (!fontRegistry) return;
+    let registry = registeredFonts.get(fontRegistry.set);
+    if (!registry) {
+      if (faces.length === 0) return;
+      registeredFonts.set(fontRegistry.set, registry = new Map());
+    }
+    const next = new Set<string>();
+    for (const face of faces) {
+      if (!face.bytes && !face.url) continue;
+      const key = fontKey(face);
+      if (next.has(key)) continue;
+      next.add(key);
+      if (fontKeys.has(key)) continue;
+      const registered = registry.get(key);
+      if (registered) {
+        registered.users++;
+        fontKeys.add(key);
+        continue;
+      }
+      const source = face.bytes ? face.bytes.slice().buffer : `url(${JSON.stringify(face.url)})`;
+      const descriptors: FontFaceDescriptors = {};
+      if (face.weight) descriptors.weight = face.weight;
+      if (face.style) descriptors.style = face.style;
+      if (face.unicodeRange) descriptors.unicodeRange = face.unicodeRange;
+      const fontFace = new fontRegistry.FontFace(
+        face.family,
+        source,
+        descriptors,
+      );
+      fontRegistry.set.add(fontFace);
+      registry.set(key, { face: fontFace, users: 1 });
+      fontKeys.add(key);
+      void fontFace.load().catch(() => undefined);
+    }
+    for (const key of fontKeys) {
+      if (next.has(key)) continue;
+      const registered = registry.get(key)!;
+      if (--registered.users === 0) {
+        fontRegistry.set.delete(registered.face);
+        registry.delete(key);
+      }
+    }
+    fontKeys = next;
+  }
+  return updateFonts;
+}
+
 /** The paper every frame is drawn on, in either appearance: a design's own tokens decide the rest. */
 export const DESIGN_FRAME_PAPER = '#fff';
 
@@ -178,12 +231,7 @@ export function attachDesignFrameRenderer(
 ): DesignFrameRenderer {
   const doc = host.ownerDocument;
   const shadow = host.shadowRoot ?? host.attachShadow({ mode: 'open' });
-  const fontRegistry: DesignFontRegistry | null =
-    options.fonts !== undefined
-      ? options.fonts
-      : typeof FontFace === 'function' && doc.fonts
-        ? { set: doc.fonts, FontFace }
-        : null;
+  const updateFonts = createDesignFontRegistration(doc, options.fonts);
   const resolveAsset = options.resolveAsset ?? (() => null);
 
   const isolation = doc.createElement('link');
@@ -199,7 +247,6 @@ export function attachDesignFrameRenderer(
   shadow.replaceChildren(isolation, frameCss, root);
 
   const drawn = new Map<string, Drawn>();
-  let fontKeys = new Set<string>();
   let previous: DesignRenderInput | null = null;
   let drawnTree: DesignFrameV1['layerTree'] | null = null;
   let rootStyles: Readonly<Record<string, string>> = {};
@@ -373,51 +420,7 @@ export function attachDesignFrameRenderer(
       if (!Object.hasOwn(after, id)) forget(id);
   }
 
-  function updateFonts(faces: readonly DesignFontFace[] = []) {
-    if (!fontRegistry) return;
-    let registry = registeredFonts.get(fontRegistry.set);
-    if (!registry) {
-      if (faces.length === 0) return;
-      registeredFonts.set(fontRegistry.set, registry = new Map());
-    }
-    const next = new Set<string>();
-    for (const face of faces) {
-      if (!face.bytes && !face.url) continue;
-      const key = fontKey(face);
-      if (next.has(key)) continue;
-      next.add(key);
-      if (fontKeys.has(key)) continue;
-      const registered = registry.get(key);
-      if (registered) {
-        registered.users++;
-        fontKeys.add(key);
-        continue;
-      }
-      const source = face.bytes ? face.bytes.slice().buffer : `url(${JSON.stringify(face.url)})`;
-      const descriptors: FontFaceDescriptors = {};
-      if (face.weight) descriptors.weight = face.weight;
-      if (face.style) descriptors.style = face.style;
-      if (face.unicodeRange) descriptors.unicodeRange = face.unicodeRange;
-      const fontFace = new fontRegistry.FontFace(
-        face.family,
-        source,
-        descriptors,
-      );
-      fontRegistry.set.add(fontFace);
-      registry.set(key, { face: fontFace, users: 1 });
-      fontKeys.add(key);
-      void fontFace.load().catch(() => undefined);
-    }
-    for (const key of fontKeys) {
-      if (next.has(key)) continue;
-      const registered = registry.get(key)!;
-      if (--registered.users === 0) {
-        fontRegistry.set.delete(registered.face);
-        registry.delete(key);
-      }
-    }
-    fontKeys = next;
-  }
+
 
   return {
     render(input, renderOptions = {}) {

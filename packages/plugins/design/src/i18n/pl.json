@@ -29,7 +29,7 @@
   "plugins.design.actions.assets.add": "Dodaj obraz do projektu graficznego",
   "plugins.design.actions.assets.import-repo-folder": "Zaimportuj folder z repozytorium do projektu graficznego",
   "plugins.design.actions.assets.import": "Zaimportuj zasoby projektu graficznego",
-  "plugins.design.actions.fonts.add": "Dodaj krój z Google Fonts do projektu graficznego",
+  "plugins.design.actions.fonts.add": "Dodaj krój pisma do projektu graficznego",
   "plugins.design.actions.assets.remove-background": "Usuń tło obrazu",
   "plugins.design.actions.export.code": "Wyeksportuj kod projektu graficznego",
   "plugins.design.actions.export.tokens": "Wyeksportuj tokeny projektowe",

@@ -29,7 +29,7 @@
   "plugins.design.actions.assets.add": "Design に画像を追加",
   "plugins.design.actions.assets.import-repo-folder": "リポジトリのフォルダーを Design にインポート",
   "plugins.design.actions.assets.import": "Design のアセットをインポート",
-  "plugins.design.actions.fonts.add": "Google Fonts のフォントを Design に追加",
+  "plugins.design.actions.fonts.add": "フォントを Design に追加",
   "plugins.design.actions.assets.remove-background": "画像の背景を削除",
   "plugins.design.actions.export.code": "Design のコードをエクスポート",
   "plugins.design.actions.export.tokens": "デザイントークンをエクスポート",

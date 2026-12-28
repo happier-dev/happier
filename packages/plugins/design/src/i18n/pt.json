@@ -29,7 +29,7 @@
   "plugins.design.actions.assets.add": "Adicionar imagem ao design",
   "plugins.design.actions.assets.import-repo-folder": "Importar pasta do repositório para o Design",
   "plugins.design.actions.assets.import": "Importar recursos de Design",
-  "plugins.design.actions.fonts.add": "Adicionar fonte do Google Fonts ao Design",
+  "plugins.design.actions.fonts.add": "Adicionar fonte ao Design",
   "plugins.design.actions.assets.remove-background": "Remover fundo da imagem",
   "plugins.design.actions.export.code": "Exportar código do design",
   "plugins.design.actions.export.tokens": "Exportar tokens de design",

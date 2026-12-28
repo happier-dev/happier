@@ -4227,6 +4227,7 @@ describe('Studio tools on a brand-new Work', () => {
         { family: 'Playfair Display', outcome: 'adopted', style: '"Playfair Display", serif' },
         { family: 'Barlow', outcome: 'adopted', style: '"Barlow"' },
         { family: 'Barlow', outcome: 'refused', style: 'system-ui, sans-serif' },
+        { family: 'Brand Serif', outcome: 'adopted', style: '"Brand Serif"' },
     ])('submits $family and changes only its original layer if $outcome', async ({ family, outcome, style }) => {
         const pricing = createPricingWork();
         const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
@@ -4242,10 +4243,35 @@ describe('Studio tools on a brand-new Work', () => {
         let head = opened;
         const held = Promise.withResolvers<void>();
         const reopen = vi.fn(async () => head);
-        const studio = await mountBlank({ opened, reopen, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } } });
+        const system = { artifactId: 'brand-kit', revision: { headerVersion: 3, bodyVersion: 9 } };
+        const brand = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50, 9));
+        const brandBytes = encodeDesignPackageV1({
+            snapshot: JSON.stringify({ v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '',
+                tokenModes: [], provenance: [], specimens: [], assets: [brand.assetId] }),
+            assets: [brand], fontFaces: [{ assetId: brand.assetId, family: 'Brand Serif' }],
+        });
+        const fromSystem = family === 'Brand Serif';
+        const readProjectLibrary = vi.fn(async () => system.artifactId);
+        const studio = await mountBlank({
+            opened, reopen, editorOptions: { initialSelection: { frameId: 'pricing-page', layerId } },
+            ...(fromSystem ? { readProjectLibrary, binary: {
+                withStagedUpload: async () => { throw new Error('Artifact binary upload is owned by the daemon action'); },
+                read: async (target) => {
+                    expect(target).toEqual(system);
+                    return brandBytes;
+                },
+                releaseRead: async () => {},
+            } } : {}),
+        });
         studio.executeAction.mockImplementation(async (id: string, input: Record<string, unknown>) => {
             if (id === 'discussion.list') return emptyDiscussions;
             studio.calls.push([id, input]);
+            if (id === 'artifact.get' && input.artifactId === system.artifactId) return { artifact: {
+                ...system, header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Brand kit' }, access: 'view',
+                seq: 1, createdAt: 1, updatedAt: 1,
+                body: { blobId: '00000000-0000-4000-8000-000000000001', mime: DESIGN_PACKAGE_MIME_V1,
+                    sizeBytes: brandBytes.byteLength, sha256: 'a'.repeat(64) },
+            } };
             if (id === DESIGN_ACTION_IDS.fontsAdd) {
                 await held.promise;
                 if (outcome === 'refused') throw new PluginError({ code: 'action_failed' });
@@ -4265,6 +4291,10 @@ describe('Studio tools on a brand-new Work', () => {
         const search = (value: string) => act(async () => type(picker.querySelector('[aria-label="Search fonts"]'), value));
         const rows = () => [...picker.querySelectorAll<HTMLButtonElement>('[role=option]')];
         const names = () => rows().map(row => row.querySelector('.t')?.textContent);
+        if (fromSystem) {
+            expect(readProjectLibrary).toHaveBeenCalled();
+            expect(names().slice(0, 3)).toEqual(['Barlow Condensed', 'Brand Serif', 'Inter']);
+        }
         await search('  BARLOW CONDENSED  ');
         expect(names()).toEqual(['Barlow Condensed']);
         await search('  playfair display  ');
@@ -4273,6 +4303,10 @@ describe('Studio tools on a brand-new Work', () => {
             await search(' Barlow ');
             expect(names()).toEqual(['Barlow Condensed', 'Barlow']);
             expect(picker.querySelector('.dce-fontnone')).toBeNull();
+        }
+        if (fromSystem) {
+            await search(' Brand Serif ');
+            expect(names()).toEqual(['Brand Serif']);
         }
         const choice = rows().find(row => row.querySelector('.t')?.textContent === family)!;
         expect(choice.querySelector<HTMLElement>('.t')!.style.fontFamily).toContain(family);
@@ -4285,7 +4319,7 @@ describe('Studio tools on a brand-new Work', () => {
         expect(layerFamily()).toBe('system-ui, sans-serif');
         expect(studio.button('Font: system-ui')).toBeDefined();
         expect(studio.calls.find(([id]) => id === DESIGN_ACTION_IDS.fontsAdd)?.[1]).toEqual({ artifactId: 'work',
-            expectedRevision: opened.revision, family });
+            expectedRevision: opened.revision, family, ...(fromSystem ? { system } : {}) });
         const otherLayer = layerIdByName(pricing, 'pricing-page', 'Subtitle');
         const other = [...studio.host.querySelectorAll<HTMLElement>('[role=treeitem]')]
             .find(row => row.querySelector('.t')?.textContent === 'Subtitle')!;

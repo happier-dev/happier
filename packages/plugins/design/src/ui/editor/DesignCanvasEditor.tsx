@@ -1642,7 +1642,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     />
   );
   const inspectorBody = (
-    <DesignFontControlsProvider fonts={props.fonts} add={editable ? props.place?.addFont : undefined}>
+    <DesignFontControlsProvider fonts={props.fonts} add={editable ? props.place?.addFont : undefined}
+      readSystemFonts={editable ? props.place?.readSystemFonts : undefined}>
     <InspectorBody
       assets={props.rasterMedia?.assets}
       requestPaint={requestCanvasPaint}

@@ -29,7 +29,7 @@
   "plugins.design.actions.assets.add": "添加 Design 图片",
   "plugins.design.actions.assets.import-repo-folder": "将仓库文件夹导入 Design",
   "plugins.design.actions.assets.import": "导入 Design 素材",
-  "plugins.design.actions.fonts.add": "将 Google 字体添加到 Design",
+  "plugins.design.actions.fonts.add": "将字体添加到 Design",
   "plugins.design.actions.assets.remove-background": "移除图片背景",
   "plugins.design.actions.export.code": "导出 Design 代码",
   "plugins.design.actions.export.tokens": "导出 Design 令牌",
