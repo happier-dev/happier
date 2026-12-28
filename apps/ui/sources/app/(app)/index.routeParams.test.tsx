@@ -9,6 +9,7 @@ import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRunt
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { HomeHub } from '@/components/hub/HomeHub';
+import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { beginHomeArrival, cancelHomeArrival, finishHomeArrival, readHomeArrival } from '@/components/hub/homeArrival';
 import { clearPendingSetupIntent, getPendingSetupIntent, setPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
@@ -69,7 +70,7 @@ function LaunchBodyProbe() {
     return null;
 }
 
-async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>) {
+async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => Response, prepareHome?: () => Promise<void>, body: React.ReactNode = <Home />) {
     const catalog = createPromptLibraryCatalogBoundary();
     const handleHomeRequest = async (url: URL, init?: RequestInit) => {
         if (handleMcpRequest && url.pathname === '/oauth/mcp/authorize') return handleMcpRequest(url, init);
@@ -92,7 +93,7 @@ async function renderRoot(handleMcpRequest?: (url: URL, init?: RequestInit) => R
     const credentials = await TokenStorage.getCredentialsForServerUrl(homeOrigin);
     if (!credentials) throw new Error('Expected fixture Home credentials');
     return renderScreen(<InjectedAuthProvider credentials={credentials}>
-        <MainAppTabStateProvider><Home /><LaunchBodyProbe /></MainAppTabStateProvider>
+        <MainAppTabStateProvider>{body}<LaunchBodyProbe /></MainAppTabStateProvider>
     </InjectedAuthProvider>);
 }
 
@@ -209,6 +210,18 @@ it.each(['awaiting_auth', 'post_auth'] as const)('lands on Home after consuming 
     expect(getPendingSetupIntent()).toBeNull();
     // The landing owner hands off to Home before its independent inventory is ready.
     expect(screen.findAllByType(HomeHub)).toHaveLength(1);
+});
+
+it.each([
+    ['draws Home beside the focused pane after a reload', true, 1],
+    ['draws nothing in a hidden tab', false, 0],
+])('%s', async (_label, visible, hubs) => {
+    await openBrowser(`${homeOrigin}/settings/appearance`);
+    const screen = await renderRoot(undefined, undefined, <DestinationInstanceHost tabId="home-tab"
+        ref={{ kind: 'home', params: {} }} pathname="/" focused={false} visible={visible}
+        navigation={{ push: vi.fn(), replace: route.replace, back: vi.fn() }}><Home /></DestinationInstanceHost>);
+    expect(screen.findAllByType(HomeHub)).toHaveLength(hubs);
+    expect(route.replace).not.toHaveBeenCalled();
 });
 
 it('still resumes a stored remote-machine setup after sign-in', async () => {
