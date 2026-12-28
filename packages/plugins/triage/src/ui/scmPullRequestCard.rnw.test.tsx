@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { SessionPullRequestBindingInputV1Schema } from '@happier-dev/channels-protocol/v1';
 import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import {
@@ -12,7 +13,9 @@ import { getActionSpec } from '@happier-dev/plugin-sdk/actions';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { renderSurface } from './scmPullRequestCard.js';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { renderSurface, TriageScmPullRequestCard } from './scmPullRequestCard.js';
+import { TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1 } from '../sessions/sessionPullRequestResourceId.js';
 import type { TriageSessionPullRequestBindingV1 } from '../sessions/sessionPullRequestStatus.js';
 import { createSessionPullRequestOperationGlanceBinding } from '../sessions/testkit/sessionPullRequestOperations.test-support.js';
 
@@ -329,6 +332,72 @@ describe('Git pane PR card', () => {
     await expect(fixture.getByText('Source confirms the change')).resolves.toBeDefined();
     expect(reads).toBe(1);
     expect(watches).toBe(1);
+  });
+
+  it('keeps a created PR unlinked on refresh until manually linked again', async () => {
+    const context = createSurfaceContextFixture({ target: { kind: 'session', sessionId: SESSION_ID },
+      accountScope: { serverId: 'home-1', accountId: 'viewer-1' } });
+    const anotherPullRequest = { ...pullRequest, url: 'https://github.com/acme/widgets/pull/43', number: 43 };
+    let shown = pullRequest;
+    let bindings: typeof bound.pullRequests = [];
+    let version = 0;
+    let reads = 0;
+    const digest = () => `sha256:${String(version).repeat(64)}`;
+    const attaches: string[] = [];
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'created-pr-card', mountNonce: 'created-pr-card-mount' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(({ signal }) => <TriageScmPullRequestCard signal={signal}
+        launchInput={{ homeServerId: 'home-1', origin: 'createdHere', pullRequest: shown }} />),
+      surfaceContext: context, adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: {
+        readResource: () => {
+          reads += 1;
+          return { contentType: 'application/json', digest: digest(),
+            bytes: new TextEncoder().encode(JSON.stringify({ ...bound, pullRequests: bindings })) };
+        },
+        watchResource: () => ({ digest: digest() }),
+        executeAction: ({ action, input }) => {
+          if (action === 'plugins.settings.list') return getActionSpec(action).outputSchema.parse({
+            ok: true, kind: action, data: { scope: { kind: 'account' }, target: { kind: 'account' },
+              revision: 'settings-1', fields: [] },
+          });
+          const request = SessionPullRequestBindingInputV1Schema.parse(input);
+          if (request.kind === 'attach') {
+            if (request.pullRequestUrl === undefined) throw new Error('Expected the shown pull request URL');
+            attaches.push(request.pullRequestUrl);
+            const bindingId = `binding-${shown.number}`;
+            bindings = [...bindings, { ...bound.pullRequests[0]!, bindingId,
+              link: { ...bound.pullRequests[0]!.link, number: shown.number, url: request.pullRequestUrl } }];
+            version += 1;
+            return { kind: 'attached', bindingId };
+          }
+          if (request.kind === 'unlink') {
+            bindings = bindings.filter(binding => binding.bindingId !== request.bindingId);
+            version += 1;
+            return { kind: 'removed' };
+          }
+          throw new Error(`Unexpected Action: ${request.kind}`);
+        },
+      },
+    });
+    mounted.push(fixture);
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Watch mode: Off' })); });
+    expect(attaches).toEqual([url]);
+    await act(async () => { await fixture.press(await fixture.findByRole('menuitem', { name: 'Unlink from this session' })); });
+    expect(attaches).toEqual([url]);
+    const readsBeforeRefresh = reads;
+    version += 1;
+    await act(async () => { fixture.invalidateResource(TRIAGE_SESSION_PULL_REQUEST_STATUS_RESOURCE_LOCAL_ID_V1, digest()); });
+    expect(reads).toBeGreaterThan(readsBeforeRefresh);
+    expect(attaches).toEqual([url]);
+    await expect(fixture.getByText('Branch hint')).resolves.toBeDefined();
+    await expect(fixture.queryByText('Created from this session. Linking it here…')).resolves.toBeUndefined();
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Link this PR' })); });
+    expect(attaches).toEqual([url, url]);
+    shown = anotherPullRequest;
+    await act(async () => { await fixture.updateSurface({ ...context }); });
+    expect(attaches).toEqual([url, url, anotherPullRequest.url]);
   });
 
   it('can unlink a closed pull request directly from Git', async () => {
