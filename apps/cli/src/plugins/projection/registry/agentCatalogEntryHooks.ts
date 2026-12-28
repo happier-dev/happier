@@ -47,6 +47,7 @@ import type {
     ConnectedServiceStateSharingDescriptor,
 } from '@/agent/catalog/types';
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
+import { inspectAgentProbeExecutable } from '@/capabilities/snapshots/cliVersionCache';
 import { createStablePluginExecService, disposePluginProtocolClientGracefullyForHost, type ResolvedPluginExecutable } from '@/plugins/runtime/invocation/services/exec';
 import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
 import {
@@ -1242,6 +1243,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             signal,
             isOccurrenceCurrent: params.isCurrent,
             additionalAllowedEnvironmentKeys: contribution.managedServiceCommands?.flatMap((command) => command.environmentKeys ?? []),
+            passiveProbe: true,
         });
         const exec = createExec(environment);
         let nativeContext: Promise<Readonly<{
@@ -1810,6 +1812,7 @@ async function inspectWithJsonRpcClient<TResult>(params: Readonly<{
 }
 
 function createProviderScopedStableExecService(params: Readonly<{
+    passiveProbe?: boolean;
     agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     cwd: string;
     environment: Readonly<Record<string, string>>;
@@ -1824,7 +1827,20 @@ function createProviderScopedStableExecService(params: Readonly<{
     resolveReadyManagedExecutable?(ref: Extract<ManagedExecutableRef, { kind: 'managedDependency' }>): Promise<ResolvedPluginExecutable>;
 }>): ExecService {
     const workspaceRoot = resolve(params.cwd);
-    const systemTools = createProviderScopedSystemToolResolver(params);
+    const resolver = createProviderScopedSystemToolResolver(params);
+    const assertProbeExecutable = async (path: string, args?: readonly string[]) => {
+        if (params.passiveProbe && (await inspectAgentProbeExecutable(path, { args })).launcher === 'imageShim') {
+            throw new Error('Agent preflight command may install the Agent when started');
+        }
+    };
+    const systemTools: typeof resolver = {
+        ...resolver,
+        async resolve(request) {
+            const resolved = await resolver.resolve(request);
+            await assertProbeExecutable(resolved.executablePath, resolved.launch.args);
+            return resolved;
+        },
+    };
     return createStablePluginExecService({
         ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
         defaultCwd: params.cwd,
@@ -1836,7 +1852,14 @@ function createProviderScopedStableExecService(params: Readonly<{
                 if (!params.resolveReadyManagedExecutable || !params.managedExecutableRefs?.some((ref) => isDeepStrictEqual(ref, executable))) {
                     throw new Error('Agent preflight managed dependency is not declared');
                 }
-                return await params.resolveReadyManagedExecutable(executable);
+                const resolved = await params.resolveReadyManagedExecutable(executable);
+                try {
+                    await assertProbeExecutable(resolved.command, resolved.args);
+                } catch (error) {
+                    resolved.release?.();
+                    throw error;
+                }
+                return resolved;
             }
             if (executable.kind !== 'systemTool' || typeof executable.id !== 'string' || !params.systemTools.some((tool) => tool.id === executable.id)) {
                 throw new Error('Provider preflight executables must resolve through a declared system tool');

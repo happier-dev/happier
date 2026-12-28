@@ -56,3 +56,30 @@ it.each(['controls', 'catalogs'] as const)('shares declared ACP authentication w
     expect(authentications).toEqual([{ methodId: 'declared-auth', _meta: { headless: true } }, { methodId: 'explicit-auth' }]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+it('does not start an install-on-launch executable while reading native Agent catalogs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-preflight-lazy-'));
+  const marker = join(root, 'executed');
+  try {
+    const executable = writeExecutableShimSync({ dir: root,
+      fileName: process.platform === 'win32' ? 'native.cmd' : 'native',
+      contents: process.platform === 'win32' ? `@echo off
+rem ascii-harness-shim
+echo started > "${marker}"
+`
+        : `#!/bin/sh
+# ascii-harness-shim
+printf started > "${marker}"
+` });
+    const projected = projectAgentPreflightSessionControlsCatalogEntry({
+      agentId: 'fixture.native',
+      systemTools: [{ id: 'native-cli', title: 'Native fixture', executableNames: [executable] }],
+      retirementSignal: new AbortController().signal, isCurrent: () => true,
+      preflightSessionControls: { catalogs: { kind: 'acp', command: { toolId: 'native-cli', args: [] } } },
+    });
+    const adapter = await projected.getPreflightSessionControlsProbeAdapter!();
+    const result = await adapter!.probeCatalogsRaw!({ cwd: root, timeoutMs: 3000 }).catch(() => null);
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(result).toBeNull();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

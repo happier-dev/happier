@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile, chmod, appendFile, mkdir, readFile } from 'node
 import { tmpdir } from 'node:os';
 import { join, delimiter, resolve } from 'node:path';
 
+import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { isPluginError } from '@happier-dev/plugin-sdk';
@@ -109,6 +110,24 @@ function resolverForPath(pathValue: string) {
         registerGrant() {},
     });
 }
+
+it('does not start an install-on-launch candidate to fingerprint its command surface', async () => {
+    const cwd = await makeRoot();
+    const marker = join(cwd, 'executed');
+    await writeExecutableShim({
+        dir: cwd, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
+        contents: process.platform === 'win32' ? `@echo off
+rem ascii-harness-shim
+echo started > "${marker}"
+`
+            : `#!/bin/sh
+# ascii-harness-shim
+printf started > "${marker}"
+`,
+    });
+    await resolverForPath(cwd).resolve({ toolId: 'kimi-cli', purpose: 'Readiness', cwd }).catch(() => undefined);
+    await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+});
 
 async function readLogLines(logFile: string): Promise<readonly (readonly string[])[]> {
     try {

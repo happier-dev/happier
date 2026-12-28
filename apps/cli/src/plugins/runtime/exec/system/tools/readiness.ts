@@ -1,6 +1,7 @@
 import type { TransportHandler } from '@/agent/transport';
 import { filterJsonObjectOrArrayLine } from '@/agent/transport/utils/jsonStdoutFilter';
 import { probeAcpAgentCapabilities, type AcpProbeResult } from '@/capabilities/probes/acpProbe';
+import { inspectAgentProbeExecutable } from '@/capabilities/snapshots/cliVersionCache';
 import { runCliCommandBestEffort } from '@/capabilities/cliAuth/shared';
 
 import type {
@@ -107,14 +108,16 @@ async function probeCandidate(params: Readonly<{
             timeoutMs: null,
             signal: params.signal,
         }),
-        runCliCommandBestEffort({
-            resolvedPath: params.command,
-            args: [...params.readiness.commandSurfaceArgs],
-            processEnv: params.env,
-            cwd: params.cwd,
-            timeoutMs: null,
-            signal: params.signal,
-        }),
+        inspectAgentProbeExecutable(params.command, { args: params.readiness.commandSurfaceArgs }).then(observation =>
+            observation.launcher !== null ? null : runCliCommandBestEffort({
+                resolvedPath: params.command,
+                args: [...params.readiness.commandSurfaceArgs],
+                processEnv: params.env,
+                cwd: params.cwd,
+                timeoutMs: null,
+                signal: params.signal,
+            }),
+        ),
     ]);
     return {
         command: params.command,
@@ -122,7 +125,7 @@ async function probeCandidate(params: Readonly<{
             current: params.readiness.currentFingerprint,
             legacy: params.readiness.legacyFingerprint,
         }),
-        supportsCommandSurface: surface.ok === true && surface.exitCode === 0,
+        supportsCommandSurface: surface?.ok === true && surface.exitCode === 0,
     };
 }
 

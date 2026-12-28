@@ -8,7 +8,7 @@ import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree
 import { agentRunsWithoutSignIn } from '@/capabilities/cliAuth/agentRunsWithoutSignIn';
 import { readHeldNativeAgentCliAuthStatus } from '@/capabilities/cliAuth/heldNativeAgentCliAuthStatus';
 import { resolveCliSnapshotProbeTimeoutMs } from './cliSnapshotProbeTimeout';
-import { CliVersionCache, type CliVersionProbeResult } from './cliVersionCache';
+import { CliVersionCache, inspectAgentProbeExecutable, type CliVersionProbeResult } from './cliVersionCache';
 import {
     resolveAgentCliCommandForRuntime,
     resolveAgentCliJavaScriptRuntimeOnDaemonPath as resolveJavaScriptRuntimeExecutableForCliSnapshot,
@@ -228,10 +228,14 @@ export type RunResolvedAgentCliVersionCommand = (input: Readonly<{
 async function probeCliExecution(params: { name: DetectCliName; resolvedPath: string; timeoutMs: number; env?: NodeJS.ProcessEnv; cwd?: string; signal?: AbortSignal; execFile?: typeof execFileWithDeadline; launch?: AgentCliLaunchSpec; runVersionCommand?: RunResolvedAgentCliVersionCommand }): Promise<CliVersionProbeResult & Readonly<{ installed?: boolean; detectionError?: DetectCliEntry['detectionError'] }>> {
     let installed = false;
     let interrupted = false;
+    let timedOut = false;
     let detectedVersion: CliVersionProbeResult = { version: null, successful: false };
-    const result = (observation: CliVersionProbeResult) => !installed && interrupted
-        ? { ...observation, detectionError: { code: 'cli-detection-timeout' as const, message: 'Agent CLI detection did not complete' } }
-        : { installed, ...observation };
+    const result = (observation: CliVersionProbeResult) => {
+        if (timedOut) observation = { version: null, successful: false, timedOut: true };
+        return !installed && interrupted
+            ? { ...observation, detectionError: { code: 'cli-detection-timeout' as const, message: 'Agent CLI detection did not complete' } }
+            : { installed, ...observation };
+    };
     // Ordinary probe failures are best-effort; cancellation and failed containment must escape.
     try {
         // Keep this within the outer snapshot probe budget. JS-backed CLIs can take
@@ -254,7 +258,6 @@ async function probeCliExecution(params: { name: DetectCliName; resolvedPath: st
             if (!error || typeof error !== 'object' || Array.isArray(error)) return false;
             const code = Reflect.get(error, 'code');
             if (typeof code === 'string' && ['EAGAIN', 'EMFILE', 'ENFILE', 'ETXTBSY'].includes(code)) return true;
-            if (Reflect.get(error, 'killed') === true) return true;
             return false;
         };
 
@@ -282,7 +285,8 @@ async function probeCliExecution(params: { name: DetectCliName; resolvedPath: st
                 if (params.runVersionCommand) throw error;
                 if (error instanceof ExecFileTerminationError) throw error;
                 params.signal?.throwIfAborted();
-                if (isTransientExecFileError(error)) interrupted = true;
+                timedOut = error !== null && typeof error === 'object' && Reflect.get(error, 'killed') === true;
+                interrupted ||= timedOut || isTransientExecFileError(error);
                 // For non-zero exit codes, execFile still provides stdout/stderr on the error object.
                 const maybeStdout = asString((error as any)?.stdout);
                 const maybeStderr = asString((error as any)?.stderr);
@@ -314,9 +318,9 @@ async function probeCliExecution(params: { name: DetectCliName; resolvedPath: st
 	            const shouldRetry =
 	                (first.error && isTransientExecFileError(first.error))
 	                || (!first.error && first.combinedTrimmed.length === 0);
-	            if (!shouldRetry) return { version: null, successful: false };
+	            if (timedOut || !shouldRetry) return { version: null, successful: false };
 
-	            // Best-effort retry for transient spawn/timeout failures (can happen under load).
+	            // A transient spawn failure or empty output can recover without a new deadline.
 	            await new Promise((resolve) => setTimeout(resolve, 0));
 	            const second = await probeSemverOnce(file, args, options);
 	            return { version: second.semver, successful: second.error === null };
@@ -349,7 +353,7 @@ async function probeCliExecution(params: { name: DetectCliName; resolvedPath: st
                     signal: params.signal,
                 });
                 detectedVersion = observation.version ? observation : detectedVersion;
-                if (observation.version && installed) return result(observation);
+                if (timedOut || (observation.version && installed)) return result(detectedVersion);
             }
             return result(detectedVersion);
         }
@@ -371,7 +375,7 @@ async function probeCliExecution(params: { name: DetectCliName; resolvedPath: st
                     signal: params.signal,
                 });
                 detectedVersion = observation.version ? observation : detectedVersion;
-                if (observation.version && installed) return result(observation);
+                if (timedOut || (observation.version && installed)) return result(detectedVersion);
             }
             return result(detectedVersion);
         }
@@ -385,7 +389,7 @@ async function probeCliExecution(params: { name: DetectCliName; resolvedPath: st
                 signal: params.signal,
             });
             detectedVersion = observation.version ? observation : detectedVersion;
-            if (observation.version && installed) return result(observation);
+            if (timedOut || (observation.version && installed)) return result(detectedVersion);
         }
 
         return result(detectedVersion);
@@ -689,6 +693,13 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                 return [name, entry] as const;
             }
             const { resolvedPath, resolutionSource, readOnly } = resolved;
+            const observation = await inspectAgentProbeExecutable(resolvedPath, { resolveCommand, includeIdentity: includeVersion });
+            if (observation.launcher === 'imageShim') {
+                return [name, {
+                    available: false, installed: false, ...setupFacts,
+                    update: { supported: false, command: null },
+                } satisfies DetectCliEntry] as const;
+            }
             const runtimeSpec = resolveAgentCliRuntimeSpecForLookupId(name);
             const platform = resolvePlatformFromNodePlatform(process.platform);
             const update = platform
@@ -696,11 +707,12 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                     ...(readOnly ? { readOnly } : {}), platform, env: resolutionEnvironment })
                 : null;
 
-            const authDeclaration = includeLoginStatus ? readCliAuthDeclaration(name) : null;
+            const canProbe = observation.launcher === null;
+            const authDeclaration = includeLoginStatus && canProbe ? readCliAuthDeclaration(name) : null;
             const [versionResult, authStatusResult, resolvedCommandResult, declarationResult] = await Promise.all([
                 // The process boundary owns the deadline and drains finished output after a
                 // stalled loop. A competing timer here would discard that successful result.
-                includeVersion ? cliVersionCache.read({ name, resolvedPath, fresh, resolveCommand,
+                includeVersion && canProbe ? cliVersionCache.read({ name, resolvedPath, fresh, resolveCommand, identity: observation.identity,
                     // The environment projection, scoped to this Agent: request shape (requested set,
                     // login status, tools, probe budget) never splits one executable's version fact.
                     probeKey: buildCliSnapshotEnvironmentKey({ requestedCliNames: [name],

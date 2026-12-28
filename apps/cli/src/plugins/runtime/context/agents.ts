@@ -5,6 +5,7 @@ import { isAbsolute } from 'node:path';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { inspectAgentProbeExecutable } from '@/capabilities/snapshots/cliVersionCache';
 import { probeResolvedAgentCliVersion, type RunResolvedAgentCliVersionCommand } from '@/capabilities/snapshots/cliSnapshot';
 import { resolveAgentCliLaunchSpec } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
@@ -97,18 +98,23 @@ export function createPluginAgentCliReadinessService(
         ) {
             assertNotAborted(request.signal);
             const processEnv = params.processEnv ?? options?.processEnv ?? sessionProcessEnvironment();
-            const resolvedCandidates: Array<Readonly<{ agentId: string; launch: AgentCliLaunchSpec }>> = [];
+            const resolvedCandidates: Array<Readonly<{ agentId: string; launch: AgentCliLaunchSpec; canProbeVersion: boolean }>> = [];
             for (const agentId of uniqueCandidates(request.candidates)) {
                 assertNotAborted(request.signal);
                 const launch = resolveCurrentLaunchableAgentCli(agentId, processEnv);
-                if (!launch) { versions.delete(agentId); continue; }
-                if (request.includeVersion === true && !options?.runVersionCommand) {
+                const observation = launch ? await inspectAgentProbeExecutable(launch.resolvedPath, launch) : null;
+                if (!launch || observation?.launcher === 'imageShim') {
+                    versions.delete(agentId);
+                    continue;
+                }
+                const canProbeVersion = observation?.launcher === null;
+                if (request.includeVersion === true && canProbeVersion && !options?.runVersionCommand) {
                     throw new PluginError({
                         code: 'plugin_exec_agent_cli_version_unavailable',
                         message: 'Authorized Agent CLI version execution is unavailable',
                     });
                 }
-                resolvedCandidates.push({ agentId, launch });
+                resolvedCandidates.push({ agentId, launch, canProbeVersion });
             }
             if (resolvedCandidates.length === 0) {
                 assertNotAborted(request.signal);
@@ -123,8 +129,12 @@ export function createPluginAgentCliReadinessService(
             const runVersionCommand = options.runVersionCommand;
             const sortedProcessEnv = Object.entries(processEnv).sort();
             const sortedEnvironment = Object.entries(options.environment ?? {}).sort();
-            const launchable = await Promise.all(resolvedCandidates.map(async ({ agentId, launch }) => {
+            const launchable = await Promise.all(resolvedCandidates.map(async ({ agentId, launch, canProbeVersion }) => {
                 assertNotAborted(request.signal);
+                if (!canProbeVersion) {
+                    versions.delete(agentId);
+                    return Object.freeze({ agentId });
+                }
                 const identity = await readVersionObservationIdentity(launch, sortedProcessEnv, sortedEnvironment);
                 assertNotAborted(request.signal);
                 let version: string | null = null;

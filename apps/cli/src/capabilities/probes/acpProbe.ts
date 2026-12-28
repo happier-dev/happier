@@ -11,7 +11,7 @@ import { createAcpNdJsonStream } from '@/agent/acp/createAcpNdJsonStream';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import { AsyncTtlCache } from '@happier-dev/protocol/common/asyncTtlCache';
 import { resolveExecutableCommand, resolveWindowsCommandInvocation } from '@happier-dev/cli-common/process';
-import { readExecutableIdentity } from '../snapshots/cliVersionCache';
+import { inspectAgentProbeExecutable } from '../snapshots/cliVersionCache';
 import type { AcpClientConnection } from '@/agent/acp/connection/createAcpClientConnection';
 
 export type AcpProbeResult =
@@ -57,11 +57,14 @@ export async function probeAcpAgentCapabilities(params: {
     const env = { ...params.env };
     const timeoutMs = params.timeoutMs === null ? null : typeof params.timeoutMs === 'number' ? params.timeoutMs : 2500;
     const resolveCommand = (command: string) => resolveExecutableCommand(command, { cwd: params.cwd, env });
-    const observeIdentity = () => {
-        const executable = resolveCommand(params.command);
-        return executable ? readExecutableIdentity(executable, resolveCommand) : null;
-    };
-    const identity = await observeIdentity();
+    const inspect = () => inspectAgentProbeExecutable(resolveCommand(params.command) ?? params.command, {
+        command: params.command, args: params.args, resolveCommand, includeIdentity: true,
+    });
+    const observation = await inspect();
+    if (observation.launcher === 'imageShim') {
+        return { ok: false, checkedAt: Date.now(), error: { message: 'ACP command may install the Agent when started' } };
+    }
+    const identity = observation.identity;
     const cacheKey = identity ? buildAcpProbeCacheKey({
         command: params.command,
         args: params.args,
@@ -195,14 +198,14 @@ export async function probeAcpAgentCapabilities(params: {
         ]);
 
         const result: AcpProbeResult = { ok: true, checkedAt, agentCapabilities: initResponse.agentCapabilities };
-        if (cacheKey !== null && await observeIdentity() === identity) {
+        if (cacheKey !== null && (await inspect()).identity === identity) {
             acpProbeCache.setSuccess(cacheKey, result, { ttlMs: ACP_PROBE_SUCCESS_TTL_MS });
         }
         return result;
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const result: AcpProbeResult = { ok: false, checkedAt, error: { message } };
-        if (cacheKey !== null && !params.signal?.aborted && await observeIdentity() === identity) {
+        if (cacheKey !== null && !params.signal?.aborted && (await inspect()).identity === identity) {
             acpProbeCache.setSuccess(cacheKey, result, { ttlMs: ACP_PROBE_ERROR_TTL_MS });
         }
         return result;

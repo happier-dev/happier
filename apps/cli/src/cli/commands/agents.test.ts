@@ -178,8 +178,17 @@ describe('happier agents --json', () => {
     }
   });
 
-  it('prints an agents_status JSON envelope', async () => {
+  it.each([false, true])('uses the right installation status for a launcher (image marker: %s)', async marked => {
     await seedAdmittedAgent();
+    const windows = process.platform === 'win32';
+    const bin = join(home, 'bin');
+    await mkdir(bin);
+    const command = join(bin, windows ? 'admitted-agent.cmd' : 'admitted-agent');
+    await writeFile(command, windows
+      ? `@echo off\r\n${marked ? 'rem ascii-harness-shim\r\n' : ''}npx -y admitted-agent\r\n`
+      : `#!/bin/sh\n${marked ? '# ascii-harness-shim\n' : ''}exec npx -y admitted-agent\n`, { mode: 0o755 });
+    envScope.patch({ PATH: bin });
+
     const output = captureConsoleLogAndMuteStdout();
     try {
       await handleAgentsCommand(['status', '--json']);
@@ -192,6 +201,8 @@ describe('happier agents --json', () => {
           expect.objectContaining({
             id: 'acme.agents-list/listed',
             title: 'Admitted Agent',
+            installed: !marked,
+            command: marked ? null : command,
           }),
         ]),
       );

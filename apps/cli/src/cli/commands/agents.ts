@@ -102,17 +102,19 @@ function readAgentCliRuntimeDescriptor(contribution: ResolvedAgentContribution):
     return contribution.runtimeSpec ?? null;
 }
 
-function listAgentStatus(
+async function listAgentStatus(
     registry: Pick<ResolvedContributionRegistry, 'agents'>,
     processEnv: NodeJS.ProcessEnv,
-): AgentStatusRow[] {
-    return registry.agents
+): Promise<AgentStatusRow[]> {
+    const { inspectAgentProbeExecutable } = await import('@/capabilities/snapshots/cliVersionCache');
+    const rows = await Promise.all(registry.agents
         .filter((contribution) => !contribution.identity || listAgentExecutionTargetsV1(contribution.identity).length > 0)
-        .map((contribution) => {
+        .map(async (contribution) => {
             const runtimeSpec = readAgentCliRuntimeDescriptor(contribution);
-            const resolution = runtimeSpec
+            const candidate = runtimeSpec
                 ? resolveAgentCliCommandForRuntime(runtimeSpec, { processEnv })
                 : null;
+            const resolution = candidate && (await inspectAgentProbeExecutable(candidate.command)).launcher !== 'imageShim' ? candidate : null;
             return {
                 id: contribution.id,
                 title: readAgentTitle(contribution),
@@ -120,8 +122,8 @@ function listAgentStatus(
                 installed: resolution !== null,
                 resolution,
             } satisfies AgentStatusRow;
-        })
-        .sort((a, b) => a.id.localeCompare(b.id));
+        }));
+    return rows.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 function printHumanStatus(rows: readonly AgentStatusRow[]): void {
@@ -233,7 +235,7 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
     const json = wantsJson(args);
     if (['', 'help', '--help', '-h', 'list', 'status'].includes(subcommand)) {
         const { resolveAdmittedAgentListingContributions } = await import('@/plugins/projection/registry/admittedAgents');
-        const agentRows = listAgentStatus(await resolveAdmittedAgentListingContributions(configuration.happyHomeDir), process.env);
+        const agentRows = await listAgentStatus(await resolveAdmittedAgentListingContributions(configuration.happyHomeDir), process.env);
         if (subcommand === 'list' || subcommand === 'status') {
             if (json) {
                 await printJsonEnvelope({
@@ -279,7 +281,7 @@ export async function handleAgentsCommand(args: string[], options: Readonly<{ si
         ? await (await import('@/plugins/projection/registry/createResolvedContributionRegistry')).resolveMergedContributionRegistry({ happyHomeDir: configuration.happyHomeDir })
         : null;
     const agentRows = needsAgentRegistry
-        ? listAgentStatus(mergedRegistry!, process.env)
+        ? await listAgentStatus(mergedRegistry!, process.env)
         : [];
     const agentRowsById = new Map(agentRows.map((row) => [row.id, row] as const));
     const readAgentRow = async (requestedId: string) => {

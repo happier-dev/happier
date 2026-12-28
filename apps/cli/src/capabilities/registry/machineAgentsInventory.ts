@@ -2,7 +2,8 @@ import { MachineAcpInventoryRequestSchema, type MachineAgentInventoryItem } from
 import { resolveAcpPlatformFitV1 } from '@happier-dev/protocol/acp/catalog/registry/acpPlatformFitV1';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { listManagedAcpInstalls } from '@/agent/acp/catalog/registry/managedAgentInstalls';
-import { commandExistsOnPath } from '@happier-dev/cli-common/process';
+import { resolveExecutableCommand } from '@happier-dev/cli-common/process';
+import { inspectAgentProbeExecutable } from '../snapshots/cliVersionCache';
 import { CapabilityError } from '../errors';
 import type { Capability } from '../service';
 
@@ -20,13 +21,15 @@ export function createAcpAgentInventoryCapability(input: Readonly<{
       const executionScope = context.agentInstallExecutionScope;
       const installs = !context.memberNotPrepared && parsed.data.definitions.some(definition => definition.launch.kind !== 'command')
         ? await listManagedAcpInstalls({ env: input.env, accountId }) : [];
-      const items: MachineAgentInventoryItem[] = parsed.data.definitions.map(definition => {
+      const items: MachineAgentInventoryItem[] = await Promise.all(parsed.data.definitions.map(async (definition): Promise<MachineAgentInventoryItem> => {
         const { agentId } = buildConfiguredAcpAgentSelectionV1(definition.definitionId);
         const launch = definition.launch;
         if (launch.kind === 'command') {
+          const executable = context.memberNotPrepared ? null : resolveExecutableCommand(launch.command, { env: input.env });
+          const installed = executable !== null && (await inspectAgentProbeExecutable(executable, launch)).launcher !== 'imageShim';
           return { agentId, definitionId: definition.definitionId, title: definition.title,
             ...(context.memberNotPrepared ? { preparation: 'member_not_prepared' as const } : {}),
-            installed: !context.memberNotPrepared && commandExistsOnPath(launch.command, { env: input.env }), managed: false,
+            installed, managed: false,
             fit: resolveAcpPlatformFitV1(launch, { platform: input.platform ?? process.platform, arch: input.arch ?? process.arch }),
             version: null, latestVersion: null, update: { supported: false, command: null },
             signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
@@ -46,7 +49,7 @@ export function createAcpAgentInventoryCapability(input: Readonly<{
           install: { available: fit.kind === 'can_run', mode: 'managed', sizeBytes: null, guideUrl: null,
             ...(executionScope ? { executionScope } : {}) }, dependencies: [],
         };
-      });
+      }));
       return { items };
     },
   };

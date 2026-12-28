@@ -13,6 +13,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createConfiguredAcpProbeBackend } from './configuredAcpProbeBackend';
 import { probeAgentModelsBestEffort, resetAgentModelsProbeCacheForTests } from './agentModelsProbe';
@@ -68,6 +69,36 @@ function probeSnapshot(command: string, args: string[], home: string) {
 }
 
 describe('createConfiguredAcpProbeBackend', () => {
+  it('does not launch a marked image shim while reading configured models', async () => {
+    await withTempDir('happier-configured-lazy-', async cwd => {
+      const marker = join(cwd, 'executed');
+      const command = writeExecutableShimSync({
+        dir: cwd, fileName: process.platform === 'win32' ? 'vibe-acp.cmd' : 'vibe-acp',
+        contents: process.platform === 'win32' ? `@echo off
+rem ascii-harness-shim
+echo started > "${marker}"
+`
+          : `#!/bin/sh
+# ascii-harness-shim
+printf started > "${marker}"
+`,
+      });
+      const settings = accountSettingsParse({});
+      setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
+        settingsSecretsReadKeys: [], scopeKey, acpCatalog: { status: 'ready', revision: 1,
+          record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'lazy-agent', name: 'lazy-agent',
+            title: 'Lazy Agent', launch: { kind: 'command', command, args: ['agent'] },
+            env: {}, capabilities: {}, createdAt: 1, updatedAt: 1,
+          }] }),
+        } });
+      const result = await probeAgentModelsBestEffort({ agentId: 'customAcp',
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'lazy-agent' }, cwd,
+        accountSettings: settings, timeoutMs: 3000 });
+      expect(() => readFileSync(marker)).toThrow(/ENOENT/);
+      expect(result).toMatchObject({ source: 'unavailable', availableModels: [] });
+    });
+  });
+
   it('reopens the latest native model observation after a configured Agent withdraws its catalog', async () => {
     await withTempDir('happier-configured-model-catalog-', async directory => {
       const inventory = join(directory, 'inventory.json');
@@ -192,6 +223,11 @@ describe('createConfiguredAcpProbeBackend', () => {
           }
         });
       ` });
+      const command = writeExecutableShimSync({
+        dir: directory, fileName: process.platform === 'win32' ? 'npx.cmd' : 'npx',
+        contents: process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "${script}"\r\n`
+          : `#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,
+      });
       resetAgentModelsProbeCacheForTests();
       const settings = accountSettingsParse({});
       setActiveAccountSettingsSnapshot({ source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
@@ -201,7 +237,7 @@ describe('createConfiguredAcpProbeBackend', () => {
         catalog: { status: 'ready', revision: variant === 'first' ? 1 : 2,
           record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
             id: 'review-bot', name: 'review-bot', title: 'Review bot',
-            launch: { kind: 'command', command: process.execPath, args: [script] },
+            launch: { kind: 'command', command, args: ['-y', 'some-acp'] },
             env: { PROBE_VARIANT: { t: 'literal', v: variant } }, createdAt: 1, updatedAt: 1,
           }] }) },
       })).toBe(true);

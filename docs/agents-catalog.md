@@ -2286,9 +2286,14 @@ The daemon capability service uses the same admitted contribution registry as
 the Machine roster. It does not re-read Home enablement to decide which Agent
 probes exist; standalone CLI discovery resolves its own registry when no daemon
 runtime is admitted. Physical CLI installation follows the launch resolver,
-including host and managed sources. Version metadata failure cannot turn a
-resolved runnable CLI into a missing installation; install-job verification
-retains its own execution checks.
+including host and managed sources. In 0.3 development, passive discovery
+reports a marked image installer shim as uninstalled and keeps any install offer
+visible. A package-runner wrapper on PATH remains available with unknown version
+and sign-in status. Configured ACP inventory checks command presence. A selected
+ACP model or mode request can run the configured package runner, while inventory
+does not start it. An explicit install or Session launch can run a marked shim.
+An ordinary CLI remains installed if its version probe times out. A later
+inventory read can retry version detection without an explicit refresh.
 If the selected probe is unregistered (`unknown-capability`), Session readiness
 leaves executable validation to the ordinary native launch resolver rather than
 interpreting missing inventory as a missing CLI.

@@ -126,6 +126,7 @@ export async function createConfiguredAcpProbeBackend(params: Readonly<{
   return createConfiguredAcpBackend({
     accountId: credentials ? readAccountIdFromToken(credentials.token) ?? undefined : undefined,
     cwd: params.cwd,
+    passiveProbe: true,
     env: processEnv,
     backend,
     launchEnv,

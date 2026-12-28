@@ -19,7 +19,21 @@ describe('machine ACP definition inventory', () => {
     const command = join(home, process.platform === 'win32' ? 'draft.cmd' : 'draft');
     await writeFile(command, process.platform === 'win32' ? `@echo off\necho executed > "${marker}"\n`
       : `#!/bin/sh\nprintf executed > '${marker}'\n`, { mode: 0o755 });
+    const lazyCommand = join(home, process.platform === 'win32' ? 'vibe-acp.cmd' : 'vibe-acp');
+    await writeFile(lazyCommand, process.platform === 'win32' ? `@echo off
+rem ascii-harness-shim
+echo executed > "${marker}"
+`
+      : `#!/bin/sh
+# ascii-harness-shim
+printf executed > "${marker}"
+`, { mode: 0o755 });
+    const packageRunner = join(home, process.platform === 'win32' ? 'npx.cmd' : 'npx');
+    await writeFile(packageRunner, process.platform === 'win32' ? `@echo off\necho executed > "${marker}"\n`
+      : `#!/bin/sh\nprintf executed > "${marker}"\n`, { mode: 0o755 });
     const configured = [
+      { definitionId: 'lazy', title: 'Lazy', launch: { kind: 'command' as const, command: lazyCommand, args: [] } },
+      { definitionId: 'package-runner', title: 'Package runner', launch: { kind: 'command' as const, command: packageRunner, args: ['-y', 'some-acp'] } },
       { definitionId: 'found', title: 'Found', launch: { kind: 'command' as const, command, args: [] } },
       { definitionId: 'missing', title: 'Missing', launch: { kind: 'command' as const, command: join(home, 'absent'), args: [] } },
     ];
@@ -37,6 +51,8 @@ describe('machine ACP definition inventory', () => {
     const request = buildMachineAgentsDetectRequest({ agents: [], ...inventory, refresh: true });
     const response = await service.detect(request);
     expect(projectMachineAgentsDetectResponse({ agents: [], ...inventory, response })).toMatchObject({ items: [
+      { definitionId: 'lazy', installed: false, managed: false, version: null },
+      { definitionId: 'package-runner', installed: true, managed: false, version: null },
       { definitionId: 'found', installed: true, managed: false, version: null, update: { supported: false },
         install: { available: false, mode: 'none' }, signIn: { status: 'unknown', loginSupport: 'login_terminal' } },
       { definitionId: 'missing', installed: false, managed: false, version: null,
