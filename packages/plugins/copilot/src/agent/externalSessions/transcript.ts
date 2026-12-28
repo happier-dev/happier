@@ -1,7 +1,8 @@
 import { open, stat, type FileHandle } from 'node:fs/promises';
 
-import { isRecord, parseTimestampMs } from '@happier-dev/plugin-sdk';
-import { projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
+import { isRecord, parseTimestampMs, PluginError } from '@happier-dev/plugin-sdk';
+import { AgentRuntimeJsonValueSchema } from '@happier-dev/plugin-sdk/agents/runtime';
+import { fitAgentExternalSessionsTranscriptPage, projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
 import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, readFileHandleRange, readJsonlFileBackwardPage, readJsonlFileForward } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsInvocation, AgentExternalSessionsPageTranscriptRequest, AgentExternalSessionsReadAfterTranscriptRequest, AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 
@@ -17,7 +18,7 @@ const BOOKKEEPING = new Set([
   'instruction.update', 'session.tool_baseline',
   'system.message', 'assistant.turn_start', 'assistant.turn_end', 'assistant.usage', 'assistant.intent',
   'assistant.reasoning', 'assistant.reasoning_delta', 'assistant.message_delta', 'assistant.message_start',
-  'tool.execution_start', 'tool.execution_partial_result', 'tool.execution_progress', 'tool.user_requested',
+  'tool.execution_partial_result', 'tool.execution_progress', 'tool.user_requested',
   'hook.start', 'hook.end', 'permission.requested', 'permission.completed', 'abort',
   'subagent.started', 'subagent.completed', 'subagent.failed', 'subagent.configured', 'subagent.selected',
 ]);
@@ -138,6 +139,14 @@ export function projectCopilotEvent(value: unknown, offset: number, supported: b
       ? { role: 'user', content: { type: 'text', text: data.content } }
       : { role: 'agent', content: { type: 'acp', agentId: 'copilot', data: { type: 'message', message: data.content } } } };
   }
+  if (record.type === 'tool.execution_start') {
+    if (typeof data.toolCallId !== 'string' || typeof data.toolName !== 'string') return unsupported();
+    const input = AgentRuntimeJsonValueSchema.safeParse(data.arguments ?? {});
+    if (!input.success) return unsupported();
+    return { id, localId: id, createdAtMs, messageRole: 'event', raw: { role: 'agent', content: { type: 'acp', agentId: 'copilot', data: {
+      type: 'tool-call', callId: data.toolCallId, name: data.toolName, input: input.data,
+    } } } };
+  }
   if (record.type === 'tool.execution_complete') {
     const result = isRecord(data.result) ? data.result : null;
     const error = isRecord(data.error) ? data.error : null;
@@ -162,6 +171,17 @@ export function isCopilotUnsupported(item: AgentExternalSessionsTranscriptPage['
   return item.localId === null;
 }
 
+function projectCopilotLines(lines: Awaited<ReturnType<typeof readJsonlFileForward>>['items'], supported: boolean) {
+  return lines.flatMap(line => {
+    const item = projectCopilotEvent(line.value, line.startOffsetBytes, supported);
+    return item ? [{ item, start: line.startOffsetBytes, end: line.endOffsetBytes }] : [];
+  });
+}
+
+function copilotPageOverflow(): PluginError {
+  return new PluginError({ code: 'agent_error', message: 'Copilot history exceeds the requested result byte budget.', retryable: false });
+}
+
 export async function pageCopilotTranscript(file: string, request: AgentExternalSessionsPageTranscriptRequest): Promise<AgentExternalSessionsTranscriptPage> {
   const lazy = createLazyFileHandle(file, request.signal);
   try {
@@ -173,24 +193,32 @@ export async function pageCopilotTranscript(file: string, request: AgentExternal
       : null;
     const forward = page ? null : await readJsonlFileForward({ filePath: file, offsetBytes: request.cursor ? snapshot.offset : 0,
       maxItems: request.maxItems, maxBytes: request.maxSerializedBytes, fileSystem: fs, includeMalformedRecords: true });
-    const lines = page?.items ?? forward!.items;
-    const items = lines.flatMap(line => { const item = projectCopilotEvent(line.value, line.startOffsetBytes, snapshot.supported); return item ? [item] : []; });
-    const offset = page?.nextEndOffsetBytes ?? forward!.nextOffsetBytes;
-    const stalled = forward !== null && !forward.reachedEnd && offset === (request.cursor ? snapshot.offset : 0);
-    const hasMore = page ? !page.reachedStart : !forward!.reachedEnd && !stalled;
+    const records = projectCopilotLines(page?.items ?? forward!.items, snapshot.supported);
+    const scannedOffset = page?.nextEndOffsetBytes ?? forward!.nextOffsetBytes;
+    const stalled = forward !== null && !forward.reachedEnd && scannedOffset === (request.cursor ? snapshot.offset : 0);
+    const scanHasMore = page ? !page.reachedStart : !forward!.reachedEnd && !stalled;
     const tornTail = page?.tailOffsetBytes !== null && page?.tailOffsetBytes !== undefined && page.tailOffsetBytes < snapshot.offset;
-    const partial = !snapshot.supported || stalled || tornTail || items.some(isCopilotUnsupported);
     const diagnostics = page?.diagnostics ?? forward?.diagnostics;
-    const tail = request.direction === 'older'
-      ? request.cursor ? snapshot.tail : page?.tailOffsetBytes ?? snapshot.tail
-      : forward!.nextOffsetBytes;
     await readCopilotSnapshot(file, request.remoteSessionId, request, encodeCopilotCursor(snapshot), lazy);
-    return { items, nextCursor: hasMore ? encodeCopilotCursor({ ...snapshot, offset, tail }) : null,
-      tailCursor: encodeCopilotCursor({ ...snapshot, offset: tail, tail }), hasMore,
-      ...(partial || diagnostics?.length ? { diagnostics: [
-        ...(diagnostics ?? []),
-        ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
-      ] } : {}) };
+    const fitted = await fitAgentExternalSessionsTranscriptPage<AgentExternalSessionsTranscriptPage>({
+      start: 0, end: records.length, direction: request.direction, maxSerializedBytes: request.maxSerializedBytes,
+      build(start, end) {
+        const items = records.slice(start, end).map(record => record.item);
+        const offset = start > 0 ? records[start]!.start
+          : end < records.length ? records[end - 1]!.end + 1 : scannedOffset;
+        const hasMore = start > 0 || end < records.length || scanHasMore;
+        const tail = page ? (request.cursor ? snapshot.tail : page.tailOffsetBytes ?? snapshot.tail) : offset;
+        const partial = !snapshot.supported || stalled || tornTail || items.some(isCopilotUnsupported);
+        return { items, nextCursor: hasMore ? encodeCopilotCursor({ ...snapshot, offset, tail }) : null,
+          tailCursor: encodeCopilotCursor({ ...snapshot, offset: tail, tail }), hasMore,
+          ...(partial || diagnostics?.length ? { diagnostics: [
+            ...(diagnostics ?? []),
+            ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
+          ] } : {}) };
+      },
+    });
+    if (!fitted) throw copilotPageOverflow();
+    return fitted;
   } finally {
     await lazy.close();
   }
@@ -217,9 +245,8 @@ export async function readAfterCopilotTranscript(file: string, request: AgentExt
       : (await readCopilotHeader(file, request.remoteSessionId, request.signal, currentSize, lazy)).supported;
     const page = await readJsonlFileForward({ filePath: file, offsetBytes: previous.offset, maxItems: request.maxItems,
       maxBytes: request.maxSerializedBytes, fileSystem: scannerFs(lazy, request.signal, currentSize), includeMalformedRecords: true });
-    const items = page.items.flatMap(line => { const item = projectCopilotEvent(line.value, line.startOffsetBytes, supported); return item ? [item] : []; });
+    const records = projectCopilotLines(page.items, supported);
     const stalled = !page.reachedEnd && page.nextOffsetBytes === previous.offset;
-    const partial = stalled || items.some(isCopilotUnsupported);
     const currentDigest = previous.size === currentSize && previous.modified === modified
       ? previous.digest
       : await computeFileBoundaryWitness(lazy.get, currentSize, request.signal);
@@ -232,12 +259,23 @@ export async function readAfterCopilotTranscript(file: string, request: AgentExt
     }
     const nextSnapshot: Snapshot = { v: 1, session: request.remoteSessionId, identity, size: currentSize, modified,
       digest: currentDigest, offset: page.nextOffsetBytes, tail: currentSize, supported };
-    return { outcome: 'advanced' as const, items, nextCursor: encodeCopilotCursor(nextSnapshot),
-      boundary: identity, hasMore: !page.reachedEnd && !stalled,
-      ...(partial || page.diagnostics?.length ? { diagnostics: [
-        ...(page.diagnostics ?? []),
-        ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
-      ] } : {}) };
+    const fitted = await fitAgentExternalSessionsTranscriptPage<AgentExternalSessionsReadAfterTranscriptResult>({
+      start: 0, end: records.length, direction: 'newer', maxSerializedBytes: request.maxSerializedBytes,
+      build(start, end) {
+        const items = records.slice(start, end).map(record => record.item);
+        const shortened = end < records.length;
+        const offset = shortened ? records[end - 1]!.end + 1 : page.nextOffsetBytes;
+        const partial = stalled || items.some(isCopilotUnsupported);
+        return { outcome: 'advanced', items, nextCursor: encodeCopilotCursor({ ...nextSnapshot, offset }),
+          boundary: identity, hasMore: shortened || (!page.reachedEnd && !stalled),
+          ...(partial || page.diagnostics?.length ? { diagnostics: [
+            ...(page.diagnostics ?? []),
+            ...(partial ? [{ code: 'unsupported_content', severity: 'required' as const, count: 1, positions: [] }] : []),
+          ] } : {}) };
+      },
+    });
+    if (!fitted) throw copilotPageOverflow();
+    return fitted;
   } finally {
     await lazy.close();
   }

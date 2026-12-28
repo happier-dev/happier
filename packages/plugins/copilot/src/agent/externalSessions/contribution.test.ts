@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
+import { createReducer, reducer } from '../../../../../session-core/src/reducer/reducer.js';
+import { normalizeExternalSessionTranscriptMessages } from '../../../../../../apps/ui/sources/sync/runtime/external/normalizeExternalSessionTranscriptMessages.js';
 
 import { COPILOT_PLUGIN } from '../../manifest.js';
 
@@ -36,6 +38,51 @@ function row(id: string, text: string) {
 }
 
 describe('Copilot native event history contribution', () => {
+  it('renders a tool output search hit when the call and result are on separate pages', async () => {
+    const { reader, request } = await fixture();
+    const search = await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'settled tool output' });
+    const hit = search.ok ? search.value.candidates[0]?.match : undefined;
+    expect(hit?.sourceItemId).toBe('result');
+    const session = { ...request, remoteSessionId: 'native', direction: 'older' as const };
+    const latest = await reader.pageTranscript({ ...session, maxItems: 3 });
+    expect(latest).toMatchObject({ ok: true, value: { items: [{ id: hit?.sourceItemId }] } });
+    if (!latest.ok || !latest.value.nextCursor) throw new Error('Missing older tool call page');
+    const older = await reader.pageTranscript({ ...session, cursor: latest.value.nextCursor });
+    if (!older.ok) throw new Error(older.code);
+    const state = createReducer();
+    reducer(state, normalizeExternalSessionTranscriptMessages(older.value.items));
+    const { messages } = reducer(state, normalizeExternalSessionTranscriptMessages(latest.value.items));
+    expect(messages).toEqual(expect.arrayContaining([expect.objectContaining({
+      kind: 'tool-call', realID: 'tool', tool: expect.objectContaining({ id: 'call', result: 'settled tool output' }),
+    })]));
+  });
+
+  it.each(['older', 'newer', 'follow'] as const)('shortens an over-budget %s envelope without skipping records', async operation => {
+    const { reader, request, file, body } = await fixture();
+    if (operation === 'newer') await writeFile(file, body.split('\n')[0] + '\n');
+    const session = { ...request, remoteSessionId: 'native', maxItems: operation === 'newer' ? 3 : 2 };
+    const initial = await reader.pageTranscript({ ...session, direction: 'older' });
+    if (!initial.ok || !initial.value.tailCursor) throw new Error('Missing original tail');
+    await appendFile(file, row('first', 'a'.repeat(2800)) + row('second', 'b'.repeat(2800)));
+    const read = (maxSerializedBytes: number, cursor?: string) => operation === 'follow'
+      ? reader.readAfterTranscript({ ...session, maxSerializedBytes, cursor: cursor ?? initial.value.tailCursor! })
+      : reader.pageTranscript({ ...session, direction: operation, maxSerializedBytes, cursor });
+    const wide = await read(request.maxSerializedBytes);
+    expect(wide).toMatchObject({ ok: true, value: { items: [{ id: 'first' }, { id: 'second' }] } });
+    const budget = Buffer.byteLength(JSON.stringify(wide)) - 1;
+    const first = await read(budget);
+    expect(first).toMatchObject({ ok: true, value: {
+      items: [{ id: operation === 'older' ? 'second' : 'first' }], hasMore: true, nextCursor: expect.any(String),
+    } });
+    if (!first.ok || !('nextCursor' in first.value) || !first.value.nextCursor) throw new Error('Missing fitted continuation');
+    expect(await read(budget, first.value.nextCursor)).toMatchObject({ ok: true, value: {
+      items: [{ id: operation === 'older' ? 'first' : 'second' }],
+      ...(operation === 'older' ? {} : { hasMore: false }),
+    } });
+    const singleton = await read(operation === 'newer' ? 3250 : 3000);
+    expect(singleton).toMatchObject({ ok: false, code: 'agent_error', retryable: false });
+  });
+
   it('browses and imports a Copilot 1.0.123 conversation, then follows its resumed turn', async () => {
     const remoteSessionId = '38c772d9-22be-4e69-b733-2e7f9595662f';
     const { reader, request, file } = await fixture('copilot-1.0.123-initial.jsonl', remoteSessionId);
@@ -112,7 +159,7 @@ describe('Copilot native event history contribution', () => {
     const page = await reader.pageTranscript({ ...request, remoteSessionId: 'native', direction: 'older' });
     expect(page.ok).toBe(true);
     if (!page.ok) return;
-    expect(page.value.items.map(item => item.id)).toEqual(['user', 'answer', 'result']);
+    expect(page.value.items.map(item => item.id)).toEqual(['user', 'answer', 'tool', 'result']);
     for (const item of page.value.items) expect(AgentExternalSessionTranscriptRawRecordSchema.safeParse(item.raw).success).toBe(true);
     const cursor = page.value.tailCursor!;
     expect(await reader.readAfterTranscript({ ...request, remoteSessionId: 'native', cursor })).toMatchObject({ ok: true, value: { outcome: 'already_current' } });
