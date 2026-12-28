@@ -839,7 +839,7 @@ export function createPluginInvocationServicesFromDescriptors(
         : null;
     const execAvailable = params.exec !== undefined;
     const systemTools = execAvailable
-        ? params.exec?.systemTools ?? params.exec?.systemToolsForPlugin?.(seed.plugin.id)
+        ? binding.systemTools ?? params.exec?.systemTools ?? params.exec?.systemToolsForPlugin?.(seed.plugin.id)
         : undefined;
     const exec = execAvailable
         ? createStablePluginExecService({

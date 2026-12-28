@@ -7477,6 +7477,28 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 localId: registration.localId, ...runtime })];
         }),
         invocationServiceOwners,
+        systemToolsForPlugin(pluginId) {
+            const delegate = systemToolServicesByPluginId.get(pluginId);
+            if (!delegate) return undefined;
+            return Object.freeze({
+                resolve(request: Parameters<typeof delegate.resolve>[0]) {
+                    const agent = authoritativeContributes.agents.find(candidate =>
+                        candidate.pluginId === pluginId && candidate.catalogEntry?.agentCliSystemTool?.toolId === request.toolId);
+                    if (!agent) return delegate.resolve(request);
+                    return createDeclaredAgentCliSystemToolService({
+                        agentId: agent.id,
+                        localAgentId: agent.identity?.localId ?? agent.id,
+                        binding: agent.catalogEntry?.agentCliSystemTool,
+                        runtimeSpec: agent.runtimeSpec,
+                        definitions: projectPluginSystemToolContributions(
+                            systemToolDefinitionsByPluginId.get(pluginId) ?? Object.freeze([]),
+                        ),
+                        processEnv: createAgentCliHostResolutionEnvironment({ happyHomeDir: params?.happyHomeDir }),
+                        delegate,
+                    }).resolve(request);
+                },
+            });
+        },
         resolvePlugin(ref) {
             const target = resolveExactActivationTarget(ref.pluginId);
             if (

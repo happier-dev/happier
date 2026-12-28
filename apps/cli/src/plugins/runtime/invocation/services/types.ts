@@ -248,6 +248,8 @@ export type PluginInvocationServiceBinding = Readonly<{
     connectedAccountsOwner?: import('./connectedAccounts').StablePluginConnectedAccountsOwner;
     /** Finite requester-selected materialization for the admitted HTTP purpose. */
     selectedHttpPurposeOwner?: Pick<import('./connectedAccounts').StablePluginConnectedAccountsOwner, 'materialize'>;
+    /** Host-selected tool resolution for this invocation. */
+    systemTools?: import('../../exec/privateContract').ExecSystemToolServiceV1;
     /** Host-private managed bootstrap output observer; not an SDK capability. */
     execOutputObserver?: (output: import('@happier-dev/plugin-sdk/exec').PluginProcessOutput) => void;
     /** Host-private input of an admitted managed `stream` channel; not an SDK capability. */

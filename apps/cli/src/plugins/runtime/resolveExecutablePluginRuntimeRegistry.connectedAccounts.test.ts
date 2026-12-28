@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -73,6 +73,7 @@ const resolveDevelopmentSourceAuthority = ({
 afterEach(async () => {
     vendorFetch.mockReset();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     await Promise.all(temporaryRoots.splice(0).map(async (root) => {
         await rm(root, { recursive: true, force: true });
     }));
@@ -324,6 +325,92 @@ describe('executable plugin runtime Connected Accounts integration', () => {
             await runtime.dispose();
         }
     });
+
+    it.skipIf(process.platform === 'win32').each(['override', 'path', 'missing'] as const)(
+        'uses the declared CodeRabbit CLI for Connected Account setup via %s',
+        async (location) => {
+            const root = await mkdtemp(join(tmpdir(), 'happier-connected-account-cli-'));
+            temporaryRoots.push(root);
+            const machineHome = join(root, 'machine');
+            const pathDirectory = join(root, 'bin');
+            const overrideDirectory = join(root, 'override');
+            await Promise.all([pathDirectory, overrideDirectory, join(machineHome, '.coderabbit')]
+                .map(directory => mkdir(directory, { recursive: true })));
+            const auth = '{"type":"api_key","apiKey":"fixture","region":"us"}';
+            await writeFile(join(machineHome, '.coderabbit', 'auth.json'), auth, { mode: 0o600 });
+            const executable = join(location === 'path' ? pathDirectory : overrideDirectory, 'coderabbit');
+            if (location !== 'missing') {
+                await writeFile(executable, [
+                    '#!/bin/sh',
+                    '[ "$1" = auth ] || exit 1',
+                    'case "$2" in',
+                    '  login) umask 077; /bin/mkdir -p "$HOME/.coderabbit" || exit 1;',
+                    "         printf '%s' '" + auth + "' > \"$HOME/.coderabbit/auth.json\" ;;",
+                    '  status) [ "$3" = --agent ] && [ -s "$HOME/.coderabbit/auth.json" ] || exit 1;',
+                    "          printf '%s' '{\"type\":\"status\",\"phase\":\"auth\",\"authenticated\":true}' ;;",
+                    '  *) exit 1 ;;',
+                    'esac',
+                ].join('\n'), { mode: 0o700 });
+            }
+            vi.stubEnv('HOME', machineHome);
+            vi.stubEnv('PATH', pathDirectory);
+            vi.stubEnv('HAPPIER_CODERABBIT_PATH', location === 'override' ? executable : undefined);
+            const service = { pluginId: 'happier.review.coderabbit', localId: 'coderabbit-account' };
+            const runtime = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir: join(root, 'happier'),
+                resolveDevelopmentSourceAuthority,
+                pluginIds: [service.pluginId],
+            });
+            try {
+                const lease = await runtime.resolveConnectedAccountRuntime?.(service);
+                const invoker = runtime.connectedAccountRuntimeInvoker;
+                if (!lease || !invoker) throw new Error('Expected the bundled CodeRabbit Connected Account runtime');
+                const submit = async (modeId: string, fields: Record<string, string>) => {
+                    const descriptor = lease.descriptor.authentication.modes.find(mode => mode.id === modeId);
+                    if (!descriptor) throw new Error('Expected a declared CodeRabbit authentication mode');
+                    const staged = new Map<string, string>();
+                    const result = await invoker.invokeAuthentication({
+                        admission: { service, descriptor, modeId, occurrenceId: lease.occurrenceId, sourceCustody: lease.sourceCustody },
+                        operation: { kind: 'submitManual', fields },
+                        context: {
+                            service,
+                            attempt: { kind: 'connect', attemptId: modeId },
+                            configuration: {
+                                target: { kind: 'service', service, modeId },
+                                revision: 'unconfigured', values: {}, getSecret: async () => null,
+                            },
+                            attemptCredentials: {
+                                get: async key => staged.get(key) ?? null,
+                                set: async (key, value) => { staged.set(key, value); },
+                                delete: async key => { staged.delete(key); },
+                            },
+                        },
+                        signal: new AbortController().signal,
+                    });
+                    return { result, nativeAuth: staged.get('nativeAuth') };
+                };
+                if (location === 'missing') {
+                    const { result } = await submit('api-key', { region: 'us', apiKey: 'fixture' });
+                    expect(result).toMatchObject({
+                        status: 'unavailable',
+                        diagnostic: { code: 'agent_cli_missing', message: expect.stringContaining('configured path') },
+                    });
+                    return;
+                }
+                const attempts: [string, Record<string, string>][] = [
+                    ['native-login', { region: 'us' }],
+                    ['native-import', { source: 'native' }],
+                ];
+                for (const [mode, fields] of attempts) {
+                    const { result, nativeAuth } = await submit(mode, fields);
+                    expect(result).toMatchObject({ status: 'connected', credentialKind: 'oauth' });
+                    expect(nativeAuth).toBe(Buffer.from(auth).toString('base64'));
+                }
+            } finally {
+                await runtime.dispose();
+            }
+        },
+    );
 
     it('invokes a bundled manual authentication mode through the configured-origin final fetch boundary', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-connected-account-producer-'));

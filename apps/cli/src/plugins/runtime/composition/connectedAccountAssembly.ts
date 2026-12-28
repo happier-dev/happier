@@ -7,6 +7,7 @@ import { createConnectedAccountContributionRegistry } from '../connectedAccounts
 import type { HostConnectedAccountRuntimeRegistration } from '../connectedAccounts/contributionRegistry';
 import { createConnectedAccountHostRuntimeInvoker } from '../connectedAccounts/runtimeInvoker';
 import type { createProductionPluginInvocationServiceOwners } from '../invocation/services/production';
+import type { ExecSystemToolServiceV1 } from '../exec/privateContract';
 
 type InvocationServiceOwners = ReturnType<typeof createProductionPluginInvocationServiceOwners>;
 
@@ -24,6 +25,7 @@ export function assembleConnectedAccountRuntime(input: Readonly<{
         ? Result
         : never;
     resolvePlugin: Parameters<typeof createConnectedAccountHostRuntimeInvoker>[0]['resolvePlugin'];
+    systemToolsForPlugin(pluginId: string): ExecSystemToolServiceV1 | undefined;
     invocationServiceOwners: Pick<
         InvocationServiceOwners,
         | 'resolveInvocationHostPolicy'
@@ -50,7 +52,11 @@ export function assembleConnectedAccountRuntime(input: Readonly<{
         resolveRuntime: contributions.resolve,
         resolvePlugin: input.resolvePlugin,
         resolveHostPolicy: input.invocationServiceOwners.resolveInvocationHostPolicy,
-        createServices: input.invocationServiceOwners.createServices,
+        createServices(seed, binding) {
+            const systemTools = input.systemToolsForPlugin(seed.plugin.id);
+            return input.invocationServiceOwners.createServices(seed,
+                systemTools ? Object.freeze({ ...binding, systemTools }) : binding);
+        },
         registerRawForRedaction: input.invocationServiceOwners.registerRawForRedaction,
         redactDiagnosticText(seed, value) {
             return input.invocationServiceOwners.redactDiagnosticText({
