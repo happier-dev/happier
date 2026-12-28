@@ -124,7 +124,7 @@ export function useNewSessionAgentPickerEngineSelectionState(
 ): Readonly<{
     getEngineSelectionForTargetKey: (targetKey: string) => SessionAgentPickerSelection;
     selectBackendTarget: (entry: ResolvedBackendCatalogEntry) => void;
-    selectEngineSelection: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => void;
+    selectEngineSelection: (entry: ResolvedBackendCatalogEntry, selection: SessionAgentPickerSelection) => boolean | void | Promise<boolean | void>;
 }> {
     const [engineSelectionByTargetKeyMap] = React.useState(() => new Map<string, {
         selection: SessionAgentPickerSelection;

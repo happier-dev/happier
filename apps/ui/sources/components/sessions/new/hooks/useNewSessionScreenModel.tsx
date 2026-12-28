@@ -2927,9 +2927,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         documentActive: embeddedHost?.documentActive,
         setDirectoryIntent: directoryIntentFixed ? undefined : commitDirectoryIntent,
         applyAgentIntent: async intent => applyNewSessionDraftAgentIntent({ intent, entries: resolvedBackendEntries,
-            getPreferredPlacement: entry => getBackendEntryPlacementAvailability(entry).preferred,
+            getPreferredPlacement: entry => getBackendEntryPlaceRefusal(entry) ? null : getBackendEntryPlacementAvailability(entry).preferred,
             selectEngineSelection: (entry, selection) => {
                 if (applyDraftConnectedAccountBinding(selection.modelSelection?.ref ?? null, selection.connectedAccountBinding)) {
+                    if (selectedTeamCredentialModel) setSelectedTeamCredentialModel(null);
                     engineSelectionState.selectEngineSelection(entry, selection);
                     return true;
                 }
@@ -3007,9 +3008,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectCreationModel = React.useCallback<React.ComponentProps<typeof SessionModelPicker>['onSelect']>((ref, connectedAccountBinding) => {
         void draftActions.setModel({ kind: 'selection', ref, ...(connectedAccountBinding ? { connectedAccountBinding } : {}) });
     }, [draftActions.setModel]);
-    const selectDraftTeamModel = React.useCallback(async (selection: TeamCredentialProviderModelSelectionV1) => {
-        await draftActions.setModel({ kind: 'team', selection });
-    }, [draftActions.setModel]);
+    const selectDraftTeamModel = React.useCallback((selection: TeamCredentialProviderModelSelectionV1) => (
+        draftActions.setModel({ kind: 'team', selection })
+    ), [draftActions.setModel]);
     const setDraftModelMode = React.useCallback<React.Dispatch<React.SetStateAction<ModelMode>>>((next) => {
         const modelId = typeof next === 'function' ? next(currentEngineSelectionRef.current.modelMode) : next;
         void draftActions.setModel({ kind: 'mode', modelId });
@@ -3592,7 +3593,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedTeamCredentialModel,
         modelAttribution: modelIsManagedDefault ? { agentTargetKey: selectedBackendTargetKey,
             label: describeInheritedDefaultSource(modelSource, inheritedSourceNames) } : null,
-        onSelectTeamCredentialModel: (selection) => { void selectDraftTeamModel(selection); },
+        onSelectTeamCredentialModel: selectDraftTeamModel,
         onSelectOtherModel: clearTeamCredentialModel,
     }), [clearTeamCredentialModel, inheritedSourceNames, modelIsManagedDefault, modelSource, selectDraftTeamModel, selectedBackendTargetKey, selectedTeamCredentialModel,
         teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.homeNameByTeamId, teamCredentialCatalog.condition,
@@ -3830,7 +3831,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         engineSelectionState: {
             selectBackendTarget: entry => { void draftActions.setAgent({ kind: 'target', backendTarget: entry.backendTarget }); },
             getEngineSelectionForTargetKey: engineSelectionState.getEngineSelectionForTargetKey,
-            selectEngineSelection: (entry, selection) => { void draftActions.setAgent({ kind: 'picker', backendTarget: entry.backendTarget, selection }); },
+            selectEngineSelection: (entry, selection) => draftActions.setAgent({ kind: 'picker', backendTarget: entry.backendTarget, selection }),
         },
         selectedProfileId,
         profileMap,

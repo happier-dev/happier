@@ -18,7 +18,7 @@ import {
 import {
     DEFAULT_PROVIDER_SETTINGS_V1} from '@happier-dev/protocol/providers/settings/v1';
 import {
-    serializeModelVisibilityRefV1} from '@happier-dev/protocol/providers/selection/v1';
+    serializeModelVisibilityRefV1, type SessionModelSelectionV1} from '@happier-dev/protocol/providers/selection/v1';
 import { FavoriteModelSelectionV1Schema, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
@@ -1430,6 +1430,102 @@ describe('NewSessionFavoriteModelsDetail', () => {
             { reasoning_effort: 'high' },
         );
         expect(onSelectFavoriteModelOptionValue).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { agentId: 'opencode', modelId: 'gpt-5.4', placeRefusal: 'Local folder required', subtitle: 'machineAgents.cannotRunHere' },
+        { agentId: 'gemini', modelId: 'gemini-2.5-pro', placeRefusal: null, subtitle: 'profiles.machineLogin.status.notLoggedIn' },
+    ] as const)('shows the same refusal for a favorite and its $agentId Agent', async ({ agentId, modelId, placeRefusal, subtitle }) => {
+        const { buildNewSessionAgentPickerOptions } = await import('../hooks/screenModel/buildNewSessionAgentPickerOptions');
+        const agent = createBuiltInEntry(agentId, agentId);
+        const codex = createBuiltInEntry('codex', 'Codex');
+        const key = agent.backendTargetKey;
+        preflightModelsByTargetKey[key] = {
+            modelOptions: [{ value: modelId, label: 'Sonnet', description: 'Balanced' }],
+            preflightModels: null,
+        };
+        const selection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey: key, providerConnectionId: null, modelId } };
+        const onSelectFavoriteModel = vi.fn();
+        const { agentPickerOptions } = buildNewSessionAgentPickerOptions({
+            resolvedBackendEntries: [agent, codex], selectedProfileId: null, profileMap: new Map(),
+            getCompatibleProfileBackendEntries: () => [],
+            isBackendEntrySelectable: entry => entry.backendTargetKey !== key || placeRefusal !== null,
+            getBackendEntryPlaceRefusal: entry => entry.backendTargetKey === key ? placeRefusal : null,
+            getBackendEntryUnavailabilityReason: entry => entry.backendTargetKey === key && placeRefusal === null ? 'logged-out:gemini' : null,
+            getEngineSelectionForTargetKey: () => ({ modelId: 'default', sessionModeId: null, configOverrides: {} }),
+            selectBackendTarget: vi.fn(), selectEngineSelection: vi.fn(),
+            selectedMachineId: 'machine-1', capabilityServerId: 'server-1', projectionCurrent: true, selectedPath: '/repo',
+            selectedBackendTargetKey: key, selectedModelId: 'default',
+            favoriteModelSelections: [FavoriteModelSelectionV1Schema.parse({ selection })],
+            onSelectFavoriteModel, onToggleFavoriteModel: vi.fn(),
+        });
+        const ordinary = agentPickerOptions?.find(option => option.id === key);
+        const favorites = agentPickerOptions?.find(option => option.id === 'favorite-models');
+        await renderScreen(<>{favorites?.renderDetailContent?.({ onRequestClose: vi.fn() })}</>);
+        const picker = optionPickerOverlayProps.at(-1);
+        const value = favoriteOptionValue(key, modelId);
+        expect(ordinary).toMatchObject({ disabled: true, subtitle });
+        expect.soft(picker?.options.find(option => option.value === value)).toMatchObject({ disabled: true, description: ordinary?.subtitle });
+        expect.soft(picker?.favoriteOptions?.shortcutSlotByKey?.has(value)).toBe(false);
+        await act(async () => picker?.onSelect?.(value));
+        expect(onSelectFavoriteModel).not.toHaveBeenCalled();
+    });
+
+    it('keeps a Provider Sonnet favorite unchanged when native Sonnet has an extended context option', async () => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const modelId = 'claude-sonnet-4-6';
+        const ref = { agentTargetKey, providerConnectionId: 'pc_work', modelId };
+        const selection = { v: 1 as const, updatedAt: 1, ref };
+        const favorite = FavoriteModelSelectionV1Schema.parse({ selection, modelLabel: 'Work Sonnet' });
+        preflightModelsByTargetKey[agentTargetKey] = {
+            modelOptions: [{ value: modelId, label: 'Sonnet', description: 'Balanced', extendedContextModelId: 'claude-sonnet-4-6[1m]' }],
+            preflightModels: null,
+        };
+        providerGroupsByTargetKey[agentTargetKey] = [{
+            connectionId: ref.providerConnectionId,
+            providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named',
+            authorization: { authorized: true },
+            rows: [{
+                ref, descriptor: { id: modelId, name: 'Work Sonnet' },
+                compatibility: { result: { status: 'verified' }, confirmed: true },
+                endpointHealth: 'available', catalog: { stale: false }, loadState: 'unknown', visibility: 'visible',
+            }],
+        }];
+        const entry = createBuiltInEntry('claude', 'Claude');
+        let persistedSelection: SessionModelSelectionV1 = selection;
+        const onSelectFavoriteModel = vi.fn((_entry: ResolvedBackendCatalogEntry, selected: SessionModelSelectionV1) => {
+            persistedSelection = selected;
+        });
+        const { NewSessionFavoriteModelsDetail } = await import('./NewSessionFavoriteModelsDetail');
+        const nativeSelection = { ...selection, ref: { ...ref, providerConnectionId: null } };
+        const nativeFavorite = FavoriteModelSelectionV1Schema.parse({ selection: nativeSelection, modelLabel: 'Native Sonnet' });
+        const view = (key: string) => <NewSessionFavoriteModelsDetail
+            key={key}
+            favoriteModelSelections={[favorite, nativeFavorite]}
+            resolvedBackendEntries={[entry]}
+            selectedBackendTargetKey={agentTargetKey}
+            selectedModelId={persistedSelection.ref.modelId}
+            selectedModelSelection={persistedSelection}
+            selectedMachineId="machine-1"
+            capabilityServerId="server-1"
+            projectionCurrent
+            settings={settings}
+            onSelectFavoriteModel={onSelectFavoriteModel}
+            onToggleFavoriteModel={vi.fn()}
+        />;
+        const screen = await renderScreen(view('open'));
+        const picker = optionPickerOverlayProps.at(-1);
+        await act(async () => picker?.onSelectOptionControlValue?.('extended_context_model', 'true'));
+        expect.soft(picker?.selectedOptionControls?.some(({ option }) => option.id === 'extended_context_model') ?? false).toBe(false);
+        expect.soft(onSelectFavoriteModel).not.toHaveBeenCalled();
+        await screen.update(view('reopened'));
+        expect(optionPickerOverlayProps.at(-1)?.selectedValue).toBe(favoriteOptionValue(agentTargetKey, modelId, 'pc_work'));
+        persistedSelection = nativeSelection;
+        await screen.update(view('native'));
+        const nativePicker = optionPickerOverlayProps.at(-1);
+        expect(nativePicker?.selectedOptionControls?.some(({ option }) => option.id === 'extended_context_model')).toBe(true);
+        await act(async () => nativePicker?.onSelectOptionControlValue?.('extended_context_model', 'true'));
+        expect(persistedSelection.ref).toEqual({ agentTargetKey, providerConnectionId: null, modelId: `${modelId}[1m]` });
     });
 
     it('disables useProviderModelProjection when a backend has no provider favorites and avoids snapshot churn across sibling updates (L9)', async () => {

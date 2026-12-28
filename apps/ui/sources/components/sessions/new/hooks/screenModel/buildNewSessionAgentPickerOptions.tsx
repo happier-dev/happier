@@ -190,11 +190,13 @@ export function buildNewSessionAgentPickerOptions(
     });
 
     const modelMachineId = params.modelMachineId === undefined ? params.selectedMachineId : params.modelMachineId;
+    const unavailableBackendReasonByKey = params.favoriteModelSelections?.length ? new Map<string, string>() : undefined;
     const favoriteOption = params.onSelectFavoriteModel && params.onToggleFavoriteModel
         ? buildNewSessionFavoriteModelsPickerOption({
             favoriteModelSelections: params.favoriteModelSelections ?? [],
             resolvedBackendEntries: sessionCapableBackendEntries,
             compatibleBackendTargetKeys,
+            unavailableBackendReasonByKey,
             selectedBackendTargetKey: params.selectedBackendTargetKey,
             selectedModelId: params.selectedModelId,
             selectedModelSelection: params.selectedModelSelection,
@@ -233,16 +235,15 @@ export function buildNewSessionAgentPickerOptions(
                     selected: entry.backendTargetKey === params.selectedBackendTargetKey,
                     cloudPreferred: placement?.preferred === 'cloud' && placement.provisional !== true,
                 }) : null;
-                if (group?.placementPending) return { disabled: true, ...group };
+                if (group?.placementPending) {
+                    unavailableBackendReasonByKey?.set(entry.backendTargetKey, t('machineAgents.checkingAgents'));
+                    return { disabled: true, ...group };
+                }
                 // The rail is one narrow line per Agent; the start line names the place.
-                if (params.getBackendEntryPlaceRefusal?.(entry)) return { disabled: true, muted: true, subtitle: t('machineAgents.cannotRunHere'), ...(group?.section ? { section: group.section } : {}) };
-                const setup = resolveMachineAgentSetupOption(params, entry);
-                if (setup) {
-                    return presentMachineAgentSetupRow(setup, {
-                        backendTargetKey: entry.backendTargetKey,
-                        installMachineAgent: params.installMachineAgent,
-                        canManageMachine: params.canManageMachine,
-                    });
+                if (params.getBackendEntryPlaceRefusal?.(entry)) {
+                    const subtitle = t('machineAgents.cannotRunHere');
+                    unavailableBackendReasonByKey?.set(entry.backendTargetKey, subtitle);
+                    return { disabled: true, muted: true, subtitle, ...(group?.section ? { section: group.section } : {}) };
                 }
                 const selectable = params.isBackendEntrySelectable(entry);
                 const presentation = resolveNewSessionAgentPickerOptionPresentation({
@@ -254,6 +255,17 @@ export function buildNewSessionAgentPickerOptions(
                         ? null
                         : params.getBackendEntryUnavailabilityReason?.(entry) ?? null,
                 });
+                if (presentation.disabled) {
+                    unavailableBackendReasonByKey?.set(entry.backendTargetKey, presentation.subtitle ?? t('common.unavailable'));
+                }
+                const setup = resolveMachineAgentSetupOption(params, entry);
+                if (setup) {
+                    return presentMachineAgentSetupRow(setup, {
+                        backendTargetKey: entry.backendTargetKey,
+                        installMachineAgent: params.installMachineAgent,
+                        canManageMachine: params.canManageMachine,
+                    });
+                }
                 // A last-known "not here" row keeps its group through a re-check or while the Machine is away.
                 return group?.section ? { ...presentation, muted: true, section: group.section } : presentation;
             },

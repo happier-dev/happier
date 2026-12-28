@@ -190,7 +190,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     const handleSelectFavoriteModel = React.useCallback<NonNullable<Parameters<typeof buildNewSessionAgentPickerOptions>[0]['onSelectFavoriteModel']>>((
         entry, modelSelection, configOverrides, connectedAccountBinding,
     ) => {
-        params.teamModels?.onSelectOtherModel();
         const nextSelection = {
             ...getEngineSelectionForTargetKey(entry.backendTargetKey),
             modelId: modelSelection.ref.modelId,
@@ -198,8 +197,8 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
             ...(connectedAccountBinding ? { connectedAccountBinding } : {}),
             ...(configOverrides ? { configOverrides } : {}),
         };
-        selectEngineSelection(entry, nextSelection);
-    }, [getEngineSelectionForTargetKey, params.teamModels, selectEngineSelection]);
+        return selectEngineSelection(entry, nextSelection);
+    }, [getEngineSelectionForTargetKey, selectEngineSelection]);
 
     const handleSelectFavoriteModelOptionValue = React.useCallback((
         entry: ResolvedBackendCatalogEntry,
@@ -207,7 +206,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         configId: string,
         valueId: string,
     ) => {
-        params.teamModels?.onSelectOtherModel();
         const currentSelection = getEngineSelectionForTargetKey(entry.backendTargetKey);
         selectEngineSelection(entry, {
             ...currentSelection,
@@ -220,7 +218,6 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         });
     }, [
         getEngineSelectionForTargetKey,
-        params.teamModels,
         selectEngineSelection,
     ]);
 

@@ -109,6 +109,7 @@ type FavoriteModelSnapshot = Readonly<{
     staleFavoriteByValue: ReadonlyMap<string, FavoriteModelSelectionV1>;
     teamModelsByValue: ReadonlyMap<string, TeamCredentialProviderModelSelectionV1>;
     modelByValue: ReadonlyMap<string, FavoriteModelChoice>;
+    selectedNativeModelOption: ReturnType<typeof useNewSessionPreflightModelsState>['modelOptions'][number] | null;
     selectedOptionControls: readonly SessionConfigOptionControl[] | null;
     selectedValue: string;
     selectedLabel?: string;
@@ -121,6 +122,7 @@ type FavoriteModelSnapshot = Readonly<{
 export type NewSessionFavoriteModelsDetailProps = Readonly<{
     favoriteModelSelections: readonly FavoriteModelSelectionV1[];
     resolvedBackendEntries: readonly ResolvedBackendCatalogEntry[];
+    unavailableBackendReasonByKey?: ReadonlyMap<string, string>;
     selectedBackendTargetKey: string;
     selectedModelId: string;
     selectedModelSelection?: SessionModelSelection | null;
@@ -138,7 +140,7 @@ export type NewSessionFavoriteModelsDetailProps = Readonly<{
         modelSelection: SessionModelSelection,
         configOverrides?: Readonly<Record<string, string>>,
         connectedAccountBinding?: FavoriteModelSelectionV1['connectedAccountBinding'],
-    ) => void;
+    ) => boolean | void | Promise<boolean | void>;
     onSelectFavoriteModelOptionValue?: (
         entry: ResolvedBackendCatalogEntry,
         modelSelection: SessionModelSelectionV1,
@@ -182,6 +184,7 @@ function areFavoriteModelSnapshotsEqual(a: FavoriteModelSnapshot, b: FavoriteMod
     if (a.entry.agentCatalogEntry !== b.entry.agentCatalogEntry) return false;
     if (a.selectedValue !== b.selectedValue) return false;
     if (a.selectedLabel !== b.selectedLabel) return false;
+    if (!sameStrictJsonValue(a.selectedNativeModelOption, b.selectedNativeModelOption, { omitUndefinedObjectMembers: true })) return false;
     if (a.probe?.phase !== b.probe?.phase) return false;
     if (!sameStrictJsonValue(a.projectionError, b.projectionError, { omitUndefinedObjectMembers: true })) return false;
     if (!sameStrictJsonValue(a.refreshFailures, b.refreshFailures, { omitUndefinedObjectMembers: true })) return false;
@@ -271,6 +274,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
 
     const { modelOptions, preflightModels, probe: modelProbe } = useNewSessionPreflightModelsState({
         backendTarget: operationalBackendTarget,
+        runtimeCarrierAgentId: props.entry.agentId,
         selectedMachineId: props.selectedMachineId,
         capabilityServerId: props.capabilityServerId,
         cwd: props.cwd ?? null,
@@ -643,10 +647,6 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             }] as const;
         }),
     ]), [connectedFavorites, providerGroups, selectableFavorites]);
-    const modelOptionByValue = React.useMemo(() => new Map(selectableFavorites.flatMap((model) => {
-        const option = findModelOptionForEffectiveModelId(modelOptions, model.modelId);
-        return option ? [[buildFavoriteOptionValue(model.modelSelection), option] as const] : [];
-    })), [modelOptions, props.entry, selectableFavorites]);
 
     const selectedModelSelection = props.selectedModelSelection
         ?? (props.selectedBackendTargetKey === props.entry.backendTargetKey
@@ -668,7 +668,9 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         : selectedModelSelection?.ref.agentTargetKey === props.entry.backendTargetKey
             ? buildFavoriteOptionValue(selectedModelSelection) : '';
     const selectedOption = options.find((option) => option.value === selectedValue) ?? null;
-    const selectedModelOption = modelOptionByValue.get(selectedValue) ?? null;
+    const selectedFavorite = modelByValue.get(selectedValue)?.modelSelection;
+    const selectedModelOption = selectedFavorite?.v === 1 && selectedFavorite.ref.providerConnectionId === null
+        ? findModelOptionForEffectiveModelId(modelOptions, selectedFavorite.ref.modelId) : null;
     const selectedProviderConnectionId = selectedModelSelection
         ? readSessionModelRefProviderConnectionId(selectedModelSelection.ref) : null;
     const selectedOptionControls = React.useMemo(() => {
@@ -724,6 +726,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
             staleFavoriteByValue,
             teamModelsByValue: teamFavorites.choices,
             modelByValue,
+            selectedNativeModelOption: selectedModelOption,
             selectedOptionControls,
             selectedValue,
             ...(selectedOption?.label ? { selectedLabel: selectedOption.label } : {}),
@@ -740,6 +743,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         modelOptions,
         onSnapshot,
         options,
+        selectedModelOption,
         selectedOptionControls,
         selectedOption?.label,
         selectedValue,
@@ -837,9 +841,20 @@ function FavoriteModelsPresentation(props: NewSessionFavoriteModelsDetailProps &
         favoriteBackendEntries,
         snapshotsByTargetKey,
     ]);
-    const options = React.useMemo(() => orderedSnapshots.flatMap((snapshot) => snapshot.options), [orderedSnapshots]);
+    const options = React.useMemo(() => orderedSnapshots.flatMap((snapshot) => {
+        const reason = props.unavailableBackendReasonByKey?.get(snapshot.entry.backendTargetKey);
+        return reason ? snapshot.options.map(option => ({
+            ...option,
+            disabled: true,
+            description: reason,
+            descriptionLines: undefined,
+            accessibilityLabel: [option.accessibilityLabel ?? option.label, reason].join(', '),
+        })) : snapshot.options;
+    }), [orderedSnapshots, props.unavailableBackendReasonByKey]);
     const favoriteValues = React.useMemo(() => new Set(orderedSnapshots.flatMap((snapshot) => snapshot.favoriteValues)), [orderedSnapshots]);
-    const availableValues = React.useMemo(() => new Set(orderedSnapshots.flatMap((snapshot) => snapshot.availableValues)), [orderedSnapshots]);
+    const availableValues = React.useMemo(() => new Set(orderedSnapshots.flatMap((snapshot) =>
+        props.unavailableBackendReasonByKey?.has(snapshot.entry.backendTargetKey) ? [] : snapshot.availableValues,
+    )), [orderedSnapshots, props.unavailableBackendReasonByKey]);
     const selectedSnapshot = orderedSnapshots.find((snapshot) => snapshot.selectedValue.length > 0) ?? null;
     const selectedValue = selectedSnapshot?.selectedValue ?? '';
     const projectionErrors = orderedSnapshots.flatMap((snapshot) => (
@@ -862,6 +877,7 @@ function FavoriteModelsPresentation(props: NewSessionFavoriteModelsDetailProps &
         return out;
     }, [orderedSnapshots]);
     const selectFavorite = React.useCallback((value: string) => {
+        if (!availableValues.has(value)) return;
         const snapshot = snapshotByOptionValue.get(value);
         const teamModel = snapshot?.teamModelsByValue.get(value);
         if (teamModel) {
@@ -869,7 +885,7 @@ function FavoriteModelsPresentation(props: NewSessionFavoriteModelsDetailProps &
             return;
         }
         const model = snapshot?.modelByValue.get(value);
-        if (!snapshot || !model || !availableValues.has(value)) return;
+        if (!snapshot || !model) return;
         const providerId = resolveNewSessionOperationalProviderId({
             backendTarget: snapshot.entry.backendTarget,
             runtimeCarrierAgentId: snapshot.entry.agentId,
@@ -961,18 +977,14 @@ function FavoriteModelsPresentation(props: NewSessionFavoriteModelsDetailProps &
                     optionTestIDPrefix="new-session-favorite-model-option"
                     refreshTestID="new-session-favorite-model-refresh"
                     probe={unifiedProbe ?? undefined}
-                    selectedOptionControls={selectedSnapshot?.selectedOptionControls ?? undefined}
+                    selectedOptionControls={availableValues.has(selectedValue) ? selectedSnapshot?.selectedOptionControls ?? undefined : undefined}
                     onSelectOptionControlValue={(configId, valueId) => {
-                        if (!selectedSnapshot || selectedValue.length === 0) return;
+                        if (!selectedSnapshot || !availableValues.has(selectedValue)) return;
                         const model = selectedSnapshot.modelByValue.get(selectedValue);
                         if (!model || model.modelSelection.v !== 1) return;
                         if (configId === EXTENDED_CONTEXT_MODEL_TOGGLE_OPTION_ID) {
-                            const selectedModelOption = findModelOptionForEffectiveModelId(
-                                selectedSnapshot.modelOptions,
-                                model.modelSelection.ref.modelId,
-                            );
                             const modelId = resolveExtendedContextModelIdForToggle({
-                                model: selectedModelOption,
+                                model: selectedSnapshot.selectedNativeModelOption,
                                 enabled: valueId === 'true',
                             });
                             if (!modelId) return;
