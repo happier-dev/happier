@@ -433,7 +433,7 @@ export function createGitRepositoryCloneOperation(
             const transport = readCurrentBackendRuntimeServices()?.repositoryTransport;
             if (selected.relay && !transport) return errorResponse(
                 'Host-authenticated Git transport is unavailable.', SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE);
-            const originCommand = { bin: 'git', cwd: repositoryRoot, timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
+            const originCommand = { bin: 'git' as const, cwd: repositoryRoot, timeoutMs: GIT_REPOSITORY_CLONE_TIMEOUT_MS,
                 env: buildScmNonInteractiveEnv(), signal };
             const [origin, selectedUrl] = await Promise.all([
                 runCommand({ ...originCommand, args: ['remote', 'get-url', 'origin'] }),
