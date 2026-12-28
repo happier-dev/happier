@@ -89,17 +89,18 @@ export function parseClaudeSubscriptionConnectedAccountQuotaLimits(
     value: unknown,
 ): Awaited<ReturnType<NonNullable<ConnectedAccountRuntime['quota']>>>['limits'] {
     return parseClaudeSubscriptionUsageMeters(value).map((meter) => {
-        const used = meter.used ?? meter.utilizationPct;
-        const remaining = meter.limit !== null && used !== null
-            ? Math.max(0, meter.limit - used)
-            : meter.utilizationPct !== null ? Math.max(0, 100 - meter.utilizationPct) : null;
+        const used = meter.used;
+        const remaining = meter.remaining ?? (meter.limit !== null && used !== null
+            ? Math.max(0, meter.limit - used) : null);
+        const remainingPct = meter.remainingPct ?? (meter.utilizationPct !== null
+            ? Math.max(0, 100 - meter.utilizationPct) : null);
         return {
             id: meter.meterId,
             providerLimitId: meter.providerLimitId,
             label: meter.label,
             limit: meter.limit,
             unit: meter.unit,
-            remainingPct: meter.remainingPct,
+            remainingPct,
             utilizationPct: meter.utilizationPct,
             status: meter.status,
             isExhausted: meter.isExhausted,
@@ -246,6 +247,8 @@ const USAGE_WINDOW_ID_KEYS = [
     'rateLimitType',
     'type',
 ] as const;
+
+const USAGE_WINDOW_PROVIDER_LIMIT_ID_KEYS = ['provider_limit_id', 'providerLimitId', 'limit_id', 'limitId', 'id'] as const;
 
 const USAGE_WINDOW_WINDOW_KEYS = [
     'group',
@@ -514,6 +517,10 @@ function deriveUsageWindowMeterId(
         normalizeUsageWindowSegment(readNonEmptyStringProperty(record, USAGE_WINDOW_WINDOW_KEYS)),
     );
     const modelSegment = normalizeUsageWindowSegment(readScopedUsageWindowModel(record));
+    if (windowSegment === 'seven_day' && record.kind === 'weekly_all' && record.scope == null && !modelSegment) {
+        const providerLimitId = readNonEmptyStringProperty(record, USAGE_WINDOW_PROVIDER_LIMIT_ID_KEYS);
+        if (!providerLimitId || providerLimitId === 'seven_day') return 'seven_day';
+    }
     const explicitSegment = canonicalizeUsageWindowMeterId(
         normalizeUsageWindowSegment(readNonEmptyStringProperty(record, USAGE_WINDOW_ID_KEYS))
             ?? normalizeUsageWindowSegment(fallbackKey),
@@ -563,7 +570,7 @@ function buildUsageWindowMeter(
     return {
         meterId,
         label: resolveConnectedServiceQuotaMeterLabel(meterId),
-        providerLimitId: window ? readNonEmptyStringProperty(window, ['provider_limit_id', 'providerLimitId', 'limit_id', 'limitId', 'id']) ?? meterId : meterId,
+        providerLimitId: window ? readNonEmptyStringProperty(window, USAGE_WINDOW_PROVIDER_LIMIT_ID_KEYS) ?? meterId : meterId,
         ...(meterId === 'seven_day' || meterId.startsWith('seven_day_')
             ? { windowDurationMs: 7 * 24 * 60 * 60 * 1000 }
             : meterId === 'five_hour' || meterId.startsWith('five_hour_')

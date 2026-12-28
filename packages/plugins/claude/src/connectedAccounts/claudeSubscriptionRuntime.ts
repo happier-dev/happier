@@ -14,6 +14,7 @@ import {
   type ConnectedAccountAuthenticationModeRuntime,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { parseClaudeQuotaResets } from '../agent/auth/services/quota/resets.js';
 import { resolveClaudeCodeUsageUserAgent } from '../agent/auth/services/quota/userAgent.js';
 import {
   createClaudeSubscriptionHttpClient,
@@ -508,8 +509,10 @@ function createClaudeQuotaReader<Context extends ConnectedAccountPortableReadCon
       readCredential(context.credentials, ORGANIZATION_UUID_KEY, options),
     ]);
     const planLabel = resolveClaudeSubscriptionPlanLabelFromMetadata(planMetadata);
-    return { observedAtMs: Date.now(), limits, ...(planLabel ? { planLabel } : {}),
-      ...(providerOrganizationId ? { providerOrganizationId } : {}) };
+    const observedAtMs = Date.now();
+    return { observedAtMs, limits, ...(planLabel ? { planLabel } : {}),
+      ...(providerOrganizationId ? { providerOrganizationId } : {}),
+      readRecoveryCredits: () => projectClaudeRecoveryCredits(parseClaudeQuotaResets(payload, observedAtMs), observedAtMs) };
   };
 }
 
@@ -523,17 +526,21 @@ function createClaudeRecoveryCreditReader<Context extends ConnectedAccountPortab
     if (!accessToken) throw unavailableCredentials('OAuth');
     const { inventory } = await (await createClient(context, options?.signal ?? context.signal)).readResets({ accessToken, now: observedAtMs,
       signal: options?.signal ?? context.signal, providerLimitIds: options?.providerLimitIds });
-    if (!inventory) {
-      throw new PluginError({
-        code: 'plugin_connected_account_claude_reset_inventory_unavailable',
-        message: 'Claude reset eligibility was not evaluated.',
-      });
-    }
-    return { observedAtMs, availableCount: inventory.recoveryCredits.availableCount,
-      credits: inventory.recoveryCredits.credits.flatMap(({ id, ...credit }) => id
-        ? [{ ...credit, providerCreditId: id }] : []),
-      recoveryCreditDetails: inventory.recoveryCreditDetails };
+    return projectClaudeRecoveryCredits(inventory, observedAtMs);
   };
+}
+
+function projectClaudeRecoveryCredits(inventory: ReturnType<typeof parseClaudeQuotaResets>, observedAtMs: number) {
+  if (!inventory) {
+    throw new PluginError({
+      code: 'plugin_connected_account_claude_reset_inventory_unavailable',
+      message: 'Claude reset eligibility was not evaluated.',
+    });
+  }
+  return { observedAtMs, availableCount: inventory.recoveryCredits.availableCount,
+    credits: inventory.recoveryCredits.credits.flatMap(({ id, ...credit }) => id
+      ? [{ ...credit, providerCreditId: id }] : []),
+    recoveryCreditDetails: inventory.recoveryCreditDetails };
 }
 
 export function createClaudeSubscriptionConnectedAccountRuntime(

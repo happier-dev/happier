@@ -270,7 +270,7 @@ async function invokeCurrentConnectedAccountCallback(
                     if (facet) {
                         try {
                             const inventory = await invokeCurrentConnectedAccountCallback(
-                                assertCurrent, () => facet.read(context, options),
+                                assertCurrent, () => quota.readRecoveryCredits ? quota.readRecoveryCredits() : facet.read(context, options),
                             );
                             const recoveryCredits = ConnectedServiceQuotaRecoveryCreditsV1Schema.parse({
                                 availableCount: inventory.availableCount,

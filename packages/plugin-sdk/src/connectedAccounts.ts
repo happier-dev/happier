@@ -81,7 +81,7 @@ import type { Disposable } from './lifecycle.js';
 import type { PluginInvocationContext } from './invocation.js';
 import type { HttpService } from './services/io.js';
 import type { ConnectedAccountAuthenticationModeRuntime as CommonAuthenticationModeRuntime } from '@happier-dev/cli-common/connectedAccounts/authenticationTypes';
-import type { ConnectedAccountEstablishedReadContext, ConnectedAccountEstablishedRuntime, ConnectedAccountScopeChangeRequest, ConnectedAccountScopeChangeResult } from '@happier-dev/cli-common/connectedAccounts/establishedRuntimeTypes';
+import type { ConnectedAccountEstablishedReadContext, ConnectedAccountEstablishedRuntime, ConnectedAccountQuotaRead, ConnectedAccountScopeChangeRequest, ConnectedAccountScopeChangeResult } from '@happier-dev/cli-common/connectedAccounts/establishedRuntimeTypes';
 import type { PluginConnectedAccountPortableAuthenticationContext } from './services/connectedAccounts.js';
 import type { ConnectedAccountMaterialization } from './connected-accounts/materialization.js';
 export type { ConnectedAccountMaterialization } from './connected-accounts/materialization.js';
@@ -518,7 +518,7 @@ export interface ConnectedAccountRuntime {
     quota?(
         context: PluginConnectedAccountReadContext,
         options?: Readonly<{ signal?: AbortSignal }>,
-    ): Promise<Readonly<{
+    ): Promise<ConnectedAccountQuotaRead<Readonly<{
         observedAtMs: number;
         /** Organization that supplied this observation; the account subject remains the provider user. */
         providerOrganizationId?: string;
@@ -533,7 +533,7 @@ export interface ConnectedAccountRuntime {
             remaining?: number | null;
             resetsAtMs?: number | null;
         }> & Partial<Pick<AgentAccountUsageMeter, 'label' | 'limit' | 'remainingPct' | 'utilizationPct' | 'unit' | 'status' | 'isExhausted' | 'details' | 'confidence' | 'windowDurationMs' | 'modelId' | 'scope' | 'limitScope'>>)[];
-    }>>;
+    }>>>;
     materialize: ConnectedAccountEstablishedRuntime<PluginConnectedAccountReadContext>['materialize'];
     readonly authentication: Readonly<{
         modes: Readonly<Record<string, PluginConnectedAccountAuthenticationModeRuntime>>;

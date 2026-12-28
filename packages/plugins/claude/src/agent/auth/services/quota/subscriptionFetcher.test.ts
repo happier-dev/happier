@@ -79,6 +79,16 @@ describe('createClaudeSubscriptionQuotaFetcher', () => {
         expect(resolveClaudeSubscriptionPlanLabelFromMetadata(null)).toBeNull();
     });
 
+    it('publishes the same quota inputs for pool selection and wait with or without the duplicate weekly row', () => {
+        const resetsAt = '2026-10-15T00:00:00Z';
+        const classic = { seven_day: { utilization: 100, resets_at: resetsAt } };
+        const weeklyRow = { kind: 'weekly_all', group: 'weekly', percent: 100, resets_at: resetsAt, scope: null };
+        const classicMeters = parseClaudeSubscriptionUsageMeters(classic);
+        expect(parseClaudeSubscriptionUsageMeters({ ...classic, limits: [weeklyRow] })).toEqual(classicMeters);
+        expect(parseClaudeSubscriptionUsageMeters({ limits: [weeklyRow] }).find(meter => meter.meterId === 'seven_day'))
+            .toMatchObject({ providerLimitId: 'seven_day', utilizationPct: 100, resetsAt: Date.parse(resetsAt) });
+    });
+
     it('labels all-model and future provider windows through the canonical usage display owner', () => {
         const meters = parseClaudeSubscriptionUsageMeters({
             seven_day_all: { utilization: 20 },
