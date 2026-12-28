@@ -1,3 +1,4 @@
+import { MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { cuaPreparedNames, type CuaNativeClient } from './nativeClient.js';
 import { cuaNativePowerVerb, type CuaPowerIntent } from './nativePower.js';
 import { readCuaSpaceRegistryEntry } from './nativeSpaces.js';
@@ -56,7 +57,8 @@ export function createCuaLocalSandbox(native: CuaNativeClient) {
                 // Fork restores the artifact's retained sizing. S1 supplies its
                 // complete launch after revision matching; this is not a resize.
                 const checkpoint = await native.preparedCheckpoint(launch.preparedOperationId, launch, signal);
-                if (checkpoint.kind !== 'present' || !checkpoint.pinned) return { kind: 'unknown' as const, recovery };
+                if (checkpoint.kind === 'absent') return { kind: 'unavailable', reason: MANAGED_PREPARED_INPUT_UNAVAILABLE_V1 } as const;
+                if (checkpoint.kind === 'unknown' || !checkpoint.pinned) return { kind: 'unknown' as const, recovery };
                 const forked = await native.effect(['--embedded', 'sandbox', 'fork',
                     cuaPreparedNames(launch.preparedOperationId).checkpoint, name], signal);
                 if (forked.kind !== 'success') return { kind: 'unknown' as const, recovery };

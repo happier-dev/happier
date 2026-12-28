@@ -23,7 +23,7 @@ function result(): PluginProcessResult {
   return { stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
     termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } } };
 }
-function fixture(options: { loseCheckpointReply?: boolean; loseScriptReply?: boolean; loseWarmupBeforeLease?: boolean; foreign?: boolean; pending?: boolean; imagePending?: boolean; releasePending?: boolean } = {}) {
+function fixture(options: { loseCheckpointReply?: boolean; loseScriptReply?: boolean; loseWarmupBeforeLease?: boolean; foreign?: boolean; pending?: boolean; imagePending?: boolean; releasePending?: boolean; credentialStatus?: number; refuseAfterCapture?: boolean } = {}) {
   let lease: Record<string, unknown> | undefined;
   let checkpoint: Record<string, unknown> | undefined;
   let target = 'linux';
@@ -35,6 +35,8 @@ function fixture(options: { loseCheckpointReply?: boolean; loseScriptReply?: boo
     const body = init.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
     requests.push({ url, method, body });
     if (new URL(url).origin !== 'https://coordinator.test') return Response.json({}, { status: 404 });
+    if (options.credentialStatus && method === 'GET' && (!options.refuseAfterCapture || checkpoint))
+      return Response.json({}, { status: options.credentialStatus });
     if (url.endsWith('/v1/checkpoints') && method === 'POST') {
       const imageId = lease?.provider === 'gcp' ? 'projects/test/global/machineImages/built' : 'ami-built';
       checkpoint = { ...body, ...(options.foreign ? { leaseID: 'cbx_ffffffffffff' } : {}), provider: lease?.provider, target, state: options.pending ? 'creating' : 'ready',
@@ -57,6 +59,10 @@ function fixture(options: { loseCheckpointReply?: boolean; loseScriptReply?: boo
   };
   // Only native process/dependency and external HTTP boundaries are substituted.
   const context = { signal: new AbortController().signal, services: {
+    machineProvisioners: { waitForNativeObservation: async () => {
+      if (checkpoint?.state !== 'creating' || lease?.state !== 'active') throw new Error('Expected an active source during capture');
+      checkpoint = { ...checkpoint, state: 'ready' };
+    } },
     managedServices: { dependencies: { status: async () => ({ state: 'ready', executable: { kind: 'managedDependency', id: { pluginId: contributionRef.pluginId, localId: 'crabbox-cli' } } }) } },
     exec: { run: async (request: Parameters<ExecService['run']>[0]) => {
       processes.push(request);
@@ -119,14 +125,46 @@ describe('Crabbox native clean cloud preparation', () => {
     expect(h.requests.filter(r => r.method === 'DELETE').map(r => r.url)).toEqual([expect.stringMatching(/\/v1\/checkpoints\/chk_/) ]);
     } finally { await kit.dispose(); }
   });
-  it('recovers a committed capture after a lost reply without allocating another source', async () => {
-    const h = fixture({ loseCheckpointReply: true });
-    expect(await h.client.build('cloud-lost-capture', input)).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { operationId: 'cloud-lost-capture', leaseId: expect.stringMatching(/^cbx_/), checkpointId: expect.stringMatching(/^chk_/) } } });
+  it.each([
+    ['aws', false], ['aws', true], ['gcp', false], ['gcp', true],
+  ] as const)('finishes a creating %s checkpoint within the original Build (lost reply: %s)', async (backendId, loseCheckpointReply) => {
+    const h = fixture({ pending: true, loseCheckpointReply });
+    const choices = backendId === 'aws' ? launch
+      : { ...launch, backendId, gcpProject: 'test', gcpZone: 'europe-west2-a', nativeImageId: 'projects/test/global/images/base' };
+    const operationId = 'cloud-capture-' + backendId + '-' + loseCheckpointReply;
+    const built = await h.client.build(operationId, { ...input, launch: { ...input.launch, choices } });
+    expect(built).toMatchObject({ kind: 'ready' });
+    if (built.kind !== 'ready') throw new Error('Expected the original Build to finish');
     const before = h.requests.length;
-    expect(await h.client.inspect({ operationId: 'cloud-lost-capture', launch })).toMatchObject({ kind: 'pending' });
+    expect(await h.client.inspect({ operationId, launch: choices })).toEqual(built);
     expect(h.requests.slice(before).every(request => request.method === 'GET')).toBe(true);
-    expect(await h.client.build('cloud-lost-capture', input)).toMatchObject({ kind: 'ready' });
-    expect(h.processes.filter(p => p.args?.[0] === 'warmup')).toHaveLength(1);
+    expect(h.processes.map(p => p.args?.[0])).toEqual(['warmup', 'run']);
+    expect(h.requests.filter(request => request.method === 'POST').map(request => new URL(request.url).pathname))
+      .toEqual(['/v1/checkpoints', expect.stringMatching(/[/]release$/)]);
+    expect(await h.client.destroy(built.artifact.value)).toEqual({ kind: 'confirmed' });
+    expect(h.requests.filter(request => request.url.endsWith('/release'))).toHaveLength(1);
+  });
+  it.each([401, 403])('refuses credential status %s at fresh preflight before running anything', async credentialStatus => {
+    const h = fixture({ credentialStatus });
+    expect(await h.client.build('cloud-preflight-refused-' + credentialStatus, input)).toEqual({
+      kind: 'refused', code: 'credential_unavailable',
+    });
+    expect(h.processes).toEqual([]);
+    expect(h.requests.every(request => request.method === 'GET')).toBe(true);
+  });
+  it('keeps the operation and credential cause when a submitted checkpoint becomes unreadable', async () => {
+    const h = fixture({ credentialStatus: 403, refuseAfterCapture: true, loseCheckpointReply: true });
+    expect(await h.client.build('cloud-captured-credential', input)).toMatchObject({
+      kind: 'unknown', code: 'credential_unavailable', nativeOperationRef: { value: { operationId: 'cloud-captured-credential' } },
+    });
+    expect(await h.client.inspect({ operationId: 'cloud-captured-credential', launch })).toMatchObject({
+      kind: 'unknown', code: 'credential_unavailable', nativeOperationRef: { value: { operationId: 'cloud-captured-credential' } },
+    });
+    expect(await h.client.build('cloud-captured-credential', input)).toMatchObject({
+      kind: 'unknown', code: 'credential_unavailable', nativeOperationRef: { value: { operationId: 'cloud-captured-credential' } },
+    });
+    expect(h.processes.map(p => p.args?.[0])).toEqual(['warmup', 'run']);
+    expect(h.requests.filter(request => request.method === 'POST')).toHaveLength(1);
   });
   it('keeps a source with unknown script completion visible and never repeats its installer', async () => {
     const h = fixture({ loseScriptReply: true });
@@ -162,11 +200,6 @@ describe('Crabbox native clean cloud preparation', () => {
     expect(await h.client.build('cloud-foreign', input)).toMatchObject({ kind: 'unknown' });
     expect(await h.client.destroy({ operationId: 'cloud-foreign', launch })).toMatchObject({ kind: 'unknown', code: 'native_checkpoint_identity_mismatch' });
     expect(h.requests.some(r => r.method === 'DELETE' || r.url.endsWith('/release'))).toBe(false);
-  });
-  it('retains a creating checkpoint and its source until native capture becomes ready', async () => {
-    const h = fixture({ pending: true });
-    expect(await h.client.build('cloud-pending', input)).toMatchObject({ kind: 'pending' });
-    expect(h.requests.some(r => r.url.endsWith('/release'))).toBe(false);
   });
   it('releases its captured source in build and observes image and source readiness without writing in inspect', async () => {
     const h = fixture({ imagePending: true, releasePending: true });
@@ -210,9 +243,9 @@ describe('Crabbox native clean cloud preparation', () => {
     expect(h.processes).toHaveLength(0);
   });
   it('keeps build() and inspect() aligned as pending when a ready checkpoint has a 404 lease and no local state', async () => {
-    const h = fixture({ loseCheckpointReply: true });
-    expect(await h.client.build('cloud-absent-lease', input)).toMatchObject({ kind: 'unknown' });
-    // Remove local native state and simulate coordinator returning 404 for the lease.
+    const h = fixture({ releasePending: true });
+    expect(await h.client.build('cloud-absent-lease', input)).toMatchObject({ kind: 'pending' });
+    // Release receipt is still pending when the source becomes unreadable.
     const warmup = h.processes.find(p => p.args?.[0] === 'warmup')!;
     await rm(warmup.cwd!, { recursive: true, force: true });
     h.clearLease();

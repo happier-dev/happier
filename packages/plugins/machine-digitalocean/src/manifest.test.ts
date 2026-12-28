@@ -479,6 +479,17 @@ describe('public digitalocean machine provisioner', () => {
     expect(JSON.stringify(result)).not.toContain('countryCode');
     expect(JSON.stringify(result)).not.toContain('preview');
   });
+  it('keeps the original Connected Account refusal when inspecting a recovery tag', async () => {
+    const runtime = await activated({});
+    const refusal = new PluginError({ code: 'credential_unavailable', message: 'Select a Connected Account' });
+    const context = { ...runtime.context, services: { ...runtime.context.services, connectedAccounts: {
+      ...runtime.context.services.connectedAccounts, materialize: async () => { throw refusal; },
+    } } };
+    const reconcile = runtime.handlers.get('reconcile')!;
+    await expect(reconcile({ nativeOperation: { recoveryTag: 'happier-pending-1' } }, context)).rejects.toBe(refusal);
+    expect(await reconcile({ nativeOperation: resource }, context)).toMatchObject({ kind: 'bound', resource: { value: resource } });
+    expect(runtime.requests).toEqual([]);
+  });
   it.each([
     { nativeOperation: { recoveryTag: 'happier-pending-1' } },
     { correlation: { managedId: 'pending-1', requestId: 'original-request', launch } },

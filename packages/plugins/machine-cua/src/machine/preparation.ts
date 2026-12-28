@@ -1,5 +1,6 @@
 import { projectMachineProvisionerActionFailure, defineMachineProvisionerPreparationSchemas,
     createManagedMachinePresetPreparationBuildInputV1Schema } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { CUA_PLUGIN_ID, createCuaLocalProvisioner, type CuaLocalProvisionerId } from './localProvisioner.js';
 import { createCuaLocalSandbox, cuaLocalImageMatches } from './localSandbox.js';
@@ -68,11 +69,10 @@ export function createCuaPreparation(native: CuaNativeClient, localId: CuaLocalP
                 if (created.kind === 'rejected') return { kind: 'refused' as const, code: created.code };
                 if (created.kind !== 'bound') return unknown(value);
                 const ran = await native.prepareGuest(created.resource.value.sandboxId, input.cli, input.setupScript, signal);
-                if (ran.termination.observed.kind !== 'exit' || ran.termination.observed.exitCode !== 0
-                    || ran.termination.requestedBy.kind !== 'none') return unknown(value);
+                if (ran.termination.observed.kind !== 'exit' || ran.termination.requestedBy.kind !== 'none') return unknown(value);
+                if (ran.termination.observed.exitCode !== 0) throw new PluginError({ code: 'cua_setup_failed' });
                 const names = cuaPreparedNames(operationId);
-                const saved = await native.effect(['--embedded', 'sandbox', 'checkpoint', `local:${names.builder}`, names.checkpoint, '--pin'], signal);
-                if (saved.kind !== 'success') return unknown(value);
+                await native.effect(['--embedded', 'sandbox', 'checkpoint', `local:${names.builder}`, names.checkpoint, '--pin'], signal);
                 const completed = await native.preparedCheckpoint(operationId, value.launch, signal);
                 return completed.kind === 'present' && completed.pinned ? await finishBuild(value) : unknown(value);
             } catch (error) { return projectMachineProvisionerActionFailure(error, () => unknown(value)); }

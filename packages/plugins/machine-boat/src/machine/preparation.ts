@@ -1,5 +1,5 @@
 import { MANAGED_NATIVE_NO_MATCH_V1, buildMachineProvisionerPreparationInstallScript, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import * as mini from 'zod/mini';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas, projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { decodeBase64, defineProtocolObject, defineProtocolString, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
@@ -149,7 +149,8 @@ export function createBoatPreparationClient(request: typeof fetch, signal: Abort
         if (result.processId !== process.processId) throw new BoatNativeError('boat_command_identity_mismatch');
         if (result.status === 'lost') return unknown(operation, 'boat_setup_lost');
         if (result.status === 'exited') {
-          if (result.running || result.exitCode !== 0) return unknown(operation, 'boat_setup_failed');
+          if (result.running || result.exitCode === null) return unknown(operation, 'boat_setup_failed');
+          if (result.exitCode !== 0) throw new PluginError({ code: 'boat_setup_failed' });
           break;
         }
         await pause();

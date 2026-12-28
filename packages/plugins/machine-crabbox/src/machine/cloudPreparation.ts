@@ -6,7 +6,7 @@ import { join, posix } from 'node:path';
 import { computeSha256HexDigest, type PluginInvocationContext, type PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas,
-  projectMachineProvisionerActionFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
+  projectMachineProvisionerActionFailure, readMachineProvisionerCredentialRefusal } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { CrabboxLaunchV1Schema, type CrabboxLaunchV1 } from './schemas.js';
 import { CRABBOX_COORDINATOR_PROVISIONER_ID, CRABBOX_PLUGIN_ID } from './constants.js';
 import { CrabboxCoordinatorClient, observeCrabboxCoordinatorLease, type CrabboxObservation } from './nativeClient.js';
@@ -115,7 +115,7 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
       headers: { 'Content-Type': 'application/json', 'X-Crabbox-Org': connection.namespace, Authorization: `Bearer ${connection.token}` },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     if (response.status === 404) return undefined;
-    if (!response.ok) throw failure('native_preparation_unconfirmed');
+    if (!response.ok) throw failure(readMachineProvisionerCredentialRefusal(response.status) ?? 'native_preparation_unconfirmed');
     return await response.json() as unknown;
   }
   function checkLaunch(op: Operation) {
@@ -236,6 +236,11 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
         sourceState(op),
         stateExists(op),
       ]);
+      const fresh = localStateResult.status === 'fulfilled' && !localStateResult.value
+        && (sourceResult.status === 'rejected' || sourceResult.value === 'absent')
+        && (checkpointResult.status === 'rejected' || !checkpointResult.value);
+      if (fresh && [checkpointResult, sourceResult].some(result => result.status === 'rejected'
+        && code(result.reason) === 'credential_unavailable')) return { kind: 'refused', code: 'credential_unavailable' };
       if (checkpointResult.status === 'rejected') throw checkpointResult.reason;
       const existing = checkpointResult.value;
       if (existing) return await finishBuild(existing, op);
@@ -261,16 +266,29 @@ export function createCrabboxCloudPreparation(context: PluginInvocationContext,
       if (!isSuccessfulProcessResult(warmed)) return unknown(op, 'native_builder_unconfirmed');
       if (!isSuccessfulProcessResult(await run(['run', '--provider', launch.backendId, '--id', op.leaseId, '--keep', '--no-sync', '--no-hydrate', '--script-stdin'], script)))
         return unknown(op, 'native_build_unconfirmed');
-      const captured = await request('/v1/checkpoints', 'POST', { id: op.checkpointId, leaseID: op.leaseId, name: op.name,
-        strategy: 'image', noReboot: true, retention: { mode: 'manual' } });
-      if (captured === undefined) return unknown(op);
-      return await finishBuild(checkpoint(captured, op), op);
+      let captured: unknown;
+      try {
+        captured = await request('/v1/checkpoints', 'POST', { id: op.checkpointId, leaseID: op.leaseId, name: op.name,
+          strategy: 'image', noReboot: true, retention: { mode: 'manual' } });
+      } catch (error) {
+        if (context.signal.aborted || code(error) === 'credential_unavailable') throw error;
+        // The reply may have been lost after the coordinator accepted capture.
+        const observed = await readCheckpoint(op);
+        return observed ? await finishBuild(observed, op) : caught(error, op);
+      }
+      return captured === undefined ? unknown(op) : await finishBuild(checkpoint(captured, op), op);
     } catch (error) {
       if (error instanceof CrabboxDependencyUnavailable) return { kind: 'refused', code: error.code };
       return caught(error, op);
     }
   }
   async function finishBuild(value: ProtocolSchemaOutput<typeof checkpointSchema>, op: Operation): Promise<BuildResult> {
+    while (value.state === 'creating') {
+      await context.services.machineProvisioners.waitForNativeObservation();
+      const observed = await readCheckpoint(op);
+      if (!observed) return unknown(op);
+      value = observed;
+    }
     // Native publication proves the independent AMI backing snapshots exist;
     // GCP publication follows its completed machine-image operation. Source
     // retirement can proceed while the owned image is still becoming usable.

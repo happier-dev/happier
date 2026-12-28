@@ -14,7 +14,7 @@ const input = { operationId, input: {
 } };
 type Request = { url: string; method: string; body?: Uint8Array };
 const response = (status: number, value: unknown) => ({ status, body: new TextEncoder().encode(JSON.stringify(value)) });
-function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: boolean; foreign?: boolean; refused?: boolean; failed?: boolean; deletePending?: boolean; deleteBlocked?: boolean } = {}) {
+function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: boolean; foreign?: boolean; refused?: boolean; failed?: boolean; setupExitCode?: number; deletePending?: boolean; deleteBlocked?: boolean } = {}) {
   let guest = false, saved = false, status = 'saving', waits = 0, deletionAccepted = false;
   const calls: Request[] = [];
   const snapshot = () => ({ name, sourceSandboxId: options.foreign ? 'bx_abcdefgh' : 'bx_23456789', snapshotId: 'snap-one', createdAt: '2026-11-15T00:00:00Z', status });
@@ -39,7 +39,7 @@ function fixture(options: { lost?: 'create' | 'command' | 'save'; cancelled?: bo
       if (options.lost === 'command') throw new TypeError('lost reply');
       return response(200, { ok: true, type: 'command.started', success: true, processId: 42, pid: 42, command: JSON.parse(new TextDecoder().decode(request.body)).command, startedAt: '2026-11-15T00:00:00Z' });
     }
-    if (path.endsWith('/commands/42')) return response(200, { ok: true, type: 'command.status', success: true, processId: 42, status: 'exited', running: false, exitCode: 0, stdout: '', stderr: '' });
+    if (path.endsWith('/commands/42')) return response(200, { ok: true, type: 'command.status', success: true, processId: 42, status: 'exited', running: false, exitCode: options.setupExitCode ?? 0, stdout: '', stderr: '' });
     if (path.endsWith('/saved-snapshots') && method === 'POST') {
       saved = true;
       if (options.lost === 'save') throw new TypeError('lost response');
@@ -83,6 +83,23 @@ describe('Boat native preparation through public Actions', () => {
       expect(await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' })).toEqual(ready);
       expect(await kit.invokeAction('prepare-destroy', { artifact: ready.artifact }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(native.hasSnapshot()).toBe(false);
+    } finally { upload.mockRestore(); await kit.dispose(); }
+  });
+
+  it('surfaces a stopped nonzero setup and leaves the exact owned builder removable', async () => {
+    const native = fixture({ setupExitCode: 17 });
+    const upload = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 200 }));
+    const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services: native.services });
+    try {
+      await expect(kit.invokeAction('prepare-build', input, { surface: 'plugin' }))
+        .rejects.toMatchObject({ code: 'boat_setup_failed' });
+      expect(native.calls.some(call => call.method === 'POST' && new URL(call.url).pathname.endsWith('/saved-snapshots'))).toBe(false);
+      const retained = await kit.invokeAction('prepare-inspect', { operationId, launch }, { surface: 'plugin' });
+      if (retained.kind !== 'pending') throw new Error('Expected the original builder to be recoverable');
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: retained.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      expect(native.calls.filter(call => call.method === 'DELETE').map(call => new URL(call.url).pathname))
+        .toEqual([expect.stringMatching(/[/]sandboxes[/]bx_23456789$/)]);
+      expect(native.hasGuest()).toBe(false);
     } finally { upload.mockRestore(); await kit.dispose(); }
   });
 

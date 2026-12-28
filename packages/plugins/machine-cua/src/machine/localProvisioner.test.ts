@@ -217,25 +217,65 @@ describe('credential-free native Cua preparation', () => {
         expect(await h.action('space-reconcile')({ nativeOperation }, h.context)).toMatchObject({ kind: 'bound', resource: { value: { spaceId: 'local:happier-warm' } } });
         expect(native.requests.filter(request => request.args?.includes('create') && request.args.includes('checkpoint:happier-prepared-one'))).toHaveLength(1);
     });
-    it('recovers a lost checkpoint reply by inspecting the retained operation without another create', async () => {
+    it('recovers a lost checkpoint reply inside the original build', async () => {
         const native = preparationHarness({ lostCheckpointReply: true });
         const h = await activated(true, native.run);
         const built = await h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox') }, h.context);
-        expect(built).toMatchObject({ kind: 'unknown', nativeOperationRef: { value: { operationId: 'one', launch } } });
-        const nativeOperation = (built as { nativeOperationRef: unknown }).nativeOperationRef;
+        expect(built).toMatchObject({ kind: 'ready' });
+        expect(native.state()).toEqual({ checkpoint: true, builder: false });
         const before = native.requests.length;
-        expect(await h.action('sandbox-prepare-inspect')({ nativeOperation }, h.context)).toMatchObject({ kind: 'pending' });
+        expect(await h.action('sandbox-prepare-inspect')({ operationId: 'one', launch }, h.context)).toEqual(built);
         expect(native.requests.slice(before).some(request => request.args?.includes('rm'))).toBe(false);
-        expect(await h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox') }, h.context)).toMatchObject({ kind: 'ready' });
+        expect(native.requests.filter(request => request.args?.includes('checkpoint'))).toHaveLength(1);
         expect(native.requests.filter(request => request.args?.includes('create'))).toHaveLength(1);
     });
     it('does not checkpoint failed setup and lets owned cleanup settle the builder', async () => {
         const native = preparationHarness({ failedSetup: true });
         const h = await activated(true, native.run);
-        const built = await h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox', launch, 'exit 17') }, h.context);
-        expect(built).toMatchObject({ kind: 'unknown' });
+        await expect(h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox', launch, 'exit 17') }, h.context))
+            .rejects.toMatchObject({ code: 'cua_setup_failed' });
         expect(native.requests.some(request => request.args?.includes('checkpoint'))).toBe(false);
-        expect(await h.action('sandbox-prepare-destroy')({ nativeOperation: (built as { nativeOperationRef: unknown }).nativeOperationRef }, h.context)).toEqual({ kind: 'confirmed' });
+        const retained = await h.action('sandbox-prepare-inspect')({ operationId: 'one', launch }, h.context);
+        if (retained.kind !== 'unknown') throw new Error('Expected the original builder to be recoverable');
+        expect(await h.action('sandbox-prepare-destroy')({ nativeOperation: retained.nativeOperationRef }, h.context)).toEqual({ kind: 'confirmed' });
+        expect(native.state()).toEqual({ checkpoint: false, builder: false });
+    });
+    it.each([['sandbox', 'qemu'], ['space', 'qemu'], ['space', 'runc']] as const)(
+        'declines a confirmed missing checkpoint before a cold %s (%s) can create once', async (prefix, runtimeId) => {
+        const creates: string[][] = [];
+        const id = 'local:happier-warm';
+        let checkpointReadable = false;
+        const h = await activated(true, async request => {
+            const args = [...(request.args ?? [])];
+            if (args.includes('doctor')) return result({ ...doctor, container: { reachable: true, gvisor: false, runtimes: ['runc'] },
+                backends: [...doctor.backends, { backend: 'container', ready: true, provisionable: false }] });
+            if (args.includes('images')) return result([{ ...images[0], local: runtimeId === 'qemu' ? 'qemu' : 'container' }]);
+            if (args.includes('checkpoints')) {
+                if (!checkpointReadable) throw new Error('Checkpoint list unreadable');
+                return result([]);
+            }
+            const sandbox = { id, name: 'happier-warm', location: 'local', runtime: runtimeId, kind: runtimeId === 'qemu' ? 'vm' : 'container',
+                image: launch.imageId, status: 'ready', state: 'running', ephemeral: false };
+            if (args.includes('create')) {
+                creates.push(args);
+                return result(args.includes('spaces') ? { spaces: [{ id, provider: 'local' }] } : sandbox);
+            }
+            if (args.includes('info') && creates.length) return result({ ...sandbox, image: null });
+            if (args.includes('spaces') && args.includes('ls') && creates.length)
+                return result({ spaces: [{ id, provider: 'local', image: launch.imageId }] });
+            if (args.includes('add')) return result({ id, provider: 'local' });
+            throw new Error('Unexpected native operation: ' + args.join(' '));
+        });
+        const cold = { ...launch, runtimeId };
+        const prepared = { ...cold, preparedOperationId: 'one' };
+        const acquire = (choices: typeof cold) => h.action(`${prefix}-acquire`)({ managedId: 'warm', launch: choices }, h.context);
+        expect(await acquire(prepared)).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { imageId: launch.imageId } } });
+        checkpointReadable = true;
+        expect(await acquire(prepared)).toEqual({ kind: 'rejected', code: 'prepared_input_unavailable' });
+        expect(creates).toEqual([]);
+        expect(await acquire(cold)).toMatchObject({ kind: 'bound', resource: { value: { sandboxId: id } } });
+        expect(creates).toHaveLength(1);
+        expect(creates[0]).toContain(launch.imageId);
     });
     it('refuses to overwrite or delete a foreign checkpoint with the same native name', async () => {
         const native = preparationHarness({ foreignCheckpoint: true });

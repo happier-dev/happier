@@ -544,6 +544,28 @@ describe('Crabbox lazy family authoring', () => {
     } finally { vi.unstubAllEnvs(); }
   });
 
+  it('inspects an early bound coordinator lease after allocation and still rejects a mismatched physical ID', async () => {
+    const runtime = await coordinatorRoles();
+    let allocating = true;
+    const context = { ...runtime.context, services: { ...runtime.context.services,
+      http: { request: async request => allocating
+        ? { finalUrl: request.url, status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+            lease: { id: runtime.leaseId, provider: 'aws', org: 'test-org', state: 'provisioning', keep: true },
+          })) }
+        : runtime.context.services.http.request(request) },
+    } };
+    const nativeOperation = { transport: 'coordinator', backendId: 'aws', namespace: 'test-org', leaseId: runtime.leaseId };
+    const bound = CRABBOX_ROLE_SCHEMAS.acquireResult.parse(await runtime.handlers.get('reconcile')!({ nativeOperation }, context));
+    if (bound.kind !== 'bound') throw new Error('Expected the coordinator lease to bind while provisioning');
+    expect(bound.resource.value).toEqual(nativeOperation);
+    allocating = false;
+    const inspect = runtime.handlers.get('inspect')!;
+    expect(await inspect({ resource: bound.resource.value }, context)).toMatchObject({ availability: 'present' });
+    expect(await inspect({ resource: { ...bound.resource.value, nativeInstanceId: 'i-other' } }, context))
+      .toMatchObject({ availability: 'unavailable' });
+    expect(runtime.requests.map(request => request.method)).toEqual(['GET', 'GET']);
+  });
+
   it('recovers a submitted coordinator lease read-only and uses the same private SSH reference and exact cleanup', async () => {
     const runtime = await coordinatorRoles();
     expect(await checkCrabboxCoordinator(runtime.context)).toMatchObject({ available: true,
