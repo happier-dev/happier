@@ -2666,6 +2666,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.reasonBlocked": "Attend une autre session",
   "plugins.database.insights.reasonDeadRows": "Cette table contient de nombreuses lignes mortes",
   "plugins.database.insights.reasonFullScans": "La plupart des parcours lisent toute la table",
+  "plugins.database.insights.reasonHighTotalTime": "{count} appels ont pris {time}, soit {share} du temps de cette liste",
   "plugins.database.insights.reasonSlow": "Prend {time} en moyenne",
   "plugins.database.insights.reasonUnusedIndex": "Aucune lecture ne l’a utilisé depuis le début des statistiques",
   "plugins.database.insights.resetSince": "les statistiques ont été réinitialisées depuis votre dernière consultation",

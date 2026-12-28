@@ -2666,6 +2666,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.reasonBlocked": "Ждёт другой сеанс",
   "plugins.database.insights.reasonDeadRows": "В этой таблице много мёртвых строк",
   "plugins.database.insights.reasonFullScans": "Большинство сканирований читает всю таблицу",
+  "plugins.database.insights.reasonHighTotalTime": "{count} вызовов заняли {time}, что составляет {share} времени в этом списке",
   "plugins.database.insights.reasonSlow": "В среднем занимает {time}",
   "plugins.database.insights.reasonUnusedIndex": "Ни одно чтение не использовало его с начала статистики",
   "plugins.database.insights.resetSince": "после прошлого просмотра сбор статистики начался заново",

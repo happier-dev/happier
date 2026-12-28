@@ -2666,6 +2666,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.reasonBlocked": "Espera una altra sessió",
   "plugins.database.insights.reasonDeadRows": "Aquesta taula té moltes files mortes",
   "plugins.database.insights.reasonFullScans": "La majoria d’escanejos llegeixen tota la taula",
+  "plugins.database.insights.reasonHighTotalTime": "{count} crides han trigat {time}, el {share} del temps d’aquesta llista",
   "plugins.database.insights.reasonSlow": "Triga {time} de mitjana",
   "plugins.database.insights.reasonUnusedIndex": "Cap lectura l’ha usat des que hi ha estadístiques",
   "plugins.database.insights.resetSince": "les estadístiques s’han reiniciat des de l’última consulta",

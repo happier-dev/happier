@@ -2664,6 +2664,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.reasonBlocked'
     | 'plugins.database.insights.reasonDeadRows'
     | 'plugins.database.insights.reasonFullScans'
+    | 'plugins.database.insights.reasonHighTotalTime'
     | 'plugins.database.insights.reasonSlow'
     | 'plugins.database.insights.reasonUnusedIndex'
     | 'plugins.database.insights.resetSince'
@@ -14458,6 +14459,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.reasonBlocked",
   "plugins.database.insights.reasonDeadRows",
   "plugins.database.insights.reasonFullScans",
+  "plugins.database.insights.reasonHighTotalTime",
   "plugins.database.insights.reasonSlow",
   "plugins.database.insights.reasonUnusedIndex",
   "plugins.database.insights.resetSince",
