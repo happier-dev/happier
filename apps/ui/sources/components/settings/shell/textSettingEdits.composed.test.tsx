@@ -58,6 +58,7 @@ describe('Account text-edit gestures through canonical Actions', () => {
             ...(mode === 'e2ee' ? { e2eeSecret: new Uint8Array(32).fill(17) } : {}), settings: {
             sessionTerminalHost: 'tmux', sessionUseTmux: true, sessionTmuxIsolated: true, sessionTmuxTmpDir: '/tmp/work',
             sessionTmuxByMachineId: { [machine.id]: { useTmux: true, sessionName: 'work', isolated: true, tmpDir: '/tmp/work' } },
+            sessionTmuxOptionsByMachineId: { [machine.id]: { sessionName: 'work', isolated: true, tmpDir: '/tmp/work' } },
             usageLimitRecoverySettingsV1: recovery,
         } });
         const screen = await renderScreen(kind === 'resume' ? <SessionProviderLimitsSettingsView />
@@ -68,7 +69,7 @@ describe('Account text-edit gestures through canonical Actions', () => {
             : screen.findByTestId(kind === 'resume' ? resumeInputId : 'settings-session-tmux-tmpdir')!;
         const read = () => kind === 'resume' ? storage.getState().settings.usageLimitRecoverySettingsV1.customResumePrompt
             : kind === 'accountDirectory' ? storage.getState().settings.sessionTmuxTmpDir
-                : storage.getState().settings.sessionTmuxByMachineId[machine.id]?.tmpDir;
+                : storage.getState().settings.sessionTmuxOptionsByMachineId[machine.id]?.tmpDir;
         const posts = () => account.home.requests.filter(request => request.path === '/v2/account/settings' && request.input !== null).length;
         const before = posts();
         await act(async () => { input().props.onChangeText(kind === 'resume' ? '  next  ' : '   '); });
@@ -90,8 +91,8 @@ describe('Account text-edit gestures through canonical Actions', () => {
             state.applySettingsForScope(state.settingsScope!, { ...settings,
             ...(kind === 'resume' ? { usageLimitRecoverySettingsV1: { ...settings.usageLimitRecoverySettingsV1, customResumePrompt: 'remote' } }
                 : kind === 'accountDirectory' ? { sessionTmuxTmpDir: '/remote' }
-                    : { sessionTmuxByMachineId: { ...settings.sessionTmuxByMachineId,
-                        [machine.id]: { ...settings.sessionTmuxByMachineId[machine.id]!, tmpDir: '/remote' } } }),
+                    : { sessionTmuxOptionsByMachineId: { ...settings.sessionTmuxOptionsByMachineId,
+                        [machine.id]: { ...settings.sessionTmuxOptionsByMachineId[machine.id]!, tmpDir: '/remote' } } }),
         }, state.settingsVersion! + 1); });
         expect(input().props.value).toBe(kind === 'resume' ? 'remote' : '/remote');
     });
@@ -137,6 +138,7 @@ describe('Account text-edit gestures through canonical Actions', () => {
         await account.restore({ waivedActions: ['settings.set'], machines: [machine], settings: {
             sessionTerminalHost: 'tmux', sessionUseTmux: true, scmCommitMessageGeneratorEnabled: true,
             sessionTmuxByMachineId: { [machine.id]: { useTmux: true, sessionName: 'work', isolated: true, tmpDir: '/tmp/work' } },
+            sessionTmuxOptionsByMachineId: { [machine.id]: { sessionName: 'work', isolated: true, tmpDir: '/tmp/work' } },
         }, features: createRootLayoutFeaturesResponse({ features: { scm: { enabled: true, writeOperations: { enabled: true } } } }) });
         const screen = await renderScreen(kind.startsWith('machine')
             ? <MachineTerminalSettingsSection serverId={account.serverId} machineId={machine.id} tmuxAvailable />
@@ -145,8 +147,8 @@ describe('Account text-edit gestures through canonical Actions', () => {
             ? screen.findAllByType(FieldTextInput).find(node => node.props.accessibilityLabel === (kind === 'machineName' ? 'profiles.tmuxSession' : 'profiles.tmuxTempDir'))!
             : screen.findByTestId(kind === 'transcript' ? 'settings-session-transcript-message-send-template-input' : 'settings.sourceControl.commitMessageInstructions')!;
         expect(input()).toBeTruthy();
-        const read = () => kind === 'machineName' ? storage.getState().settings.sessionTmuxByMachineId[machine.id]?.sessionName
-            : kind === 'machineDirectory' ? storage.getState().settings.sessionTmuxByMachineId[machine.id]?.tmpDir
+        const read = () => kind === 'machineName' ? storage.getState().settings.sessionTmuxOptionsByMachineId[machine.id]?.sessionName
+            : kind === 'machineDirectory' ? storage.getState().settings.sessionTmuxOptionsByMachineId[machine.id]?.tmpDir
                 : kind === 'transcript' ? storage.getState().settings.transcriptMessageSendToSessionTemplate
                     : storage.getState().settings.scmCommitMessageGeneratorInstructions;
         const initial = read();
