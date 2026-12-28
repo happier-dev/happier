@@ -190,10 +190,10 @@ describe('GuardStopWarningDesktopBanners', () => {
         expect(titles[0]).toContain('Tidy fixtures');
         expect(titles.join(' ')).not.toContain('Nightly sweep');
         await act(async () => { setScreenSharingPrivacyActive(false); });
-        const restoredTitles = os.invoke.mock.calls.filter(([command]) => command === 'desktop_notification_show')
+        const restoredTitles = () => os.invoke.mock.calls.filter(([command]) => command === 'desktop_notification_show')
             .map(([, args]) => (args as { notification: { title: string } }).notification.title);
-        expect(restoredTitles).toHaveLength(2);
-        expect(restoredTitles[1]).toContain('Nightly sweep');
+        await vi.waitFor(() => expect(restoredTitles()).toHaveLength(2));
+        expect(restoredTitles()[1]).toContain('Nightly sweep');
         await screen.unmount();
     });
 
