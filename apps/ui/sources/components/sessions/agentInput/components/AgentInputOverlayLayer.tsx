@@ -150,7 +150,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     agentId: string;
     permissionModeOptions: readonly PermissionModePickerOption[];
     /** Null: the targets differ and nothing is chosen yet, so no row is selected. */
-    effectivePermissionMode: PermissionMode | null;
+    permissionModeSelection: PermissionMode | null;
     effectivePermissionLabel: string;
     effectivePermissionPolicy: EffectivePermissionModeDescription;
     // FR4-16: typed style contract forwarded to `PermissionModePicker`.
@@ -291,7 +291,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                 <PermissionModePicker
                     title={getPermissionModeTitleForAgentType(props.agentId)}
                     options={props.permissionModeOptions}
-                    selected={props.effectivePermissionMode}
+                    selected={props.permissionModeSelection}
                     onSelect={props.onPermissionSelect}
                     styles={props.styles}
                     effectivePermissionLabel={props.effectivePermissionLabel}

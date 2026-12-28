@@ -7871,6 +7871,7 @@ export function useSessionComposerController({
                 canApprovePermissions={transcriptInteraction.canApprovePermissions}
                 permissionDisabledReason={transcriptInteraction.permissionDisabledReason}
                 permissionMode={permissionMode}
+                livePermissionMode={nextPromptPermissionMode === null ? undefined : liveComposerState.permissionMode}
                 allowedPermissionModes={embedded?.permissionModePicker ?? (mayChooseEveryPermissionMode ? null : NON_BYPASSING_SESSION_PERMISSION_MODES)}
                 // Embedded: the mode stays a label unless the embed allows more than one mode (plan 04 §4.6).
                 // A controls-only composer offers only the granted model control.

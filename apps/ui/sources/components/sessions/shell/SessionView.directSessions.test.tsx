@@ -9729,6 +9729,7 @@ describe('SessionView (direct sessions)', () => {
       access: createSessionAccessFixture('edit', { approveRuntimePermissions: approves }) };
     const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
     const offered = findAgentInput(screen).props.allowedPermissionModes;
+    const liveMode = findAgentInput(screen).props.permissionMode;
     if (approves) expect(offered).toBeNull();
     else {
       expect(offered).toEqual(expect.arrayContaining(['default', 'read-only', 'safe-yolo']));
@@ -9739,6 +9740,8 @@ describe('SessionView (direct sessions)', () => {
     await settleDirectSessionView();
     expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1?.value)
       .toBe('read-only');
+    expect(liveMode).toBe('default');
+    expect(findAgentInput(screen).props).toMatchObject({ permissionMode: 'read-only', livePermissionMode: liveMode });
     expect(modalAlertSpy).not.toHaveBeenCalled();
     await clearCanonicalSessionDraft();
   });

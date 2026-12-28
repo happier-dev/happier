@@ -520,6 +520,7 @@ interface AgentInputProps {
     submitDisabledReason?: string;
     sendIcon?: React.ReactNode;
     permissionMode?: PermissionMode;
+    livePermissionMode?: PermissionMode;
     /** Resolved launch preview; running Sessions report this through metadata. */
     nativeSandbox?: SessionAuthoringControlsInput['nativeSandbox'];
     /** An embed's allowed permission modes; the mode picker offers only these. */
@@ -1754,6 +1755,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         modelOptions,
         permissionModeOptions,
         permissionModeOrder,
+        permissionModeSelection,
         effectivePermissionPolicy,
         effectivePermissionLabel: authoringEffectivePermissionLabel,
         permissionChipLabel: authoringPermissionChipLabel,
@@ -1785,6 +1787,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         sessionActive: props.sessionActive,
         currentRunnerProcessIdentity: props.currentRunnerProcessIdentity,
         permissionMode: props.permissionMode ?? null,
+        livePermissionMode: props.livePermissionMode,
         nativeSandbox: armedComposerTarget ? undefined : props.nativeSandbox,
         allowedPermissionModes: props.allowedPermissionModes ?? null,
         modelMode: props.modelMode ?? null,
@@ -3405,7 +3408,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
 
     const instrumentStripPermission = React.useMemo<SessionInstrumentStripPermission | null>(() => {
         if (!shouldRenderPermissionChip(permissionChipLabel)) return null;
-        const mode = effectivePermissionPolicy.effectiveMode;
+        const mode = permissionModeSelection;
         const color = mode === 'acceptEdits' ? theme.colors.permission.acceptEdits
             : mode === 'bypassPermissions' ? theme.colors.permission.bypass
                 : mode === 'plan' ? theme.colors.permission.plan
@@ -3414,7 +3417,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                             : mode === 'yolo' ? theme.colors.permission.yolo
                                 : theme.colors.text.secondary;
         return { label: permissionChipLabel, color };
-    }, [permissionChipLabel, effectivePermissionPolicy.effectiveMode, theme]);
+    }, [permissionChipLabel, permissionModeSelection, theme]);
 
     const showPermissionChip = Boolean(props.onPermissionModeChange || props.onPermissionClick);
     const hasProfile = Boolean(props.onProfileClick || props.profilePopover);
@@ -4142,7 +4145,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             if (showPermissionChip) handlers['permission.open'] = handlePermissionPress;
             if (props.onPermissionModeChange && permissionModeOrder.length > 1) {
                 handlers['permission.cycle'] = () => {
-                    const next = permissionModeOrder[(permissionModeOrder.indexOf(effectivePermissionPolicy.effectiveMode) + 1) % permissionModeOrder.length];
+                    const next = permissionModeOrder[(permissionModeOrder.indexOf(permissionModeSelection) + 1) % permissionModeOrder.length];
                     props.onPermissionModeChange?.(next);
                     hapticsLight();
                 };
@@ -4153,7 +4156,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return handlers;
     }, [canStopFromComposer, handleComposerAbortShortcut, handleComposerFocusShortcut, isInputFocused, dictationEditable, controlsOnly, surfacePresented, openPromptPicker, promptLibraryAvailable,
         sessionModeChipInteraction, props.onAcpSessionModeChange, handleModeCycle, showPermissionChip, handlePermissionPress,
-        props.onPermissionModeChange, permissionModeOrder, effectivePermissionPolicy.effectiveMode, hasAgentPickerOptions, openModelPicker, extraActionChips]);
+        props.onPermissionModeChange, permissionModeOrder, permissionModeSelection, hasAgentPickerOptions, openModelPicker, extraActionChips]);
     const layoutPresentation = useLayoutPresentationSignal();
     useKeyboardShortcutHandlers(
         dockBlocksComposerFocus ? NO_COMPOSER_SHORTCUTS : keyboardShortcutHandlers,
@@ -4568,7 +4571,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             onPermissionSelect={handlePermissionSelect}
             agentId={armedComposerTarget?.agentId ?? sessionAgentId}
             permissionModeOptions={attributedPermissionModeOptions}
-            effectivePermissionMode={permissionModeMixed ? null : effectivePermissionPolicy.effectiveMode}
+            permissionModeSelection={permissionModeMixed ? null : permissionModeSelection}
             effectivePermissionLabel={effectivePermissionLabel}
             effectivePermissionPolicy={effectivePermissionPolicy}
             styles={styles}
