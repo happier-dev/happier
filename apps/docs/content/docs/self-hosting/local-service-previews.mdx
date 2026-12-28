@@ -460,7 +460,7 @@ and remove the exposure from the live list. The Home's audit log keeps the withd
 history. If the audit write fails, the Home still closes the link and logs the error.
 Under your own domain, a guest who opens an ended link sees a page saying it is no longer
 available, the same page as for a link that never existed. A quick tunnel closes with its
-share, so its guest sees Cloudflare's own error page. An explicit revoke also returns the audit failure. New access still requires working
+share, so its guest sees Cloudflare's own error page. An explicit revoke confirms the withdrawal even if the Home cannot record the audit event. New access still requires working
 audit storage.
 
 The Home's data folder must be writable and must survive an update. In a container without a

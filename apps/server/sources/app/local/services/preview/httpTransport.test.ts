@@ -355,7 +355,7 @@ describe('public preview sharing and withdrawal through real routes', () => {
             test.failAudit();
             if (action === 'revoke') {
                 const revoked = await test.revoke(exposure);
-                expect(revoked.json().reasonCode).toBe('audit_sink_unavailable');
+                expect(revoked.json().ok).toBe(true);
             } else {
                 await new Promise((resolve) => setTimeout(resolve, Math.max(0, exposure.expiresAt - Date.now())));
             }
