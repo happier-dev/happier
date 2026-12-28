@@ -30,6 +30,7 @@ import type { AccountSettingsScope } from '@/sync/domains/settings/scope/account
 import { t } from '@/text';
 
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { SpecialValueRefText } from './SpecialValueRefText';
 import {
   ValueRefEditorModal,
   getValueRefEditorModalTitle,
@@ -410,8 +411,13 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
 
   // Follow the saved value whenever it changes underneath (another device, a type change committed here).
   React.useEffect(() => {
-    setType(rowType(props.valueRef));
-    setValue(literalText(props.valueRef));
+    const nextType = rowType(props.valueRef);
+    const nextValue = literalText(props.valueRef);
+    setType(nextType);
+    // A machine variable's saved form includes braces even when the person omitted them.
+    setValue((current) => nextType === 'machine' && machineValue(current) === nextValue
+      ? current
+      : nextValue);
   }, [props.valueRef]);
   React.useEffect(() => {
     if (props.rowKey !== null) setName(props.rowKey);
@@ -556,7 +562,7 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
   );
 
   const fieldColors = resolveFieldBoxColors(theme);
-  const special = type === 'template' || type === 'sessionAttested';
+  const special = props.valueRef.t === 'template' || props.valueRef.t === 'sessionAttested';
 
   return (
     <View style={styles.rowWrap}>
@@ -615,20 +621,7 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
                             })}
                         </HappierPressable>
           ) : special ? (
-            <Text
-              variant="body"
-              numberOfLines={1}
-              style={[
-                styles.specialValue,
-                { color: theme.colors.text.secondary },
-              ]}
-            >
-              {props.valueRef.t === 'template'
-                ? props.valueRef.template
-                : props.valueRef.t === 'sessionAttested'
-                  ? props.valueRef.field
-                  : ''}
-            </Text>
+            <SpecialValueRefText valueRef={props.valueRef} />
           ) : (
             <FieldTextInput
               testID={`${props.testID}.value`}
@@ -783,9 +776,6 @@ const styles = StyleSheet.create((theme) => ({
   declaredName: {
     ...Typography.mono(),
     ...({ overflowWrap: 'anywhere' } as const),
-  },
-  specialValue: {
-    ...Typography.mono(),
   },
   mono: {
     ...Typography.mono(),
