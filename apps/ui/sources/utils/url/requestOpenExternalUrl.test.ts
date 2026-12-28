@@ -20,6 +20,19 @@ const { openSharedMachinesHelp } = await import('@/components/machines/managed/r
 const { SessionPublicLinkCard } = await import('@/components/sessions/collaboration/SessionPublicLinkSection');
 const initialState = storage.getState();
 
+it('opens a Markdown mail link with the platform mail handler', async () => {
+  const { openMarkdownLinkUrl } = await import('@/components/markdown/enriched/enrichedMarkdownLinkHandling');
+  const { requestOpenResourceUrl } = await import('./openResource');
+  const url = 'mailto:team@example.com?subject=Review';
+  const opened = vi.fn();
+  vi.stubGlobal('open', opened);
+  await openMarkdownLinkUrl(url);
+  expect(opened).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer');
+  opened.mockClear();
+  await openMarkdownLinkUrl(url, target => requestOpenResourceUrl(target, { chatLink: true }));
+  expect(opened).toHaveBeenCalledExactlyOnceWith(url, '_blank', 'noopener,noreferrer');
+});
+
 it('opens the issued public link from the Share card through the external-link Action', async () => {
   await homes.reset();
   const serverId = await homes.addHome({ name: 'Documents', serverUrl: 'https://document-links.test', accountId: 'alice', currentAccount: true });

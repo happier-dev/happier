@@ -78,10 +78,10 @@ test('the selected renderer origin is the only navigation target and new windows
         assert.equal(subframeRedirectPrevented, false, 'guest frames have no privileged IPC and retain their navigation');
         assert.ok(window.openWindow, 'window creation must be denied at the native boundary');
         const before = externalUrls.length;
-        for (const url of ['https://example.com/docs', 'http://example.com/docs', 'file:///tmp/remote.html', 'javascript:alert(1)', 'happier://localhost/', 'https://user:secret@example.com/', 'invalid']) {
+        for (const url of ['https://example.com/docs', 'http://example.com/docs', 'mailto:team@example.com', 'file:///tmp/remote.html', 'javascript:alert(1)', 'happier://localhost/', 'https://user:secret@example.com/', 'invalid']) {
             assert.deepEqual(window.openWindow({ url }), { action: 'deny' });
         }
-        assert.deepEqual(externalUrls.slice(before), ['https://example.com/docs', 'http://example.com/docs']);
+        assert.deepEqual(externalUrls.slice(before), ['https://example.com/docs', 'http://example.com/docs', 'mailto:team@example.com']);
     }
 });
 

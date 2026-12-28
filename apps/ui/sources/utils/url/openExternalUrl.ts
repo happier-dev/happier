@@ -11,8 +11,14 @@ export async function openExternalUrl(
   opts?: Readonly<{ platformOS?: string }>,
 ): Promise<boolean> {
   const normalized = normalizeExternalHttpUrl(url);
-  if (!normalized) return false;
+  return normalized ? openWithPlatform(normalized, opts) : false;
+}
 
+/** Hand an accepted web or mail address to the browser, the desktop system or the phone. */
+export async function openWithPlatform(
+  normalized: string,
+  opts?: Readonly<{ platformOS?: string }>,
+): Promise<boolean> {
   const platformOS = String(opts?.platformOS ?? Platform.OS ?? '').toLowerCase();
   if (platformOS === 'web' && desktopHostKind() === 'tauri') {
     try {
