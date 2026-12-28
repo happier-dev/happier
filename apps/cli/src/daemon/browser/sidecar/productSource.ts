@@ -13,7 +13,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { MachineResourcesPolicyReader } from '@/processes/toolIdleTimeouts';
-import { browserCommandDispatchFailure, isBrowserDaemonControlAdapterKind } from '../control/types';
+import { browserCommandDispatchFailure, isBrowserDaemonControlAdapterKind, managesBrowserMachine } from '../control/types';
 import type { BrowserExistingProfile } from '../control/types';
 import { deriveSessionBrowserProfileId, type BrowserProfileStore } from '../profiles/store';
 import { createConfiguredBrowserProfileStore } from '../profiles/configuredStore';
@@ -195,8 +195,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             const requester = scope?.requester;
             const shared = scope?.sessionBrowserAccess;
             if (shared && (shared.sessionId !== sessionId || !shared.effectiveAccess.capabilities.readTranscript)) return false;
-            if (!requester || requester.role === 'manage'
-                || requester.actorAccountId && requester.actorAccountId === requester.custodianAccountId) return true;
+            if (!requester || managesBrowserMachine(requester)) return true;
             // Mounted UI records belong to their adapter, outside the native profile store.
             if (existingProfile && !isBrowserDaemonControlAdapterKind(existingProfile.adapterKind)) return true;
             const ownerAccountId = params.readSessionAccountId?.(sessionId) ?? readBrowserSurfaceSessionAccountIdV1(sessionId);

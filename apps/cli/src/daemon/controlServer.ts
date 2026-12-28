@@ -35,7 +35,7 @@ import { projectActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1,
   type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { canExecuteSessionRuntimeAction, type readGuestRuntimeActionAdmission as ReadGuestRuntimeActionAdmission } from './sessionRuntimeActionAdmission';
+import type { readGuestRuntimeActionAdmission as ReadGuestRuntimeActionAdmission } from './sessionRuntimeActionAdmission';
 import { classifyActionTransportFailure, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { createDaemonControlAuthGuard } from './controlAuth';
 import { PROCESS_LAUNCH_NOTIFICATION_PATH, ProcessLaunchNotificationRequestSchema,
@@ -1603,10 +1603,6 @@ export function createDaemonControlApp({
     const lifetime = createDaemonControlRequestLifetime(request, reply);
     const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
     const execute = async (requester: TrackedSession['requesterSessionRuntimeContext'] | null, guest?: RpcHandlerContext['machineAdmission']) => {
-      if (!canExecuteSessionRuntimeAction(request.body, () => guest ?? (requester
-        ? { role: requester.bootstrap.savedSecretOperationContext.machineAdmission?.role } : undefined))) {
-        return { result: { ok: false, errorCode: 'access_denied', error: 'access_denied' } };
-      }
       // Whom the Session acts for: its requester, else this daemon's Account. A guest without a sign-in here stays unnamed.
       const starterAccountId = (requester?.bootstrap.attribution ?? attribution ?? tracked?.scopedSessionRequester?.attribution)?.accountId;
       const accountId = starterAccountId ?? (tracked ? externalActionApi?.currentAccountId : undefined);

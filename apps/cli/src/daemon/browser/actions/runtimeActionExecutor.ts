@@ -1,5 +1,6 @@
 import { ACTION_ID_FAMILIES_V1, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
+import { requiredMachineRoleForBrowserAction } from '@happier-dev/protocol/actions/browserMachineRole';
 import { executeBrowserProfileAction } from '../profiles/actions';
 import type { BrowserExtensionActionInputV1 } from '@happier-dev/protocol/actions';
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
@@ -10,6 +11,7 @@ import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS, EXISTING_VIEW_BROWSER_CONTROL_A
 import type { ActionExecuteResult, RuntimeActionExecute, RuntimeActionExecuteArgs, RuntimeActionIdV1 } from '@happier-dev/protocol';
 
 import type { BrowserDaemonControlRoutes } from '../control/routes';
+import { browserCommandScope, managesBrowserMachine } from '../control/types';
 import type { BrowserBridgeActionHandler } from '../extensionBridge/extensionBridgeActionHandler';
 import type { BrowserContextRoutes } from '../context/routes';
 import type { BrowserAutomationRoutes } from '../automation/routes';
@@ -104,6 +106,12 @@ const failClosedBrowserDaemonFeatureGate = {
   refresh: async () => {},
 } satisfies BrowserDaemonFeatureGate;
 
+const machineRoleRequiredResult = {
+  ok: false,
+  errorCode: 'access_denied',
+  error: 'access_denied',
+} as const satisfies BrowserDaemonRuntimeActionFailure;
+
 const invalidParametersResult = {
   ok: false,
   errorCode: 'invalid_parameters',
@@ -150,6 +158,17 @@ function parseRuntimeActionInput(args: RuntimeActionExecuteArgs): Readonly<
   return parsed.success
     ? { ok: true, input: parsed.data }
     : { ok: false, result: invalidParametersResult };
+}
+
+/**
+ * Home admits an Action without seeing its content, so what only a manager of this Machine may do is decided here,
+ * for signed calls and Sessions alike. The owner's own signed and local calls carry no admission.
+ */
+function lacksMachineRole(args: RuntimeActionExecuteArgs): boolean {
+  if (requiredMachineRoleForBrowserAction(args.actionId, args.input) !== 'manage') return false;
+  const { requester } = browserCommandScope(args.context);
+  if (!requester || managesBrowserMachine(requester)) return false;
+  return Boolean(requester.role || requester.custodianAccountId || args.context.requesterSessionBootstrap);
 }
 
 function isUserBrowserControlRequest(
@@ -308,6 +327,11 @@ export function createBrowserDaemonRuntimeActionExecutor(
       return await fallback(args);
     }
 
+    const parsed = parseRuntimeActionInput(args);
+    if (!parsed.ok) return parsed.result;
+    args = { ...args, input: parsed.input };
+    if (lacksMachineRole(args)) return machineRoleRequiredResult;
+
     if (args.actionId === 'browser.sandbox.install') {
       return await executeManagedChromiumSandboxInstall(args);
     }
@@ -317,9 +341,6 @@ export function createBrowserDaemonRuntimeActionExecutor(
       return browserRuntimeActionDisabledResult('browser_automation_route_unavailable');
     }
 
-    const parsed = parseRuntimeActionInput(args);
-    if (!parsed.ok) return parsed.result;
-    args = { ...args, input: parsed.input };
     // Use the canonical schema's normalized identity for custody and dispatch.
     const sessionId = args.context.defaultSessionId;
     const actionInput = args.input && typeof args.input === 'object' && !Array.isArray(args.input)

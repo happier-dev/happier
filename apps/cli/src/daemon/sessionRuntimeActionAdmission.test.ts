@@ -1,28 +1,8 @@
 import { expect, it } from 'vitest';
 
-import { canExecuteSessionRuntimeAction, readGuestRuntimeActionAdmission } from './sessionRuntimeActionAdmission';
+import { readGuestRuntimeActionAdmission } from './sessionRuntimeActionAdmission';
 import { legacyPidSessionTrackingKey } from './sessions/sessionTrackingKey';
 import type { TrackedSession } from './types';
-
-const guest = { role: 'use' as const };
-
-it.each(['view-source:file:///owner/private.txt', 'chrome://version/', 'devtools://devtools/', 'file:///owner/private.txt', 'about:config', 'data:text/html,private'])
-  ('refuses privileged browser navigation for a Use Session: %s', url => {
-    expect(canExecuteSessionRuntimeAction({ actionId: 'browser.automation.navigate', input: { payload: { url } } }, () => guest)).toBe(false);
-  });
-
-it.each(['https://example.test/', 'http://example.test/', 'about:blank'])('admits ordinary guest pages: %s', url => {
-  expect(canExecuteSessionRuntimeAction({ actionId: 'browser.automation.navigate', input: { payload: { url } } }, () => guest)).toBe(true);
-});
-
-it.each(['browser.profile.logins.import', 'browser.sandbox.install'] as const)(
-  'keeps Machine-wide browser changes Manage-only through Session ingress: %s', actionId => {
-    expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => guest)).toBe(false);
-    // A person the Home named no role for isn't the Machine owner.
-    expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => ({}))).toBe(false);
-    expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => ({ role: 'manage' }))).toBe(true);
-    expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => undefined)).toBe(true);
-  });
 
 it("names a guest whose sign-in isn't here only for their own Session's Browser and desktop Actions", () => {
   const start = (accountId: string): TrackedSession => ({ trackingKey: legacyPidSessionTrackingKey(4243), pid: 4243, startedBy: 'daemon',

@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 
-import { canExecuteSessionRuntimeAction } from '@/daemon/sessionRuntimeActionAdmission';
+import { createBrowserDaemonRuntimeActionExecutor } from '../actions/runtimeActionExecutor';
+import type { BrowserAutomationRoutes } from '../automation/routes';
 import { connectBrowserSidecarCdpTransport } from './cdpTransport';
 
 // Explicit installed Chromium only: this regression never acquires a browser or reads a real profile.
@@ -49,14 +50,19 @@ it.skipIf(!process.env.HAPPIER_BROWSER_TEST_EXECUTABLE)('blocks guest privileged
             awaitPromise: true,
         } });
         expect(JSON.stringify(await text())).toContain(secret);
-        const guest = { role: 'use' as const };
-        const admitted = (url: string) => canExecuteSessionRuntimeAction({ actionId: 'browser.automation.navigate',
-            input: { payload: { url } } }, () => guest);
-        for (const url of [`view-source:${fileUrl}`, 'chrome://version/', 'devtools://devtools/']) expect(admitted(url)).toBe(false);
+        const execute = createBrowserDaemonRuntimeActionExecutor({ featureGate: { isEnabled: () => true, refresh: async () => {} },
+            automation: { dispatch: async (_actionId: string, input: { payload: { url: string } }) => navigate(input.payload.url) } as unknown as BrowserAutomationRoutes });
+        const navigateAsGuest = (url: string) => execute({ actionId: 'browser.automation.navigate',
+            input: { v: 1, automationRequestId: 'guest-navigation', browserSessionId: 'guest-browser', viewId: 'view', navigationGeneration: 0,
+                requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'guest-agent' }, actionKind: 'navigate', payload: { url }, timeoutMs: 30_000 },
+            context: { machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine',
+                installationId: 'installation', role: 'use', encryptionMode: 'plain' } } });
         await navigate('about:blank');
+        for (const url of [fileUrl, `view-source:${fileUrl}`, 'chrome://version/', 'devtools://devtools/']) {
+            expect(await navigateAsGuest(url)).toMatchObject({ ok: false, errorCode: 'access_denied' });
+        }
         const redirect = `http://127.0.0.1:${address.port}/redirect`;
-        expect(admitted(redirect)).toBe(true);
-        expect(await navigate(redirect)).toMatchObject({ errorText: expect.stringMatching(/UNSAFE_REDIRECT/) });
+        expect(await navigateAsGuest(redirect)).toMatchObject({ errorText: expect.stringMatching(/UNSAFE_REDIRECT/) });
         expect(JSON.stringify(await text())).not.toContain(secret);
     } finally {
         transport?.dispose();

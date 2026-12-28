@@ -89,6 +89,47 @@ it('fails the Agent screenshot Action when its own Session has no page with that
   )).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
 });
 
+type ActionContext = RuntimeActionExecuteArgs['context'];
+const admittedAs = (role: 'use' | 'manage', actorAccountId = 'guest'): ActionContext => ({ machineAdmission: {
+  actorAccountId, custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation', role, encryptionMode: 'plain' } });
+// A guest's Session with its own sign-in names its person only in the Session's own custody.
+const sessionOf = (machineAdmission?: ActionContext['machineAdmission']): ActionContext => ({ requesterSessionBootstrap: {
+  attribution: { accountId: 'guest' }, savedSecretOperationContext: { machineAdmission } } as unknown as ActionContext['requesterSessionBootstrap'] });
+const localOwner: ActionContext = { authenticatedLocalRootCustody: { serverIdentityId: 'home', accountId: 'owner',
+  machineId: 'machine', installationId: 'installation' } };
+
+async function openPage(url: string, context: ActionContext): Promise<Readonly<{ result: unknown; opened: readonly unknown[] }>> {
+  const opened: unknown[] = [];
+  const execute = createBrowserDaemonRuntimeActionExecutor({ featureGate: allowAllBrowserGate(),
+    automation: { dispatch: async (_actionId: string, input: { payload: { url: string } }) => {
+      opened.push(input.payload.url); return { status: 'succeeded' }; } } as unknown as BrowserAutomationRoutes });
+  const result = await execute(runtimeArgs({ actionId: 'browser.automation.navigate', input: automationRequest('navigate', { url }), context }));
+  return { result, opened };
+}
+const privilegedPages = ['file:///owner/private.txt', 'view-source:file:///owner/private.txt', 'chrome://version/',
+  'devtools://devtools/', 'about:config', 'data:text/html,private'];
+
+it.each(privilegedPages)('opens %s only for whoever manages the computer', async url => {
+  for (const context of [admittedAs('use'), sessionOf(admittedAs('use').machineAdmission), sessionOf()]) {
+    expect(await openPage(url, context)).toEqual({ result: { ok: false, errorCode: 'access_denied', error: 'access_denied' }, opened: [] });
+  }
+  for (const context of [{}, localOwner, admittedAs('manage'), sessionOf(admittedAs('manage').machineAdmission)]) {
+    expect((await openPage(url, context)).opened).toEqual([url]);
+  }
+});
+
+it.each(['https://example.test/', 'http://example.test/', 'about:blank'])('opens %s for a guest too', async url => {
+  expect((await openPage(url, admittedAs('use'))).opened).toEqual([url]);
+});
+
+it('keeps computer-wide browser changes for whoever manages the computer', async () => {
+  const execute = createBrowserDaemonRuntimeActionExecutor({ featureGate: allowAllBrowserGate() });
+  const install = (context: ActionContext) => execute(runtimeArgs({ actionId: 'browser.sandbox.install', input: { machineId: 'machine' }, context }));
+  for (const context of [admittedAs('use'), sessionOf()]) expect(await install(context)).toMatchObject({ errorCode: 'access_denied' });
+  // Past this decision the installer itself answers.
+  for (const context of [{}, admittedAs('manage')]) expect(await install(context)).toMatchObject({ errorCode: 'authority_required' });
+});
+
 async function loadRuntimeActionExecutor(): Promise<BrowserDaemonRuntimeActionExecutorModule | null> {
   const path = './runtimeActionExecutor';
   return import(path) as Promise<BrowserDaemonRuntimeActionExecutorModule | null>;

@@ -51,6 +51,12 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
     } } : {}) };
 }
 
+/** The Machine's owner, or a person the Home admitted with Manage. */
+export function managesBrowserMachine(requester: NonNullable<BrowserCommandScope['requester']>): boolean {
+  return requester.role === 'manage'
+    || Boolean(requester.actorAccountId) && requester.actorAccountId === requester.custodianAccountId;
+}
+
 export type BrowserDaemonControlAdapterKind = BrowserDaemonViewV1['adapterKind'];
 
 export function isBrowserDaemonControlAdapterKind(input: unknown): input is BrowserDaemonControlAdapterKind {
