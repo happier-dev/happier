@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { normalizeRawMessage } from './normalize';
 import { createReducer, reducer } from '../reducer/reducer';
 
-function project(rows: ReadonlyArray<Readonly<{ id: string; text: string }>>) {
+function project(rows: ReadonlyArray<Readonly<{ id: string; text: string }>>, sentFrom = 'cli') {
     const normalized = rows.flatMap(({ id, text }, index) => {
         const message = normalizeRawMessage(id, id, index + 1, {
             role: 'user',
             content: { type: 'text', text },
-            meta: { sentFrom: 'cli', source: 'cli' },
+            meta: { sentFrom, source: sentFrom === 'cli' ? 'cli' : 'ui' },
         } as never, { seq: index + 1, messageRole: 'user' });
         return message ? [message] : [];
     });
@@ -55,5 +55,9 @@ describe('typesRaw.normalizeRawMessage (Claude ! shell rows)', () => {
         '<bash-stdout>pasted</bash-stdout> why does this fail?',
     ])('leaves prose that only mentions the markup untouched: %s', (text) => {
         expect(project([{ id: 'prose', text }])).toMatchObject([{ kind: 'user-text', text }]);
+    });
+
+    it.each(['<bash-input>ls</bash-input>', '<bash-stdout>hi</bash-stdout>'])('keeps %s as typed when it was sent from the app', (text) => {
+        expect(project([{ id: 'typed', text }], 'android')).toMatchObject([{ kind: 'user-text', text }]);
     });
 });

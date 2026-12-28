@@ -463,7 +463,9 @@ export function normalizeRawMessage(
         if (isClaudeLocalCommandTranscriptValue(raw.content)) {
             return null;
         }
-        const shellRow = readClaudeShellRow(raw.content.text);
+        // Text typed in the app can look like these rows, so only rows the CLI relayed are parsed.
+        const sentFrom = raw.meta?.sentFrom;
+        const shellRow = sentFrom === undefined || sentFrom === 'cli' ? readClaudeShellRow(raw.content.text) : null;
         if (shellRow?.kind === 'output') {
             // The row does not name its command, which can also be a prompt sent from the app, so the
             // output gets its own card below the user's command.

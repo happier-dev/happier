@@ -127,7 +127,7 @@ export const CommandView = React.memo<CommandViewProps>(({
                     )}
 
                     {/* Empty output indicator */}
-                    {!stdout && !stderr && !error && !hideEmptyOutput && (
+                    {!stdout?.trim() && !stderr?.trim() && !error && !hideEmptyOutput && (
                         <Text selectable style={styles.emptyOutput}>{t('commandView.completedWithNoOutput')}</Text>
                     )}
                 </>
