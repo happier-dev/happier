@@ -35,17 +35,20 @@ export const ThemeColorPicker = React.memo(function ThemeColorPicker(props: Read
     const [open, setOpen] = React.useState(false);
     const [textValue, setTextValue] = React.useState(props.value);
 
-    React.useEffect(() => {
-        setTextValue(props.value);
-    }, [props.value]);
-
     const allowAlpha = props.allowAlpha !== false;
-    const commit = React.useCallback((nextValue: string) => {
+    React.useEffect(() => {
+        setTextValue(current => !allowAlpha && normalizeOpaqueThemeHexColor(current) === props.value
+            ? current
+            : props.value);
+    }, [allowAlpha, props.value]);
+    const commit = React.useCallback((nextValue: string, fromPicker = false) => {
         if (props.disabled) return;
-        if (!props.onInvalidTextChange) setTextValue(nextValue);
         const committed = allowAlpha
             ? (isValidThemeProfileColorValue(nextValue) ? nextValue.trim() : null)
             : normalizeOpaqueThemeHexColor(nextValue);
+        if (!props.onInvalidTextChange || (!allowAlpha && committed !== null)) {
+            setTextValue(fromPicker ? committed ?? nextValue : nextValue);
+        }
         props.onValidityChange?.(committed !== null);
         props.onInvalidTextChange?.(committed === null ? nextValue : undefined);
         if (committed !== null) {
@@ -55,7 +58,7 @@ export const ThemeColorPicker = React.memo(function ThemeColorPicker(props: Read
 
     const commitPickerColor = React.useCallback((colors: ColorFormatsObject) => {
         const nextValue = /,\s*1\)$/.test(colors.rgba) ? colors.hex : colors.rgba;
-        commit(nextValue);
+        commit(nextValue, true);
     }, [commit]);
 
     const pickerValue = props.value === 'transparent' ? 'rgba(0,0,0,0)' : props.value;
@@ -98,7 +101,7 @@ export const ThemeColorPicker = React.memo(function ThemeColorPicker(props: Read
                             key={color}
                             accessibilityRole="button"
                             accessibilityLabel={color}
-                            onPress={() => commit(color)}
+                            onPress={() => commit(color, true)}
                             style={[styles.recentColor, { backgroundColor: color }]}
                         />
                     ))}
@@ -125,8 +128,11 @@ export const ThemeColorPicker = React.memo(function ThemeColorPicker(props: Read
             </HappierPressable>
             <TextInput
                 testID={props.inputTestID}
-                value={props.onInvalidTextChange ? props.invalidText ?? props.value : textValue}
-                onChangeText={commit}
+                value={props.onInvalidTextChange ? props.invalidText ?? (allowAlpha ? props.value : textValue) : textValue}
+                onChangeText={(value) => commit(value)}
+                onBlur={() => {
+                    if (!allowAlpha) setTextValue(current => normalizeOpaqueThemeHexColor(current) ?? current);
+                }}
                 onFocus={() => {
                     if (!props.disabled && !props.inline) setOpen(true);
                 }}
