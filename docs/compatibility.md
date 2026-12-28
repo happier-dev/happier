@@ -5122,6 +5122,8 @@ request's Session to that proof. Machine Use alone grants no Session access, and
 Session read proof cannot authorize a mutation. Requester-owned and read-shared
 Sessions remain eligible on shared Machines.
 
+Owner Session detail and read-batch may include the optional `replacementContinuation` for a stopped Session. Older Homes omit it and clients retain the existing resume behavior.
+
 The in-session Agent picker uses the continuation Action. The Action applies
 the Account's policy and resolves the Session's Machine before issuing the
 scoped read. The 0.3 development Action accepts `selections` in addition to the

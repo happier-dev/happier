@@ -22,6 +22,9 @@ import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/mac
 import { isSessionMachineNotSharedV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { isMachineAwayUntilOwnDeviceStartsIt, isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
+import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
 import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
@@ -37,6 +40,7 @@ import { endSessionStopHold } from './endSessionStopHold';
 import { tellSessionElsewhere } from '@/sync/ops/sessions/tellSessionsElsewhere';
 import { createUiAccountAction } from './accountActionDeps';
 import { readSessionMessageInputSchema } from './sessionMessageInputSchema';
+import { observeSessionAtHome } from './openSessionAtHome';
 
 export type SessionMessageDelivery = (
   args: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
@@ -48,7 +52,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
   const processStartTime = metadata?.hostProcessStartTimeMs;
   const processFingerprint = metadata?.hostProcessInstanceFingerprint;
   const machineId = resolveSessionMessageMachineId(session, target);
-  return { sessionId: session.id, machineId, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
+  return { sessionId: session.id, machineId, replacementContinuation: session.replacementContinuation, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
     stopped: session.active === false, start: session[SESSION_OWNER_METADATA_PROJECTION],
     stopHold: metadata ? readSessionExplicitStopV1FromMetadata(metadata) : null,
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
@@ -146,8 +150,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         && prepared.endpointUrl === account.endpointUrl && prepared.credentialAuthorityKind === account.credentialAuthorityKind
         ? prepared : undefined;
       let target: ReturnType<typeof projectSessionMessageTarget>;
+      let opened: Awaited<ReturnType<typeof readAccountSessionControlTarget>> | undefined;
       try {
-        target = currentPreparation?.facts ?? projectSessionMessageTarget(await readAccountSessionControlTarget(account, sessionId, signal));
+        target = currentPreparation && !currentPreparation.facts.replacementContinuation ? currentPreparation.facts
+          : projectSessionMessageTarget(opened = await readAccountSessionControlTarget(account, sessionId, signal));
       } catch (error) {
         if (error instanceof SessionSnapshotReadError && error.errorCode === 'not_found') {
           return buildUnavailableSessionInputTargetFailureV1();
@@ -178,11 +184,53 @@ export function createSessionMessageDelivery(params: Readonly<{
         });
         return execution.ok ? execution.result : execution;
       }
+      let resumedOnReplacement = false;
+      const continuation = target.replacementContinuation;
+      if (opened && continuation && params.authoredInApp && actionContext.surface === 'ui' && actionContext.authority === 'present_user'
+        && homeResume !== 'queue_only' && args.requestedAction?.kind !== 'reset_start') {
+        if (continuation.status === 'restricted') return refuseActionOnSessionWithoutRequesterSignInV1();
+        if (continuation.status !== 'resume' || (actionContext.externalActionTarget?.kind === 'machine'
+          && actionContext.externalActionTarget.machineId !== continuation.machineId)) return buildUnavailableSessionInputTargetFailureV1();
+        const basePath = opened.target?.basePath ?? readSessionOwnerMetadataView(opened.session)?.path;
+        if (!basePath) return buildUnavailableSessionInputTargetFailureV1();
+        if (!opened.session.active) {
+          const refused = await params.startStoppedSession(account, { session: opened.session,
+            target: { machineId: continuation.machineId, basePath, confidence: 'metadata_direct' } },
+          { ...actionContext, signal });
+          if (refused) return refused;
+          const readResumingAt = () => {
+            const session = storage.getState().sessions[sessionId];
+            const scope = account.accountLifetime.scope;
+            return typeof session?.serverId === 'string'
+              && areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
+              && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId) ? session.resumingAt ?? null : null;
+          };
+          const wasResuming = readResumingAt() !== null;
+          const unavailable = buildUnavailableSessionInputTargetFailureV1();
+          const active = await observeSessionAtHome<true | ActionExecuteFailure>({ account, sessionId, machineId: continuation.machineId, signal },
+            async (machine, observationSignal) => {
+              const resumingEnded = wasResuming && readResumingAt() === null;
+              const current = await readAccountSessionControlTarget(account, sessionId, observationSignal).catch(error => {
+                if (error instanceof SessionSnapshotReadError && error.errorCode === 'not_found') return null;
+                throw error;
+              });
+              if (!current || current.session.archivedAt != null) return unavailable;
+              if (current.session.active && !current.session.replacementContinuation) return true;
+              if (!current.session.active && resumingEnded) {
+                return { ...unavailable, details: { retryable: true } };
+              }
+              return machine === 'away' || machine === 'removed' ? unavailable : null;
+            });
+          if (active !== true) return active;
+        }
+        target = { ...target, machineId: continuation.machineId, stopped: false };
+        resumedOnReplacement = true;
+      }
       const { machineId, isRecipient, hostOccurrence } = target;
       const machine = !isRecipient && machineId !== null
         ? resolveServerScopedMachine(storage.getState(), account.serverId, machineId) : null;
       // The Home keeps the message and starts the computer for it, so this request need not stay open meanwhile.
-      const pendingForManagedStart = (machine?.managedInputRuntime?.state === 'starting'
+      const pendingForManagedStart = !resumedOnReplacement && (machine?.managedInputRuntime?.state === 'starting'
           || machine?.managedInputRuntime?.wakeState === 'asleep'
           || machine != null && isMachineAwayUntilOwnDeviceStartsIt(account.accountLifetime.scope, machine))
         && args.requestedAction?.kind !== 'reset_start';
@@ -191,7 +239,7 @@ export function createSessionMessageDelivery(params: Readonly<{
       // One that would join the running turn when it can is as ordinary: without that turn it waits too.
       const mayWaitForMachine = (args.requestedAction?.kind === 'enqueue' || args.requestedAction?.kind === 'steer_if_active')
         && machine?.managedMachineRef === null;
-      const pendingWhileOffline = mayWaitForMachine && reachability === 'unreachable';
+      const pendingWhileOffline = !resumedOnReplacement && mayWaitForMachine && reachability === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const startsWithoutSignIn = isMachineStartedByWaitingInput(machine);
       const pendingWithoutSignIn = startsWithoutSignIn && args.requestedAction?.kind !== 'reset_start';

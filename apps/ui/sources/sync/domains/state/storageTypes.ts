@@ -63,6 +63,7 @@ export interface Session {
      */
     encryptionMode?: 'e2ee' | 'plain',
     runtimePlacement?: V2SessionRecord['runtimePlacement'],
+    replacementContinuation?: V2SessionRecord['replacementContinuation'],
     createdAt: number,
     updatedAt: number,
     meaningfulActivityAt?: number | null,

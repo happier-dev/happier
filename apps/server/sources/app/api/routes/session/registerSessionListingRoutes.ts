@@ -3,7 +3,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { buildAccountStoredContentUpgradeRequired, type AccountStoredContentCompatibilityEvaluation } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { z } from "zod/mini";
 import type { Prisma } from '@prisma/client';
-import { readSessionComputerBindingsInTx } from '@/app/session/metadata/sessionComputerBinding';
+import { readSessionComputerBindingsInTx, readSessionReplacementContinuationsInTx } from '@/app/session/metadata/sessionComputerBinding';
 import { readWorkflowOriginSessionBindingsInTx } from '@/app/workflows/workflowRunService';
 
 import { AnyClientUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
@@ -420,6 +420,7 @@ type PostgresSessionDetailRawRow = Readonly<{
     has_discussions: boolean;
     has_manager_edge: boolean;
     has_team_credential_binding: boolean;
+    has_replaced_computer: boolean;
     viewer_has_follow_rules: boolean;
     pending_review_runs: number | bigint;
     latest_failed_turn_anchors: string | null;
@@ -572,6 +573,11 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
             WHERE cb."sessionId" = s."id" AND cb."slotKey" = $5
         )
     ) AS "has_team_credential_binding",
+    (NOT $9::boolean AND s."accountId" = $2 AND NOT s."active" AND s."archivedAt" IS NULL AND EXISTS (
+        SELECT 1 FROM "Machine" m
+        WHERE m."id" = s."runtimeMachineTarget"->>'machineId' AND m."accountId" = s."accountId"
+          AND m."replacedByMachineId" IS NOT NULL
+    )) AS "has_replaced_computer",
     (
         $7::boolean
         AND EXISTS (
@@ -967,7 +973,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
         if (
             raw.has_collective_grant
             || raw.has_discussions
-            || raw.has_manager_edge
+            || raw.has_manager_edge || raw.has_replaced_computer
             || (raw.accountId === userId && raw.pendingActivationStatus !== null)
             || (raw.accountId === userId && raw.has_team_credential_binding)
             || (raw.accountId !== userId && Number(raw.metadataLayoutVersion) === 1 && raw.runtimeMachineTarget !== null)
@@ -1386,6 +1392,8 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const computerBindings = await readSessionComputerBindingsInTx(tx, {
                     accountId: userId, sessions: omitViewer ? [] : projected,
                 });
+                const continuations = omitViewer ? undefined
+                    : await readSessionReplacementContinuationsInTx(tx, userId, candidates);
                 for (const session of projected) {
                     try {
                         const binding = bindings.get(session.id);
@@ -1399,6 +1407,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                                     primaryTeamId: teamContexts.get(session.id) ?? null }),
                                 ...(workflowOriginBindings ? { workflowOriginBound: workflowOriginBindings.has(session.id) } : {}),
                                 ...(finishedTurnIds?.has(session.id) ? { finishedTurnId: finishedTurnIds.get(session.id) } : {}),
+                                ...(continuations?.has(session.id) ? { replacementContinuation: continuations.get(session.id) } : {}),
                                 pendingActivationAuthorization: activations.get(session.id), pendingExecutionRunIds: pendingRuns.get(session.id) ?? [],
                             } : { ...session, ...(computerBindings.has(session.id)
                                 ? { computerMachineBinding: computerBindings.get(session.id) } : {}) }) };

@@ -273,6 +273,8 @@ export function createCliSessionActionTransport(
       ...(input.waitForReady === true ? { waitForReady: true } : {}),
       ...(selectedWorkspaceDirectory ? { selectedWorkspaceDirectory } : {}),
       ...(input.approvedNewDirectoryCreation === true ? { approvedNewDirectoryCreation: true } : {}),
+      ...(input.resumeRequest && params.machineActionDirectTargetTransport
+        ? { machineRpcTransportMachineId: params.machineActionDirectTargetTransport.machineId } : {}),
       machineRpcTransport: (method, request, options) => callMachineAction({
         machineId: normalizeStringValue(input.transport.rawSession.machineId) ?? normalizeStringValue(metadata.machineId) ?? '',
         method, request, ...options, exactMachine: true, requireCurrentMachine: true,
@@ -283,7 +285,8 @@ export function createCliSessionActionTransport(
       }),
     });
     // A message is a request that waits at the Home; its sender decides what follows.
-    if (resumed.ok || resumed.effectAttempted === true || input.resumeRequest || input.effectActionId === 'session.message.send') return resumed;
+    if (resumed.ok || resumed.effectAttempted === true || input.resumeRequest || input.effectActionId === 'session.message.send'
+      || input.effectActionId === 'session.open' && input.transport.rawSession.replacementContinuation) return resumed;
     const { sessionId, rawSession } = input.transport;
     const machineId = normalizeStringValue(rawSession.machineId) ?? normalizeStringValue(metadata.machineId);
     const intent = resolveSessionResumeControlIntent({ rawSession, metadata, ...author });

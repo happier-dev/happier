@@ -7986,7 +7986,13 @@ export function useSessionComposerController({
                         if (!redirectTargets) {
                             if (showCloudConsent(result.errorCode ?? result.type, result.errorMessage)) return;
                             if (isComposerHomeUnreachable(result) && reportHomeUnanswered(true)) return;
-                            alertComposerActionResultFailure(result, readRefusedSessionMachine(), isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+                            alertComposerActionResultFailure(result, {
+                                ...readRefusedSessionMachine(),
+                                ...(pendingLocalId === undefined ? { retrySend: () => {
+                                    if (!callerSignal.aborted && outboundAccountLifetime.isCurrent()
+                                        && activeComposerRefRef.current.kind === 'session') handleAgentInputSend(sendOptions);
+                                } } : {}),
+                            }, isActionOutcomeUnknownErrorCodeV1(result.errorCode)
                                 ? (...alert) => alertUntilSentMessageAtHome(message, ...alert) : undefined);
                             return;
                         }

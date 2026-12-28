@@ -35,7 +35,11 @@ function presentComposerFailure(error: unknown, message: string, fallback: strin
 }
 
 /** What the composer knows about the computer this Session runs on. */
-export type ComposerSessionMachine = Readonly<{ sessionMachineMissing: boolean; openMachine?: () => void }>;
+export type ComposerSessionMachine = Readonly<{
+    sessionMachineMissing: boolean;
+    openMachine?: () => void;
+    retrySend?: () => void;
+}>;
 
 /** How the Home refuses a message, and a call such as a file upload, for a computer this person may not use. */
 const MACHINE_REFUSAL_CODES: ReadonlySet<string | null> = new Set([
@@ -52,13 +56,16 @@ function showComposerSendFailure(error: Readonly<{
     const withdrawal = resolveMachineAccessWithdrawalCopy(cause.success ? cause.data.errorCode
         : session?.sessionMachineMissing && MACHINE_REFUSAL_CODES.has(code) ? 'access_removed' : null);
     const asleep = cause.success && isMachineStartRequiredFailureCause(cause.data);
+    const details = readSafeFailureDetails(error.details);
+    const retry = code === 'session_input_target_unavailable' && details.retryable === true ? session?.retrySend : undefined;
     alertActionFailure({
         ...(asleep ? { title: t('managedPower.asleep') } : {}),
         // Its page has the Start, and says who may press it.
-        ...(asleep && session?.openMachine ? { recovery: { label: t('runs.openMachine'), onPress: session.openMachine } } : {}),
+        recovery: asleep && session?.openMachine ? { label: t('runs.openMachine'), onPress: session.openMachine }
+            : retry ? { label: t('common.retry'), onPress: retry } : undefined,
         reason: withdrawal ? `${withdrawal} ${t('session.accessWithdrawnContinue')}${t('errors.sentenceEnd')}` : reason,
         code,
-        context: { ...readSafeFailureDetails(error.details),
+        context: { ...details,
             ...(cause.success ? { causePhase: cause.data.phase, causeCode: cause.data.errorCode } : {}) },
         requestId: typeof error.requestId === 'string' ? error.requestId : undefined,
     }, alert);

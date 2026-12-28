@@ -307,6 +307,15 @@ export async function requestInactiveSessionResume(params: Readonly<{
   // The Session's Machine owns its launch; an installed transport serves only its own Machine.
   const machineRpcTransport = params.machineRpcTransportMachineId === undefined
     || params.machineRpcTransportMachineId === machineId ? params.machineRpcTransport : undefined;
+  const followsHistoricalSession = params.executionAuthority === 'present_user' && !params.spawnSession
+    && !params.machineRpcTransportMachineId && !params.externalAction
+    && !params.actionContext?.externalActionExecutionAuthorization && !params.actionContext?.externalActionCredential;
+  const continuation = followsHistoricalSession ? params.rawSession.replacementContinuation : undefined;
+  if (continuation && continuation.status !== 'resume') return continuation.status === 'restricted'
+    ? { ok: false, code: 'requester_session_custody_unavailable', message: 'This replacement cannot open the original Session.', effectAttempted: false }
+    : { ok: false, code: 'authority_unavailable', message: 'Home has no available replacement for this Session.', effectAttempted: false };
+  const replacement = continuation?.status === 'resume' ? continuation : undefined;
+  let readinessTarget: { machineId: string; expectedInstallationId?: string } = { machineId };
   const startedAtMs = Date.now();
   const readinessSpawnNonce = params.waitForReady === true
     ? createStableSpawnNonce('inactive-session.resume', {
@@ -382,9 +391,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
       : RPC_METHODS.SPAWN_HAPPY_SESSION;
     const spawnNonce = readinessSpawnNonce ?? params.transitionLaunchNonce;
     const request = buildMachineResumeRequest(options, params.sessionId, spawnNonce);
-    const response = params.spawnSession && !params.externalAction
+    const response = params.spawnSession && !params.externalAction && !replacement
       ? await params.spawnSession({ ...options, ...(spawnNonce ? { spawnNonce } : {}) })
-      : machineRpcTransport && !params.externalAction
+      : machineRpcTransport && !params.externalAction && !replacement
       ? await machineRpcTransport(
           method,
           request,
@@ -394,7 +403,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
         )
       : await callMachineRpc({
           credentials: params.credentials,
-          machineId,
+          machineId: replacement?.predecessorMachineId ?? machineId,
           method,
           requestId: spawnRpcRequestId,
           request,
@@ -403,6 +412,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
           timeoutMs: resolveSessionStartupTimeoutMs(params.timeoutMs),
           ...(params.signal ? { signal: params.signal } : {}),
           ...(params.externalAction ? { externalAction: params.externalAction } : {}),
+          historicalSession: { replacement, onFollow: successor => {
+            readinessTarget = { machineId: successor.machineId, expectedInstallationId: successor.installationId };
+          } },
         });
     const actionFailure = projectResumeActionFailure(response);
     if (actionFailure) return refuse(actionFailure, undefined);
@@ -460,9 +472,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
           },
           ...(observation ? { signal: observation.signal } : {}),
         };
-        return normalizeSpawnSessionNonceResolution(machineRpcTransport && !params.externalAction
+        return normalizeSpawnSessionNonceResolution(machineRpcTransport && !params.externalAction && !replacement
           ? await machineRpcTransport(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, request, options)
-          : await callMachineRpc({ credentials: params.credentials, machineId,
+          : await callMachineRpc({ credentials: params.credentials, ...readinessTarget,
             method: RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, request, ...options }));
       },
       ...(typeof remainingTimeoutMs === 'number' ? { timeoutMs: remainingTimeoutMs } : {}),

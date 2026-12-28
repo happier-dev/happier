@@ -23,7 +23,8 @@ import { appendStoredEncryptionMaterial, type StoredCredentials } from '@/persis
 import { requestOtherComputerSignIn } from '@/api/accountSignInForOtherComputer';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/socketRpc';
-import { isRpcMethodNotAvailableError, readRpcErrorCode, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError, readRpcErrorCode, RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { resolveCanonicalMachineId } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import axios from '@/api/client/credentialAxios';
 import { isAxiosError } from 'axios';
@@ -593,6 +594,7 @@ export async function callExactMachineRpc(call: Readonly<{
   expectedRunnerMachineContentKeyBinding?: ExpectedRunnerMachineContentKeyBindingScope;
   /** Reject a revoked/replaced row before encryption or socket emission. */
   requireCurrentMachine?: boolean;
+  expectedInstallationId?: string;
   /** Refuse when Home's exact Machine row already reports it offline. */
   requireOnlineIfKnown?: boolean;
   /** Reject a different Machine class before encryption or socket emission. */
@@ -838,7 +840,7 @@ export async function callExactMachineRpc(call: Readonly<{
         ...(params.externalAction ? { externalAction: params.externalAction } : {}),
         ...(deploymentSetupExecution ? { deploymentSetupExecution } : {}),
         ...(deploymentArchive ? { deploymentArchiveExecution: deploymentArchive.receiver.execution } : {}),
-        ...(archiveInstallationId ? { expectedInstallationId: archiveInstallationId } : {}),
+        expectedInstallationId: archiveInstallationId ?? params.expectedInstallationId,
         ...(attemptSignal ? { signal: attemptSignal } : {}),
       });
       const accountRpc = machineTarget.machineRpcAuthorization === 'account';
@@ -1106,11 +1108,26 @@ async function resolveSuccessorMachineId(params: Readonly<{
  * Private material delivery uses callExactMachineRpc directly: replacement
  * resolution is deliberately absent from that operation.
  */
-export async function callMachineRpc(call: Parameters<typeof callExactMachineRpc>[0]): Promise<unknown> {
+type HistoricalSessionReplacement = Extract<NonNullable<V2SessionRecord['replacementContinuation']>, { status: 'resume' }>;
+
+export async function callMachineRpc({ historicalSession, ...call }: Parameters<typeof callExactMachineRpc>[0] & Readonly<{
+  historicalSession?: Readonly<{ replacement?: HistoricalSessionReplacement; onFollow?: (replacement: HistoricalSessionReplacement) => void }>;
+}>): Promise<unknown> {
   const params = callAsApprovedRequester(call);
   try {
     return await callExactMachineRpc(params);
   } catch (error) {
+    const replacement = historicalSession?.replacement;
+    if (replacement) {
+      // The FORBIDDEN availability diagnostic comes from Home's outer acknowledgement.
+      if (params.externalAction || params.machineId !== replacement.predecessorMachineId
+        || !(error instanceof RpcError) || readRpcErrorCode(error) !== RPC_ERROR_CODES.FORBIDDEN
+        || Reflect.get(error, 'effectAttempted') !== false || error.failureCause?.phase !== 'rpc.admission.machine'
+        || error.failureCause.errorCode !== 'machine_unavailable' || Reflect.get(error, 'details')?.reason !== 'machine_replaced') throw error;
+      historicalSession?.onFollow?.(replacement);
+      return await callExactMachineRpc({ ...params, machineId: replacement.machineId,
+        expectedInstallationId: replacement.installationId, requireCurrentMachine: true, requiredMachineKind: 'persistent' });
+    }
     // Only "the server found no target for this machine" may be re-addressed:
     // it proves the request reached no machine at all.
     if (!isRpcMethodNotAvailableError(error)) throw error;

@@ -1,4 +1,4 @@
-import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SESSION_COMPUTER_OFFLINE_MESSAGE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
@@ -81,7 +81,7 @@ import {
   type PendingQueueDeliveryBlockedReason,
   type PendingQueueWriteBody,
 } from '@/api/session/pendingQueueV2Transport';
-import { readSessionStartSignInHold } from '@/session/services/enqueueSessionOpenRequest';
+import { readSessionStartSignInHold, waitForReplacementSessionStart } from '@/session/services/enqueueSessionOpenRequest';
 import {
   findTranscriptEncryptedMessageByLocalId,
   findTranscriptEncryptedMessageByLocalIdV2,
@@ -2307,6 +2307,30 @@ export async function sendSessionMessage(
   let admissionResult: SessionInputEnqueueResultV1 | undefined;
   let machineAdmissionInvoked = false;
   let resumeOnRequesterMachine: Extract<Awaited<ReturnType<typeof prepareOriginalAccountPendingSessionResume>>, { deliver: unknown }> | null = null;
+  const resumeInactiveSession = (beforeInput = false) => requestInactiveSessionResume({
+    credentials: params.credentials,
+    sessionId,
+    localId,
+    rawSession: sessionTarget.rawSession,
+    // Automatic admission unless this send crosses a stopped Session's hold.
+    executionAuthority: beforeInput ? params.executionAuthority : 'account_automation',
+    crossesStopHold,
+    ...(params.unattendedStart ? { unattendedStart: { accountEncryptionMode: sessionTarget.accountEncryptionCurrentness?.mode ?? 'e2ee' } } : {}),
+    ...(beforeInput || params.wait === true ? { waitForReady: true } : {}),
+    ...(params.incomingResumeOptions || namedModel ? { incomingOptions: { ...params.incomingResumeOptions,
+      ...(namedModel ? { modelSelection: namedModel.selection } : {}) } } : {}),
+    metadata: startMetadata && typeof startMetadata === 'object' && !Array.isArray(startMetadata)
+      ? startMetadata as Record<string, unknown>
+      : {},
+    timeoutMs: params.startTimeoutMs ?? params.timeoutMs,
+    ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.machineResumeTransport
+      ? { machineRpcTransport: params.machineResumeTransport,
+        ...(params.machineResumeTransportMachineId ? { machineRpcTransportMachineId: params.machineResumeTransportMachineId } : {}) }
+      : {}),
+    ...(params.spawnSession ? { spawnSession: params.spawnSession } : {}),
+  });
+  let resumedOnReplacement = false;
   let resumeThroughPendingActivation = false;
   let offlineRequesterMachine = false;
   let startsWithoutRequesterSignIn = false;
@@ -2454,14 +2478,50 @@ export async function sendSessionMessage(
         ...(params.signal ? { signal: params.signal } : {}),
       });
     } else {
-      const targetMachineId = usesSharedAccountPending ? null : resolveSessionInputTargetMachineId({ decryptedMetadata,
+      let targetMachineId = usesSharedAccountPending ? null : resolveSessionInputTargetMachineId({ decryptedMetadata,
         rawSession: sessionTarget.rawSession as Readonly<Record<string, unknown>>,
         ...(params.targetMachineId ? { targetMachineId: params.targetMachineId } : {}) });
+      const continuation = usesAccountPending && sessionRole === 'owner' ? sessionTarget.rawSession.replacementContinuation : undefined;
+      if (continuation && params.explicitMessageSend === true) {
+        if (continuation.status === 'restricted') return { ok: false, code: 'admission_rejected',
+          admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume', refuseActionOnSessionWithoutRequesterSignInV1()) };
+        if (continuation.status !== 'resume' || params.targetMachineId && params.targetMachineId !== continuation.machineId) {
+          return { ok: false, code: 'admission_rejected',
+            admissionResult: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } };
+        }
+        if (shouldResumeInactiveSession && params.executionAuthority === 'present_user' && !params.machineResumeTransport && !params.spawnSession) {
+          const deadlineMs = Date.now() + (params.startTimeoutMs ?? params.timeoutMs);
+          const resumed = await resumeInactiveSession(true);
+          if (!resumed.ok) {
+            await namedModel?.undo();
+            return { ok: false, code: 'admission_rejected', admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume', {
+              ok: false, errorCode: resumed.code, error: resumed.message, effectAttempted: resumed.effectAttempted, failureCause: resumed.failureCause,
+            }) };
+          }
+          const active = await waitForReplacementSessionStart({
+            token: params.credentials.token, sessionId, machineId: continuation.machineId, deadlineMs, signal: params.signal,
+            describeOffline: async () => (await import('@/api/machine/resolveCurrentAccountMachineTarget')).describeOfflineSessionMachine({
+              credentials: params.credentials, machineId: continuation.machineId, signal: params.signal,
+            }),
+          }).catch(error => {
+            if (params.signal?.aborted) return false;
+            throw error;
+          });
+          const cancelled = cancelledBeforeAdmission(params.signal, true);
+          if (cancelled) return cancelled;
+          if (!active) return { ok: false, code: 'admission_rejected',
+            admissionResult: rejectUnavailableSessionInputV1('session.message.requester_resume', {
+              ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false,
+            }) };
+          targetMachineId = continuation.machineId;
+          resumedOnReplacement = true;
+        }
+      }
       if (!targetMachineId && usesAccountPending && sessionRole === 'owner') return { ok: false, code: 'admission_rejected',
         admissionResult: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } };
       if (!targetMachineId && params.targetMachineId) return { ok: false, code: 'admission_rejected',
         admissionResult: rejectUnavailableSessionInputV1('session.message.account_pending_target') };
-      if (targetMachineId && usesAccountPending && shouldResumeInactiveSession && params.explicitMessageSend === true
+      if (targetMachineId && usesAccountPending && shouldResumeInactiveSession && !resumedOnReplacement && params.explicitMessageSend === true
         && !params.machineResumeTransport && !params.spawnSession) {
         const { prepareOriginalAccountPendingSessionResume } = await import('@/api/externalActionExecutionAuthorization');
         const resume = await prepareOriginalAccountPendingSessionResume({
@@ -2689,7 +2749,7 @@ export async function sendSessionMessage(
   }
 
   // Pending retains parked guests and Home-owned wakes. A person-Stop hold needs explicit Resume authority.
-  if (shouldResumeInactiveSession && !resumeThroughPendingActivation
+  if (shouldResumeInactiveSession && !resumedOnReplacement && !resumeThroughPendingActivation
     && (crossesStopHold || enqueueResult.managedActivationLocalId === undefined)) {
     const offlineResume = { ok: false, code: 'machine_offline', message: 'Machine offline', effectAttempted: false } as const;
     const resumeResult: InactiveSessionResumeResult = offlineRequesterMachine ? offlineResume : resumeOnRequesterMachine
@@ -2702,29 +2762,7 @@ export async function sendSessionMessage(
           ?? { kind: 'launch_error', code: result.errorCode, message: result.error },
         ...(result.failureCause ? { failureCause: result.failureCause } : {}),
       })
-      : await requestInactiveSessionResume({
-        credentials: params.credentials,
-        sessionId,
-        localId,
-        rawSession: sessionTarget.rawSession,
-        // Automatic admission unless this send crosses a stopped Session's hold.
-        executionAuthority: 'account_automation',
-        crossesStopHold,
-        ...(params.unattendedStart ? { unattendedStart: { accountEncryptionMode: sessionTarget.accountEncryptionCurrentness?.mode ?? 'e2ee' } } : {}),
-        ...(params.wait === true ? { waitForReady: true } : {}),
-        ...(params.incomingResumeOptions || namedModel ? { incomingOptions: { ...params.incomingResumeOptions,
-          ...(namedModel ? { modelSelection: namedModel.selection } : {}) } } : {}),
-        metadata: startMetadata && typeof startMetadata === 'object' && !Array.isArray(startMetadata)
-          ? startMetadata as Record<string, unknown>
-          : {},
-        timeoutMs: params.startTimeoutMs ?? params.timeoutMs,
-        ...(params.signal ? { signal: params.signal } : {}),
-        ...(params.machineResumeTransport
-          ? { machineRpcTransport: params.machineResumeTransport,
-            ...(params.machineResumeTransportMachineId ? { machineRpcTransportMachineId: params.machineResumeTransportMachineId } : {}) }
-          : {}),
-        ...(params.spawnSession ? { spawnSession: params.spawnSession } : {}),
-      });
+      : await resumeInactiveSession();
     // When the computer has yet to register, the Home's accepted wake can deliver this same message.
     const waitsForPendingActivation = resumeOnRequesterMachine !== null && !resumeResult.ok
       && resumeResult.code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && enqueueResult.pendingActivationLocalId === localId;

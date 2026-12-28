@@ -22,6 +22,7 @@ import { encodeSessionStoredContent } from '../../../../../server/sources/storag
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
 import { createEnrolledE2eeFixtureAccount, createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { encrypt } from '../../../../../cli/src/api/encryption';
+import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '../../../../../cli/src/api/clientCompatibility/cliClientCompatibility';
 import { sealOwnResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
 import { pluginReloadController } from '../../../../../cli/src/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '../../../../../cli/src/plugins/testkit/admittedRuntime';
@@ -41,7 +42,9 @@ import { createTestMetadata } from '../../../../../cli/src/testkit/backends/sess
 import { installAxiosFastifyAdapter } from '../../../../../cli/src/testkit/http/axiosAdapter';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { storage } from '@/sync/domains/state/storage';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { sessionRename } from '@/sync/ops/sessions';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 
@@ -491,3 +494,210 @@ it('starts converted 0.2 Sessions from unattended resume and a waiting message',
         expect(launches).toEqual([sessionId]);
     });
 }, 60_000);
+
+it.each([
+    { mode: 'plain', registration: 'delayed' },
+    { mode: 'e2ee', registration: 'delayed' },
+    { mode: 'plain', registration: 'never' },
+] as const)('settles the original App Send on a recorded Full replacement ($mode, publisher $registration)', async ({ mode, registration }) => {
+    const { Encryption } = await import('@/sync/encryption/encryption');
+    const { captureLazyActionAccountContext } = await import('./actionAccountContext');
+    const { createSessionMessageDelivery } = await import('./sessionMessageDelivery');
+    const { readMachineControlTargetForSessionAuthority } = await import('@/sync/ops/sessionMachineTarget');
+    const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { applyMachineReplacement } = await import('../../../../../server/sources/app/machines/applyMachineReplacement');
+    const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
+    const { SessionSendMessageInputSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+    const { inTx } = await import('../../../../../server/sources/storage/inTx');
+    const secret = randomBytes(32);
+    const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
+    const account = await db.account.create({ data: { encryptionMode: mode,
+        ...(encryption ? createSignedAccountContentBinding(encryption.contentDataKey, tweetnacl.sign.keyPair.fromSeed(secret)) : {}) } });
+    const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+    const machineMetadata = { host: 'replacement', platform: 'linux', happyCliVersion: 'test', homeDir: tmpdir(), happyHomeDir: tmpdir() };
+    const makeMachine = (active: boolean) => db.machine.create({ data: {
+        id: randomUUID(), accountId: account.id, active, lastActiveAt: new Date(), installationId: randomUUID(),
+        operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+        operationProtocolCapabilitiesRevision: 1,
+        metadata: encryption ? Buffer.from(encrypt(secret, 'legacy', machineMetadata)).toString('base64') : encodePlainMachineStoredContent(machineMetadata),
+        ...(encryption ? {} : { dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') }),
+    } });
+    const former = await makeMachine(false);
+    const successor = await makeMachine(true);
+    const metadata = createTestMetadata({ machineId: former.id, path: tmpdir() });
+    const session = await db.session.create({ data: {
+        accountId: account.id, tag: randomUUID(), encryptionMode: mode, active: false, lastActiveAt: new Date(),
+        metadataLayoutVersion: 0,
+        metadata: encryption ? Buffer.from(encrypt(secret, 'legacy', metadata)).toString('base64') : JSON.stringify(metadata),
+    } });
+    await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+        homeId, accountId: account.id, sessionId: session.id, machineId: former.id, installationId: former.installationId!,
+    } } });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    sessionRoutes(app);
+    sessionPendingRoutes(app);
+    machinesRoutes(app);
+    registerAccountEncryptionRoutes(app);
+    await app.ready();
+    onTestFinished(() => app.close());
+    await inTx(tx => applyMachineReplacement({ tx, accountId: account.id, oldMachineId: former.id,
+        replacementMachineId: successor.id, reason: 'manual_repair', source: 'manual', actorUserId: account.id }));
+
+    await db.accessKey.create({ data: { accountId: account.id, sessionId: session.id, machineId: successor.id, data: 'runner-binding' } });
+    const publisher = createSessionPublisherPresence();
+    let observeStoppedRead: (() => void) | undefined;
+    const origin = `https://${account.id}.replacement.test`;
+    const originalLocalId = randomUUID();
+    const effects: string[] = [];
+    const boundaryErrors: string[] = [];
+    const boundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: origin, serverIdentityId: homeId, accountId: account.id, tokenEpoch: account.tokenEpoch,
+        machineId: successor.id, installationId: successor.installationId!, actionId: 'session.message.send', requesterInvocation: 'optional',
+        ...(encryption ? { encryption } : {}),
+        async execute(raw) {
+            effects.push('input');
+            const input = SessionSendMessageInputSchema.parse(raw);
+            if (!('message' in input) || !input.localId) throw new Error('Expected the original caller input');
+            expect(input).toMatchObject({ sessionId: session.id, localId: originalLocalId, message: 'Continue on the replacement' });
+            const message = { role: 'user', content: { type: 'text', text: input.message } };
+            const result = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
+                headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() },
+                payload: { localId: input.localId, targetMachineId: successor.id, requestedAction: { v: 1, kind: 'enqueue' },
+                    ...(encryption ? { ciphertext: Buffer.from(encrypt(secret, 'legacy', message)).toString('base64') }
+                        : { content: { t: 'plain', v: message } }) },
+            });
+            expect.soft(result.statusCode, result.body).toBe(200);
+            return { status: 'accepted', localId: input.localId };
+        },
+    });
+    const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: origin, serverIdentityId: homeId, accountId: account.id,
+        accountMode: mode, currentAccount: true, credentials: { token, ...(encryption ? { secret: secret.toString('base64url') } : {}) },
+    }], route: async request => {
+        if (request.url.pathname === '/v1/features' || request.url.pathname === '/v1/features/authenticated') {
+            return Response.json(createRootLayoutFeaturesResponse());
+        }
+        const atMachine = await boundary.handle(request.url, { method: request.method, headers: request.headers,
+            ...(request.body ? { body: JSON.stringify(request.body) } : {}) }).catch(error => {
+                boundaryErrors.push(error instanceof Error ? error.message : 'Boundary failed');
+                throw error;
+            });
+        if (atMachine) return atMachine;
+        const response = await app.inject({ method: request.method, url: request.url.pathname + request.url.search,
+            headers: Object.fromEntries(request.headers), ...(request.body === undefined ? {} : { payload: request.body }) });
+        return Response.json(response.json(), { status: response.statusCode });
+    } });
+    try {
+        const serverId = homes.homes.home!.id;
+        await publishMachineInventoryForTest({ serverId, accountId: account.id }, [
+            createMachineFixture({ id: former.id, active: false, replacedByMachineId: successor.id }),
+            createMachineFixture({ id: successor.id, active: true, activeAt: Date.now() }),
+        ]);
+        const scope = await captureLazyActionAccountContext(serverId);
+        const cancellation = new AbortController();
+        const releaseStoppedRead = createDeferred<void>();
+        onTestFinished(() => cancellation.abort());
+        try {
+            const readSession = (account: typeof scope, sessionId: string, signal?: AbortSignal) =>
+                runWithServerRequestAuthorityForServerAccountScope({
+                    scope: account.accountLifetime.scope, activeRequest: account.request,
+                }, authority => readMachineControlTargetForSessionAuthority({ authority, sessionId, signal }));
+            storage.getState().applySessions([{ ...(await readSession(scope, session.id)).session, serverId }]);
+            const deliver = createSessionMessageDelivery({
+                account: scope, authoredInApp: true, assertExpectedAccount() {},
+                async readTarget(account, sessionId, signal) {
+                    const opened = await readSession(account, sessionId, signal);
+                    if (effects[0] === 'resume' && !opened.session.active) {
+                        observeStoppedRead?.();
+                        if (registration === 'delayed') await releaseStoppedRead.promise;
+                    }
+                    return opened;
+                },
+                async startStoppedSession(_account, { target }) {
+                    expect(target?.machineId).toBe(successor.id);
+                    effects.push('resume');
+                    storage.getState().markSessionResuming(session.id);
+                    if (registration === 'never') {
+                        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                        storage.getState().armSessionResumingFallback(session.id);
+                    }
+                    return null;
+                },
+            });
+            const readAfterReady = new Promise<'waiting'>(resolve => { observeStoppedRead = () => resolve('waiting'); });
+            const text = 'Continue on the replacement';
+            const send = (message: string) => deliver({ sessionId: session.id, serverId, localId: originalLocalId, message,
+                signal: cancellation.signal, authoredInput: { localId: originalLocalId, message },
+                context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } });
+            if (registration === 'never') {
+                const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
+                const { projectComposerDocumentSnapshot } = await import('@/components/sessions/composer/composerSnapshotProjection');
+                const { submitComposerSnapshot } = await import('@/components/sessions/composer/composerSubmissionCoordinator');
+                const { returnUnarrivedSend } = await import('@/components/sessions/composer/sentMessageCustody');
+                const { SESSION_RESUMING_PRESENTATION_TIMEOUT_MS } = await import('@/sync/domains/session/attention/runtimePresentation');
+                const ref = { kind: 'session', sessionId: session.id } as const;
+                const owner = createExistingSessionComposerDocumentOwner({ scope: scope.accountLifetime.scope, scopeLifetime: scope.accountLifetime, ref });
+                owner.replaceDocument({ text, structuredInputMentions: [], composerAttachments: [] });
+                const currentness = owner.captureCurrentness();
+                const clear = () => owner.clearAccepted(currentness).changed;
+                const originalSend = submitComposerSnapshot({
+                    snapshot: projectComposerDocumentSnapshot({ owner, attachmentCatalog: { entriesById: null },
+                        presentation: { layout: 'wrap', focused: true, editable: true, submittable: true, submitting: false, running: false } }),
+                    route: { kind: 'session', ref, async admit(snapshot) {
+                        const result = await send(snapshot.text);
+                        if (!('ok' in result) || result.ok !== false) return { status: 'accepted' };
+                        expect(result.effectAttempted).toBe(false);
+                        expect(result.details).toMatchObject({ retryable: true });
+                        return { status: 'rejected', reason: { type: 'send_failed', errorCode: result.errorCode,
+                            callerSurface: 'session_composer', destination: 'sessionAgent' } };
+                    } },
+                    submitted: {
+                        hold: () => { owner.holdSubmitted(currentness, originalLocalId); },
+                        restore: errorCode => returnUnarrivedSend({
+                            message: { lifetime: scope.accountLifetime, sessionId: session.id, localId: originalLocalId },
+                            started: true, errorCode, clear, restore: () => { owner.restoreSubmitted(currentness); },
+                        }),
+                    },
+                    clearAcceptedSnapshot: clear,
+                });
+                expect(await Promise.race([readAfterReady, originalSend])).toBe('waiting');
+                expect(owner.read().document.text).toBe('');
+                expect(storage.getState().sessions[session.id]?.resumingAt).toEqual(expect.any(Number));
+                await vi.advanceTimersByTimeAsync(SESSION_RESUMING_PRESENTATION_TIMEOUT_MS);
+                vi.useRealTimers();
+                expect(storage.getState().sessions[session.id]?.resumingAt).toBeNull();
+                let result: Awaited<typeof originalSend> | undefined;
+                const settled = originalSend.then(value => { result = value; });
+                await Promise.race([settled, vi.waitFor(() => expect(result).toBeDefined())]);
+                expect(result).toMatchObject({ status: 'rejected', reason: { errorCode: 'session_input_target_unavailable' } });
+                expect(owner.read().document.text).toBe(text);
+                expect(effects).toEqual(['resume']);
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: originalLocalId } })).toBe(0);
+                return;
+            }
+            const originalSend = send(text);
+            expect.soft(await Promise.race([readAfterReady, originalSend])).toBe('waiting');
+            expect.soft(effects).toEqual(['resume']);
+            expect(storage.getState().sessions[session.id]?.resumingAt).toEqual(expect.any(Number));
+            expect(await publisher.registerPublisher({ socket: {}, binding: { accountId: account.id, machineId: successor.id, sessionId: session.id },
+                completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+            // Deliver the committed Session and its readiness event before the old read reaches Send.
+            const committed = await readSession(scope, session.id);
+            expect(committed.session.active).toBe(true);
+            expect(committed.session.replacementContinuation).toBeUndefined();
+            storage.getState().applySessions([{
+                ...committed.session,
+                serverId,
+                presence: 'online',
+                latestReadyEventSeq: 1,
+                latestReadyEventAt: Date.now(),
+            }]);
+            expect(storage.getState().sessions[session.id]?.resumingAt).toBeNull();
+            releaseStoppedRead.resolve();
+            expect.soft(await originalSend).toMatchObject({ status: 'accepted', localId: originalLocalId });
+            expect.soft(boundaryErrors).toEqual([]);
+            expect.soft(effects).toEqual(['resume', 'input']);
+            expect.soft(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: originalLocalId } })).toBe(1);
+        } finally { vi.useRealTimers(); cancellation.abort(); releaseStoppedRead.resolve(); scope.dispose(); }
+    } finally { await homes.dispose(); }
+}, 30_000);

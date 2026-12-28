@@ -915,7 +915,10 @@ The image must provide a Linux shell and the `id`, `chown` and `sleep` commands.
 Happier replaces the image's entrypoint and command to keep the child running;
 Dev Container metadata hooks are not run in image mode. The setup script runs
 as the image's default user on creation and rebuild, not on stop and start. The
-named workspace volume is retained on rebuild and container deletion.
+named workspace volume is retained on rebuild and container deletion, even when
+it is empty. An empty volume keeps its name and uses only filesystem and runtime
+metadata. When you no longer need a retained volume, remove it with Docker or
+Podman on the computer that ran the container.
 
 Image creation and rebuild pass the selected Home endpoint's hostname and the
 creating computer's resolved addresses to Docker or Podman through `--add-host`.
@@ -944,8 +947,9 @@ before copying or launching; Happier does not silently create another mirror.
 
 Stop retains source and volumes. Rebuild replaces the container without deleting
 bind sources or external volumes and requires fresh enrollment. Session history
-and drafts remain; running sessions are not moved to the replacement. An uncertain
-native result needs inspection of that same managed resource before retrying.
+and drafts remain. Rebuild does not move running sessions, and you can continue
+an existing session on the replacement. An uncertain native result needs
+inspection of that same managed resource before retrying.
 
 ## Make a workspace available on another machine
 

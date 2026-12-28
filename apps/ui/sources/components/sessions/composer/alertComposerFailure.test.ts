@@ -46,6 +46,19 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('lets the person retry a replacement Send that ended before dispatch', () => {
+        const retry = vi.fn();
+        const result = { type: 'send_failed', errorCode: 'session_input_target_unavailable', details: { retryable: true } };
+        alertComposerActionResultFailure(result, { sessionMachineMissing: false, retrySend: retry });
+        const [, reason, buttons] = vi.mocked(Modal.alert).mock.lastCall ?? [];
+        expect(reason).toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
+        const onPress = buttons?.find(button => button.text === t('common.retry'))?.onPress;
+        expect(onPress).toBeTypeOf('function');
+        expect(retry).not.toHaveBeenCalled();
+        onPress?.();
+        expect(retry).toHaveBeenCalledOnce();
+    });
+
     it('shows a Cloud provider refusal when the active turn could not be stopped', () => {
         const code = 'cursor_cloud_target_unavailable';
         const reason = 'The Cloud Agent could not be found.';

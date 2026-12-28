@@ -72,6 +72,7 @@ vi.mock('axios', async (importOriginal) => {
   return {
     ...axios,
     default: Object.assign(axios.default.create(), {
+      isAxiosError: axios.default.isAxiosError,
       get: (...args: unknown[]) => axiosGet(...args),
       post: (url: string, body: unknown, config?: Readonly<{ headers?: unknown }>) => answerOtherComputerSignIn(url, body, config) ?? axiosPost(url, body, config),
       request: (...args: unknown[]) => axiosRequest(...args),
@@ -3132,7 +3133,10 @@ describe('callMachineRpc', () => {
       } finally { vi.unstubAllGlobals(); }
     });
 
-    it('reaches the successor when the addressed machine was replaced', async () => {
+    it.each([
+      { home: 'legacy', historicalSession: undefined },
+      { home: 'legacy with Session detail omitting replacementContinuation', historicalSession: {} },
+    ])('reaches the recorded successor for a $home Home', async ({ historicalSession }) => {
       mockServerReads([
         { storageMode: 'plain', id: 'machine-old', replacedByMachineId: 'machine-mid' },
         { id: 'machine-mid', replacedByMachineId: 'machine-new' },
@@ -3152,6 +3156,7 @@ describe('callMachineRpc', () => {
         method: 'status',
         request: { ping: true },
         timeoutMs: 100,
+        historicalSession,
       })).resolves.toEqual({ status: 'running' });
 
       // Exactly one retry, addressed to the end of the replacement chain, and
@@ -3165,6 +3170,28 @@ describe('callMachineRpc', () => {
         expect.stringMatching(/\/v1\/machines\/machine-new$/),
       ]);
     });
+
+    it.each(['possible effect', 'unknown effect', 'daemon refusal'] as const)(
+      'does not follow a replacement on a %s', async refusal => {
+        mockServerReads([{ id: 'machine-old', replacedByMachineId: 'machine-new' }, { id: 'machine-new' }]);
+        const failure = { ok: false, error: 'Forbidden', errorCode: RPC_ERROR_CODES.FORBIDDEN,
+          failureCause: { phase: 'rpc.admission.machine', errorClass: 'RpcError', errorCode: 'machine_unavailable', httpStatus: null },
+          machineAvailabilityDiagnostic: { reason: 'machine_replaced', requiredFact: 'current_machine', remedy: 'select_current_machine' },
+          ...(refusal === 'unknown effect' ? {} : { effectAttempted: refusal === 'possible effect' }),
+        };
+        socket.emit.mockImplementation((_event, _payload, ack) => ack(
+          refusal === 'daemon refusal' ? { ok: true, result: failure } : failure,
+        ));
+        const result = callMachineRpc({ credentials, machineId: 'machine-old', method: RPC_METHODS.SPAWN_HAPPY_SESSION,
+          request: {}, timeoutMs: 100, historicalSession: {
+            replacement: { status: 'resume', predecessorMachineId: 'machine-old', machineId: 'machine-new', installationId: 'installation-new' },
+          },
+        });
+        if (refusal === 'daemon refusal') await expect(result).resolves.toMatchObject({ ok: false });
+        else await expect(result).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+        expect(socket.emit.mock.calls.map(([, payload]) => payload.method)).toEqual([`machine-old:${RPC_METHODS.SPAWN_HAPPY_SESSION}`]);
+      },
+    );
 
     /**
      * Delivering source key material is addressed to ONE verified machine. A
