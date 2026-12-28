@@ -43,7 +43,7 @@ async function main([folder, ...runs]) {
     const sha = (await run('gh', 'api', `repos/${repo}/actions/runs/${id}`, '--jq', '.head_sha')).trim();
     const names = await run('git', 'grep', '-E', '^ {2,4}"name": "', sha, '--', ':(glob)apps/*/package.json', ':(glob)packages/*/package.json', ':(glob)packages/plugins/*/package.json');
     const packages = new Map([...names.matchAll(/^[^:]+:([^:]+): +"name": "([^"]+)"/gmu)].map(([, path, name]) => [name, dirname(path)]));
-    const jobs = (await run('gh', 'api', '--paginate', `repos/${repo}/actions/runs/${id}/jobs?per_page=100`, '--jq', '.jobs[] | select(.status == "completed" and .conclusion != "skipped") | .id')).split('\n').filter(Boolean);
+    const jobs = (await run('gh', 'api', '--paginate', `repos/${repo}/actions/runs/${id}/jobs?per_page=100`, '--jq', '.jobs[] | select(.conclusion == "success" or .conclusion == "failure") | .id')).split('\n').filter(Boolean);
     const results = await Promise.all(jobs.map(async job => resultsOf(await logOf(repo, job), packages)));
     const red = [...new Set(results.flatMap(one => one.red))];
     const green = [...new Set(results.flatMap(one => one.green))].filter(file => !red.includes(file));
