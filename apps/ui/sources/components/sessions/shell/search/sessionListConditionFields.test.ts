@@ -313,7 +313,7 @@ describe('Sessions binding of the shared condition editor', () => {
       coordinator: 'coordinator' as const,
     };
     const write = writers();
-    restoreSessionListConditionToBase('attention', {
+    restoreSessionListConditionToBase({ fieldId: 'attention', operator: 'is' }, {
       filters,
       base: space,
       baseIncludeInactive: true,

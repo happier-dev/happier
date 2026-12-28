@@ -243,6 +243,24 @@ describe('the Sessions filter menu', () => {
         expect(menu.tokens()).toEqual([]);
     });
 
+    it.each([
+        { operator: 'is', saved: false, expected: { include: [], exclude: ['failed'] } },
+        { operator: 'is_not', saved: false, expected: { include: ['thinking'], exclude: [] } },
+        { operator: 'is', saved: true, expected: { include: ['ready'], exclude: ['failed'] } },
+        { operator: 'is_not', saved: true, expected: { include: ['thinking'], exclude: ['disconnected'] } },
+    ] as const)('restores only the removed status operator ($operator, saved Space $saved)', async ({ operator, saved, expected }) => {
+        const defaults = createSessionListViewFilterDefaults({ homeServerIds: ['home-a'] });
+        const updateFilters = vi.fn();
+        const menu = await mountFilter(() => editorProps({
+            filters: { ...defaults, statuses: { include: ['thinking'], exclude: ['failed'] } },
+            ...(saved ? { baseFilters: { ...defaults, statuses: { include: ['ready'], exclude: ['disconnected'] } } } : {}),
+            updateFilters,
+        }));
+        const row = menu.filter().model.rows.find(row => row.fieldId === 'statuses' && row.operator === operator)!;
+        await act(async () => menu.filter().onChange({ type: 'remove', rowId: row.id }));
+        expect(updateFilters).toHaveBeenCalledWith(expect.objectContaining({ statuses: expected }));
+    });
+
     it('keeps the Runs destination fixed while leaving its Started by field available', async () => {
         const menu = await mountFilter(() => editorProps({
             fixedShow: 'runs',

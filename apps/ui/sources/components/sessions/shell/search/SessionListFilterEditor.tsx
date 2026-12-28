@@ -552,7 +552,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
         // Removing a condition returns its field to where the list starts (its space, or nothing).
         const removed = edit.type === 'remove' ? conditionModel.rows.find((row) => row.id === edit.rowId) : undefined;
         if (removed) {
-            restoreSessionListConditionToBase(removed.fieldId, {
+            restoreSessionListConditionToBase(removed, {
                 filters: props.filters,
                 base: baseFilters,
                 baseIncludeInactive,

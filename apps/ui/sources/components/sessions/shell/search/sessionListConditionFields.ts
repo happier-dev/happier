@@ -404,14 +404,17 @@ export function applySessionListConditionEdit(
 }
 
 /** A token's ×: that one condition goes back to what the space itself says, through the facet's writer. */
-export function restoreSessionListConditionToBase(fieldId: string, input: Readonly<{
-  filters: SessionListViewFilters;
-  base: SessionListViewFilters;
-  baseIncludeInactive: boolean;
-  updateFilters(filters: SessionListViewFilters): void;
-  setSource(source: SessionListViewFilters['source']): void;
-  setIncludeInactive(includeInactive: boolean): void;
-}>): void {
+export function restoreSessionListConditionToBase(
+  { fieldId, operator }: Pick<CollectionConditionModel['rows'][number], 'fieldId' | 'operator'>,
+  input: Readonly<{
+    filters: SessionListViewFilters;
+    base: SessionListViewFilters;
+    baseIncludeInactive: boolean;
+    updateFilters(filters: SessionListViewFilters): void;
+    setSource(source: SessionListViewFilters['source']): void;
+    setIncludeInactive(includeInactive: boolean): void;
+  }>,
+): void {
   if (fieldId === 'includeInactive') {
     input.setIncludeInactive(input.baseIncludeInactive);
     return;
@@ -421,7 +424,16 @@ export function restoreSessionListConditionToBase(fieldId: string, input: Readon
     return;
   }
   const facet = fieldId as keyof SessionListViewFilters;
-  const next: Record<string, unknown> = { ...input.filters, [facet]: input.base[facet] };
+  const conditions = sessionWorkFilterFields.find((field) => field.id === fieldId)?.conditions;
+  let value = input.base[facet];
+  if (conditions?.operators.includes('is') && conditions.operators.includes('is_not')) {
+    const current = toSessionListConditionFilter(input.filters, input.baseIncludeInactive);
+    const base = toSessionListConditionFilter(input.base, input.baseIncludeInactive);
+    const saved = conditions.project(base).find((condition) => condition.operator === operator);
+    const restored = saved ? conditions.replace(current, saved) : conditions.remove(current, operator);
+    value = restored[facet as keyof SessionListFilterV1];
+  }
+  const next: Record<string, unknown> = { ...input.filters, [facet]: value };
   if (next[facet] === undefined) delete next[facet];
   input.updateFilters(next as SessionListViewFilters);
 }
