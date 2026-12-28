@@ -46,6 +46,7 @@ import { DeploymentEnvironmentGetResultV1Schema } from '../deployments/deploymen
 import { mapApprovalCreatedBySurface } from './executor/approvalPreparation.js';
 
 import { createActionAutomationHttpPortV1, createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
+import { automationSubjectKeyV1 } from '../automations/automationSubjectV1.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { createApprovalAutomaticChecksV1 } from './executor/automaticApprovalContinuation.js';
 import { revokeMachineWithProviderCleanup } from '../machines/account/revokeWithProviderCleanup.js';
@@ -1966,6 +1967,42 @@ describe('createActionExecutor (approvals)', () => {
       actionId: 'ui.current_context.command.invoke', input,
     }));
     expect(approvalsCreate).not.toHaveBeenCalled();
+  });
+
+  it("tells a Bot's requester that a shared check was left out, also when another computer carries out the decision", async () => {
+    const input = { command: 'printf bot' };
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    const { signExternalActionApprovalInput: _sign, externalActionExecutionAuthorization: source, ...asked } =
+      sharedRequesterContext('machines.command.run', input);
+    if (!source) throw new Error('Expected admitted Session authorization');
+    const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(39));
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...source, binding: { ...source.binding, target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'action-1', target, input }) } });
+    const requests: ApprovalRequest[] = [];
+    const subject = { kind: 'machine' as const, serverId: 'stable-home', machineId: 'machine-1' };
+    const executor = createExecutor({
+      approvalsCreate: async ({ request }) => { requests.push(request as ApprovalRequest); return { artifactId: 'bot-approval' }; },
+      actionAutomations: createActionAutomationPortV1({ accountId: 'alice', settle: async () => undefined, seed: async () => ({ v: 1, rows: [
+        { automationId: 'shared-automation', triggerId: 'shared-trigger', triggerRevision: 1, workflowId: 'shared-workflow',
+          workflowRevision: 1, ownerAccountId: 'bob', reachesOthers: true, actionIds: ['machines.command.run'], phase: 'before', mode: 'wait',
+          onFailure: 'ask', subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject, 'shared-workflow') }] }) }),
+    });
+    const result = await executor.execute('machines.command.run', input, { ...asked, externalActionTarget: target,
+      defaultSessionMachineId: 'machine-1', externalActionExecutionAuthorization: authorization,
+      signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ authorizationToken: args.authorization.token,
+        actionId: args.actionId, target: args.target, input: args.input, privateKey: key.secretKey,
+        requesterConfirmation: args.requesterConfirmation, sessionTargetsV1: args.sessionTargetsV1 }) });
+    expect(requests, JSON.stringify(result)).toHaveLength(1);
+    expect(requests[0], JSON.stringify(requests[0])).toMatchObject({ requesterConfirmation: { requesterAccountId: 'bob' }, automaticChecks: { notices: [
+      { code: 'action_automation_skipped', reason: 'actorConsentUnavailableForRequester',
+        automationId: 'shared-automation', triggerId: 'shared-trigger', workflowId: 'shared-workflow' }] } });
+
+    // The requester's own app hands the decision to the computer that asked; its answer holds the result alone.
+    const executed = { ok: true as const, result: { ok: true as const, status: 'executed' as const } };
+    const requester = createExecutor({ approvalsGet: async () => requests[0], approvalRequestApprovedReplay: async () => executed });
+    await expect(requester.execute('approval.request.decide', { artifactId: 'bot-approval', decision: 'approve' })).resolves.toEqual({
+      ...executed, automationNotices: [expect.objectContaining({ code: 'action_automation_skipped',
+        reason: 'actorConsentUnavailableForRequester', triggerId: 'shared-trigger' })] });
   });
 
   it.each([

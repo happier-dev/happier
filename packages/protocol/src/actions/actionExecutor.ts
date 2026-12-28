@@ -171,7 +171,7 @@ import type { ReviewCommentV1 } from '../reviews/comments/v1.js';
 import { buildAcceptedReviewFindingsForVerifyV1,
   REVIEW_FINDINGS_VERIFY_AND_FIX_INSTRUCTIONS_V1, renderReviewFindingsForVerifyV1 } from '../reviews/reviewFindingsApplyInputV1.js';
 import { ReviewCommentGetResponseV1Schema } from '../reviews/comments/actions.js';
-import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, isActionOutcomeUnknownErrorCodeV1, projectApprovalExecutionOutcomeUnknownV1, projectActionExecuteFailure, parseActionExecuteFailure, projectActionFailureCauseV1 } from './actionExecutionResult.js';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, isActionOutcomeUnknownErrorCodeV1, projectApprovalExecutionOutcomeUnknownV1, projectActionExecuteFailure, parseActionExecuteFailure, projectActionFailureCauseV1, withActionAutomationNoticesV1 } from './actionExecutionResult.js';
 import { createApprovalReplay, detachApprovedWorkFromDecider } from './executor/approvalReplay.js';
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
@@ -10351,8 +10351,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             const forwarded = await deps.approvalRequestApprovedReplay({ artifactId, request: preview,
               decision, ...(triggerConsent ? { triggerConsent: triggerConsent } : {}), context: ctx, ...(ctx.actionRequestId ? { requestId: ctx.actionRequestId } : {}),
               ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            // The deciding computer answers with the bare result, so the request's own notices are added here.
             if (forwarded !== null) return !requesterDecision && builtInPreview.success
-              ? await settleForwardedApprovalDecision(artifactId, builtInPreview.data, ctx, forwarded) : forwarded;
+              ? await settleForwardedApprovalDecision(artifactId, builtInPreview.data, ctx, forwarded)
+              : withActionAutomationNoticesV1(forwarded, preview.automaticChecks?.notices);
             // The incumbent daemon keeps ordinary publication decisions in this
             // CAS owner. Only requester-specific decisions require forwarding.
             if (requesterDecision) return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
