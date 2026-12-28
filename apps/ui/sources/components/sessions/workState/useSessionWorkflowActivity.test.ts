@@ -1,3 +1,5 @@
+import * as React from 'react';
+import type { Message } from '@happier-dev/session-core/messages';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ActionsSettingsV1Schema, setActionApprovalOverride} from '@happier-dev/protocol/actions/actionSettings';
@@ -8,6 +10,8 @@ import { createSessionBoardOutcomeUnknownFailureV1, parseSessionBoardActionPortR
 import {
     createDeferred,
     makeSessionWorkflowActivityMetadata,
+    makeToolCall,
+    renderScreen,
     makeSessionWorkflowRunHeadline,
     makeSessionWorkflowRunSnapshot,
     renderHook,
@@ -33,6 +37,8 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock({ Platform: { OS: 'web' }, AppState: { currentState: 'active', addEventListener: vi.fn(() => ({ remove: vi.fn() })) } });
 });
 const fetchWorkflowRunSnapshot = vi.fn<(params: { sessionId: string; runId: string }) => Promise<SessionWorkflowRunSnapshotV1 | null>>();
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+const workflowRecordPage = vi.fn<(cursor: string | null) => { runs: SessionWorkflowRunSnapshotV1[]; nextCursor: string | null }>();
 const network = vi.hoisted(() => vi.fn<(url: string, init?: RequestInit) => Promise<Response>>());
 // Adapt Metro's lazy require to Vitest's module loader; return the real singleton.
 const runtimeModule = vi.hoisted(() => ({ sync: null as typeof import('@/sync/sync').sync | null }));
@@ -54,6 +60,16 @@ function json(value: unknown, status = 200) { return new Response(JSON.stringify
 
 const headlineRun = makeSessionWorkflowRunHeadline;
 const metadata = makeSessionWorkflowActivityMetadata;
+
+function storedWorkflow(value: SessionWorkflowRunSnapshotV1) {
+    const { runId } = value;
+    return {
+        id: `record-${runId}`,
+        address: { owner: 'host', namespace: 'activity', kind: 'workflow_run.v1', localId: `activity:workflow_run:v1:${runId}` },
+        content: { t: 'plain', v: value }, revision: value.recordRevision === '2' ? 'ssr1.AAAACHN5c3JlY18xAAAAAg' : 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
+        createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
+    };
+}
 
 function snapshot(runId: string, over: Partial<SessionWorkflowRunSnapshotV1> = {}): SessionWorkflowRunSnapshotV1 {
     return makeSessionWorkflowRunSnapshot({ runId, title: `Snapshot ${runId}`, ...over });
@@ -78,6 +94,8 @@ beforeEach(async () => {
     await TokenStorage.setCredentials({ token: 'e30.eyJzdWIiOiJhbGljZSJ9.signature' });
     fetchWorkflowRunSnapshot.mockReset();
     fetchWorkflowRunSnapshot.mockImplementation(async ({ runId }) => snapshot(runId));
+    workflowRecordPage.mockReset();
+    workflowRecordPage.mockReturnValue({ runs: [], nextCursor: null });
     network.mockReset();
     network.mockImplementation(async (url, init) => {
         const parsed = new URL(url);
@@ -91,15 +109,18 @@ beforeEach(async () => {
         if (parsed.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 1 });
         if (parsed.pathname === '/v1/account/encryption/currentness') return json({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
         if (parsed.pathname === '/v2/account/settings') return json({ content: null, version: 0 });
+        if (parsed.pathname === '/v2/sessions/sess_1/system-records'
+            && parsed.searchParams.get('owner') === 'host'
+            && parsed.searchParams.get('namespace') === 'activity'
+            && parsed.searchParams.get('kind') === 'workflow_run.v1') {
+            const page = workflowRecordPage(parsed.searchParams.get('cursor'));
+            return json({ records: page.runs.map(storedWorkflow), nextCursor: page.nextCursor, hasNext: page.nextCursor !== null });
+        }
         if (parsed.pathname.endsWith('/system-records/record')) {
             const localId = parsed.searchParams.get('localId')!;
             const runId = localId.replace(/^activity:workflow_run:v1:/, '');
             const value = await fetchWorkflowRunSnapshot({ sessionId: 'sess_1', runId });
-            return json({ record: value ? {
-                id: `record-${runId}`, address: { owner: 'host', namespace: 'activity', kind: 'workflow_run.v1', localId },
-                content: { t: 'plain', v: value }, revision: value.recordRevision === '2' ? 'ssr1.AAAACHN5c3JlY18xAAAAAg' : 'ssr1.AAAACHN5c3JlY18xAAAAAQ',
-                createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
-            } : null });
+            return json({ record: value ? storedWorkflow(value) : null });
         }
         return json({ error: `Unexpected route ${parsed.pathname}` }, 404);
     });
@@ -357,7 +378,51 @@ describe('useWorkflowRunForToolUseId — UIW4 tool-use-id join', () => {
         expect(fetchWorkflowRunSnapshot).not.toHaveBeenCalledWith({ sessionId: 'sess_1', runId: 'run_primary' });
     });
 
-    it('(c2) resolves null (not primaryRunId) when no run matches the tool id', async () => {
+    it('opens the oldest of six completed runs when the five-entry headline has lost its tool id', async () => {
+        const recentRuns = Array.from({ length: 5 }, (_, i) => headlineRun({
+            runId: `run_recent_${i}`, workflowToolUseId: `toolu_recent_${i}`, status: 'complete',
+        }));
+        const oldest = snapshot('run_oldest', { workflowToolUseId: 'toolu_oldest', title: 'The oldest detail', status: 'complete' });
+        workflowRecordPage.mockImplementation((cursor) => cursor === null
+            ? { runs: recentRuns.map((run) => snapshot(run.runId, { workflowToolUseId: run.workflowToolUseId, status: 'complete' })), nextCursor: 'older-page' }
+            : { runs: [oldest], nextCursor: null });
+        fetchWorkflowRunSnapshot.mockImplementation(async ({ runId }) => runId === oldest.runId ? oldest : null);
+        const hook = await renderForToolUseId({ metadata: metadata([], { recentRuns }), toolUseId: 'toolu_oldest' });
+        expect(hook.getCurrent().runHeadline).toBeNull();
+        expect(hook.getCurrent().detail).toMatchObject({ state: 'loaded', runId: oldest.runId, snapshot: { title: oldest.title } });
+        await hook.rerender({ metadata: metadata([], { recentRuns }), toolUseId: oldest.runId });
+        expect(hook.getCurrent().detail).toMatchObject({ state: 'loaded', runId: oldest.runId, snapshot: { title: oldest.title } });
+    });
+
+    it('Find searches stored Workflow detail absent from the headline and tool input', async () => {
+        const { createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+        const { TranscriptFindSurface } = await import('../transcript/find/TranscriptFindSurface');
+        const { createTranscriptFindModel } = await import('../transcript/find/useTranscriptFind');
+        const { buildChatListItems } = await import('../chatListItems');
+        const message: Message = { kind: 'tool-call', id: 'old-workflow-card', localId: null, createdAt: 1, children: [],
+            tool: makeToolCall({ id: 'toolu_oldest', name: 'Workflow', input: { name: 'Shell title' } }) };
+        workflowRecordPage.mockReturnValue({ runs: [snapshot('run_oldest', {
+            workflowToolUseId: message.tool.id, title: 'Searchable old detail', status: 'complete',
+        })], nextCursor: null });
+        const source = { ...createTestSessionTranscriptSource({ sessionId: 'sess_1', serverId, messages: [message] }), kind: 'app' as const };
+        let corpus: import('../transcript/find/useTranscriptFind').TranscriptFindCorpus = {
+            messages: [message], history: { isLoaded: true, hasOlder: false, isLoadingOlder: false },
+        };
+        const model = createTranscriptFindModel({ readCorpus: () => corpus, loadPage: null,
+            jumpToTarget: async (target) => ({ status: 'scrolled', target }), reveal: async () => {} });
+        model.open();
+        model.setQuery('Searchable old detail');
+        const screen = await renderScreen(React.createElement(TranscriptFindSurface, {
+            model, source, sessionId: 'sess_1', serverId, viewportRef: React.createRef(),
+            items: buildChatListItems({ messageIdsOldestFirst: [message.id], messagesById: { [message.id]: message }, pendingMessages: [] }),
+            publishCorpus: (next) => { corpus = next; }, measureMessage: () => null, contentHeight: 0, children: null,
+        }), { flushOptions: { cycles: 60 } });
+        try {
+            expect(model.status).toMatchObject({ kind: 'results', total: 1 });
+        } finally { await screen.unmount(); model.dispose(); }
+    });
+
+    it('reports a missing record after exhausting the scoped Workflow history', async () => {
         const md = metadata(
             [headlineRun({ runId: 'run_primary', workflowToolUseId: 'toolu_primary' })],
             { primaryRunId: 'run_primary' },
@@ -365,8 +430,8 @@ describe('useWorkflowRunForToolUseId — UIW4 tool-use-id join', () => {
         const hook = await renderForToolUseId({ metadata: md, toolUseId: 'toolu_unmatched' });
 
         expect(hook.getCurrent().runHeadline).toBeNull();
-        expect(hook.getCurrent().detail).toBeNull();
-        expect(fetchWorkflowRunSnapshot).not.toHaveBeenCalled();
+        expect(hook.getCurrent().detail).toMatchObject({ state: 'missing', reason: 'not_found' });
+        expect(fetchWorkflowRunSnapshot).not.toHaveBeenCalledWith({ sessionId: 'sess_1', runId: 'run_primary' });
     });
 
     it('(d) two different tool ids resolve two different runs independently (no cross-pollution)', async () => {

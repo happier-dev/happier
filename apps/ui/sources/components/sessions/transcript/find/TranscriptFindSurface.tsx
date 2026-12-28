@@ -17,7 +17,8 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { useSessionDebugInformationEnabled } from '@/sync/runtime/useSessionDebugInformationEnabled';
 import { useReviewRunsComments } from '@/components/sessions/reviews/findings/useReviewRunComments';
 import { collectStructuredMessageReviewRunTargets, structuredMessageFindUsesSessionMessages } from '../structured/StructuredMessageBlock';
-import { useWorkflowRunForToolUseId, resolveWorkflowRunHeadlineForToolUseId } from '@/components/sessions/workState/useSessionWorkflowActivity';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
+import { useWorkflowRunForToolUseId } from '@/components/sessions/workState/useSessionWorkflowActivity';
 import type { WorkflowRunDetailState } from '@/components/sessions/workState/sessionWorkflowActivityTypes';
 import type { SessionTranscriptSource } from '../source/types';
 import type { ChatTranscriptListItem } from '../chatListTypes';
@@ -195,7 +196,7 @@ function TranscriptFindActive(props: Props & Readonly<{
     }, [byId, ids, props.items, loadedMessages]);
     const workflowMessages = React.useMemo(() => messages.filter((message): message is Extract<Message, {kind:'tool-call'}> =>
         props.source.kind === 'app' && message.kind === 'tool-call'
-        && resolveWorkflowRunHeadlineForToolUseId(metadata, message.tool.id) !== null), [messages, metadata, props.source.kind]);
+        && normalizeToolNameForView(message.tool.name) === 'Workflow'), [messages, props.source.kind]);
     const reviewRunTargets = React.useMemo(() => collectStructuredMessageReviewRunTargets(messages, {
         canNavigate: props.source.navigate !== null, debugInformationEnabled,
     }), [messages, props.source.navigate, debugInformationEnabled]);
