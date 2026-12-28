@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { LayoutChangeEvent } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -53,7 +54,7 @@ async function mount({ field, transport, existingName }: typeof cases[number], w
     const screen = await renderScreen(<ModalProvider><Configuration /></ModalProvider>);
     const rows = screen.findByType(ValueRefRowsEditor).findAllByType(View)[0]!;
     await act(async () => {
-        rows.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 100 } } });
+        rows.props.onLayout!({ nativeEvent: { layout: { x: 0, y: 0, width, height: 100 } } } as LayoutChangeEvent);
     });
     return {
         screen, onCommit, existing,

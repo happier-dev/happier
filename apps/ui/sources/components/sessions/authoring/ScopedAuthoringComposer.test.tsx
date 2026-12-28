@@ -202,6 +202,7 @@ describe('ScopedAuthoringComposer', () => {
             custody={custody}
             scope={{ kind: 'session', sessionId: 's1', serverId: runtime.serverId }}
             document={{ text: 'Read @issue now', references: [reference], attachments: [] }}
+            attachmentsEnabled
             onChangeDocument={() => {}}
             placeholder="Describe the step"
         />);

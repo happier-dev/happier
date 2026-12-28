@@ -165,7 +165,7 @@ it.each([430, 390, 360].flatMap((width) => LANGUAGES.flatMap(([language, main, s
     if (text !== 1) setTextScale(text);
     const active = bar === 'main' ? 'settings' : 'chat';
     const layout = await measureBar(bar === 'main'
-        ? <MainAppTabBar activeTab="settings" selectedDestinationId="settings" onTabPress={() => {}} trailingAccessory={plus} more={() => moreTab}
+        ? <MainAppTabBar activeTab="sessions" selectedDestinationId="settings" onTabPress={() => {}} trailingAccessory={plus} more={() => moreTab}
             destinations={{ tabs: tabsOf(names), mainTabKeys: [], onPress: () => {} }} />
         : <CockpitTabBar activeSurface={active} barTestId={barId} tabs={tabsOf(names)} tabTestIdPrefix={prefix} layout={bar}
             opaqueBand={false} onSurfacePress={() => {}} metrics={resolveTabBarMetrics('regular', true)} trailing={moreTab} />,

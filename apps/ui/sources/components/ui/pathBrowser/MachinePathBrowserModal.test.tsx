@@ -443,7 +443,7 @@ describe('MachinePathBrowserModal', () => {
                 controllerMachineId: 'machine-1',
                 prepare: {
                     name: 'api-dev', serverId,
-                    run: async () => ({ kind: 'failed', code: 'provider_unavailable', message: null }),
+                    run: async () => ({ kind: 'failed' as const, code: 'provider_unavailable' as const, message: null }),
                 },
             }),
             readyTestId: 'path-browser-prepare-retry',
