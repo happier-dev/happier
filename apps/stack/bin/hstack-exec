@@ -302,16 +302,8 @@ run_here() {
   VITEST_FS_MODULE_CACHE_PATH="$state/cache/$(cksum 2>/dev/null <"$root/node_modules/.pnpm/lock.yaml" | tr ' ' -)"
   export VITEST_FS_MODULE_CACHE_PATH
   mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
-  if [ -z "$(find "$state/trimmed-cache" -mmin -10 2>/dev/null)" ]; then
-    touch "$state/trimmed-cache"
-    # Keeps the 6 GB that were used last, also of the tests started without this launcher, which use Vitest's own folder:
-    # it had 22 GB after one day. Vitest makes a missing entry anew. The disk records only the first time a file is read after a change; the
-    # change of mode, which changes nothing, makes the next time count again.
-    caches=("$state/cache" "$root"/node_modules/.vitest-cache)
-    (find "${caches[@]}" -type f -printf '%A@ %s %p\n' | sort -rn | awk '{ sum += $2 } sum > 6e9 { sub(/^[^ ]+ [^ ]+ /, ""); print }' \
-      | tr '\n' '\0' | nice xargs -0r rm -f
-      nice find "${caches[@]}" -type f -exec chmod u+rw {} +) </dev/null >/dev/null 2>&1 &
-  fi
+  # Also of the tests started without this launcher, which use Vitest's own folder: it had 22 GB after one day.
+  trim_cache "$state/trimmed-cache" 6e9 "$state/cache" "$root"/node_modules/.vitest-cache
   # Tests leave folders behind when they are stopped; they go with this one. Node's compile cache stays.
   # The runner of the Stack tests has a folder of its own, outside which they may change nothing.
   export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$state/cache/node}"
@@ -403,6 +395,18 @@ lock() {
 }
 
 free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
+
+# Keeps so many bytes of the folders, what was read last, every ten minutes and beside the run. Vitest makes a missing entry
+# anew. The disk records only the first time a file is read after a change; the change of mode, which changes nothing,
+# makes the next time count again.
+trim_cache() { # mark bytes folders...
+  local mark=$1 bytes=$2; shift 2
+  [ -z "$(find "$mark" -mmin -10 2>/dev/null)" ] || return 0
+  touch "$mark"
+  (find "$@" -type f -printf '%A@ %s %p\n' | sort -rn | awk -v most="$bytes" '{ sum += $2 } sum > most + 0 { sub(/^[^ ]+ [^ ]+ /, ""); print }' \
+    | tr '\n' '\0' | nice xargs -0r rm -f
+    nice find "$@" -type f -exec chmod u+rw {} +) </dev/null >/dev/null 2>&1 &
+}
 
 # What the runs that just started will still take, given what a small and a large one takes. Without this, many runs that
 # start at the same time all see the same free disk and memory and fill it together. Most small runs are done with
@@ -527,7 +531,9 @@ serve() { # checkout-id folder wait size places needs command...
   touch "$mirror/used"
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
   # What a run uses it holds by links of its own, so a kept file can go at any time.
-  [ "$(free_disk_mb "$base")" -ge 30000 ] || { find files -type f -cmin +1440 -delete; find cache -type f -cmin +240 -delete; }
+  [ "$(free_disk_mb "$base")" -ge 30000 ] || find files -type f -cmin +1440 -delete
+  # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
+  trim_cache trimmed-cache 12e9 cache
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
   places=${places:-$(default_places "$size")} needed=$(needed_memory "$size")
   said=''
@@ -708,7 +714,7 @@ run_there() {
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
   answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs after_me end_run link_modules lock kept_files free_disk_mb still_takes disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
+  functions=$(declare -f say discard end_programs after_me end_run link_modules lock kept_files free_disk_mb trim_cache still_takes disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
   # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then

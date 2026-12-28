@@ -1080,7 +1080,7 @@ test('a worker keeps disk free for the runs that have just started there', { ski
   assert.doesNotMatch(run('--worker', '--', 'echo', 'a.test.mjs').stderr, /waiting/);
 });
 
-test('what Vitest translated stays on a worker for the next run in the same place, and a run has few threads', { skip }, t => {
+test('what Vitest translated stays on a worker for the next run in the same place, and a run has few threads', { skip }, async t => {
   const { base, run, worker, write } = checkout(t);
   const command = ['sh', '-c', 'cd "$VITEST_FS_MODULE_CACHE_PATH" && ls && echo made >module && echo "$PWD ${VITEST_FS_MODULE_CACHE-on} $RAYON_NUM_THREADS $TOKIO_WORKER_THREADS $MIMALLOC_ALLOW_THP"'];
   const lines = ({ stdout, stderr }) => { assert.ok(stdout, stderr); return stdout.trim().split('\n'); };
@@ -1090,15 +1090,15 @@ test('what Vitest translated stays on a worker for the next run in the same plac
   assert.deepEqual(second.slice(0, -1), ['_metadata.json', 'module']);
   assert.equal(first.at(-1), second.at(-1));
   assert.match(first.at(-1), /cache\/large-1\/\S* on 8 4 0$/);
-  // It goes when the disk gets short, unless it is new.
+  // It goes when there is more than a worker keeps.
   const cached = join(first.at(-1).split(' ')[0], 'module');
-  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/bash\nexec /usr/bin/find "${@/#+240/-1}"\n', { mode: 0o755 });
-  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 29000000 0% /\n', { mode: 0o755 });
+  truncateSync(cached, 13e9);
+  rmSync(join(worker, '.happier-stack/run/trimmed-cache'), { force: true });
   assert.equal(run('--worker', '--', 'echo', 'ran').stdout, 'ran\n');
+  for (let i = 0; existsSync(cached) && i < 50; i++) await sleep(100);
   assert.equal(existsSync(cached), false);
   // What is kept names installed packages by their path, so another installation starts with nothing: with the paths of two
   // of them a run loads Vitest twice.
-  rmSync(join(base, 'worker-bin/df'));
   assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
   assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json', 'module']);
   write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', keywords: ['other'] }));
