@@ -354,6 +354,54 @@ describe('WorkspaceTitleBar', () => {
         expect(stateOf(screen).groups['group:1'].activeTabId).toBe('pinned');
     });
 
+    it('splits the visible tab when the saved selection is detached', async () => {
+        let initial = reduceWorkspaceState(createWorkspaceState(tab('visible')), {
+            type: 'openTab', groupId: 'group:1', tab: tab('detached'),
+        });
+        initial = reduceWorkspaceState(initial, {
+            type: 'setPresentation', tabId: 'detached', presentation: { windowId: 'other-window' },
+        });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={200} />, {
+            createNodeMock: windowMeasurement({ 'workspace-title-bar': { x: 0, width: 1440 },
+                'workspace-group-group_1': { x: 300, width: 1100 }, 'workspace-group-empty': { x: 850, width: 550 } }),
+        });
+        try {
+            expect(stateOf(screen).groups['group:1'].activeTabId).toBe('detached');
+            expect(screen.findByTestId('workspace-tab-detached')).toBeNull();
+            expect(screen.findByTestId('workspace-tab-visible')).not.toBeNull();
+            await act(async () => {
+                const layout = { nativeEvent: { layout: { width: 1100, height: 800, x: 0, y: 0 } } };
+                screen.findByTestId('split-canvas-host')?.props.onLayout(layout);
+                screen.findByTestId('split-canvas-leaf-interaction-surface-group:1')?.props.onLayout(layout);
+            });
+            await screen.pressByTestIdAsync('workspace-split-right');
+            await vi.waitFor(() => { expect(stateOf(screen).root.kind).toBe('split'); });
+            const state = stateOf(screen);
+            expect(state.groups['group:1'].tabIds).toEqual(['detached']);
+            expect(state.tabs.detached.presentation?.windowId).toBe('other-window');
+            expect(state.groups[state.focusedGroupId].tabIds).toEqual(['visible']);
+            expect(screen.findByTestId('workspace-tab-visible')).not.toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('withholds the title-bar split button when the pane has no visible tab', async () => {
+        const initial = reduceWorkspaceState(createWorkspaceState(tab('detached')), {
+            type: 'setPresentation', tabId: 'detached', presentation: { windowId: 'other-window' },
+        });
+        const screen = await renderScreen(<Harness initial={initial} clusterEndPx={200} />, {
+            createNodeMock: windowMeasurement({ 'workspace-title-bar': { x: 0, width: 1440 },
+                'workspace-group-group_1': { x: 300, width: 1100 } }),
+        });
+        try {
+            expect(screen.findByTestId('workspace-bar-segment-group:1')).not.toBeNull();
+            expect(screen.findByTestId('workspace-split-right')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('reserves the measured trailing control span, including a resize that hides a covered pane', async () => {
         const frames = windowMeasurement({
             'workspace-title-bar': { x: 0, width: 1440 },

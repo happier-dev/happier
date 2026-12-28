@@ -9,7 +9,8 @@ import { ChromeGlyph } from '@/components/ui/icons/chromeGlyphInk';
 import { DETAILS_TAB_STRIP_METRICS as M } from '@/components/appShell/panes/details/header/detailsTabHeaderMetrics';
 import { DOCUMENT_TAB_BAR_METRICS as B } from '@/components/ui/navigation/DocumentTabStrip';
 import { t } from '@/text';
-import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
+import { useOptionalWorkspaceNavigation, useWorkspacePresentationVisibility, type WorkspaceNavigationContextValue } from '../WorkspaceNavigationContext';
+import { selectWorkspaceVisibleGroup } from '../workspaceState';
 import { executeWorkspaceUiAction } from '../workspaceActionRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { WorkspaceGroupTabs } from './WorkspaceGroupTabs';
@@ -102,14 +103,18 @@ function WorkspaceTitleBarSegments(props: Readonly<{
 
 /** Split right for the focused pane, admitted by its measured width like every other split. */
 function WorkspaceSplitButton(props: Readonly<{ workspace: WorkspaceNavigationContextValue }>) {
-    const { workspace } = props;
-    const split = React.useCallback(() => {
-        const groupId = workspace.state.focusedGroupId;
-        fireAndForget(executeWorkspaceUiAction({ actionId: 'workspace.split', input: { groupId, direction: 'right' } }, href => {
-            const navigation = workspace.navigationForTab(workspace.state.groups[groupId].activeTabId);
+    const { state, desktopPresentation, navigationForTab } = props.workspace;
+    const presentation = useWorkspacePresentationVisibility(desktopPresentation);
+    const groupId = state.focusedGroupId;
+    const group = state.groups[groupId];
+    const tabId = group ? selectWorkspaceVisibleGroup(state, group, presentation).activeTabId : '';
+    if (!tabId) return null;
+    const split = () => {
+        fireAndForget(executeWorkspaceUiAction({ actionId: 'workspace.split', input: { groupId, tabId, direction: 'right' } }, href => {
+            const navigation = navigationForTab(tabId);
             (navigation.pushRetainingCurrent ?? navigation.push)(href);
         }), { tag: 'Workspace.split' });
-    }, [workspace]);
+    };
     return (
         <IconButton
             testID="workspace-split-right"
