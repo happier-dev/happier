@@ -17,21 +17,20 @@ import {
   TextField,
   useExecutePluginAction,
   usePluginHostApi,
-  usePluginSurfaceActivity,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import type { Site } from '../sites.js';
 import type { KeywordTracking } from '../keywordSearchEvidence.js';
 import type { readPlacedSiteKeywordTracking } from '../searchPerformance.js';
 import { keywordAdditionTermPrefix } from '../keywordAdditionIdentity.js';
-import { keywordLists } from '../keywords.js';
 import { useDataForSeoOffered } from './useDataForSeoResearch.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
 import { SeoKeywordLibrary, SeoSiteKeywords, type SeoPaidResearch } from './Keywords.js';
 import { KeywordGapSheet } from './KeywordGapSheet.js';
 import { BrokenBacklinksSheet } from './BrokenBacklinksSheet.js';
 import { AiMentionsSheet } from './AiMentionsSheet.js';
-import { useSeoAccountDataChanges } from './historyReads.js';
+import { keywordListChanges, useSeoAccountDataChanges, useSeoKeywordLists } from './historyReads.js';
+import { useSeoRead } from './useSeoRead.js';
 import {
   distinctLines,
   libraryRows,
@@ -40,7 +39,6 @@ import {
 } from './keywordModel.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoReadFailure } from './SeoReadFailure.js';
-import { useSeoRead } from './useSeoRead.js';
 import type { SeoAgentIntent } from './model.js';
 import { SOURCE_NAMES } from './sources.js';
 import { useSeoWords } from './useSeoWords.js';
@@ -49,56 +47,19 @@ import { formatSeoNumber } from './seoIntlCache.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
-const keywordListChanges = { kind: 'collection', collectionId: keywordLists.id } as const;
 
 type Page<T> = Readonly<{ items: readonly T[]; nextCursor: string | null }>;
-
-async function readAll<T>(
-  run: (
-    input: Record<string, unknown>,
-    signal: AbortSignal,
-  ) => Promise<unknown>,
-  signal: AbortSignal,
-): Promise<T[]> {
-  const items: T[] = [];
-  let cursor: string | null = null;
-  do {
-    const page = (await run(cursor ? { cursor } : {}, signal)) as Page<T>;
-    items.push(...page.items);
-    cursor = page.nextCursor;
-  } while (cursor);
-  return items;
-}
-
 export function SeoKeywordLibrarySurface(
   props: Readonly<{ listId: string | null }>,
 ) {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
-  const { active } = usePluginSurfaceActivity();
-  const exec = React.useCallback(
-    (localId: string) =>
-      (input: Record<string, unknown>, signal: AbortSignal) =>
-        host.executeAction(action(localId), input as never, {
-          signal,
-        }) as Promise<unknown>,
-    [host],
-  );
   const [selectedId, setSelectedId] = React.useState(props.listId);
   const [creating, setCreating] = React.useState(false);
   const [prompt, setPrompt] = React.useState('');
   const [addition, setAddition] = React.useState<{ listId: string; id: string } | null>(null);
-  const [read, retry] = useSeoRead(
-    (signal) => readAll<SeoKeywordList>(exec(SEO_ACTION_IDS.keywordsList), signal),
-    [exec],
-  );
-  useSeoAccountDataChanges(keywordListChanges, retry);
+  const [read, retry] = useSeoKeywordLists();
   const { value: siteInventory, refresh: refreshSites } = useSeoSites();
-  const wasActive = React.useRef(active);
-  React.useEffect(() => {
-    if (active && !wasActive.current && addition) retry();
-    wasActive.current = active;
-  }, [active, addition, retry]);
   const [discovery, retryDiscovery] = useDataForSeoOffered(host);
   const research: SeoPaidResearch = discovery.kind === 'ready'
     ? { kind: 'ready', estimate: null }

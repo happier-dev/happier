@@ -1,16 +1,16 @@
 import { useSeoWords } from './useSeoWords.js';
 import * as React from 'react';
-import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
+import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { readSocialAvailability } from './socialAvailability.js';
 import { defineUiSurface, LoadingState, usePluginHostApi } from '@happier-dev/plugin-ui';
-import { SEO_ACTION_IDS, SEO_PLUGIN_ID, socialPostsView, socialScheduledList } from '../seoActionIds.js';
+import { SEO_PLUGIN_ID, socialPostsView, socialScheduledList } from '../seoActionIds.js';
 import { SeoGrowthColumn } from './GrowthColumn.js';
 import { siteRows } from './model.js';
 import { SeoSiteForm } from './SiteForm.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoReadFailure } from './SeoReadFailure.js';
+import { useSeoKeywordLists } from './historyReads.js';
 
-const keywordsList = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
 /** The Posts page's tabs a person reaches from the column; each opens the page on that tab. */
 const SOCIAL_VIEWS = [
@@ -20,23 +20,6 @@ const SOCIAL_VIEWS = [
   { id: 'campaigns', icon: 'tag' },
 ] as const;
 
-async function readKeywordLists(host: PluginUiHostApi, signal: AbortSignal) {
-  const items: KeywordListRow[] = [];
-  let cursor: string | undefined;
-  do {
-    signal.throwIfAborted();
-    const page = await host.executeAction(keywordsList, cursor ? { cursor } : {}, { signal });
-    if (!page || typeof page !== 'object' || !('items' in page) || !Array.isArray(page.items)) {
-      throw new Error('The list is unavailable.');
-    }
-    items.push(...(page.items as KeywordListRow[]));
-    cursor = 'nextCursor' in page && typeof page.nextCursor === 'string' ? page.nextCursor : undefined;
-  } while (cursor);
-  return items;
-}
-
-type KeywordListRow = Readonly<{ id: string; name: string; terms: readonly unknown[] }>;
-
 function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedId: string | null; keywordListId: string | null | undefined }>) {
   const words = useSeoWords();
   const { text } = words;
@@ -45,7 +28,8 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
   const rows = React.useMemo(() => sites.value ? siteRows(sites.value, {}, words) : undefined, [sites.value, words]);
   // `null` while Social is not known to be installed; `needYou` is null when its post history could not be read.
   const [social, setSocial] = React.useState<Readonly<{ needYou: number | null }> | null>(null);
-  const [keywordLists, setKeywordLists] = React.useState<readonly KeywordListRow[] | null>(null);
+  const [keywordsRead] = useSeoKeywordLists();
+  const keywordLists = keywordsRead.kind === 'ready' ? keywordsRead.value : null;
   const [search, setSearch] = React.useState('');
   const [adding, setAdding] = React.useState(false);
   React.useEffect(() => {
@@ -63,18 +47,6 @@ function GrowthColumnSurface({ selectedId, keywordListId }: Readonly<{ selectedI
       if (!signal.aborted) setSocial(next);
     }).catch(() => {
       if (!signal.aborted) setSocial(null);
-    });
-    return () => controller.abort();
-  }, [host]);
-
-  React.useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    // The library is optional in the column: without Account storage the Keywords group is left out.
-    void readKeywordLists(host, signal).then((lists) => {
-      if (!signal.aborted) setKeywordLists(lists);
-    }).catch(() => {
-      if (!signal.aborted) setKeywordLists(null);
     });
     return () => controller.abort();
   }, [host]);

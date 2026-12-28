@@ -1611,7 +1611,7 @@ describe('Social scheduled publication', () => {
             expect(grouped).toHaveBeenCalledWith(goalFreeQuery);
             expect(grouped).toHaveBeenCalledWith({ operation: 'referralChannels', input: {
                 serverId: chosen.serverId, environmentId: chosen.environmentId, since: publishedAt, until: 3001,
-                attribution: { postKeys: [postKey, secondKey], goalEvents: ['signup'] },
+                attribution: { postWindows: [{ postKey, since: publishedAt }, { postKey: secondKey, since: 2500 }], goalEvents: ['signup'] },
             } });
             telemetryMachineId = project.machineId;
             await expect(host.invokeAction(SOCIAL_ACTIONS.metrics, input, fixture.context(3000))).resolves.toMatchObject({

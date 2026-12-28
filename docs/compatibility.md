@@ -15307,6 +15307,13 @@ measured for a publication whose window matches the whole result. Earlier
 strict 0.3 readers require matching Telemetry, Home, and client source when
 a response includes the field.
 
+A Social batch with different publication times sends `postWindows` in place
+of `postKeys`. Telemetry uses each window's start for the tagged landing
+and its attributed goals, within one Site read. The query result and stored
+events keep their shapes. Plain key selection and discovery continue to work.
+The Social writer, Home reader and collector reader ship this unreleased
+0.3 selector together.
+
 Unreleased 0.3 Telemetry accepts optional `evidence: "application"` on
 `capture/trace/get` and `kind: "log"` on `capture/query/get`. These selections
 keep application detail reads within ordinary source admission. Requests that

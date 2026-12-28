@@ -12,6 +12,7 @@ import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { plugin } from '../manifest.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID, SEO_SITES_RESOURCE_ID } from '../seoActionIds.js';
+import { keywordLists } from '../keywords.js';
 import { sites, type Site } from '../sites.js';
 import { renderSurface } from './GrowthColumnSurface.js';
 import { renderSurface as renderGrowthPage } from './SeoSurface.js';
@@ -93,6 +94,32 @@ it('opens Sites and Posts using the Site inventory and Social Action results', a
     { view: { pluginId: 'happier.social', localId: 'posts' }, input: { view: 'replies' } },
   ]);
   expect(socialInputs).toEqual([{ summary: true }]);
+});
+
+it('updates the Keywords navigation when the Account library changes', async () => {
+  const { readSitesResource } = await siteInventory([SITES[0]!]);
+  const listeners = new Set<(selection: { kind: string; collectionId: string }) => void>();
+  let terms = ['winter'];
+  mounted = await mountSeoSurface(context => cloneElement(renderSurface(context) as ReactElement<{ dataClient?: unknown }>, {
+    dataClient: { watchAccountData: async (selection: { kind: string; collectionId: string }, callback: () => void) => {
+      const notify = (changed: typeof selection) => {
+        if (selection.kind === changed.kind && selection.collectionId === changed.collectionId) callback();
+      };
+      listeners.add(notify);
+      return { dispose() { listeners.delete(notify); } };
+    } },
+  }), {
+    readSitesResource,
+    executeAction: ({ action }) => typeof action === 'object' && action.localId === SEO_ACTION_IDS.keywordsList
+      ? { items: [{ id: 'list-1', name: 'Winter', terms }], nextCursor: null }
+      : { needYou: 0 },
+  });
+  const button = () => Array.from(document.querySelectorAll('[role=button],button'))
+    .find(element => element.getAttribute('aria-label')?.includes('Winter'));
+  expect(button()?.getAttribute('aria-label')).toContain('1 keywords');
+  terms = [...terms, 'launch'];
+  await act(async () => { for (const notify of listeners) notify({ kind: 'collection', collectionId: keywordLists.id }); });
+  expect(button()?.getAttribute('aria-label')).toContain('2 keywords');
 });
 
 it('keeps Site navigation available when the Social Action is unavailable', async () => {

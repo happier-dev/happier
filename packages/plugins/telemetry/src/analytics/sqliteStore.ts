@@ -267,12 +267,16 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                         SELECT *, rowid AS sourceOrder, ${referrerAuthority} AS authority FROM analyticsEvents
                         WHERE ${where} AND (name = '${pageview}' OR name IN (SELECT value FROM json_each(?)))
                     ))`;
-                const { postKeys, goalEvents } = attribution;
+                const { postKeys, postWindows, goalEvents } = attribution;
+                const selectionParam = postWindows ?? postKeys;
                 const rows = await database.query<ReferralAttributionRow>(referralAttributionSql(source,
-                    "COUNT(DISTINCT NULLIF(actor, ''))", postKeys
-                        ? { predicate: 'attributedKey IN (SELECT value FROM json_each(?))' }
-                        : discoveredReferralPostLimit(attribution)),
-                [...params, JSON.stringify(goalEvents), ...(postKeys ? [JSON.stringify(postKeys)] : [])]);
+                    "COUNT(DISTINCT NULLIF(actor, ''))", postWindows
+                        ? { timed: true, predicate: `EXISTS (SELECT 1 FROM json_each(?) AS post
+                            WHERE json_extract(post.value, '$.postKey') = attributedKey
+                                AND json_extract(post.value, '$.since') <= landingAt)` }
+                        : postKeys ? { predicate: 'attributedKey IN (SELECT value FROM json_each(?))' }
+                            : discoveredReferralPostLimit(attribution)),
+                [...params, JSON.stringify(goalEvents), ...(selectionParam ? [JSON.stringify(selectionParam)] : [])]);
                 return projectReferralAttribution({ ...input, attribution }, rows);
             }
             const { where, params } = selection({ ...input, event: pageview });

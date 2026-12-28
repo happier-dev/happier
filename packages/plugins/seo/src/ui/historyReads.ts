@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { usePluginHostApi, usePluginHostReadiness, usePluginSurfaceActivity, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
 import { createPluginUiHostApiResourceClient, createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
-import { SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from '../seoActionIds.js';
+import { keywordLists } from '../keywords.js';
+import type { SeoKeywordList } from './keywordModel.js';
 import { shortSha, type SeoCrawl, type SeoCrawlList, type SeoDeployLabel, type SeoDiff } from './model.js';
 import { useSeoRead } from './useSeoRead.js';
 import type { SeoFormFactor } from './Speed.js';
@@ -36,6 +38,28 @@ export function useSeoAccountDataChanges(selection: AccountDataSelection | null,
     }).catch(() => { /* Reads still have their ordinary recovery actions. */ });
     return () => { controller.abort(); watch?.dispose(); };
   }, [active, data, onChange, selection]);
+}
+
+export const keywordListChanges = { kind: 'collection', collectionId: keywordLists.id } as const;
+const keywordListAction = { pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.keywordsList };
+
+export function useSeoKeywordLists() {
+  const host = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
+  const result = useSeoRead(active ? async signal => {
+    const items: SeoKeywordList[] = [];
+    let cursor: string | null = null;
+    do {
+      signal.throwIfAborted();
+      const page = await host.executeAction(keywordListAction, cursor ? { cursor } : {}, { signal }) as
+        { items: readonly SeoKeywordList[]; nextCursor: string | null };
+      items.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor);
+    return items;
+  } : null, [host]);
+  useSeoAccountDataChanges(keywordListChanges, result[1]);
+  return result;
 }
 
 // The Site operand selects the placed reads. A legacy full SEO dataKv hint also matches it.

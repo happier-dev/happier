@@ -69,10 +69,15 @@ const webVitalsInput = {
 };
 const referralAttribution = z.strictObject({
     postKeys: z.optional(z.array(boundedText(128)).check(z.minLength(1))),
+    postWindows: z.optional(z.array(z.strictObject({ postKey: boundedText(128), since: integer })).check(z.minLength(1))),
     /** Empty reads each post's visits alone. */
     goalEvents: z.array(conversionGoalEvent),
-}).check(z.refine(({ postKeys, goalEvents }) =>
-    maximumAttributionPosts(goalEvents) >= (postKeys ? new Set(postKeys).size : 1)));
+}).check(z.refine(({ postKeys, postWindows, goalEvents }) => {
+    const maximum = maximumAttributionPosts(goalEvents);
+    if (!postWindows) return maximum >= (postKeys ? new Set(postKeys).size : 1);
+    return postKeys === undefined && postWindows.length <= maximum
+        && new Set(postWindows.map(window => window.postKey)).size === postWindows.length;
+}));
 const referralChannelsInput = z.strictObject({ ...address, ...time, attribution: z.optional(referralAttribution) });
 export const HostedAnalyticsOverviewInputV1Schema = projectZodProtocolSchema(
     z.strictObject({ ...address, ...selection, bucketMs: positive, limit: page.limit, includeVisitMetrics: z.optional(z.literal(true)) })

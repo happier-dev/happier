@@ -458,12 +458,18 @@ export function createClickHouseAnalyticsStore(options: {
                     actor_id AS actor, utm_medium, ${referrerHostname} AS host,
                     if(name = '${pageview}', JSONExtractString(properties['${ANALYTICS_PUBLICATION_CAMPAIGN_KEY}']), '') AS landingKey
                     FROM analytics_events FINAL WHERE ${where} AND (name = '${pageview}' OR has({goalEvents:Array(String)}, name))`;
-                const { postKeys, goalEvents } = attribution;
+                const { postKeys, postWindows, goalEvents } = attribution;
+                const selected: Bindings = postWindows ? {
+                    postKeys: postWindows.map(window => window.postKey),
+                    postStarts: postWindows.map(window => window.since),
+                } : postKeys ? { postKeys } : {};
                 const rows = await query<ReferralAttributionRow>(referralAttributionSql(source,
-                    "uniqExact(nullIf(actor, ''))", postKeys
-                        ? { predicate: 'has({postKeys:Array(String)}, attributedKey)' }
-                        : discoveredReferralPostLimit(attribution)),
-                { ...params, ...(postKeys ? { postKeys } : {}), goalEvents }, input.signal);
+                    "uniqExact(nullIf(actor, ''))", postWindows
+                        ? { timed: true, predicate: `arrayExists((postKey, postStart) -> postKey = attributedKey AND postStart <= landingAt,
+                            {postKeys:Array(String)}, {postStarts:Array(Int64)})` }
+                        : postKeys ? { predicate: 'has({postKeys:Array(String)}, attributedKey)' }
+                            : discoveredReferralPostLimit(attribution)),
+                { ...params, ...selected, goalEvents }, input.signal);
                 return projectReferralAttribution({ ...input, attribution }, rows);
             }
             const { where, params } = selection({ ...input, event: pageview });

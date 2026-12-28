@@ -434,10 +434,9 @@ function storeContract(open: () => Promise<StoreFixture>) {
         const newer = post('newer', 3);
         const signal = new AbortController().signal;
         const read = async (rows: readonly (typeof older)[], legacy = false) => {
-            const readSiteAnalytics = vi.fn(async (_siteId: string, window: { since: number; until: number; postKeys: string[] }) => {
-                const { postKeys, ...time } = window;
+            const readSiteAnalytics = vi.fn<Parameters<typeof readPostSiteVisits>[1]['readSiteAnalytics']>(async (_siteId, time, selection) => {
                 const result = await store.queryReferralChannels({ ...time, partition,
-                    attribution: { postKeys, goalEvents: ['subscription'] } });
+                    attribution: { ...selection, goalEvents: ['subscription'] } });
                 if (legacy && result.attribution) {
                     const { since, until, observedEntries, posts } = result.attribution;
                     return { ...result, attribution: { since, until, observedEntries, posts } };
@@ -476,10 +475,16 @@ function storeContract(open: () => Promise<StoreFixture>) {
         const batchedNewer = covered.get(newer.id);
         expect.soft(batchedNewer).not.toHaveProperty('observedEntries');
 
-        await store.ingest(partition, [{ id: 'tagged-entry', at: now - 2 * dayMs + 124, name: '$pageview',
-            properties: { happier_post: newer.publicToken! } }]);
+        await store.ingest(partition, [
+            { id: 'preview', at: now - 4 * dayMs, name: '$pageview', actorId: 'editor',
+                properties: { happier_post: newer.publicToken! } },
+            { id: 'preview-goal', at: now - 2 * dayMs, name: 'subscription', actorId: 'editor' },
+            { id: 'tagged-entry', at: now - 3 * dayMs, name: '$pageview', actorId: 'reader',
+                properties: { happier_post: newer.publicToken! } },
+            { id: 'tagged-goal', at: now - 2 * dayMs, name: 'subscription', actorId: 'reader' },
+        ]);
         for (const visits of [await read([newer]), await read([older, newer]), await read([older, newer], true)]) {
-            expect(visits.get(newer.id)).toMatchObject({ status: 'available', count: 1 });
+            expect.soft(visits.get(newer.id)).toMatchObject({ status: 'available', count: 1, goals: [{ event: 'subscription', count: 1 }] });
         }
     });
 

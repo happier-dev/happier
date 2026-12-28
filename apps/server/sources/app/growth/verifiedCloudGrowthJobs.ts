@@ -111,13 +111,13 @@ export async function executeCloudGrowthLearning(input: Readonly<{
                     nextCursor: page.nextAfterId ?? null };
             },
             readSiteVisits: rows => readPostSiteVisits(rows, { invokedAtMs, signal,
-                async readSiteAnalytics(siteId, { postKeys, ...window }) {
+                async readSiteAnalytics(siteId, window, selection) {
                     const site = siteAnalytics.get(siteId);
                     if (!site) return null;
                     try {
                         analytics ??= createGrowthAnalyticsReader(requesterAccountId, env, signal);
                         return await (await analytics)('referralChannels', { ...window, environmentId: site.environmentId,
-                            attribution: { postKeys, goalEvents: site.goalEvent ? [site.goalEvent] : [] } });
+                            attribution: { ...selection, goalEvents: site.goalEvent ? [site.goalEvent] : [] } });
                     } catch (error) {
                         signal.throwIfAborted();
                         if (isPluginError(error)) throw error;

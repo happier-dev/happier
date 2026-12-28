@@ -289,15 +289,17 @@ function attributedPost(row: SavedPostValue, before: number): AttributedPost | n
         ? { siteId: attributionSiteId, publicToken, publishedAt } : null;
 }
 
+type SiteAttribution = NonNullable<ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse>['attribution']>;
 type SiteVisitReader = Readonly<{
     signal: AbortSignal;
     invokedAtMs: number;
-    readSiteAnalytics(siteId: string, input: { since: number; until: number; postKeys: string[] }): Promise<unknown>;
+    readSiteAnalytics(siteId: string, window: { since: number; until: number },
+        selection: Pick<SiteAttribution, 'postKeys' | 'postWindows'>): Promise<unknown>;
 }>;
 
 function machineSiteVisitReader(context: PluginInvocationContext): SiteVisitReader {
     const { services, signal, invokedAtMs } = context;
-    return { signal, invokedAtMs, async readSiteAnalytics(siteId, { postKeys, ...window }) {
+    return { signal, invokedAtMs, async readSiteAnalytics(siteId, window, selection) {
         const site = await readAuthorizedSite(siteId, context);
         if (!site.environmentId) return null;
         const address = { serverId: site.serverId, environmentId: site.environmentId };
@@ -305,7 +307,7 @@ function machineSiteVisitReader(context: PluginInvocationContext): SiteVisitRead
             localMachineId: context.chosenMachine?.machineId, accountAction: seoCollectorAnalyticsReadRef,
         });
         return read({ operation: 'referralChannels', input: { ...address, ...window,
-            attribution: { postKeys, goalEvents: site.conversionGoalEvent ? [site.conversionGoalEvent] : [] } } });
+            attribution: { ...selection, goalEvents: site.conversionGoalEvent ? [site.conversionGoalEvent] : [] } } });
     } };
 }
 
@@ -314,20 +316,24 @@ async function readSiteVisits(siteId: string, posts: readonly AttributedPost[], 
     const { signal, invokedAtMs } = reader;
     const every = (visits: SiteVisits) => () => visits;
     try {
-        const result = await reader.readSiteAnalytics(siteId, {
-            since: Math.min(...posts.map(post => post.publishedAt)), until: invokedAtMs + 1,
-            postKeys: posts.map(post => post.publicToken),
-        });
+        // Posts can carry the same explicit link key. It counts from its first publication.
+        const starts = new Map<string, number>();
+        for (const post of posts) starts.set(post.publicToken, Math.min(starts.get(post.publicToken) ?? Infinity, post.publishedAt));
+        const since = Math.min(...starts.values());
+        const result = await reader.readSiteAnalytics(siteId, { since, until: invokedAtMs + 1 },
+            [...starts.values()].every(start => start === since)
+                ? { postKeys: [...starts.keys()] }
+                : { postWindows: [...starts].map(([postKey, start]) => ({ postKey, since: start })) });
         if (result === null) return every(unavailableVisits);
         const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.result.safeParse(result);
         if (!parsed.success) return every({ ...unavailableVisits, code: 'analytics_result_unavailable' });
         const attribution = parsed.data.attribution;
         if (!attribution) return every(unavailableVisits);
-        const { since, lastEntryAt, observedEntries } = attribution;
+        const { since: measuredSince, lastEntryAt, observedEntries } = attribution;
         const byToken = new Map(attribution.posts.map(post => [post.postKey, post]));
         return ({ publicToken, publishedAt }: AttributedPost): SiteVisits => {
             const measured = byToken.get(publicToken);
-            const sameWindow = publishedAt === since;
+            const sameWindow = publishedAt === measuredSince;
             // Older Analytics responses only establish coverage for the whole window.
             const covered = lastEntryAt === undefined ? sameWindow && observedEntries > 0 : lastEntryAt >= publishedAt;
             if (!measured || (measured.siteClicks === 0 && !covered)) return unavailableVisits;
