@@ -3,11 +3,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { reportPopoverContentLayout } from '@/dev/testkit/harness/popoverHarness';
-import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -269,6 +270,18 @@ describe('Workflow sibling read recovery', () => {
             return { body: { invocations: [occurrence.index], parentRevision: 2, keyCensus: invocationPage(root, 2).keyCensus,
                 progressEnvelopesByInvocationId: { [occurrence.index.id]: occurrence.envelope } } };
         } });
+        const sourceInputs = { source: 'inspected run' };
+        const sourceProject = { machineId: 'original-machine', directory: '/original-project' };
+        const runDetail = WorkflowRunGetResultV1Schema.parse({
+            run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: scope.accountId, machineId: sourceProject.machineId,
+                origin: { kind: 'direct' }, sourceArtifactId }),
+            definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+            acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: sourceInputs,
+                machineId: sourceProject.machineId, executionTarget: { kind: 'session' }, origin: { kind: 'direct' },
+                materializedLeaves: [], frozenChildren: {},
+                workspaceTarget: { project: { ...sourceProject, checkoutRootPath: sourceProject.directory } },
+            },
+        });
         const onTestStep = vi.fn();
         const onSelectDebugOccurrence = vi.fn();
         function Overlay() {
@@ -279,7 +292,7 @@ describe('Workflow sibling read recovery', () => {
             } : null);
             return <WorkflowStepIoOverlay draftStore={draftStore} blockId="analyze" editable compact initialTab="settings"
                 anchorRef={React.useRef(null)} onChange={() => {}} onInsertPromptValue={() => {}} onClose={() => {}} renderStepTab={null} settings={null}
-                runId={runId} runChoices={[]} onSelectRun={() => {}} runDefinition={definition} runHistory={history} runLifetime={lifetime}
+                runId={runId} runChoices={[]} onSelectRun={() => {}} runDefinition={definition} runDetail={runDetail} runHistory={history} runLifetime={lifetime}
                 debugCut={cut} onSelectDebugOccurrence={occurrence => { onSelectDebugOccurrence(occurrence); setCut(occurrence); }}
                 canSeedRun pinScope={{ scope, workflowId: sourceArtifactId }} onTestStep={onTestStep} testIDPrefix="editor" />;
         }
@@ -323,7 +336,7 @@ describe('Workflow sibling read recovery', () => {
             const pin = { occurrencePath: first.invocationPath, output: 'First item output' };
             expect(readWorkflowPinnedOutputs(scope, sourceArtifactId)).toEqual([pin]);
             expect(onTestStep).toHaveBeenLastCalledWith({ fromOccurrencePath: first.invocationPath, mockOutputs: [],
-                seed: { seededFromRunId: runId, sourceAttemptId: first.index.id } });
+                seed: { seededFromRunId: runId, sourceAttemptId: first.index.id }, sourceInputs, sourceProject });
             if (debug) expect(onSelectDebugOccurrence).toHaveBeenCalledWith({ fromOccurrencePath: first.invocationPath, sourceAttemptId: first.index.id });
             expect(opened).toEqual(['analyze-1', 'analyze-0']);
         } finally {
