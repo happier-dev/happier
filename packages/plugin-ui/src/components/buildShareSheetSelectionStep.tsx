@@ -289,8 +289,8 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         // else. A fixed people list already shown as suggestions needs Browse only for its next page.
         const browsable = !refusal && (source.resolveCandidates !== undefined || source.hasMore
             || (source.candidates.length > 0 && !(kind === 'account' && suggestionsShown)));
-        const teamSearchCanContinue = searching && kind === 'team' && source.hasMore;
-        const browseRow = !input.directoryKind && (!input.tabbed || teamSearchCanContinue) && browsable;
+        const searchCanContinue = searching && (kind === 'account' || kind === 'team') && source.hasMore;
+        const browseRow = !input.directoryKind && (!input.tabbed || searchCanContinue) && browsable;
         if (suggestionsShown && !refusal) suggestionSections.push(sourceSection(source, browseRow));
         const controls: SelectionListOption[] = [];
         const failure = source.status === 'error' && source.error

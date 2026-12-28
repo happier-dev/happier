@@ -758,6 +758,41 @@ describe('ShareSheet full presentation', () => {
             expect(added).toEqual([{ kind: 'account', accountId: 'sam-o' }]);
         });
 
+        it('keeps an existing exact grant and offers the longer name as a suggestion', async () => {
+            const longer = presentSharePrincipal({ ref: { kind: 'account', accountId: 'ari-long' }, name: 'Ariana Novak' });
+            const addPrincipal = vi.fn();
+            const sheet = (query: string) => <ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, grants: [{ grant: ari.ref, principal: ari,
+                    level: { kind: 'editable', value: 'view', options: ['view'] }, removal: { kind: 'allowed' },
+                    operation: { kind: 'idle' } }], directory: { ...directory(() => [longer]), query } }}
+                actions={{ ...actions, addPrincipal }}
+                adapter={peopleAdapter} presentation="full" testID="document-share-editor" />;
+            const screen = await renderScreen(sheet('Ari Novak'));
+            await screen.pressByTestIdAsync('document-share-invite');
+            await flushHookEffects();
+            expect(addPrincipal).not.toHaveBeenCalled();
+            expect(screen.findByTestId('document-share-grant-account:ari')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.findByTestId('document-share-candidate-account:ari-long')).not.toBeNull());
+
+            await screen.update(sheet('Arian'));
+            await screen.pressByTestIdAsync('document-share-invite');
+            await vi.waitFor(() => expect(addPrincipal).toHaveBeenCalledExactlyOnceWith(longer.ref));
+        });
+
+        it('leaves the choice between two people of one name when one of them already has access', async () => {
+            const namesake = presentSharePrincipal({ ref: { kind: 'account', accountId: 'ari-other' }, name: 'Ari Novak' });
+            const addPrincipal = vi.fn();
+            const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST}
+                model={{ ...peopleModel, grants: [{ grant: ari.ref, principal: ari,
+                    level: { kind: 'editable', value: 'view', options: ['view'] }, removal: { kind: 'allowed' },
+                    operation: { kind: 'idle' } }], directory: { ...directory(() => [namesake]), query: 'Ari Novak' } }}
+                actions={{ ...actions, addPrincipal }}
+                adapter={peopleAdapter} presentation="full" testID="document-share-editor" />);
+            await screen.pressByTestIdAsync('document-share-invite');
+            await vi.waitFor(() => expect(screen.findByTestId('document-share-candidate-account:ari-other')).not.toBeNull());
+            expect(addPrincipal).not.toHaveBeenCalled();
+        });
+
         it('falls through to the Teams when no person matches, and adds nobody when nothing does', async () => {
             const added: unknown[] = [];
             const render = (query: string) => renderScreen(<ShareSheet host={SHARE_SHEET_HOST}

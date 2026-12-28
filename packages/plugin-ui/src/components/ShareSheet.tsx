@@ -41,15 +41,17 @@ export type ShareSheetProps<TRow extends ShareGrantRowModel> = Readonly<{
  */
 async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetModel<TRow>, query: string,
     signal: AbortSignal): Promise<readonly ShareCandidateRowModel[] | null> {
-    const present = new Set(model.grants.map(row => row.principal.key));
-    if (model.owner) present.add(model.owner.principal.key);
+    const current = model.owner ? [model.owner, ...model.grants] : model.grants;
+    const present = new Set(current.map(row => row.principal.key));
     const needle = query.toLocaleLowerCase();
-    const names = ({ principal }: ShareCandidateRowModel) => [
+    const names = ({ principal }: Pick<ShareCandidateRowModel, 'principal'>) => [
         principal.displayName,
         principal.handle,
         // A Group's secondary label is its Team, so it cannot identify the Group as a recipient.
         principal.ref.kind === 'group' ? undefined : principal.secondaryLabel,
     ].flatMap(name => name ? [name.toLocaleLowerCase()] : []);
+    const isExact = (row: Pick<ShareCandidateRowModel, 'principal'>) =>
+        names(row).some(name => name === needle || name === `@${needle}`);
     const found = new Map<string, ShareCandidateRowModel>();
     let incomplete = false;
     const reportIncomplete = () => { incomplete = true; };
@@ -61,11 +63,16 @@ async function findInvitees<TRow extends ShareGrantRowModel>(model: ShareSheetMo
             return [];
         }) : source.candidates.filter(row => names(row).some(name => name.includes(needle)));
         if (signal.aborted || incomplete) return null;
-        for (const row of rows) if (row.addition.kind !== 'blocked' && !present.has(row.principal.key)) found.set(row.principal.key, row);
+        for (const row of rows) found.set(row.principal.key, row);
     }
     const matches = [...found.values()];
-    const exact = matches.filter(row => names(row).some(name => name === needle || name === `@${needle}`));
-    return exact.length === 1 ? exact : matches;
+    const eligible = (rows: readonly ShareCandidateRowModel[]) =>
+        rows.filter(row => row.addition.kind !== 'blocked' && !present.has(row.principal.key));
+    const exact = matches.filter(isExact);
+    const exactKeys = new Set([...current.filter(isExact), ...exact].map(row => row.principal.key));
+    if (exactKeys.size === 0) return eligible(matches);
+    // Somebody of this name may already have access, or can't be added: only the person knows who was meant.
+    return exactKeys.size === 1 && eligible(exact).length === 1 ? exact : null;
 }
 
 /**
@@ -196,8 +203,10 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
             if (matches === null) { setAddingStarted(true); return; }
             const [match] = matches;
             if (match && matches.length === 1) { adding.current = match.principal.key; actions.addPrincipal(match.principal.ref); }
-            else if (match) setAddingStarted(true);
-            else host.announce(host.noMatchingPeople(query));
+            else {
+                setAddingStarted(true);
+                if (!match) host.announce(host.noMatchingPeople(query));
+            }
         }).finally(() => { if (inviteRequest.current === request) { inviteRequest.current = null; setInviting(false); } });
     };
     const rootStep = buildShareSheetSelectionStep(input);

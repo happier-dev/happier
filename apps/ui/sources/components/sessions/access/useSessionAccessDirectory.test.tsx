@@ -5,7 +5,7 @@ import { TeamGroupsListInputV1Schema } from '@happier-dev/protocol/teams/group';
 import { TeamsListInputV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { renderScreen } from '@/dev/testkit';
-import { buildShareSheetSelectionStep } from '@happier-dev/plugin-ui/components';
+import { buildShareSheetSelectionStep, ShareSheet } from '@happier-dev/plugin-ui/components';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { createDocumentShareAdapter } from '@/components/sharing/documents/documentShareAdapter';
 import { SelectionList } from '@/components/ui/selectionList';
@@ -157,6 +157,43 @@ describe('useSessionAccessDirectory', () => {
             { query: 'candidate_', cursor: null },
             { query: 'candidate_', cursor: 'account-page-2' },
         ]);
+    });
+
+    it('offers Browse instead of inviting one of two people on different pages', async () => {
+        const { serverId } = await serveAccountSearch(1, 'https://directory-browse.example.test');
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname !== '/v1/user/search') return Response.json({});
+            const second = url.searchParams.get('cursor') === 'page-two';
+            return Response.json({
+                users: [{ id: second ? 'alex-two' : 'alex-one', username: second ? 'alex-two' : 'alex-one',
+                    firstName: 'Alex', lastName: null, avatar: null, bio: null, status: 'none', publicKey: null }],
+                nextCursor: second ? null : 'page-two',
+            });
+        });
+        const noop = () => {};
+        const addPrincipal = vi.fn();
+        const adapter = { ...createDocumentShareAdapter({ artifactId: 'visual', kind: 'html',
+            grants: [], loading: false, readOnly: false, retryContent: noop }), composition: 'people' as const };
+        function DirectorySheet() {
+            const directory = useSessionAccessDirectory({ scope: { ...scope, serverId }, availability: 'available',
+                contextTeams: [], operations: NO_OPERATIONS, revision: 1, enabled: true, principalKinds: ['account'] });
+            return <ShareSheet host={SHARE_SHEET_HOST} adapter={adapter} presentation="full" testID="document-share-editor"
+                model={{ revision: 1, editable: true, stale: false, owner: null, grants: [],
+                    directory: { query: 'Alex', sections: directory.sections } }}
+                actions={{ setQuery: noop, retryDirectory: directory.retry, loadMore: directory.loadMore, addPrincipal,
+                    retryMutation: noop, setAccessLevel: noop, requestRemove: noop, confirmRemove: noop, cancelRemove: noop, explain: noop }} />;
+        }
+        const screen = await renderScreen(<DirectorySheet />);
+        const candidate = (id: string) => screen.findByTestId(`document-share-candidate-account:${id}`);
+        await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
+        await screen.pressByTestIdAsync('document-share-invite');
+        expect(addPrincipal).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync('document-share-browse:account');
+        await screen.pressByTestIdAsync('document-share-editor:list:pagination:more');
+        await vi.waitFor(() => expect(candidate('alex-two')).not.toBeNull());
+        expect(addPrincipal).not.toHaveBeenCalled();
     });
 
     it('keeps searched people after page three fails and retries that page until the query changes', async () => {

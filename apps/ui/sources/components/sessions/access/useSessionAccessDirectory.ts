@@ -651,7 +651,7 @@ export function useSessionAccessDirectory(input: Readonly<{
         const existing = pagesRef.current.account;
         // The resolver runs again when a continuation fails. Keep those pages until Retry uses their cursor.
         if (existing?.scopeKey === scopeKey && existing.query === query && (!existing.failed || existing.nextCursor)) {
-            if (existing.failed) reportIncomplete?.();
+            if (existing.failed || existing.nextCursor !== null) reportIncomplete?.();
             return applyOperations(existing.rows);
         }
         try {
@@ -676,6 +676,7 @@ export function useSessionAccessDirectory(input: Readonly<{
                 scopeKey,
             };
             setPages((current) => ({ ...current, account: next }));
+            if (next.nextCursor !== null) reportIncomplete?.();
             return applyOperations(next.rows);
         } catch (error) {
             if (currentScope.current === scopeKey && !signal.aborted) {
