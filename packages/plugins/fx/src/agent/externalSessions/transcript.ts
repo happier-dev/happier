@@ -35,7 +35,7 @@ const FX_JOURNAL_BOOKKEEPING = new Set(['set', 'closed', 'snapshot', 'child_spaw
   'input_accepted', 'input_delivered', 'input_withdrawn', 'turn_cancelling']);
 const FX_JOURNAL_ITEM_BOOKKEEPING = new Set(['recovery', 'model_recovery', 'own_resend', 'turn_closing', 'workspace_capture',
   'author', 'child_report', 'tool_running', 'assistant_running', 'context_note', 'runtime_context', 'toolbox_menu',
-  'toolbox_noted', 'turn_effort', 'model_call', 'tool_display_output', 'file_review']);
+  'toolbox_noted', 'turn_effort', 'model_call', 'tool_display_output', 'file_review', 'sent_rules']);
 
 class FxReplayYield extends Error {}
 
@@ -260,12 +260,15 @@ function createFxFrameParser(options: FrameParserOptions) {
     if (frame.kind !== 'item' || typeof frame.type !== 'string' || journalEnd !== null) return blockJournal();
     const kind = frame.type;
     if (FX_JOURNAL_ITEM_BOOKKEEPING.has(kind)) return;
+    if (kind !== 'turn_end' && kind !== 'interruption' && !Object.hasOwn(EVENT_FIELDS, kind)) {
+      // The checked frame has a known position in this turn. Report its gap and keep reading.
+      return unsupported(frame.seq, frame.ts);
+    }
     const consumeBody = (value: unknown) => {
       if (kind === 'turn_end' || kind === 'interruption') {
         journalEnd = { kind: kind === 'turn_end' ? 'turn_completed' : 'interrupted', value };
         return;
       }
-      if (!EVENT_FIELDS[kind]) return blockJournal();
       consumeEvent(frame.seq, frame.ts, kind, value, line.endOffsetBytes);
     };
     const data = frame.data;

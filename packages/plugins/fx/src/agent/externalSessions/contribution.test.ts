@@ -5,6 +5,7 @@ import { join, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
+import { crc32c } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createFxExternalSessionsContribution } from './contribution.js';
@@ -110,6 +111,38 @@ describe('FX v0.0.14 native External Sessions reader', () => {
     expect(await contribution.resolveSource?.(request)).toMatchObject({ ok: true, value: { accountingSource: {
       watchFileChanges: { files: expect.arrayContaining([currentPath]) },
     } } });
+  });
+
+  it.each(['sent_rules', 'future_note'])('reaches the committed answer after a native %s item', async type => {
+    const { contribution, invocation, source, sessionDir } = await fixture();
+    const remoteSessionId = 'w59GjpYn-yqg';
+    const currentPath = join(sessionDir, '..', 'v2', remoteSessionId, 'log.jsonl');
+    await mkdir(join(currentPath, '..'), { recursive: true });
+    const initial = await readFile(new URL('./__fixtures__/fx-0.0.19-initial.jsonl', import.meta.url), 'utf8');
+    // Replace a bookkeeping frame at the offset used by the FX 0.0.21 recording.
+    const lines = initial.trimEnd().split('\n');
+    const prefix = JSON.stringify({ v: 1, seq: 8, ts: 1796812633187, kind: 'item', turn: 1, type,
+      data: { workspace_root: '/native-fixture/work', instructions: 'Fixture workspace rules' },
+    }).slice(0, -1);
+    const crc = crc32c(Buffer.from(prefix)).toString(16).padStart(8, '0');
+    lines[7] = prefix + `,"crc":"${crc}"}`;
+    await writeFile(currentPath, lines.join('\n') + '\n');
+
+    const request = { ...invocation, source, remoteSessionId, maxItems: 40 };
+    const transcript = await contribution.pageTranscript({ ...request, direction: 'older' });
+    expect(transcript).toMatchObject({ ok: true, value: {
+      truncated: type === 'future_note',
+      items: expect.arrayContaining([
+        expect.objectContaining({ id: 'fx:7', messageRole: 'user', raw: {
+          role: 'user', content: { type: 'text', text: 'EXTERNAL_READER_QUERY_FIRST' },
+        } }),
+        expect.objectContaining({ id: 'fx:13', messageRole: 'agent', raw: expect.objectContaining({
+          content: { type: 'acp', agentId: 'fx', data: { type: 'message', message: 'EXTERNAL_READER_REPLY_FIRST' } },
+        }) }),
+      ]),
+    } });
+    expect(JSON.stringify(transcript)).not.toContain('Fixture workspace rules');
+    expect(JSON.stringify(transcript).includes('unsupported content block')).toBe(type === 'future_note');
   });
 
   it('hydrates the read_file result from the FX 0.0.19 session blob and keeps it searchable', async () => {
