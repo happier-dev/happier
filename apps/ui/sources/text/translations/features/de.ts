@@ -14238,6 +14238,7 @@ const machineDetailPageTranslations = { de: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? 'Darin läuft 1 Session. Sie endet' : `Darin laufen ${count} Sessions. Sie enden`} mit.`,
                 treeTitle: ({ name, count }) => `${name} und ${count} ${count === 1 ? 'Prozess' : 'Prozesse'} abbrechen?`,
                 treeBody: "Alles, was gestartet wurde, endet sofort. Die Unterhaltung bleibt erhalten; was nicht gespeichert war, geht verloren.",
+                workTreesBody: "Alles, was gestartet wurde, endet sofort. Was nicht gespeichert war, geht verloren.",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} endet sofort. Ungespeichertes geht verloren.`
                     : `${name} und ${count} ${count === 1 ? "Kindprozess" : "Kindprozesse"} enden sofort. Ungespeichertes geht verloren.`,

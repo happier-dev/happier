@@ -2472,6 +2472,7 @@ export const english = {
             hostedSessions: ({ count }: { count: number }) => `${count === 1 ? '1 session runs' : `${count} sessions run`} in it. Killing it ends ${count === 1 ? 'that session' : 'all of them'} too.`,
             treeTitle: ({ name, count }: { name: string; count: number }) => `Kill ${name} and its ${count} ${count === 1 ? 'process' : 'processes'}?`,
             treeBody: 'Everything it started ends at once. The conversation is kept; anything they hadn’t saved is lost.',
+            workTreesBody: 'Everything it started ends at once. Anything it hadn’t saved is lost.',
             workTreeBody: ({ name, count }: { name: string; count: number }) => count === 0
                 ? `${name} ends at once. Anything unsaved is lost.`
                 : `${name} and its ${count} child ${count === 1 ? "process" : "processes"} end at once. Anything unsaved is lost.`,

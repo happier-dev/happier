@@ -14237,6 +14237,7 @@ const machineDetailPageTranslations = { it: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? 'Qui è in esecuzione 1 sessione. Terminerà' : `Qui sono in esecuzione ${count} sessioni. Termineranno`} anche ${count === 1 ? 'quella' : 'quelle'}.`,
                 treeTitle: ({ name, count }) => `Terminare ${name} e i suoi ${count} ${count === 1 ? 'processo' : 'processi'}?`,
                 treeBody: "Tutto ciò che ha avviato termina subito. La conversazione resta; ciò che non era stato salvato va perso.",
+                workTreesBody: "Tutto ciò che ha avviato termina subito. Ciò che non era stato salvato va perso.",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} termina subito. Ciò che non è stato salvato va perso.`
                     : `${name} e i suoi processi figli (${count}) terminano subito. Ciò che non è stato salvato va perso.`,

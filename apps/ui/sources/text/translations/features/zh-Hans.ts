@@ -14124,6 +14124,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 hostedSessions: ({ count }) => `其中运行着 ${count} 个会话，它们也会结束。`,
                 treeTitle: ({ name, count }) => `强制结束 ${name} 及其 ${count} 个进程？`,
                 treeBody: "它启动的一切都会立即结束。对话会保留；尚未保存的内容会丢失。",
+                workTreesBody: "它启动的一切都会立即结束。尚未保存的内容会丢失。",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} 会立即结束。未保存的内容会丢失。`
                     : `${name} 及其 ${count} 个子进程会立即结束。未保存的内容会丢失。`,

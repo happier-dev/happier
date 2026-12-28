@@ -14262,6 +14262,7 @@ const machineDetailPageTranslations = { fr: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? '1 session y tourne. Elle s’arrêtera' : `${count} sessions y tournent. Elles s’arrêteront`} aussi.`,
                 treeTitle: ({ name, count }) => `Tuer ${name} et ses ${count} ${count === 1 ? 'processus' : 'processus'} ?`,
                 treeBody: "Tout ce qu’elle a lancé s’arrête aussitôt. La conversation est conservée ; ce qui n’était pas enregistré est perdu.",
+                workTreesBody: "Tout ce qu’il a lancé s’arrête aussitôt. Ce qui n’était pas enregistré est perdu.",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} s’arrête aussitôt. Tout ce qui n’a pas été enregistré est perdu.`
                     : `${name} et ses ${count} ${count === 1 ? "processus enfant" : "processus enfants"} s’arrêtent aussitôt. Tout ce qui n’a pas été enregistré est perdu.`,

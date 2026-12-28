@@ -14124,6 +14124,7 @@ const machineDetailPageTranslations = { es: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? 'En él se ejecuta 1 sesión. También terminará' : `En él se ejecutan ${count} sesiones. También terminarán`}.`,
                 treeTitle: ({ name, count }) => `¿Matar ${name} y sus ${count} ${count === 1 ? 'proceso' : 'procesos'}?`,
                 treeBody: "Todo lo que inició termina de inmediato. La conversación se conserva; lo que no se había guardado se pierde.",
+                workTreesBody: "Todo lo que inició termina de inmediato. Lo que no se había guardado se pierde.",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} termina de inmediato. Lo que no se haya guardado se pierde.`
                     : `${name} y sus procesos hijos (${count}) terminan de inmediato. Lo que no se haya guardado se pierde.`,

@@ -468,7 +468,7 @@ function pileNote(controller: ResourceProposalController): string | null {
       if (model.actionId !== 'machines.processes.kill') return t('resourceProposal.note.processes');
       // Only a Session has a conversation to keep, so the promise needs every listed process to belong to one.
       return t(controller.rows.every(row => (row.facts?.process?.owner ?? row.item.owner)?.kind === 'session')
-        ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreeBody');
+        ? 'machineProcesses.kill.treeBody' : 'machineProcesses.kill.workTreesBody');
     }
     return model.storageMode === 'delete'
       ? t('machineStorage.review.whereDeleteNote')

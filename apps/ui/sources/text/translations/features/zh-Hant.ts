@@ -14145,6 +14145,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 hostedSessions: ({ count }) => `其中執行著 ${count} 個工作階段，它們也會結束。`,
                 treeTitle: ({ name, count }) => `強制結束 ${name} 及其 ${count} 個程序？`,
                 treeBody: "它啟動的一切都會立即結束。對話會保留；尚未儲存的內容會遺失。",
+                workTreesBody: "它啟動的一切都會立即結束。尚未儲存的內容會遺失。",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} 會立即結束。未儲存的內容會遺失。`
                     : `${name} 及其 ${count} 個子程序會立即結束。未儲存的內容會遺失。`,

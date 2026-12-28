@@ -14184,6 +14184,7 @@ const machineDetailPageTranslations = { ja: translated({
                 hostedSessions: ({ count }) => `この中で ${count} 件のセッションが動いています。それらも終了します。`,
                 treeTitle: ({ name, count }) => `${name} と ${count} 個のプロセスを強制終了しますか？`,
                 treeBody: "起動したものはすべてすぐ終了します。会話は残りますが、保存されていないものは失われます。",
+                workTreesBody: "起動したものはすべてすぐ終了します。保存されていないものは失われます。",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} はすぐに終了します。保存されていない内容は失われます。`
                     : `${name} とその子プロセス ${count} 件はすぐに終了します。保存されていない内容は失われます。`,

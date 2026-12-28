@@ -1590,7 +1590,7 @@ describe('resource proposal card', () => {
   });
 
   it.each([
-    ['a terminal', { kind: 'terminal', terminalId: 'dev' }, 'machineProcesses.kill.workTreeBody'],
+    ['a terminal', { kind: 'terminal', terminalId: 'dev' }, 'machineProcesses.kill.workTreesBody'],
     ['a Session', { kind: 'session', sessionId: 'session-1' }, 'machineProcesses.kill.treeBody'],
   ] as const)('promises a kept conversation only when the tree to kill belongs to a Session (%s)', async (_name, owner, note) => {
     const ref = 'cHJvYzox';
@@ -1603,6 +1603,9 @@ describe('resource proposal card', () => {
       actionArgs: { machineId: MACHINE, tree: true, targets: [{ ref, expect: { level: 'proven', owner } }] },
       executionOriginV1: { ...base.executionOriginV1, actionId } })));
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(note));
+    // The card lists any number of processes, so its sentence must stand without a name or a count.
+    const { t: text } = await vi.importActual<typeof import('@/text')>('@/text');
+    expect(text(note)).toContain('Everything it started ends at once.');
   });
 
   it.each([

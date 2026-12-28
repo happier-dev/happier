@@ -14229,6 +14229,7 @@ const machineDetailPageTranslations = { ca: translated({
                 hostedSessions: ({ count }) => `${count === 1 ? 'S’hi executa 1 sessió. També acabarà' : `S’hi executen ${count} sessions. També acabaran`}.`,
                 treeTitle: ({ name, count }) => `Vols matar ${name} i els seus ${count} ${count === 1 ? 'procés' : 'processos'}?`,
                 treeBody: "Tot el que ha iniciat acaba de seguida. La conversa es conserva; el que no s’havia desat es perd.",
+                workTreesBody: "Tot el que ha iniciat acaba de seguida. El que no s’havia desat es perd.",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} s’atura de seguida. El que no s’ha desat es perd.`
                     : `${name} i els seus processos fills (${count}) s’aturen de seguida. El que no s’ha desat es perd.`,

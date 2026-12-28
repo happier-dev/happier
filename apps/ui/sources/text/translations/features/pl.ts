@@ -14264,6 +14264,7 @@ const machineDetailPageTranslations = { pl: translated({
                 hostedSessions: ({ count }) => `Działające w nim sesje: ${count}. One też się zakończą.`,
                 treeTitle: ({ name, count }) => `Zabić ${name} i procesy (${count})?`,
                 treeBody: "Wszystko, co uruchomiła, kończy się natychmiast. Rozmowa zostaje; to, czego nie zapisano, przepada.",
+                workTreesBody: "Wszystko, co uruchomił, kończy się natychmiast. To, czego nie zapisano, przepada.",
                 workTreeBody: ({ name, count }) => count === 0
                     ? `${name} zakończy się natychmiast. Niezapisane dane przepadną.`
                     : `${name} i jego procesy potomne (${count}) zakończą się natychmiast. Niezapisane dane przepadną.`,
