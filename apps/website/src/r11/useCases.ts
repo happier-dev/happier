@@ -1419,7 +1419,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'What can the Home see?',
-                a: 'In an end-to-end encrypted Account it stores encrypted content and the routing metadata it needs, never your code, prompts or tool output.',
+                a: 'In an end-to-end encrypted Account, your Home stores encrypted content and the routing details it needs. Your code, prompts and tool output stay private except where you choose to share them.',
             },
         ],
     },

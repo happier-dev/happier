@@ -23,6 +23,8 @@ A handoff exporter with live encryption keys for the Session's Account requires
 the receiver to prove that it belongs to that Account. The proof binds the
 Account, Machine, and endpoint IDs using the current Account key or an
 installation signing key confirmed by an Account-sealed binding.
+For ordinary file transfers and incoming private service forwards, Happier relies
+on the Home’s authorization for the connection’s identity.
 
 A new folder link takes the peer's custodian from the Home. A retained peer
 custodian takes precedence over the current Machine listing. When a saved folder
