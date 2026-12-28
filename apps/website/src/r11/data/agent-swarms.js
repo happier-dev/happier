@@ -1,392 +1,270 @@
-// Agent swarms (/features/agent-swarms): one lead, crews under it, work going down and results coming back up.
-// Truth: .project/plans/2026-12-20-goal-directed-work (COORDINATION.md, PLAN.md) and 2026-12-11-presets-and-crews; the default
-// depth is the account setting workDepthLimit. The pictures are frames of the approved labs goal-directed-work-1220 (launch,
-// progress/agents, team) and presets-crews-final. The goal, the first try and competing attempts belong to Software factory,
-// answering a set of questions to Decisions: this page links to them.
-// The one page-owned figure is the hero's tree, drawn on the shared .aui kit; its rules live in /features/agent-swarms.css (.sw-).
-import { mark as auiMark, spin as auiSpin, icon as auiIcon } from '../engines/aui.js';
-import { reduced } from '../engines/runtime.ts';
-
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+// Agent swarms (/features/agent-swarms): one lead, crews under it, crews under those. Ten live scenes (../scenes/agent-swarms) tell it,
+// each one familiar thing: a flock, the app's own /swarm, penguins, stacking dolls, a football team, two islands, a cable railway,
+// umbrellas, a fair, a washing line.
+// Truth: .project/plans/2026-12-20-goal-directed-work (COORDINATION.md, PLAN.md) and 2026-12-11-presets-and-crews; apps/docs
+// sessions/orchestrator, sessions/work, agents/crews, extending/subagents; the default depth is the account setting workDepthLimit. The pictures
+// are frames of the approved labs goal-directed-work-1220 (launch, progress/agents, team) and presets-crews-final. The goal, the first
+// try and competing attempts belong to Software factory, answering a set of questions to Decisions: this page links to them.
+import { facts } from '../scenes/markup.js';
+import * as dolls from '../scenes/agent-swarms/dolls.js';
+import * as fair from '../scenes/agent-swarms/fair.js';
+import * as flock from '../scenes/agent-swarms/flock.js';
+import * as islands from '../scenes/agent-swarms/islands.js';
+import * as lift from '../scenes/agent-swarms/lift.js';
+import * as penguins from '../scenes/agent-swarms/penguins.js';
+import * as pitch from '../scenes/agent-swarms/pitch.js';
+import * as rain from '../scenes/agent-swarms/rain.js';
+import * as start from '../scenes/agent-swarms/start.js';
+import * as washing from '../scenes/agent-swarms/washing.js';
 
 const FULL = [2880, 1800];
 const pic = (id, crop, alt, mcrop, size = FULL) => ({ r11: `agent-swarms/${id}`, size, crop, mcrop, alt });
-/** The lead's session and its Agents pane, without the app's sidebar; phones show the pane alone. */
-const beside = (id, alt, mcrop = [2024, 84, 760, 1000]) => pic(id, [640, 84, 2160, 1474], alt, mcrop);
-
-/* ── Hero: a release lead, two crews under it, and you on top ───────────────────────────────────────────────────────── */
-const AGENTS = {
-  lead: { name: 'Release lead', job: 'Ship 0.4 on web and API', mark: 'claude', by: 'Claude Code', on: 'MacBook Pro', say: 'Waiting on 2 crews' },
-  web: { name: 'Web lead', job: 'The pricing page', mark: 'claude', by: 'Claude Code', on: 'Mac Studio', say: 'Leading' },
-  webBuild: { name: 'Builder', job: 'Builds the page', mark: 'codex', by: 'Codex', on: 'Mac Studio', say: 'Working', tone: 'work' },
-  webReview: { name: 'Reviewer', job: 'Checks it on a phone', mark: 'claude', by: 'Claude Code', on: 'Mac Studio', say: 'Next' },
-  api: { name: 'API lead', job: 'The billing endpoints', mark: 'codex', by: 'Codex', on: 'devbox', say: 'Passed it up' },
-  apiBuild: { name: 'Builder', job: 'Moves billing to v2', mark: 'opencode', by: 'OpenCode', on: 'devbox', say: 'Asked you', tone: 'needs' },
-  apiReview: { name: 'Reviewer', job: 'Reads every change', mark: 'claude', by: 'Claude Code', on: 'cloud', say: 'Next' },
-};
-const sayHTML = ({ say, tone = '' }) => `${tone === 'work' ? auiSpin : tone === 'needs' ? '<i class="sw-dot"></i>' : tone === 'done' ? auiIcon('check', 13) : ''}${esc(say)}`;
-const card = (id) => {
-  const a = AGENTS[id];
-  return `<div class="sw-card" data-sw="${id}"><span class="sw-card__m">${auiMark(a.mark, 17)}</span><span class="sw-card__t"><b>${a.name}</b><span>${a.job}</span><small><span class="sw-by">${a.by} · </span>${a.on}</small></span><em class="sw-say" data-tone="${a.tone || ''}">${sayHTML(a)}</em></div>`;
-};
-const crew = (name, note, lead, ...kids) => `<li class="sw-crew"><p class="sw-crew__n">${name}<small>${note}</small></p>${card(lead)}<ul class="sw-kids">${kids.map((k) => `<li>${card(k)}</li>`).join('')}</ul></li>`;
-const ASK = { from: 'API builder asks', q: 'Keep the old API for 30 days?', a: ['Keep it', 'Remove it now'] };
-const DONE = { from: 'Release lead reports', q: '0.4 is ready. Both crews passed.' };
-const heroHTML = () => `<div class="aui sw">
-    <div class="sw-you" data-sw="you" data-tone="needs" tabindex="-1">
-      <p><small data-sw-from>${ASK.from}</small><b data-sw-q aria-live="polite">${ASK.q}</b></p>
-      <span class="sw-you__a" data-sw-ask>${ASK.a.map((t, i) => `<button type="button" class="${i ? 'sw-b' : 'sw-b sw-b--on'}" data-sw-a="${i}">${t}</button>`).join('')}</span>
-      <span class="sw-you__a" data-sw-end hidden><button type="button" class="sw-b" data-sw-again>Play again</button></span>
-    </div>
-    ${card('lead')}
-    <ul class="sw-crews">${crew('Web crew', 'Made for this release', 'web', 'webBuild', 'webReview')}${crew('API crew', 'Saved, used again', 'api', 'apiBuild', 'apiReview')}</ul>
-  </div>`;
-
-/** What happens while your answer waits, then what your answer does. [agent whose words change, words, tone] after a message
- *  has travelled `path` through the tree. Only words, tones and one travelling dot change, so nothing resizes. */
-const UP = { webBuild: ['webBuild', 'web'], webReview: ['webReview', 'web'], web: ['web', 'lead'], apiBuild: ['apiBuild', 'api'], apiReview: ['apiReview', 'api'], api: ['api', 'lead'] };
-const BEFORE = [
-  { path: ['apiBuild', 'api', 'lead', 'you'], tone: 'needs' },
-  { path: UP.webBuild, set: [['webBuild', 'Page is up', 'done']] },
-  { path: ['web', 'webReview'], set: [['webReview', 'Checking', 'work']] },
-  { path: UP.webReview, set: [['webReview', 'Passed', 'done'], ['web', 'Reporting']], wait: 1600 },
-  { path: UP.web, set: [['web', 'Done', 'done'], ['lead', 'Waiting on API']] },
-];
-const AFTER = [
-  { path: ['you', 'lead', 'api', 'apiBuild'], set: [['api', 'Leading'], ['apiBuild', 'Working', 'work']] },
-  { path: UP.apiBuild, set: [['apiBuild', 'Moved to v2', 'done']], wait: 1500 },
-  { path: ['api', 'apiReview'], set: [['apiReview', 'Checking', 'work']] },
-  { path: UP.apiReview, set: [['apiReview', 'Passed', 'done']], wait: 1500 },
-  { path: UP.api, set: [['api', 'Done', 'done']] },
-];
-function mountHero(stage) {
-  const root = stage.querySelector('.sw');
-  if (!root) return;
-  const at = (id) => root.querySelector(`[data-sw="${id}"]`);
-  const ask = root.querySelector('[data-sw-ask]');
-  const end = root.querySelector('[data-sw-end]');
-  const from = root.querySelector('[data-sw-from]');
-  const q = root.querySelector('[data-sw-q]');
-  const narrow = window.matchMedia('(max-width: 720px)');
-  let run = 0;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, reduced() ? 0 : ms));
-  const say = (id, words, tone = '') => {
-    const el = at(id).querySelector('.sw-say');
-    el.dataset.tone = tone;
-    el.innerHTML = sayHTML({ say: words, tone });
-  };
-  const reset = () => {
-    Object.entries(AGENTS).forEach(([id, a]) => say(id, a.say, a.tone));
-    at('you').dataset.tone = 'needs';
-    from.textContent = ASK.from;
-    q.textContent = ASK.q;
-    ask.hidden = false;
-    end.hidden = true;
-  };
-  const crewOf = (id) => (at(id).closest('.sw-crew') || at(id)).getBoundingClientRect();
-  /** The points between two cards, along the hairline that joins them. */
-  const leg = (a, b) => {
-    const o = root.getBoundingClientRect();
-    const [A, B] = [at(a).getBoundingClientRect(), at(b).getBoundingClientRect()];
-    const up = A.top > B.top;
-    const [hi, lo] = up ? [B, A] : [A, B];
-    const leadBox = a === 'lead' ? A : b === 'lead' ? B : null;
-    const hx = narrow.matches ? hi.left + 19 : hi.left + hi.width / 2;
-    const lx = lo.left + (narrow.matches ? 0 : lo.width / 2);
-    const turn = narrow.matches ? lo.top + lo.height / 2 : (hi === leadBox ? crewOf(up ? a : b).top : lo.top) - 13;
-    const pts = [[hx, hi.bottom], [hx, turn], [lx, turn], [lx, narrow.matches ? turn : lo.top]].map(([x, y]) => [x - o.left, y - o.top]);
-    return up ? pts.reverse() : pts;
-  };
-  const travel = async (path, tone) => {
-    if (reduced()) return;
-    for (let i = 1; i < path.length; i += 1) {
-      const pts = leg(path[i - 1], path[i]);
-      const len = pts.map((p, k) => (k ? Math.hypot(p[0] - pts[k - 1][0], p[1] - pts[k - 1][1]) : 0));
-      const total = len.reduce((n, l) => n + l, 0) || 1;
-      let sum = 0;
-      const dot = document.createElement('i');
-      dot.className = 'sw-go';
-      if (tone) dot.dataset.tone = tone;
-      root.append(dot);
-      const move = dot.animate(
-        pts.map(([x, y], k) => ({ transform: `translate(${x}px, ${y}px)`, offset: Math.min(1, (sum += len[k]) / total) })),
-        { duration: Math.max(420, total * 3.4), easing: 'ease-in-out', fill: 'both' },
-      );
-      await move.finished.catch(() => {});
-      dot.remove();
-    }
-  };
-  const play = async (beats, me) => {
-    for (const b of beats) {
-      await sleep(b.wait || 700);
-      while (document.hidden && me === run) await new Promise((r) => setTimeout(r, 500));
-      if (me !== run) return false;
-      await travel(b.path, b.tone);
-      if (me !== run) return false;
-      (b.set || []).forEach((s) => say(...s));
-    }
-    return true;
-  };
-  const settle = (beats) => beats.forEach((b) => (b.set || []).forEach((s) => say(...s)));
-  ask.addEventListener('click', async (e) => {
-    const b = e.target.closest('[data-sw-a]');
-    if (!b) return;
-    const me = (run += 1);
-    settle(BEFORE);
-    at('you').dataset.tone = '';
-    from.textContent = 'You answered';
-    q.textContent = `${ASK.a[+b.dataset.swA]}. Builder carries on.`;
-    ask.hidden = true;
-    at('you').focus({ preventScroll: true });
-    if (!(await play(AFTER, me))) return;
-    await sleep(500);
-    say('lead', 'Done', 'done');
-    await travel(['lead', 'you']);
-    if (me !== run) return;
-    from.textContent = DONE.from;
-    q.textContent = DONE.q;
-    end.hidden = false;
-  });
-  root.querySelector('[data-sw-again]').addEventListener('click', () => {
-    reset();
-    ask.querySelector('button').focus({ preventScroll: true });
-    run += 1;
-    if (!reduced()) play(BEFORE, run);
-  });
-  if (reduced()) return;
-  const io = new IntersectionObserver(
-    ([e]) => {
-      if (!e.isIntersecting) return;
-      io.disconnect();
-      if (!run) play([{ ...BEFORE[0], wait: 1800 }, ...BEFORE.slice(1)], (run += 1));
-    },
-    { threshold: 0.3 },
-  );
-  io.observe(root);
-}
+/** The part of the Agents pane a step is about, with its phone crop. */
+const pane = (id, crop, alt, mcrop = crop) => pic(id, crop, alt, mcrop);
+const more = (href, label) => `<p class="ed-more"><a href="${href}">${label} <span aria-hidden="true">→</span></a></p>`;
+/** A scene, what else is true about it, and the id older links use. */
+const scene = (id, s, list, link = '') => ({ html: `<article id="${id}">${s.html}</article>${facts(list)}${link}`, mount: s.mount, bleed: true });
 
 export default {
   docs: 'https://docs.happier.dev/sessions/orchestrator',
 
+  // The look around live scenes, and its styles.
+  look: 'scenes',
+  styles: ['scenes'],
+
   hero: {
     layout: 'center',
-    title: 'One lead. A whole swarm of&nbsp;agents.',
-    lede: 'A swarm is a lead agent with crews working under it. Work goes down, answers and results come back up, and you can step in anywhere.',
-    stage: heroHTML(),
-    mount: mountHero,
-    cap: 'One release, two crews, one question for you.',
-    disc: '0.5,0.12,1.15',
+    title: 'Lead hundreds of agents.<br>Talk to one.',
+    lede: 'An agent swarm is one lead with crews working under it, from as many makers as you like. Work goes down, answers and results come back up, and you can step in anywhere.',
+    scene: flock.html,
+    mount: flock.mount,
   },
 
   sections: [
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'start',
-      label: 'Start from one job',
-      items: [
-        {
-          id: 'swarm-command',
-          flip: false,
-          eyebrow: 'Start from one job',
-          title: 'Type /swarm and get a plan, not a stampede',
-          text: 'Describe the job in a session, or open a Task and choose Start. The lead comes back with the goal, how the result gets checked, who goes first, where they run and which accounts pay.',
-          points: [
-            '<span><b>Nothing runs until you press Start</b>. Change the goal, the checks or the people first, or save the tasks for tomorrow.</span>',
-            '<span><b>A small job stays small</b>. One session can do it alone and bring in a crew when the work splits.</span>',
-            '<span><b>Already in the middle of it?</b> <a href="/use-cases/orchestration">Make a running session the lead</a> and put your other sessions under it.</span>',
-          ],
-          link: { href: '/use-cases/plan-to-accepted-work', label: 'Follow one job from plan to accepted work →' },
-          pic: pic('slash', [860, 960, 1720, 760], 'Typing / in a session: /goal, /swarm (this session leads, proposes a goal, a pilot and who works, and nothing runs until you start) and /crew.', [870, 1000, 1000, 720]),
-        },
-      ],
+      title: 'Type /swarm.<br>Get a plan, not a stampede.',
+      lede: 'Say what you want in a session, or open a Task and choose Start. The lead comes back with a goal, a check, who goes first, where it runs and which accounts pay.',
+      ...scene('swarm-command', start, [
+        ['Change anything first', 'The goal, the checks or the people. Or save the tasks for tomorrow.'],
+        ['A small job stays small', 'One session can do it alone and bring in a crew when the work splits.'],
+        ['Already in the middle of it?', '<a href="/use-cases/orchestration">Make a running session the lead</a> and put your other sessions under it.'],
+        ['Or start from an issue', 'Choose Orchestrate this on it. The lead starts with a plan that several agents looked at.'],
+      ], more('/use-cases/plan-to-accepted-work', 'Follow one job from plan to accepted work')),
     },
 
     {
-      type: 'tabs',
+      type: 'custom',
+      id: 'prove-and-widen',
+      title: 'One goes first.<br>Then everybody.',
+      lede: 'Try the plan on one real example before the whole swarm repeats it.',
+      ...scene('try-one', penguins, [
+        ['You say what it has to show', 'One worker goes first. If it holds, the lead starts the rest of what you agreed. If it doesn’t, it stops and tells you. <a href="/features/software-factory#goal">How a goal works</a>.'],
+        ['Let attempts compete', 'Give three ideas a worker each, measure them the same way and keep the best one that passes. <a href="/features/software-factory#attempts">See attempts</a>.'],
+        ['A different agent checks', 'The reviewer never wrote the code. It reads the exact change and leaves its findings beside the result. <a href="/features/reviews">More on reviews</a>.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
       id: 'crew-shape',
-      eyebrow: 'Give the crew a shape',
-      title: 'Crews inside crews, ready to use again',
-      lede: 'Say who leads, who works for whom and what each one is for. Then start the whole tree with one press, now and for the next release.',
-      railLabel: 'Shape a crew',
+      title: 'Crews inside crews.',
+      lede: 'Say who leads, who works for whom and what each one is for. Then start the whole tree with one press, for this release and the next.',
+      ...scene('stacking', dolls, [
+        ['Save what worked', 'When a team you put together on the spot does well, save all of it, or just one branch, as a crew. Jobs, instructions and setup come along.'],
+        ['Add while it runs', 'Start a member that hasn’t been needed yet, or put a new session or subagent under anyone. Nobody else has to stop.'],
+        ['Pass it on', 'Share a crew with people or your Team, publish it to the Store, or make it the crew behind a Bot. Everybody runs it with their own agents and accounts.'],
+        ['Next time it’s one name', 'Pick the crew in the composer when you start a session. Sessions that already run keep the setup they started with.'],
+      ]),
+    },
+    {
+      type: 'spotlights',
+      id: 'crew-tree',
+      label: 'A saved crew in Settings',
       items: [
         {
           id: 'nest',
-          label: 'Crews inside crews',
-          icon: 'subagents',
-          title: 'Give a lead its own leads',
+          flip: false,
+          title: 'Give a lead its own leads.',
           text: 'The release lead runs a web lead and an API lead. The web lead has its own builder, writer and reviewer. The API lead brings a crew you saved earlier.',
-          points: ['Every row has a job and its own agent and model.', 'Change the saved API crew once, and every crew that uses it follows.'],
-          pic: pic('crew-tree', [1320, 96, 1530, 1230], 'The Release train crew: Release lead, then Web lead with UI builder, Writer and Reviewer, then API lead leading the saved API crew, and a Writer.', [1330, 280, 1060, 1080], [2880, 2240]),
-        },
-        {
-          id: 'grow',
-          label: 'Add while it runs',
-          icon: 'agent',
-          title: 'Bring someone in halfway through',
-          text: 'Start a member that hasn’t been needed yet, or add a new session or subagent under anyone in the crew. Nobody else has to stop.',
-          points: ['A session you can open and steer yourself.', 'A subagent for one task: it reports back and finishes.'],
-          pic: pic('crew-running', [2014, 84, 760, 1130], 'A running release crew with the add menu open: Writer, Scout and Implementer from the crew, or a new agent conversation.', [2014, 84, 760, 1130], [2880, 2000]),
-        },
-        {
-          id: 'save',
-          label: 'Save what worked',
-          icon: 'bookmark',
-          title: 'Turn a good team into a crew',
-          text: 'When a team you put together on the spot does well, save all of it, or just one branch, as a crew. Share it with your Team, or make it the crew behind a Bot.',
-          points: ['The jobs, instructions and setup come along.', 'Next time it’s one name in the composer.'],
-          pic: pic('crew-save', [1320, 96, 1530, 1230], 'Save this branch as a crew: Web lead will lead it, with UI builder, Page checker, Writer and Scout.', [2088, 760, 728, 386], [2880, 2360]),
+          points: [
+            '<strong>Every row has a job</strong> and its own agent and model.',
+            '<strong>Change the saved API crew once</strong>, and every crew that uses it follows.',
+            '<strong>Sessions or subagents</strong>: a session you can open and steer yourself, a subagent takes one task, reports back and finishes.',
+            '<strong>Not sure where to begin?</strong> Describe the crew to Happier, or copy one from the Store.',
+          ],
+          pic: pic('crew-tree', [1318, 104, 1538, 1164], 'The Release train crew: Release lead, then Web lead with UI builder, Writer and Reviewer, then API lead leading the saved API crew, and a Writer.', [1318, 330, 1060, 938], [2880, 2240]),
         },
       ],
     },
 
     {
-      type: 'spotlights',
+      type: 'custom',
       id: 'choose-your-workers',
-      label: 'Mix agents, models, accounts, computers and people',
+      title: 'Every job gets its best player.',
+      lede: 'Mix Claude Code, Codex, Antigravity, OpenCode and others in one swarm: the right agent, model and computer for each job.',
+      ...scene('mix', pitch, [
+        ['Any mix, in one tree', 'A Claude Code lead can hand the build to Codex and the browser checks to a third agent on another computer. <a href="/features/agents">See the agents you can put to work</a>.'],
+        ['Same folder or separate', 'Let related work share a folder, or give each change its own Git worktree.'],
+        ['Your own accounts', 'Workers use the subscriptions and keys you connected, and you see which one pays.'],
+        ['Nothing hidden', 'Open any worker to see who it reports to, where it runs, its branch and its checks.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'bring-a-teammate',
+      title: 'A teammate brings her crew.',
+      lede: 'Leave a task open for your team. Sarah takes it with her own session or crew, on her computer and her account.',
+      ...scene('two-islands', islands, [
+        ['It stays hers', 'Only she answers its questions and approvals, and only she can stop it. You can ask her to.'],
+        ['Her own computer and plan', 'Her crew works in her own copy of the project, and her account pays for it.'],
+        ['Or just the result', 'If she keeps it private, you get the report and pull request she chose to post, nothing else.'],
+      ]),
+    },
+    {
+      type: 'spotlights',
+      id: 'joining',
+      label: 'Before a teammate joins',
       items: [
-        {
-          id: 'mix',
-          flip: true,
-          eyebrow: 'Mix them in one tree',
-          title: 'The right agent, model and computer for each job',
-          text: 'A Claude Code lead can hand the build to Codex and the browser checks to a third agent on another computer. Open any worker to see who it reports to, where it runs, its branch and its checks.',
-          points: [
-            '<span><b>Same folder or separate</b>. Let related work share a folder, or give each change its own Git worktree.</span>',
-            '<span><b>Your own accounts</b>. Workers use the subscriptions and keys you connected, and you see which one pays.</span>',
-          ],
-          link: { href: '/features/agents', label: 'See the agents you can put to work →' },
-          pic: pic('worker', [2024, 84, 760, 1180], 'Builder, a Claude session in the Checkout crew: working, its task, its two subagents, its owner and manager, its machine devbox and its branch.'),
-        },
         {
           id: 'teammate',
-          flip: false,
-          eyebrow: 'Bring a teammate',
-          title: 'Sarah joins with her own crew, or just sends the result',
-          text: 'Leave a task open for your team. Sarah takes it with her own session or crew, on her computer and her account, and it shows up in your tree. Before she joins, she sees exactly who can follow and message it.',
+          flip: true,
+          title: 'She knows who can see it.',
+          text: 'Before she joins, Sarah sees exactly who can follow and message her session, what they can do and what stays with her. Nothing is shared until she says so, and she can leave at any time.',
           points: [
-            '<span><b>It stays hers</b>. Only she answers its questions and approvals, and only she can stop it.</span>',
-            '<span><b>Or she keeps it private</b>. Then you get the report and pull request she chose to post, nothing else.</span>',
+            '<strong>They can</strong> read its conversation and changes, send it messages and ask her to stop it.',
+            '<strong>Stays with her</strong>: stopping it, its questions and approvals, and her other sessions, keys and files.',
           ],
           link: { href: '/features/teams', label: 'More on working as a team →' },
-          pic: pic('team-preview', [884, 114, 1112, 1254], 'Who will see your session? Alex and the lead can follow and message it. Stopping it, answering its questions, and her keys and files stay with Sarah, and her own plan pays.'),
+          pic: pic('team-preview', [880, 112, 1120, 1254], 'Who will see your session? Alex and the lead can follow and message it. Stopping it, answering its questions, and her keys and files stay with Sarah, and her own plan pays.'),
         },
       ],
     },
 
     {
-      type: 'contrast',
+      type: 'custom',
       id: 'up-and-down',
-      eyebrow: 'Down the tree, back up the tree',
-      title: 'A clear brief goes down. Finished work comes back&nbsp;up.',
+      title: 'A brief goes down.<br>Finished work comes up.',
       lede: 'Nobody in the swarm has to guess, and you don’t get a ping from every worker.',
-      left: {
-        label: 'What each worker gets',
-        items: ['The goal, and its own part of it', 'Where to work: the computer, the folder and the branch', 'What to check before it says it’s done', 'When to stop and ask'],
-      },
-      right: {
-        label: 'What comes back',
-        accent: true,
-        items: ['What changed, with the commit or pull request', 'The checks it ran and what they showed', 'Questions it couldn’t settle on its own', 'One report from the lead instead of ten'],
-      },
+      ...scene('cable-railway', lift, [
+        ['Workers know the house rules', 'They start with the lead’s roles and notes, so nobody explains the project twice.'],
+        ['Results you can open', 'A report shows how the checks went and links to its pull request, screenshot or preview.'],
+        ['One report, not ten', 'Workers report to their lead. You hear about it when the job is done or needs you.'],
+        ['Your words come first', 'Updates from workers wait for the right moment. A message from you never waits behind them.'],
+      ]),
     },
 
+    {
+      type: 'custom',
+      id: 'questions',
+      title: 'It rains questions.<br>You stay dry.',
+      lede: 'Small questions stop at the lead, which answers from its brief. What it can’t settle goes to the lead above it, and only then to you.',
+      ...scene('who-answers', rain, [
+        ['Lasting decisions are yours', 'They come to you whatever a lead may answer.'],
+        ['Approvals keep your rules', 'At every level. “Done” in a report never approves anything.'],
+        ['Nobody waits for a lead that’s gone', 'If its computer drops off, the question comes to you.'],
+        ['Answer several at once', 'They wait together in one list, on your phone too, and whoever asked carries on. <a href="/features/decisions">See the Decisions inbox</a>.'],
+      ]),
+    },
+
+    {
+      type: 'custom',
+      id: 'follow-and-stop',
+      title: 'Stop one crew.<br>The rest keep going.',
+      lede: 'Stop one agent and everything that runs under it, and nothing beside it slows down. Its conversations and branches stay, ready to continue.',
+      ...scene('fairground', fair, [
+        ['Hold what’s next', 'Hold a task and nothing new starts on it until you say so. What is running may finish.'],
+        ['No surprises', 'Stop names what will stop before you confirm, and shows which agents have confirmed it.'],
+        ['Or everybody', 'Stop all agents stops the lead and everyone under it that you may stop. Continue their sessions later.'],
+      ]),
+    },
     {
       type: 'spotlights',
-      id: 'questions',
-      label: 'Who answers a question',
+      id: 'see-everyone',
+      label: 'The whole tree beside the conversation',
       items: [
         {
-          id: 'who-answers',
-          flip: true,
-          eyebrow: 'When a worker asks',
-          title: 'Small questions stop at the lead. Big ones climb to&nbsp;you.',
-          text: 'Let a lead answer routine questions from its brief. What it can’t settle goes to the lead above it, and then to you. Answer from your phone, and the worker that asked carries on.',
+          id: 'everyone',
+          wide: true,
+          title: 'See everyone at a glance.',
+          text: 'One checkout job grew into twelve agents, with an invoices crew inside it. The whole tree stands beside the conversation, each agent under its lead.',
           points: [
-            '<span><b>Lasting decisions are yours</b>. They come to you whatever the lead may answer.</span>',
-            '<span><b>Approvals keep your rules at every level</b>. “Done” in a report never approves anything.</span>',
-            '<span><b>Nobody waits for a lead that’s gone</b>. If its computer drops off, the question comes to you.</span>',
+            '<strong>Who is working, who finished and who needs you</strong>, in one list.',
+            '<strong>Show only what needs you</strong>, and answer right on the row.',
+            '<strong>A crew inside the crew</strong> folds away under its own lead.',
           ],
-          link: { href: '/features/decisions', label: 'Answer several at once in the Decisions inbox →' },
-          pic: pic('phone-list', [16, 560, 748, 960], 'Agents on a phone: the lead waits for QA and the Invoices team, and QA’s question, Should CHF refunds round the same way?, was passed up by the lead, with Answer.', [16, 560, 748, 960], [780, 1688]),
+          pic: pic('list', [648, 82, 2134, 1396], 'The lead’s session beside Agents: twelve agents in one tree, two that need you, QA’s question with Answer, and the Invoices team folded under its own lead.', [2030, 372, 752, 850]),
         },
       ],
     },
-
     {
       type: 'walk',
-      id: 'follow-and-stop',
-      eyebrow: 'Follow it, step in',
-      title: 'See everyone. Stop one branch without stopping the&nbsp;rest.',
-      lede: 'One checkout job grew into twelve agents, with an invoices crew inside it. Here is how you keep hold of it.',
+      id: 'step-in',
+      title: 'Follow it. Step in.',
+      lede: 'Here is how you keep hold of all twelve.',
       beats: [
-        {
-          station: 'Everyone',
-          icon: 'team',
-          title: 'The whole tree beside the conversation',
-          text: 'Who is working, who finished and who needs you, each under its lead. Show only what needs you, and answer right on the row.',
-          pic: beside('list', 'The lead’s session beside Agents: twelve agents in one tree, two that need you, QA’s question with Answer, and the Invoices team folded under its own lead.', [2024, 372, 760, 850]),
-        },
         {
           station: 'Map',
           icon: 'workflow',
           title: 'The same crew as a map',
           text: 'Each agent sits under the one it reports to. What waits for you is amber, what failed is red, and finished work folds away.',
-          pic: beside('map', 'The crew as a map: the lead on top, Builder, QA, which needs you, and Invoices lead with its own workers below.', [664, 84, 1214, 1180]),
+          pic: pane('map', [652, 255, 1226, 1166], 'The crew as a map: the lead on top, Builder, QA, which needs you, and Invoices lead with its own workers below.', [652, 255, 1226, 1166]),
         },
         {
           station: 'Messages',
           icon: 'chat',
           title: 'Who talked to whom',
           text: 'Turn on recent messages to see reports going up and questions passing between workers. Open one to read it where it was said.',
-          pic: beside('messages', 'Recent messages on the map: lines between the agents, and a list with Builder reporting 212 passing cart tests to Invoices lead.', [1504, 288, 506, 850]),
+          pic: pane('messages', [646, 263, 1372, 1038], 'Recent messages on the map: lines between the agents, and a list with Builder reporting 212 passing cart tests to Invoices lead.', [1494, 274, 516, 799]),
         },
         {
           station: 'Steer',
           icon: 'pointer',
           title: 'Open any worker and talk to it',
           text: 'Read along in its own conversation, send a correction, or take the task over yourself.',
-          pic: beside('worker', 'Builder opened from the tree, with Open session and Message, its task, its own subagents, and where it runs.'),
+          pic: pane('worker', [2030, 82, 752, 840], 'Builder opened from the tree, with Open session and Message, its task, its own subagents, and where it runs.'),
         },
         {
           station: 'Hold or stop',
           icon: 'lock',
-          title: 'Hold what’s next, or stop one branch',
-          text: 'Hold a task and nothing new starts on it until you say so. Stop one agent and what runs under it, and the rest of the crew keeps going. Its conversation and branch stay, ready to continue.',
-          pic: beside('stop', 'Stop Builder? Explore stops with it, its conversation and branch stay, and the rest of the crew keeps working.'),
+          title: 'Stop one, keep the rest',
+          text: 'Hold a task, or stop one agent and what runs under it. The question tells you what stops with it and what stays.',
+          pic: pane('stop', [2030, 82, 752, 840], 'Stop Builder? Explore stops with it, its conversation and branch stay, and the rest of the crew keeps working.'),
         },
       ],
     },
 
     {
-      type: 'benefits',
-      id: 'prove-and-widen',
-      eyebrow: 'Before you go wide',
-      title: 'Try one first, then let the swarm loose',
-      items: [
-        { icon: 'agent', href: '/features/software-factory#goal', title: 'One worker goes first', text: 'Say what the first try has to show. If it holds, the lead starts the rest of what you agreed. If it doesn’t, it stops and tells you.' },
-        { icon: 'target', href: '/features/software-factory#attempts', title: 'Let attempts compete', text: 'Give three ideas a worker each, measure them the same way and keep the best one that passes.' },
-        { icon: 'review', href: '/features/reviews', title: 'A different agent checks', text: 'The reviewer never wrote the code. It reads the exact change and leaves its findings beside the result.' },
-      ],
-    },
-
-    {
-      type: 'spotlights',
+      type: 'custom',
       id: 'peers',
-      label: 'Ask another session',
+      title: 'No lead needed.<br>Just ask.',
+      lede: 'Two sessions, one project? Let them ask each other. The answer comes back into your own conversation, even if you’ve moved on by then.',
+      ...scene('ask-a-peer', washing, [
+        ['Not everything needs a crew', 'Ask the session that just changed the refunds code about an odd case.'],
+        ['Agents can do it too', 'One asks, keeps working and picks up the reply when it lands.'],
+        ['Asking changes nothing else', 'The other session keeps its own work and its own boss.'],
+      ], more('/features/sessions', 'More on sessions')),
+    },
+
+    {
+      type: 'extras',
+      id: 'more',
+      title: 'And everything around it.',
       items: [
-        {
-          id: 'ask-a-peer',
-          flip: false,
-          eyebrow: 'No lead needed',
-          title: 'Two sessions, one project? Let them ask each other',
-          text: 'Not everything needs a crew. Ask the session that just changed the refunds code about an odd case, and get its answer back in your own conversation, even if you’ve moved on by then.',
-          points: [
-            '<span><b>Agents can do it too</b>. One asks, keeps working and picks up the reply when it lands.</span>',
-            '<span><b>Asking changes nothing else</b>. The other session keeps its own work and its own boss.</span>',
-          ],
-          link: { href: '/features/sessions', label: 'More on sessions →' },
-          pic: pic('ask-peer', [2024, 84, 760, 860], 'Ask Settings sheets on phone, a session outside the crew: Are you changing any rounding in checkout? The answer comes back here.'),
-        },
+        { icon: 'team', title: 'Roles', text: 'Orchestrator, Builder, Reviewer or one of your own: instructions, an agent and a model you can use again.' },
+        { icon: 'lock', title: 'A lead that keeps its hands off', text: 'With Hands-off, the lead reads and coordinates, and leaves changing files to its workers.' },
+        { icon: 'folder', title: 'Notes for everybody', text: 'Write down what the whole swarm should know. Workers get the lead’s notes when they start.' },
+        { icon: 'subagents', title: 'Put a session under a lead', text: 'Drag a running session into the tree, or take it out again. Its files, access and history stay as they are.' },
+        { icon: 'bell', title: 'Important or Quiet', text: 'Choose for each worker whether its report wakes the lead or waits for the lead’s next turn.' },
+        { icon: 'target', href: '/features/software-factory', title: 'A goal, counted', text: 'See how much of the goal is met, what is blocked and who is on it.' },
+        { icon: 'workflow', href: '/features/workflows', title: 'Workflows in the swarm', text: 'Give a repeated job to a workflow. It reports to the lead like any other worker.' },
+        { icon: 'bot', href: '/features/bots', title: 'A Bot with a crew', text: 'Keep a lead on with a name and a face, and its crew behind it.' },
+        { icon: 'review', href: '/features/reviews', title: 'A second opinion', text: 'Ask a read-only agent from another maker before the lead decides.' },
+        { icon: 'voice', href: '/features/voice', title: 'By voice', text: 'Change a session’s role or its notes, and start a swarm from an issue, by saying so.' },
+        { icon: 'phone', href: '/features/mobile', title: 'From your phone', text: 'The same tree, the same questions and the same Stop, wherever you are.' },
+        { icon: 'terminal', href: '/features/cli-sdk', title: 'From a script', text: 'Start workers, move them in the tree and read the reports with the same Actions the app uses.' },
       ],
     },
 
@@ -400,6 +278,9 @@ export default {
         ['Can workers use different agents, models and accounts?', 'Yes. Each one can have its own agent, model, account and computer, so a Claude Code lead can hand the build to Codex on another machine. <a href="/features/agents">See which agents work with Happier</a>.'],
         ['Who answers when a worker has a question?', 'Its lead, for the routine questions you let it answer. Anything it can’t settle goes up to the next lead and then to you. Lasting decisions always come to you, and tool approvals follow <a href="/features/actions">your approval settings</a>.'],
         ['Can I stop one branch and keep the rest running?', 'Yes. Stop names what will stop before you confirm, and shows which agents have confirmed it. You can also hold new work and let the current work finish. A teammate’s session is theirs to stop, so there you ask.'],
+        ['Can a session I already have become the lead?', 'Yes. Make it the coordinator and put other sessions under it. Nothing restarts, and every worker keeps its computer and its conversation. <a href="/use-cases/orchestration">See the steps</a>.'],
+        ['What happens when a member of a crew can’t start?', 'The crew says who and why, for example because a role was turned off or a preset is no longer shared with you. The others start as planned. Only a problem with the lead stops the whole crew.'],
+        ['What if a computer goes offline in the middle?', 'The worker shows as stalled, and its reports wait until the connection is back. If the lead is the one that’s gone, its workers’ questions come to you.'],
         ['How is this different from my agent’s own subagents?', 'Your agent’s own subagents live inside its conversation, use its account and keep working as they always did; Happier shows them in the same tree. A Happier crew can also mix agents, accounts, computers and people, and you can open and steer each session yourself.'],
         ['How do I keep an eye on what a swarm uses?', 'The lead’s view shows what its workers have used. Set an amount at which Happier tells you, asks before the next start, or holds new work. Work that is already running can go past it. <a href="/features/usage-limits">More on usage and limits</a>.'],
       ],
