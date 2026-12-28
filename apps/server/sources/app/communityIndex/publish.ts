@@ -87,7 +87,7 @@ async function bylineMatches(tx: Tx, accountId: string, byline: string, env: Nod
     return publicByline === null || publicByline === byline;
 }
 
-function nextCompositeStoreVersion(kind: RegistryKindV1, version: string): string | null {
+function nextCompositeStoreVersion(kind: string, version: string): string | null {
     if (kind !== 'workflow' && kind !== 'crew') return null;
     if (!/^[1-9][0-9]*$/u.test(version)) return null;
     const next = CommunityIndexVersionV1Schema.safeParse(String(BigInt(version) + 1n));
