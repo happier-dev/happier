@@ -1790,16 +1790,25 @@ describe('PluginReactNativeSurface', () => {
     });
 
 
-    it('retains the previously loaded module while a replacement is pending and after it fails', async () => {
+    it.each([false, true])('keeps the installed surface after replacement load failure (Manage available: %s)', async (hasManageAction) => {
         const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
         const firstRender = vi.fn(() => React.createElement('PluginNativeSurface', { testID: 'plugin-native-first' }));
         const secondRender = vi.fn(() => React.createElement('PluginNativeSurface', { testID: 'plugin-native-second' }));
         const managePlugin = vi.fn();
+        const watchdog = createPluginReactNativeWatchdog();
+        const runtimeIdentity = {
+            pluginId: 'acme.preview',
+            occurrenceId: 'replacement',
+            artifactDigest: `sha256:${'a'.repeat(64)}` as const,
+        };
+        const replacementIdentity = { ...runtimeIdentity, artifactDigest: `sha256:${'b'.repeat(64)}` as const };
         let rejectSecondLoad!: (error: Error) => void;
         const firstLoad = vi.fn(() => ({ renderSurface: firstRender }));
-        const secondLoad = vi.fn(() => new Promise<{ renderSurface: typeof secondRender }>((_resolve, reject) => {
-            rejectSecondLoad = reject;
-        }));
+        const secondLoad = vi.fn<() => Promise<PluginReactNativeSurfaceModule>>()
+            .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+                rejectSecondLoad = reject;
+            }))
+            .mockResolvedValue({ renderSurface: secondRender });
 
         const screen = await renderScreen(<PluginReactNativeSurface
             surfaceId="surface_1"
@@ -1808,6 +1817,8 @@ describe('PluginReactNativeSurface', () => {
             load={firstLoad}
             loadPolicy={{ source: 'installedArtifact' }}
             cacheKey="cache_1"
+            watchdog={watchdog}
+            loadedRuntimeIdentity={runtimeIdentity}
                     />);
         await flushHookEffects({ cycles: 2, turns: 2 });
 
@@ -1821,7 +1832,9 @@ describe('PluginReactNativeSurface', () => {
                 load={secondLoad}
                 loadPolicy={{ source: 'installedArtifact' }}
                 cacheKey="cache_2"
-                recoveryAction={{ label: 'route fallback', onPress: managePlugin }}
+                watchdog={watchdog}
+                loadedRuntimeIdentity={replacementIdentity}
+                recoveryAction={hasManageAction ? { label: 'route fallback', onPress: managePlugin } : undefined}
             />);
         await flushHookEffects({ cycles: 1, turns: 1 });
 
@@ -1829,60 +1842,101 @@ describe('PluginReactNativeSurface', () => {
         expect(screen.findByTestId('plugin-native-first')).toBeTruthy();
         expect(screen.findByTestId('plugin-native-second')).toBeNull();
 
-        rejectSecondLoad(Object.assign(new Error('candidate failed'), {
+        rejectSecondLoad(hasManageAction ? Object.assign(new Error('candidate failed'), {
             code: 'module_instantiation_failed',
             diagnostics: ['module_instantiation_failed'],
-        }));
+        }) : new Error('Artifact fetch failed'));
         await flushHookEffects({ cycles: 2, turns: 2 });
 
         expect(screen.findByTestId('plugin-native-first')).toBeTruthy();
         expect(screen.findByTestId('plugin-native-second')).toBeNull();
         expect(screen.findByTestId('plugin-rn-ui-retained-status')).toBeTruthy();
+        expect(watchdog.readFailure(replacementIdentity)).toBe('load_error');
+        expect(secondLoad).toHaveBeenCalledOnce();
         expect(screen.findByTestId('plugin-rn-ui-retained-status-action')?.props.accessibilityLabel)
-            .toBe('settingsPlugins.managePlugin');
+            .toBe(hasManageAction ? 'settingsPlugins.managePlugin' : 'common.retry');
         await act(async () => {
             screen.pressByTestId('plugin-rn-ui-retained-status-action');
         });
-        expect(managePlugin).toHaveBeenCalledOnce();
+        if (hasManageAction) {
+            expect(managePlugin).toHaveBeenCalledOnce();
+        } else {
+            await flushHookEffects({ cycles: 3, turns: 2 });
+            expect(secondLoad).toHaveBeenCalledTimes(2);
+            expect(screen.findByTestId('plugin-native-second')).toBeTruthy();
+            expect(screen.findByTestId('plugin-native-first')).toBeNull();
+            expect(screen.findByTestId('plugin-rn-ui-retained-status')).toBeNull();
+        }
         expect(firstRender.mock.calls.length).toBeGreaterThan(firstRenderCountBeforeCacheKeyChange);
     });
 
-    it('retains the incumbent when a loaded replacement throws during candidate render', async () => {
+    it.each(['page', 'targeted', 'control'] as const)('keeps an incumbent %s when a candidate throws and exposes an incumbent crash', async (presentation) => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const watchdog = createPluginReactNativeWatchdog();
+        const runtimeIdentity = {
+            pluginId: 'acme.preview',
+            occurrenceId: 'render-replacement',
+            artifactDigest: `sha256:${'c'.repeat(64)}` as const,
+        };
+        const replacementIdentity = { ...runtimeIdentity, artifactDigest: `sha256:${'d'.repeat(64)}` as const };
+        function Incumbent() {
+            const [crashed, setCrashed] = React.useState(false);
+            if (crashed) throw new Error('incumbent_render_failed');
+            return React.createElement('PluginNativeSurface', {
+                testID: 'plugin-native-render-incumbent',
+                onPress: () => setCrashed(true),
+            });
+        }
         const firstLoad = vi.fn(async () => ({
-            renderSurface: () => React.createElement('PluginNativeSurface', { testID: 'plugin-native-render-incumbent' }),
+            renderSurface: () => <Incumbent />,
         }));
         const candidateLoad = vi.fn(async () => ({
             renderSurface: () => {
                 throw new Error('candidate_render_failed');
             },
         }));
+        const fallback = presentation === 'targeted'
+            ? React.createElement('PluginNativeSurface', { testID: 'plugin-native-targeted-fallback' })
+            : undefined;
+        const element = (replacement: boolean, interactionEnabled = true) => <PluginReactNativeSurface
+            surfaceId="surface_1"
+            renderContext={defaultRenderContext}
+            decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+            load={replacement ? candidateLoad : firstLoad}
+            loadPolicy={{ source: 'installedArtifact' }}
+            cacheKey={replacement ? 'render-candidate' : 'render-incumbent'}
+            watchdog={watchdog}
+            loadedRuntimeIdentity={replacement ? replacementIdentity : runtimeIdentity}
+            interactionEnabled={interactionEnabled}
+            statePresentation={presentation === 'control' ? 'control' : undefined}
+            targetedFallback={fallback}
+        />;
         try {
-            const screen = await renderScreen(<PluginReactNativeSurface
-                surfaceId="surface_1"
-                renderContext={defaultRenderContext}
-                decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
-                load={firstLoad}
-                loadPolicy={{ source: 'installedArtifact' }}
-                cacheKey="render-incumbent"
-            />);
+            const screen = await renderScreen(element(false));
             await flushHookEffects({ cycles: 3, turns: 2 });
             expect(screen.findByTestId('plugin-native-render-incumbent')).toBeTruthy();
 
-            await screen.update(<PluginReactNativeSurface
-                surfaceId="surface_1"
-                renderContext={defaultRenderContext}
-                decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
-                load={candidateLoad}
-                loadPolicy={{ source: 'installedArtifact' }}
-                cacheKey="render-candidate"
-            />);
+            await screen.update(element(true));
             await flushHookEffects({ cycles: 3, turns: 2 });
 
             expect(screen.findByTestId('plugin-native-render-incumbent')).toBeTruthy();
-            expect(screen.findByTestId('plugin-rn-ui-retained-status')).toBeTruthy();
-            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+            if (presentation !== 'control') {
+                expect(screen.findByTestId('plugin-rn-ui-retained-status')).toBeTruthy();
+                expect(screen.findByTestId('plugin-rn-ui-retained-status-action')?.props.accessibilityLabel).toBe('common.retry');
+            }
+            expect(watchdog.readFailure(replacementIdentity)).toBe('render_error');
+
+            await screen.update(element(true, false));
+            await screen.update(element(true));
+            await flushHookEffects({ cycles: 3, turns: 2 });
+            expect(candidateLoad).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('plugin-native-render-incumbent')).toBeTruthy();
+
+            await act(async () => screen.pressByTestId('plugin-native-render-incumbent'));
+            expect(screen.findByTestId('plugin-native-render-incumbent')).toBeNull();
+            expect(screen.findByTestId(presentation === 'targeted'
+                ? 'plugin-native-targeted-fallback' : 'plugin-rn-ui-unavailable')).toBeTruthy();
         } finally {
             consoleError.mockRestore();
         }
