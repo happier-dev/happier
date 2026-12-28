@@ -580,6 +580,7 @@ async function renderDatabase(
       })
     : plain;
 
+  let publishPrivateNetwork: ((hostAddress: string) => Promise<void>) | undefined;
   const effects: Array<{ actionId: ActionId; input: Record<string, unknown>; confirmed?: boolean }> =
     [];
   if (input.readDatabaseAutomations) {
@@ -795,7 +796,7 @@ async function renderDatabase(
         installationId: 'installation-a',
         activeAt: Date.now(),
       });
-      await publishMachineInventoryForTest(account.accountLifetime.scope, [{
+      publishPrivateNetwork = async hostAddress => publishMachineInventoryForTest(account.accountLifetime.scope, [{
         ...baseFixture,
         metadata: {
           ...baseFixture.metadata!,
@@ -813,7 +814,7 @@ async function renderDatabase(
               displayName: 'Shop net',
               dnsName: null,
               state: 'ready',
-              addresses: ['100.81.1.12'],
+              addresses: [hostAddress],
               sourceRanges: ['100.64.0.0/10'],
               interfaceName: 'tailscale0',
               magicDnsEnabled: null,
@@ -826,7 +827,7 @@ async function renderDatabase(
               privateInterfaces: [{
                 providerId: 'builtin:tailscale',
                 networkIdentity: 'shop-net',
-                hostAddress: '100.81.1.12',
+                hostAddress,
                 interfaceName: 'tailscale0',
               }],
               retainedSshEndpoints: [{
@@ -852,6 +853,7 @@ async function renderDatabase(
           },
         },
       }]);
+      await publishPrivateNetwork('100.81.1.12');
     }
     if (input.connectPrivateNetworkBaseSetup) {
       await answerExternalActionAccountForHome(homes, serverId, {
@@ -1070,6 +1072,7 @@ async function renderDatabase(
     readSelectedDatabase: () => publicReadTransport?.listDataServicePage?.({ serverId: detail.environment.serverId,
       accountId: account.accountId, projectSourceId: detail.environment.projectSourceId }, { environmentId, database: 'postgres' },
     { signal: new AbortController().signal }),
+    publishPrivateNetwork: async (hostAddress: string) => publishPrivateNetwork?.(hostAddress),
     movePickerQueries,
     readRetainedReceipt,
     requests: () => homes.requests,
@@ -3111,6 +3114,10 @@ describe('Environment → Data → Database page (P9)', () => {
       // which preserves live SSH (2222) and Caddy public bindings (443) even when ownedTable is absent.
       expect(view.screen.findByTestId('project-deployments.connect.review.machineSetup')).toBeNull();
       expect(view.effects.filter(effect => effect.actionId === 'machines.setup.plan')).toEqual([]);
+      // The Machine reports another address while the Review is open: it still shows what Confirm sends.
+      await act(async () => { await view.publishPrivateNetwork('100.81.1.99'); });
+      expect(view.screen.getTextContent()).toContain('100.81.1.12:65535');
+      expect(view.screen.getTextContent()).not.toContain('100.81.1.99');
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
       const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as {

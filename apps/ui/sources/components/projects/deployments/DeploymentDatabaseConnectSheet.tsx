@@ -167,17 +167,26 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     () => readSourceMachineElevationRequirement(sourceMetadata, sourceAdminAccess),
     [sourceMetadata, sourceAdminAccess],
   );
-  const networks = React.useMemo(() => !Array.isArray(rawNetworks) ? [] : rawNetworks.flatMap(value => {
+  const liveNetworks = React.useMemo(() => !Array.isArray(rawNetworks) ? [] : rawNetworks.flatMap(value => {
     const parsed = MachinePrivateNetworkObservationV1Schema.safeParse(value);
     return parsed.success && parsed.data.state === 'ready' && parsed.data.networkIdentity && parsed.data.addresses.length > 0
       ? [parsed.data] : [];
   }), [rawNetworks]);
 
+  // The Review keeps the networks and the app it was opened with, so it shows what Confirm sends.
+  const [reviewed, setReviewed] = React.useState<Readonly<{
+    input: Omit<DeploymentConnectWorkflowInputV1, 'requestId'>;
+    networks: typeof liveNetworks;
+    destination: Detail | null;
+  }> | null>(null);
+  const reviewing = reviewed !== null;
+  const networks = reviewed?.networks ?? liveNetworks;
+
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [selectedTitle, setSelectedTitle] = React.useState<string | null>(null);
   const destinationRecord = useDeploymentEnvironmentRecord(controller, selectedId, DEMAND);
   const { snapshot: destinationSnapshot, refresh: refreshDestination } = destinationRecord;
-  const destinationDetail = destinationSnapshot.status === 'ready' ? destinationSnapshot.value : null;
+  const destinationDetail = reviewed?.destination ?? (destinationSnapshot.status === 'ready' ? destinationSnapshot.value : null);
   const destinationReadFailed = destinationSnapshot.status === 'unavailable';
 
   const [exportKey, setExportKey] = React.useState<string>(existingExports[0]?.key ?? data.service);
@@ -185,8 +194,6 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const [reachId, setReachId] = React.useState<string>(HAPPIER_NETWORK);
   const [hostAddressOverride, setHostAddressOverride] = React.useState<string | null>(null);
   const [hostPort, setHostPort] = React.useState<string>(String(data.port ?? ENGINE_DEFAULT_PORTS[data.engine]));
-  const [reviewedInput, setReviewedInput] = React.useState<Omit<DeploymentConnectWorkflowInputV1, 'requestId'> | null>(null);
-  const reviewing = reviewedInput !== null;
   const [starting, setStarting] = React.useState(false);
 
   const workflow = useDeploymentWorkflow(lifetime, source.environment.projectSourceId, `deployment-connect:${source.environment.id}`);
@@ -386,12 +393,12 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   }, [selectedId, destinationRevision, source, destinationDetail, serverId, repositoryUpdate, privateSharePatch, bindingPatch]);
 
   const confirm = async () => {
-    if (busy || !controllerMachineId || !reviewedInput) return;
+    if (busy || !controllerMachineId || !reviewed) return;
     setStarting(true);
     try {
       const title = `${sourceContent?.name ?? source.environment.id} · ${t('projects.deployments.databaseConnectTitle')}`;
       const accepted = await workflow.run(
-        (requestId) => buildDeploymentConnectWorkflowDefinition({ ...reviewedInput, requestId }),
+        (requestId) => buildDeploymentConnectWorkflowDefinition({ ...reviewed.input, requestId }),
         title,
         controllerMachineId,
       );
@@ -406,8 +413,11 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const blockedByPassword = plainPasswordVariable !== null;
   const blockedBySharing = !blockedByPassword && needsShare && sharingBlocked !== null;
-  const onReview = useEventCallback(() => { if (canReview) setReviewedInput(buildInput()); });
-  const onBack = useEventCallback(() => setReviewedInput(null));
+  const onReview = useEventCallback(() => {
+    const input = canReview ? buildInput() : null;
+    if (input) setReviewed({ input, networks, destination: destinationDetail });
+  });
+  const onBack = useEventCallback(() => setReviewed(null));
   const onConfirm = useEventCallback(() => { void confirm(); });
   const onOpenVariables = useEventCallback(() => {
     onClose();
