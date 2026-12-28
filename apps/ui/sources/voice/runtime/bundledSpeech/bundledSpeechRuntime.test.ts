@@ -514,7 +514,10 @@ describe('bundledSpeechRuntime', () => {
         heldSynthesis.resolve();
         return;
       }
-      if (path === '/v1/audio/speech') {
+      if (path === '/v1/voices?languageCode=en-US') {
+        response.setHeader('content-type', 'application/json');
+        response.end(JSON.stringify({ voices: [{ name: 'en-US-Test-A', languageCodes: ['en-US'] }] }));
+      } else if (path === '/v1/audio/speech') {
         response.setHeader('content-type', 'audio/wav');
         response.end(Buffer.from(wav.bytes));
       } else {
@@ -595,6 +598,15 @@ describe('bundledSpeechRuntime', () => {
       expect(requests.map(request => request.key)).toEqual([google ? key : `Bearer ${key}`, google ? key : `Bearer ${key}`]);
       expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
 
+      if (google) {
+        const preference = { providerContributionId: ttsId, settingFieldPath: 'voiceName', value: 'fr-FR-Test-A' };
+        await runtime.speak(ttsId, { ...playbackOptions, text: 'Read with my Session voice.', preparation: await prepare(preference) });
+        const [catalog, synthesis] = requests.slice(-2);
+        expect(catalog?.path).toBe('/v1/voices?languageCode=en-US');
+        expect(JSON.parse(synthesis!.body).voice).toEqual({ name: 'fr-FR-Test-A', languageCode: 'en-US' });
+        expect(speech.encodedAudio.start).toHaveBeenCalledTimes(2);
+      }
+
       const pending = runtime.speak(ttsId, { ...playbackOptions, text: 'Stop this reply.' });
       await expect(Promise.race([
         heldSynthesis.promise.then(() => 'request entered'),
@@ -604,7 +616,7 @@ describe('bundledSpeechRuntime', () => {
       playback.interrupt();
       await stopped;
       await closedSynthesis.promise;
-      expect(speech.encodedAudio.start).toHaveBeenCalledOnce();
+      expect(speech.encodedAudio.start).toHaveBeenCalledTimes(google ? 2 : 1);
 
       const { invokeVoiceSettingsOperation } = await import('@/voice/settings/voiceSettingsOperationInvoker');
       const hearSample = () => invokeVoiceSettingsOperation('tts_test', 'conversation', {
@@ -612,7 +624,7 @@ describe('bundledSpeechRuntime', () => {
       });
       await expect(hearSample()).resolves.toEqual({ status: 'completed' });
       expect(requests.at(-1)?.body).toContain(t('settingsVoice.local.testTtsSample'));
-      expect(speech.encodedAudio.start).toHaveBeenCalledTimes(2);
+      expect(speech.encodedAudio.start).toHaveBeenCalledTimes(google ? 3 : 2);
       server.closeAllConnections();
       server.close();
       await expect(hearSample()).resolves.toEqual({ status: 'unavailable', reason: 'speech_endpoint_unreachable' });

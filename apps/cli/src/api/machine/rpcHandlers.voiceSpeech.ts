@@ -18,6 +18,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { VoiceCredentialAccess } from '@happier-dev/plugin-sdk/voice';
 
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+
 import { configuration } from '@/configuration';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
@@ -43,6 +45,7 @@ import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/a
 import {
   getActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { warmActiveAccountSettingsSnapshotBestEffort } from '@/settings/accountSettings/warmActiveAccountSettingsSnapshot';
 import { createPluginInteractionsService } from '@/plugins/runtime/invocation/services/interactions';
 import type { RegisteredSpeechProviderRuntime } from '@/plugins/runtime/lifecycle/contributions/targetVoiceSpeech';
@@ -237,7 +240,7 @@ function resolveSpeechCredentialAccess(input: Readonly<{
 export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerRegistrar;
   machineId?: string | null;
-  resolveSpeechRuntime?(target: VoiceSpeechTargetRef, context?: RpcHandlerContext): Promise<VoiceSpeechRuntimeLease>;
+  resolveSpeechRuntime?(target: VoiceSpeechTargetRef, context?: RpcHandlerContext, accountSettingsVersionHint?: number): Promise<VoiceSpeechRuntimeLease>;
   resolveRawCredentialDependencies?(): Promise<RawCredentialDependencies | null>;
 }>): MachineVoiceSpeechRpcRegistration {
   const ttlMs = Math.max(1_000, Math.trunc(configuration.filesTransferSessionTtlMs || 60_000));
@@ -260,7 +263,11 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       return Object.freeze({ credentials: storedCredentials });
     });
 
-  const resolveSpeechRuntime = params.resolveSpeechRuntime ?? (async (target: VoiceSpeechTargetRef, context?: RpcHandlerContext): Promise<VoiceSpeechRuntimeLease> => {
+  const resolveSpeechRuntime = params.resolveSpeechRuntime ?? (async (
+    target: VoiceSpeechTargetRef,
+    context?: RpcHandlerContext,
+    accountSettingsVersionHint?: number,
+  ): Promise<VoiceSpeechRuntimeLease> => {
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
     try {
       await lease.registry.activateContributionsOnDemand([{
@@ -310,16 +317,26 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
             isCredentialCurrent: () => boolean,
           ) => VoiceSpeechCredentialAccess['mediated'])
         | null = null;
-      if (
-        manifest
-        && VOICE_SPEECH_CREDENTIAL_PHASES.some((phase) => (
-          hasDeclaredRawSpeechAccess(phase) || hasDeclaredMediatedSpeechAccess(phase)
-        ))
-      ) {
-        const dependencies = await resolveRawCredentialDependencies();
-        if (dependencies?.getAccountSettingsSnapshot) {
-          readAccountSettingsSnapshot = dependencies.getAccountSettingsSnapshot;
-        }
+      const needsCredentialAccess = manifest && VOICE_SPEECH_CREDENTIAL_PHASES.some((phase) => (
+        hasDeclaredRawSpeechAccess(phase) || hasDeclaredMediatedSpeechAccess(phase)
+      ));
+      const dependencies = needsCredentialAccess || accountSettingsVersionHint !== undefined
+        ? await resolveRawCredentialDependencies()
+        : null;
+      if (dependencies?.getAccountSettingsSnapshot) {
+        readAccountSettingsSnapshot = dependencies.getAccountSettingsSnapshot;
+      }
+      // Another requester's version says nothing about the installed Account's settings.
+      if (accountSettingsVersionHint !== undefined && hasInstalledRuntimeAccountCustody(context?.machineAdmission)) {
+        if (!dependencies?.credentials) throw credentialUnavailable();
+        throwIfTransportCancelled(context?.signal);
+        // A cancelled catalog stops waiting without cancelling the shared Account refresh.
+        await raceWithAbort(refreshAccountSettingsForMinimumVersion({
+          credentials: dependencies.credentials,
+          minSettingsVersion: accountSettingsVersionHint,
+        }), context?.signal);
+      }
+      if (manifest && needsCredentialAccess) {
         if (!readAccountSettingsSnapshot() && dependencies?.ensureAccountSettingsSnapshot) {
           await dependencies.ensureAccountSettingsSnapshot();
         } else if (!readAccountSettingsSnapshot() && dependencies?.credentials) {
@@ -620,10 +637,10 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
     if (!parsed.success) {
       return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters', retryable: false };
     }
-    const { target, catalog } = parsed.data;
+    const { target, catalog, accountSettingsVersionHint } = parsed.data;
     let lease: VoiceSpeechRuntimeLease | null = null;
     try {
-      lease = await resolveSpeechRuntime(target, context);
+      lease = await resolveSpeechRuntime(target, context, accountSettingsVersionHint);
       if (
         !lease.runtime.catalog
         || !lease.contribution.catalogs?.some((declaration) => declaration.kind === catalog)
@@ -646,7 +663,7 @@ export function registerMachineVoiceSpeechRpcHandlers(params: Readonly<{
       }, lease, context?.signal);
       return response;
     } catch (error) {
-      const failure = classify(error);
+      const failure = context?.signal?.aborted ? { errorCode: 'cancelled' } : classify(error);
       return VoiceProviderCatalogResponseSchema.parse({ ok: false, errorCode: failure.errorCode, error: failure.errorCode, retryable: failure.errorCode === 'request_timeout' });
     } finally { await lease?.release(); }
   });

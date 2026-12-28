@@ -187,15 +187,18 @@ function BundledSpeechSettings(props: Readonly<{
   /** The remote select whose own value is being typed inline beneath its menu. */
   const [customKey, setCustomKey] = React.useState<string | null>(null);
   const [catalogRefreshRevision, setCatalogRefreshRevision] = React.useState(0);
-  const catalogTargetKey = `${machine.machineId ?? ''}:${catalogRefreshRevision}`;
+  const canonicalConfig = readVoiceProviderSettingsConfig(props.voice, props.descriptor.providerId);
+  const hasCanonicalConfig = canonicalConfig !== null;
+  const config = canonicalConfig ?? {};
+  const voiceCatalogLanguageField = props.descriptor.fields.some(field => field.kind === 'remote_select' && field.catalog === 'voices')
+    ? props.descriptor.fields.find(field => field.kind === 'language') : undefined;
+  const voiceCatalogLanguage = voiceCatalogLanguageField ? config[voiceCatalogLanguageField.key] : null;
+  const catalogTargetKey = JSON.stringify([machine.machineId, catalogRefreshRevision, voiceCatalogLanguage ?? '']);
   const [catalogState, setCatalogState] = React.useState<Readonly<{
     targetKey: string;
     catalogs: BundledSpeechCatalogs;
   }> | null>(null);
   const catalogs = catalogState?.targetKey === catalogTargetKey ? catalogState.catalogs : {};
-  const canonicalConfig = readVoiceProviderSettingsConfig(props.voice, props.descriptor.providerId);
-  const hasCanonicalConfig = canonicalConfig !== null;
-  const config = canonicalConfig ?? {};
   const persistCanonicalConfig = React.useCallback((nextConfig: Record<string, unknown>) => {
     if (!hasCanonicalConfig) return;
     props.onVoiceChange(writeVoiceProviderSettingsConfig(

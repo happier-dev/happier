@@ -180,15 +180,13 @@ function joinBounded(values: readonly string[], maximum: number): string {
 /**
  * The catalog rows as the provider returned them.
  *
- * A missing or non-array field is an unreadable payload, not an account that
- * owns nothing: normalizing it to `[]` reports "no models/voices available" for
- * a malformed provider response and hides the real failure. A genuinely empty
- * array stays a legitimate empty catalog.
+ * A filtered Cloud TTS response may omit an empty list. Other missing fields
+ * and explicitly malformed lists are unreadable payloads.
  */
-function readCatalogEntries(value: unknown, field: 'models' | 'voices'): readonly unknown[] {
-  const entries = value && typeof value === 'object' && !Array.isArray(value)
-    ? (value as Readonly<Record<string, unknown>>)[field]
-    : undefined;
+function readCatalogEntries(value: unknown, field: 'models' | 'voices', allowOmitted = false): readonly unknown[] {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw providerError('provider_response_invalid');
+  if (allowOmitted && !Object.hasOwn(value, field)) return [];
+  const entries = (value as Readonly<Record<string, unknown>>)[field];
   if (!Array.isArray(entries)) throw providerError('provider_response_invalid');
   return entries;
 }
@@ -219,8 +217,8 @@ function collectGeminiModels(
   }
 }
 
-function parseGoogleVoices(value: unknown): readonly VoiceProviderCatalogItem[] {
-  const voices = readCatalogEntries(value, 'voices');
+function parseGoogleVoices(value: unknown, filtered: boolean): readonly VoiceProviderCatalogItem[] {
+  const voices = readCatalogEntries(value, 'voices', filtered);
   const rows = voices.slice(0, 500).flatMap((raw) => {
     if (!raw || typeof raw !== 'object') return [];
     const record = raw as Record<string, unknown>;
@@ -365,12 +363,16 @@ export const GOOGLE_CLOUD_DIRECT_SPEECH = Object.freeze({
     ) {
       if (request.catalog !== 'voices') throw providerError('invalid_parameters');
       const secret = checkApiKey(await context.readApiKey());
+      // Google itself returns only the voices that speak this language.
+      const languageCode = clean(context.settings.languageCode, 64);
+      const url = new URL('/v1/voices', GOOGLE_CLOUD_TTS_ORIGIN);
+      if (languageCode) url.searchParams.set('languageCode', languageCode);
       return parseGoogleVoices(readJson(await context.http.request({
-        url: `${GOOGLE_CLOUD_TTS_ORIGIN}/v1/voices`,
+        url: url.href,
         method: 'GET',
         headers: { [GOOGLE_API_KEY_HEADER]: secret },
         redirect: 'error',
-      }, { signal: context.signal }), [secret]));
+      }, { signal: context.signal }), [secret]), Boolean(languageCode));
     },
   }),
   synthesize,

@@ -25,6 +25,13 @@ matching 0.3 App and daemon builds for the warning. Earlier strict development
 readers reject the added optional field. Older daemons omit it. No data migration
 is needed.
 
+## Voice lists that follow a just-saved setting (unreleased 0.3)
+
+The App can send the version of the settings it just saved when it asks a
+computer for the voices or models of a speech service. Use matching 0.3 App and
+daemon builds: an earlier strict daemon refuses the added optional field and the
+list shows an error. No data migration is needed.
+
 ## Whose content a Board item holds (unreleased 0.3)
 
 A stored Board item carries an optional `fromAnotherPerson`. In a Session without

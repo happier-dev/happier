@@ -1,5 +1,7 @@
 
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { afterAll, afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import '../../../../ui/sources/dev/vitestSetup';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
@@ -20,6 +22,10 @@ import { createPluginManifestV2Fixture } from '../../plugins/testkit/manifestV2F
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
+import { createDeferred } from '@/testkit/async/deferred';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createConnectedAccountPurposeBindingOwner, type ConnectedAccountPurposeBindingOwnerDependencies } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -28,6 +34,18 @@ import {
   registerMachineVoiceSpeechRpcHandlers,
   type VoiceSpeechRuntimeLease,
 } from './rpcHandlers.voiceSpeech';
+
+vi.mock('socket.io-client', async (original) => (
+  await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')
+).createSocketIoClientBoundary(original));
+vi.mock('expo-updates', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')
+).createExpoUpdatesMock());
+
+const appMachineRpc = vi.hoisted(() => vi.fn<typeof import('../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')['machineRpcWithServerScope']>());
+vi.mock('../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
+  machineRpcWithServerScope: appMachineRpc,
+}));
 
 const daemonGrantAuthority = Object.freeze({
   kind: 'machine_installation' as const,
@@ -233,7 +251,7 @@ async function retireSpeech() {
 function manager() {
   const registrar = new RpcHandlerManager({ scopePrefix: 'machine-a', encryptionMode: 'plain', logger() {} });
   return {
-    handlers: { get: (method: string) => (raw: unknown, context?: Readonly<{ signal: AbortSignal }>) => registrar.invokeLocal(method, raw, context) },
+    handlers: { get: (method: string) => (raw: unknown, context?: Parameters<typeof registrar.invokeLocal>[2]) => registrar.invokeLocal(method, raw, context) },
     registrar,
   };
 }
@@ -314,6 +332,133 @@ async function upload(
 }
 
 describe('unified Voice speech machine RPC', () => {
+  it.each([
+    { scenario: 'refreshes the Machine and lists the new language on the first request', homeRead: 'succeeds', accountId: 'voice-catalog-refresh' },
+    { scenario: 'reports a refresh failure and lists the new language on Retry', homeRead: 'fails', accountId: 'voice-catalog-refresh-failure' },
+    { scenario: 'ends the catalog wait when the App cancels a held Machine refresh', homeRead: 'held', accountId: 'voice-catalog-refresh-cancel' },
+  ] as const)('$scenario', async ({ homeRead, accountId }) => {
+    const { loadSyncSingletonForTests } = await import('../../../../ui/sources/dev/testkit/harness/syncSingletonLoader');
+    await loadSyncSingletonForTests();
+    const { sync } = await import('../../../../ui/sources/sync/sync');
+    const { storage } = await import('../../../../ui/sources/sync/domains/state/storage');
+    const { settingsParse } = await import('../../../../ui/sources/sync/domains/settings/settings');
+    const { createVoiceSettingsAccountTestHarness } = await import('../../../../ui/sources/voice/settings/panels/voiceSettingsAccountTestHarness');
+    const { createHydratedPlainMachineFixture } = await import('../../../../ui/sources/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('../../../../ui/sources/dev/testkit/harness/machinePresence');
+    const { getBundledBaseVoiceProviderRegistry } = await import('../../../../ui/sources/voice/registry/internalContributions');
+    const { invokeVoiceCatalogSettingsOperation } = await import('../../../../ui/sources/voice/settings/voiceCatalogSettingsOperation');
+    const registry = getBundledBaseVoiceProviderRegistry();
+    const entry = registry.get('happier.voice.google/google-cloud-tts');
+    if (entry?.kind !== 'voice.speech-engine.v1' || entry.declaration?.kind !== 'speech' || !entry.providerSettings) {
+      throw new Error('Missing bundled Google speech provider');
+    }
+    const machineTarget = { pluginId: entry.pluginId, localId: entry.declaration.id };
+    const machineId = 'machine-a';
+    const home = 'https://voice-catalog-refresh.example.test';
+    const config = { ...entry.providerSettings.defaultConfig, languageCode: 'en-US' };
+    const account = await createVoiceSettingsAccountTestHarness(settingsParse({ voiceSettingsV1: {
+      executionMachine: { mode: 'fixed', machineId },
+      providers: { [entry.providerId]: { schemaVersion: entry.providerSettings.schemaVersion, config } },
+    } }), { accountId, serverUrl: home });
+    onTestFinished(account.dispose);
+    await publishMachineInventoryForTest(account.scope, [createHydratedPlainMachineFixture({
+      id: machineId, accountId: account.scope.accountId, machine: { activeAt: Date.now() },
+    })]);
+    const daemonCredentials = { token: account.credentials.token, encryption: null };
+    const refreshStarted = createDeferred();
+    const releaseHome = createDeferred();
+    let failRefresh = homeRead === 'fails';
+    const homeGet = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+      if (new URL(url).origin !== home) throw new Error('Unexpected Home for Machine settings refresh');
+      if (new URL(url).pathname === '/v2/account/settings') {
+        refreshStarted.resolve();
+        if (failRefresh) return { status: 503, data: {}, headers: {} };
+        if (homeRead === 'held') await releaseHome.promise;
+      }
+      const response = await account.request(url, { method: 'GET', headers: { Authorization: String(options?.headers?.Authorization) } });
+      return { status: response.status, data: await response.json(), headers: {} };
+    });
+    onTestFinished(() => { releaseHome.resolve(); homeGet.mockRestore(); });
+
+    const { handlers, registrar } = manager();
+    const registration = registerMachineVoiceSpeechRpcHandlers({
+      rpcHandlerManager: registrar,
+      resolveRawCredentialDependencies: async () => ({ credentials: daemonCredentials }),
+    });
+    onTestFinished(() => registration.dispose());
+    const machineCatalogResponses: unknown[] = [];
+    appMachineRpc.mockImplementation(async ({ method, payload, signal }) => {
+      const result = await runWithServerHttpBaseUrl(home, () => handlers.get(method)(payload, signal ? { signal } : undefined));
+      machineCatalogResponses.push(result);
+      return result;
+    });
+    onTestFinished(() => { appMachineRpc.mockReset(); });
+    const list = vi.fn<NonNullable<SpeechProviderRuntime['catalog']>['list']>(async (_request, context) => [{
+      id: `${context.settings.languageCode}-Test-A`, name: `${context.settings.languageCode}-Test-A`, metadata: {},
+    }]);
+    const daemonVersion = storage.getState().settingsVersion!;
+    const { credentials: _googleCredentials, ...declaration } = entry.declaration;
+    await admitSpeech({ kind: 'speech', catalog: { list }, synthesize: unexpectedSynthesize }, declaration, {
+      target: machineTarget,
+      snapshot: {
+        source: 'network', scopeKey: resolveAccountSettingsScopeKey(daemonCredentials),
+        settingsVersion: daemonVersion, settings: accountSettingsParse(account.persistedSettings),
+        loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+      },
+    });
+
+    const nextConfig = { ...config, languageCode: 'fr-FR' };
+    sync.applySettings({ voiceSettingsV1: { ...account.settings.voiceSettingsV1,
+      providers: { ...account.settings.voiceSettingsV1.providers, [entry.providerId]: {
+        schemaVersion: entry.providerSettings.schemaVersion, config: nextConfig,
+      } },
+    } }, { expectedSettingsScope: account.scope });
+    const catalog = (operation: 'list' | 'retry', signal?: AbortSignal) => invokeVoiceCatalogSettingsOperation(entry, registry, operation, {
+      accountScope: account.scope, isCurrent: () => true, signal,
+      readSettings: async () => account.settings, mutateSettings: async () => {},
+    });
+    expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(daemonVersion);
+    const frenchList = { status: 'completed', value: { rows: [{ id: 'fr-FR-Test-A', name: 'fr-FR-Test-A' }] } };
+
+    if (homeRead === 'succeeds') {
+      await expect(catalog('list')).resolves.toMatchObject(frenchList);
+      expect(appMachineRpc).toHaveBeenCalledOnce();
+      expect(list).toHaveBeenCalledOnce();
+    } else if (homeRead === 'fails') {
+      await expect(catalog('list')).rejects.toMatchObject({ code: 'internal_error' });
+      expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(daemonVersion);
+      expect(list).not.toHaveBeenCalled();
+
+      failRefresh = false;
+      await expect(catalog('retry')).resolves.toMatchObject(frenchList);
+      expect(list).toHaveBeenCalledOnce();
+    } else {
+      const page = new AbortController();
+      const pending = catalog('list', page.signal);
+      const first = await Promise.race([
+        pending.then(() => 'catalog settled', () => 'catalog failed'),
+        refreshStarted.promise.then(() => 'Machine is waiting for Home'),
+      ]);
+      expect(first).toBe('Machine is waiting for Home');
+      const refresh = runWithServerHttpBaseUrl(home, () => refreshAccountSettingsForMinimumVersion({
+        credentials: daemonCredentials, minSettingsVersion: storage.getState().settingsVersion,
+      }));
+      try {
+        page.abort();
+        await expect(pending).resolves.toMatchObject({ status: 'cancelled' });
+        expect(machineCatalogResponses).toEqual([expect.objectContaining({ ok: false, errorCode: 'cancelled' })]);
+        expect(list).not.toHaveBeenCalled();
+      } finally {
+        releaseHome.resolve();
+        await refresh;
+      }
+      expect(list).not.toHaveBeenCalled();
+    }
+    expect(account.persistedSettings.voiceSettingsV1.providers[entry.providerId]?.config).toMatchObject({ languageCode: 'fr-FR' });
+    expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(storage.getState().settingsVersion);
+
+  });
+
   it('applies an admitted declared voice without replacing Account credentials or other speech settings', async () => {
     const { handlers, registrar } = manager();
     const preference = { providerContributionId: `${target.pluginId}/${target.localId}`,
@@ -707,6 +852,21 @@ describe('unified Voice speech machine RPC', () => {
     });
     expect(list).toHaveBeenCalledWith({ catalog: 'models' }, expect.objectContaining({ credentials }));
     await registration.dispose();
+  });
+
+  it('lists keyless voices for a guest without comparing the guest’s settings version with the owner’s', async () => {
+    const { handlers, registrar } = manager();
+    await admitSpeech({ kind: 'speech', catalog: { list: async () => [] }, transcribe: unexpectedTranscribe },
+      contribution({ catalogs: [{ kind: 'models', settingFieldId: 'model', allowCustom: true }] }));
+    const registration = registerMachineVoiceSpeechRpcHandlers({
+      rpcHandlerManager: registrar, resolveRawCredentialDependencies: async () => ({}),
+    });
+    onTestFinished(() => registration.dispose());
+
+    await expect(handlers.get(RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG)({
+      target, catalog: 'models', accountSettingsVersionHint: 99,
+    }, { rpcContext: { machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine-a',
+      installationId: 'installation-a', role: 'use', encryptionMode: 'plain' } } })).resolves.toEqual({ ok: true, items: [] });
   });
 
   it('snapshots nested settings before provider effects and exposes the existing bounded HTTP instance', async () => {
@@ -1216,7 +1376,16 @@ describe('unified Voice speech machine RPC', () => {
     if (!chunk.success) throw new Error(chunk.error);
 
     expect(response).toEqual(expect.objectContaining({ ok: true, mimeType: 'audio/wav' }));
-    expect([...Buffer.from(chunk.contentBase64, 'base64')]).toEqual([82, 73, 70, 70]);
+    const wav = Buffer.from(chunk.contentBase64, 'base64');
+    expect(wav.length).toBeGreaterThan(44);
+    expect(wav.toString('ascii', 0, 4)).toBe('RIFF');
+    expect(wav.readUInt32LE(4)).toBe(wav.length - 8);
+    expect(wav.toString('ascii', 8, 16)).toBe('WAVEfmt ');
+    expect(wav.readUInt32LE(16)).toBe(16);
+    expect(wav.readUInt16LE(20)).toBe(1); // PCM
+    expect(wav.toString('ascii', 36, 40)).toBe('data');
+    expect(wav.readUInt32LE(40)).toBe(wav.length - 44);
+    expect(wav.subarray(44).some(sample => sample !== 0)).toBe(true);
     await registration.dispose();
   });
 
