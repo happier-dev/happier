@@ -138,6 +138,18 @@ describe('GitHub changed-file reading order', () => {
     expect(test?.pairedSourcePath).toBe('packages/b/src/pump.ts');
   });
 
+  it('pairs a nested test with the closest enclosing source regardless of input order', () => {
+    const testPath = 'packages/widget/src/__tests__/index.test.ts';
+    const nestedSourcePath = 'packages/widget/src/index.ts';
+    const paths = ['index.ts', testPath, nestedSourcePath];
+
+    for (const input of [paths, [...paths].reverse()]) {
+      const ordered = orderGithubChangedFiles(input.map(row));
+      expect(ordered.map(entry => entry.row.path)).toEqual(['index.ts', nestedSourcePath, testPath]);
+      expect(ordered.at(-1)?.pairedSourcePath).toBe(nestedSourcePath);
+    }
+  });
+
   it('classifies machine output as generated even inside a test tree', () => {
     // A snapshot inside `__tests__` is churn, not a test a reviewer reads.
     expect(classifyGithubChangedFile('src/__tests__/__snapshots__/pump.test.ts.snap'))
