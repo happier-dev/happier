@@ -691,6 +691,64 @@ describe('ReviewCommentsSessionSurface', () => {
     });
 
     it.each([
+        { kind: 'review', result: 'rejected' },
+        { kind: 'review', result: 'outcomeUnknown' },
+        { kind: 'run', result: 'rejected' },
+        { kind: 'run', result: 'unchanged' },
+    ] as const)('shows the saved $kind finding delivery result ($result)', async ({ kind, result }) => {
+        let persisted = comment({
+            sessionId: 'chosen-session', state: 'open', serverRevision: 3,
+            ...(kind === 'review' ? { reviewId: 'review-1' } : { runId: 'run-1' }),
+            findingId: 'finding-1', findingIdentity: 'a'.repeat(64),
+            finding: { id: 'finding-1', title: 'One finding', summary: 'Finding details', severity: 'high', category: 'correctness' },
+        });
+        const send = vi.fn(async () => result === 'outcomeUnknown'
+            ? { status: 'outcomeUnknown' as const, localId: 'delegation', code: 'session_input_admission_identity_mismatch' }
+            : { status: 'rejected' as const, code: 'session_input_target_unavailable' });
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            sessionSendMessage: send,
+            reviewCommentAction: async ({ actionId, input }) => {
+                if (actionId === 'reviews.comments.list') {
+                    const { commentIds, runId } = ReviewCommentListActionRequestV1Schema.parse(input);
+                    const row = result === 'unchanged' && runId && persisted.reviewTriageStatus === 'accept'
+                        ? { ...persisted, state: 'resolved' as const, serverRevision: persisted.serverRevision + 1 } : persisted;
+                    return { items: !commentIds || commentIds.includes(row.id) ? [row] : [], cursor: null };
+                }
+                if (actionId !== 'reviews.comments.transition') throw new Error(`unexpected action ${actionId}`);
+                const request = ReviewCommentTransitionRequestV1Schema.parse(input);
+                expect(request.expectedServerRevision).toBe(persisted.serverRevision);
+                persisted = { ...persisted, state: request.toState, serverRevision: persisted.serverRevision + 1,
+                    reviewTriageStatus: request.reviewTriageStatus };
+                return { comment: persisted };
+            },
+        }));
+        const execute = async (actionId: ActionId, input: unknown) => {
+            const execution = await executor.execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+            if (!execution.ok) throw createActionExecuteFailureError(execution);
+            return execution.result;
+        };
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} sessionId="chosen-session" execute={execute} />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('review-comment-comment-1')).not.toBeNull());
+        await screen.pressByTestIdAsync('review-comment-comment-1-more');
+        await settleMenu();
+        await screen.pressByTestIdAsync('review-comment-comment-1-delegate');
+        await settleMenu();
+        expect(persisted.reviewTriageStatus).toBe('accept');
+        expect(send).toHaveBeenCalledTimes(result === 'unchanged' ? 0 : 1);
+        const failure = screen.findAllByType(SurfaceStateCard).find(card => card.props.diagnosticCode);
+        if (result === 'unchanged') {
+            expect(failure).toBeUndefined();
+        } else if (result === 'outcomeUnknown') {
+            expect(failure?.props.diagnosticCode).toBe('session_input_admission_identity_mismatch');
+            expect(screen.getTextContent()).toContain('files.reviewComments.durable.delegationCheckSession');
+            expect(screen.findByTestId('review-comments-mutation-error-retry')).toBeNull();
+        } else {
+            expect(failure?.props.diagnosticCode).toBe('session_input_target_unavailable');
+            expect(screen.findByTestId('review-comments-mutation-error-retry')).not.toBeNull();
+        }
+    });
+
+    it.each([
         { state: 'open', receipt: { status: 'accepted', localId: 'delegation' }, reopenedState: 'delegated' },
         { state: 'proposed', receipt: { status: 'held', localId: 'delegation', code: 'autonomous_check_in' }, reopenedState: 'delegated' },
         { state: 'proposed', receipt: { status: 'rejected', code: 'session_input_target_unavailable' }, reopenedState: 'proposed' },
@@ -737,7 +795,7 @@ describe('ReviewCommentsSessionSurface', () => {
         if (receipt.status !== 'accepted' && receipt.status !== 'held') {
             expect.soft(screen.findAllByType(SurfaceStateCard).some(card => card.props.diagnosticCode === receipt.code)).toBe(true);
             const retry = screen.findByTestId('review-comments-mutation-error-retry');
-            if (receipt.status === 'failed' || receipt.status === 'outer-unknown') {
+            if (receipt.status === 'failed' || receipt.status === 'outer-unknown' || receipt.status === 'outcomeUnknown') {
                 expect.soft(retry).toBeNull();
             } else {
                 expect.soft(retry).not.toBeNull();

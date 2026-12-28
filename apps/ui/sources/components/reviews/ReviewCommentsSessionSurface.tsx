@@ -76,11 +76,44 @@ type ReplyRecovery = Readonly<{
 type CommentMutationProblem = Readonly<{
     replyRecovery?: ReplyRecovery;
     failure: ActionExecuteFailure | null;
-    recovery?: 'check-session' | 'check-session-before-retry' | 'check-session-after-failure' | 'refresh-comment';
+    recovery?: 'check-session' | 'check-session-after-failure' | 'refresh-comment';
 }>;
 
 function readCommentMutationFailure(error: unknown): ActionExecuteFailure | null {
     return readActionFailureEnvelope(error) ?? readActionFailureEnvelope(error instanceof Error ? error.cause : null);
+}
+
+async function sendCommentDelegation(send: () => Promise<unknown>,
+    options?: Readonly<{ allowUnchanged: boolean }>): Promise<void | CommentMutationProblem> {
+    let sent: unknown;
+    try {
+        sent = await send();
+    } catch (error) {
+        const failure = readCommentMutationFailure(error);
+        if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
+            return { failure, recovery: 'check-session' };
+        }
+        throw error;
+    }
+    if (options?.allowUnchanged && sent && typeof sent === 'object' && 'status' in sent && sent.status === 'unchanged') return;
+    const admission = readSessionComposerMessageAdmission(sent);
+    if (admission.kind === 'unaccepted') {
+        const { receipt, code } = admission;
+        return {
+            failure: { ok: false, errorCode: code, error: code,
+                ...(receipt?.status === 'rejected' ? { failureCause: receipt.failureCause,
+                    details: receipt.details, effectAttempted: receipt.effectAttempted } : {}),
+            },
+            ...(!receipt || receipt.status === 'outcomeUnknown' ? { recovery: 'check-session' } : {}),
+        };
+    }
+    const receipt = admission.receipt;
+    if (receipt.status === 'failed' || receipt.status === 'cancelled') {
+        // Draft custody can settle before delivery fails. The admitted input is already in the Session.
+        return { failure: { ok: false, errorCode: receipt.code, error: receipt.code,
+            ...('errorDetail' in receipt && receipt.errorDetail ? { details: receipt.errorDetail } : {}) },
+            recovery: 'check-session-after-failure' };
+    }
 }
 
 export type ReviewCommentsSessionSurfaceProps = Readonly<{
@@ -250,12 +283,11 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
         if (!props.sessionId) return;
         if (original.finding && (original.reviewId || original.runId)) {
             if (!await comments.decide(original.id, 'accept')) throw new Error(t('runPage.review.couldNotSaveChoice'));
-            await props.execute('review.apply', original.reviewId
+            return sendCommentDelegation(() => props.execute('review.apply', original.reviewId
                 ? { sessionId: props.sessionId, reviewId: original.reviewId, commentIds: [original.id] }
                 : { sessionId: props.sessionId, reviews: [{ runId: original.runId!, findings: [{ ...original.finding,
                     comment: { id: original.id, state: original.state, serverRevision: original.serverRevision,
-                        projectId: original.projectId, workspace: original.workspace, sessionId: original.sessionId, runId: original.runId } }] }] });
-            return;
+                        projectId: original.projectId, workspace: original.workspace, sessionId: original.sessionId, runId: original.runId } }] }] }), { allowUnchanged: true });
         }
         const body = resolveReviewCommentBodyPromptDefault(original.body);
         if (body === undefined) throw new Error('review_comment_body_unavailable');
@@ -268,35 +300,9 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
             ...(snapshot ? { snapshot } : {}),
             engineId: original.engineId, flags: original.flags, comment: original,
         }])}`;
-        let sent: unknown;
-        try {
-            sent = await props.execute('session.message.send', { sessionId: props.sessionId, message: text },
-                { sessionMessageDisplayText: t('files.reviewComments.durable.headerTitle') });
-        } catch (error) {
-            const failure = readCommentMutationFailure(error);
-            if (failure && isActionOutcomeUnknownErrorCodeV1(failure.errorCode)) {
-                return { failure, recovery: 'check-session' };
-            }
-            throw error;
-        }
-        const admission = readSessionComposerMessageAdmission(sent);
-        if (admission.kind === 'unaccepted') {
-            const { receipt, code } = admission;
-            return {
-                failure: { ok: false, errorCode: code, error: code,
-                    ...(receipt?.status === 'rejected' ? { failureCause: receipt.failureCause,
-                        details: receipt.details, effectAttempted: receipt.effectAttempted } : {}),
-                },
-                ...(!receipt || receipt.status === 'outcomeUnknown' ? { recovery: 'check-session-before-retry' } : {}),
-            };
-        }
-        const receipt = admission.receipt;
-        if (receipt.status === 'failed' || receipt.status === 'cancelled') {
-            // Draft custody can settle before delivery fails. The admitted input is already in the Session.
-            return { failure: { ok: false, errorCode: receipt.code, error: receipt.code,
-                ...('errorDetail' in receipt && receipt.errorDetail ? { details: receipt.errorDetail } : {}) },
-                recovery: 'check-session-after-failure' };
-        }
+        const problem = await sendCommentDelegation(() => props.execute('session.message.send', { sessionId: props.sessionId, message: text },
+            { sessionMessageDisplayText: t('files.reviewComments.durable.headerTitle') }));
+        if (problem) return problem;
         let comment = original;
         const transition = async (toState: ReviewCommentStateV1) => {
             const response = await actions.transition({
@@ -420,9 +426,9 @@ function ScopedReviewCommentsSessionSurface(props: ReviewCommentsSessionSurfaceP
             </View>;
         }
         const { recovery } = mutationFailure;
-        const uncertain = recovery === 'check-session' || recovery === 'check-session-before-retry';
+        const uncertain = recovery === 'check-session';
         const refreshOnly = recovery === 'refresh-comment';
-        const retry = !recovery || recovery === 'check-session-before-retry';
+        const retry = !recovery;
         const checkSession = uncertain || recovery === 'check-session-after-failure';
         const reason = checkSession
             ? [uncertain ? null : failurePresentation?.reason, t('files.reviewComments.durable.delegationCheckSession')].filter(Boolean).join(' ')
