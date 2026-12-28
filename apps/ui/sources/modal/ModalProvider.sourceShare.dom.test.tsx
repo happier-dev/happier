@@ -71,6 +71,7 @@ it('restores the same Share for two Sources after opening Friends and focusing i
     let renderAddress = (_href: string) => {};
     let publishMirror = (_href: string) => {};
     let holdFriendsMirror = false;
+    let holdBetaMirror = false;
     let traversed: (() => void) | undefined;
     let key = 0;
     const browser = createWorkspaceBrowserTransport({
@@ -80,7 +81,7 @@ it('restores the same Share for two Sources after opening Friends and focusing i
         accept: () => true,
         mirror: href => {
             renderAddress(href);
-            if (!(holdFriendsMirror && href === '/friends')) publishMirror(href);
+            if (!(holdFriendsMirror && href === '/friends') && !(holdBetaMirror && href === projectSourceRoute(beta.id))) publishMirror(href);
             traversed?.();
         },
     });
@@ -113,7 +114,7 @@ it('restores the same Share for two Sources after opening Friends and focusing i
                 })}>Share {source.name}</button>
                 <button data-testid="select-beta" onClick={() => {
                     setSearch(false);
-                    browser.enterHref(projectSourceRoute(beta.id), false);
+                    browser.enterHref(projectSourceRoute(beta.id), true, true);
                 }}>Open {beta.name}</button>
             </>}
         </CurrentRouteLocationProvider>;
@@ -137,7 +138,9 @@ it('restores the same Share for two Sources after opening Friends and focusing i
     }
     async function searchThenReturn(name: string) {
         await click('search-people');
-        expect(document.activeElement).toBe(document.querySelector('input[aria-label="Friends search"]'));
+        const search = document.querySelector<HTMLInputElement>('input[aria-label="Friends search"]')!;
+        expect(document.activeElement).toBe(search);
+        search.value = 'qa-no-recipient';
         expect(byId('visible-modal')?.textContent).toBe('');
         await act(async () => {
             const arrived = new Promise<void>(resolve => { traversed = resolve; });
@@ -157,11 +160,14 @@ it('restores the same Share for two Sources after opening Friends and focusing i
         await openFriends(alpha.name);
         await searchThenReturn(alpha.name);
         await click('project-source-share-done');
+        await vi.waitFor(() => expect(byId('project-source-share-modal')).toBeNull());
+        // Both admitted destinations can render before the router projects their address.
+        holdBetaMirror = true;
         await click('select-beta');
         expect(sourceName()).toBe(`Share ${beta.name}`);
-        // On this entrance Friends renders before the router mirror catches up.
         holdFriendsMirror = true;
         await openFriends(beta.name);
+        holdBetaMirror = false;
         expect(byId('visible-modal')?.textContent).toBe('');
         await searchThenReturn(beta.name);
     } finally {

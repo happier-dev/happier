@@ -26,6 +26,10 @@ const ModalKeyboardLiftStoreContext = createContext<ModalKeyboardLiftStore | nul
 const subscribeModalNoop = () => () => {};
 const readModalFalse = () => false;
 const readNoBrowserEntry = () => null;
+function readAdmittedModalRouteHref(): string | null {
+    const href = readAdmittedWorkspaceEntryHref();
+    return href === null ? null : normalizeCurrentRouteHref(href, '/');
+}
 // Consumers that only need presentation context must not receive titles,
 // prompts, callbacks, or custom modal props from the modal host state.
 const VisibleModalKindContext = createContext<ModalType | null>(null);
@@ -190,10 +194,10 @@ const ModalRouteHrefBridge = React.memo(function ModalRouteHrefBridge(props: Rea
     // Yield to that admitted entry before any focus or pointer event can dismiss the retained dialog.
     const admittedHref = React.useSyncExternalStore(
         props.trackChanges ? subscribeAdmittedWorkspaceEntryHref : subscribeModalNoop,
-        props.trackChanges ? readAdmittedWorkspaceEntryHref : readNoBrowserEntry,
+        props.trackChanges ? readAdmittedModalRouteHref : readNoBrowserEntry,
         readNoBrowserEntry,
     );
-    const routeHref = (admittedHref && normalizeCurrentRouteHref(admittedHref, '/')) || projectedHref;
+    const routeHref = admittedHref ?? projectedHref;
     props.routeHrefRef.current = routeHref;
     React.useLayoutEffect(() => {
         props.routeHrefRef.current = routeHref;
@@ -213,7 +217,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
     const routeHref = hasDepartures ? (departureRouteHref || routeHrefRef.current) : routeHrefRef.current;
 
     const willNavigate = useCallback((id: string, href: string) => {
-        const origin = routeHrefRef.current;
+        const origin = readAdmittedModalRouteHref() ?? routeHrefRef.current;
         const destination = normalizeCurrentRouteHref(href, origin);
         if (destination === null || destination === origin) return;
         // Idle navigation updates only the ref, so start tracking at this departure's origin.
