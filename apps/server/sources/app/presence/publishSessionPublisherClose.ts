@@ -1,4 +1,3 @@
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import {
     buildSessionActivityEphemeral,
     buildUpdateSessionUpdate,
@@ -66,9 +65,5 @@ export async function publishSessionPublisherClose(params: Readonly<{
             false,
         ),
         recipientFilter: { type: "user-scoped-only" },
-    });
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: params.closed.badgeAttentionChanged,
-        sessionId: params.sessionId,
     });
 }

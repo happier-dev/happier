@@ -441,14 +441,15 @@ function configureForegroundNotificationHandler(Notifications: ExpoNotifications
             isSessionVisible: (address) => isSessionSurfaceVisible(address.sessionId, address.serverId),
         });
 
+        // ActivityBadgeRuntime owns the foreground badge across all Homes.
         switch (foregroundBehavior) {
             case 'off':
-                return { shouldPlaySound: false, shouldSetBadge: true, shouldShowBanner: false, shouldShowList: false };
+                return { shouldPlaySound: false, shouldSetBadge: false, shouldShowBanner: false, shouldShowList: false };
             case 'silent':
-                return { shouldPlaySound: false, shouldSetBadge: true, shouldShowBanner: true, shouldShowList: true };
+                return { shouldPlaySound: false, shouldSetBadge: false, shouldShowBanner: true, shouldShowList: true };
             case 'full':
             default:
-                return { shouldPlaySound: true, shouldSetBadge: true, shouldShowBanner: true, shouldShowList: true };
+                return { shouldPlaySound: true, shouldSetBadge: false, shouldShowBanner: true, shouldShowList: true };
         }
         },
     });

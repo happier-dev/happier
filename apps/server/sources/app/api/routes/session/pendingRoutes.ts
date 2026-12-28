@@ -9,7 +9,6 @@ import { AutonomousExchangeControlRequestV1Schema, AutonomousExchangeStatusV1Sch
 import { SessionMessageReplyAdmissionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { type Fastify } from "../../types";
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { serializePendingMaterializedMessage } from "@/app/session/pending/serializePendingMaterializedMessage";
 import {
     deletePendingMessage,
@@ -1010,10 +1009,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
-            });
             return reply.send({ ok: true, localId: res.localId, ...toPendingStateJson(res, request.params.runId) });
         },
     );
@@ -1060,10 +1055,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
-            });
             return reply.send({ ok: true, ...toPendingStateJson(res, request.params.runId), ...(withdraw && res.outcome ? { outcome: res.outcome } : {}) });
         },
     });
@@ -1107,10 +1098,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
             });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
-            });
             return reply.send({ ok: true, ...toPendingStateJson(res, request.params.runId) });
         },
     );
@@ -1147,10 +1134,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 meaningfulActivityAt: res.meaningfulActivityAt,
                 recipientCursors: res.recipientCursors,
-            });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
             });
             return reply.send({ ok: true, ...toPendingStateJson(res, request.params.runId) });
         },
@@ -1189,10 +1172,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     pendingVersion: res.pendingVersion,
                     ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                     recipientCursors: res.recipientCursors,
-                });
-                scheduleTrackedSessionBadgeRefresh({
-                    badgeAttentionChanged: res.badgeAttentionChanged,
-                    sessionId,
                 });
             }
             return reply.send({ ok: true, ...toPendingStateJson(res, request.params.runId) });
@@ -1273,10 +1252,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursors,
             });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
-            });
             return reply.send({ ok: true, didDismiss: res.didDismiss, ...toPendingStateJson(res, request.params.runId) });
         },
     );
@@ -1324,10 +1299,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 recipientCursors: res.recipientCursors,
                 ...(res.activationTarget ? { activationTarget: res.activationTarget } : {}),
             });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
-            });
             return reply.send({ ok: true, newLocalId: res.newLocalId, ...toPendingStateJson(res, request.params.runId) });
         },
     );
@@ -1363,10 +1334,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                             recipientCursors,
                         });
-                        scheduleTrackedSessionBadgeRefresh({
-                            badgeAttentionChanged: res.badgeAttentionChanged ?? false,
-                            sessionId,
-                        });
                     }
                     return reply.code(409).send({ error: res.error });
                 }
@@ -1388,10 +1355,6 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 pendingVersion: res.pendingVersion,
                 ...(request.params.runId ? { recipient: { kind: "execution_run" as const, runId: request.params.runId } } : {}),
                 recipientCursors: res.recipientCursorsPending ?? res.recipientCursors,
-            });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: res.badgeAttentionChanged,
-                sessionId,
             });
             return reply.send({ ok: true, ...toPendingStateJson(res, request.params.runId) });
         },

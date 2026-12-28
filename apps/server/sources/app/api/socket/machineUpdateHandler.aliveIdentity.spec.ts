@@ -185,7 +185,6 @@ describe("machineUpdateHandler authenticated machine identity binding", () => {
             status: "closed",
             activeAt: committedFence,
             recipientCursors: [],
-            badgeAttentionChanged: false,
         });
         const socket = createFakeSocket({
             data: {

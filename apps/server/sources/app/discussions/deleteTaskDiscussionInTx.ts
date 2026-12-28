@@ -4,7 +4,7 @@ import { withdrawDiscussionInputRepliesInTx } from '@/app/session/messages/sessi
 import { deleteDiscussionMessageReactionsInTx } from '@/app/expressions/deleteMessageReactions';
 import { lockDiscussionRowInTx } from './access';
 import { deleteRetainedDiscussionAttachmentUploads, retainDiscussionAttachmentUploadsInTx } from './attachmentService';
-import { markDiscussionAudiencesChangedInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
+import { markDiscussionAudiencesChangedInTx } from './changes';
 import { taskDiscussionId } from './taskDiscussionIdentity';
 
 /**
@@ -43,8 +43,7 @@ export async function deleteTaskDiscussionInTx(tx: Tx, input: Readonly<{
     await tx.discussion.delete({ where: { id: discussion.id }, select: { id: true } });
 
     const audience = [...new Set([input.ownerAccountId, ...input.audienceAccountIds])];
-    const cursors = await markDiscussionAudiencesChangedInTx(tx, new Map([[discussion.id, audience]]), true);
-    scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: cursors.map(row => row.accountId) });
+    await markDiscussionAudiencesChangedInTx(tx, new Map([[discussion.id, audience]]), true);
 
     if (attachmentUploads.length > 0) {
         afterTx(tx, () => deleteRetainedDiscussionAttachmentUploads(attachmentUploads));

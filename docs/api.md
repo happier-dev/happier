@@ -2290,7 +2290,7 @@ loaded entries. An exact response's continuation pages only that id, not the glo
 
 `discussions/changes.ts` publishes first-class `AccountChange` hints to the current resource
 audience after commit. Private cursor changes invalidate and refresh the acting Account only.
-Badge refresh delegates to the Account activity owner. These invalidation facts do not establish
+These invalidation facts do not establish
 agent delivery, push delivery or a second Discussion notification engine; the later addressed
 delivery integration consumes the shared Follow/delivery owner.
 
@@ -4264,6 +4264,12 @@ status }, tokens }` with each row's nullable `remoteAlerts` device policy; a Hom
 answers the released shape and the client then registers no policy. `POST /v1/push-tokens` accepts an
 optional `remoteAlerts: { registrationId, policy }`, which updates only that exact existing row
 (`404 push_token_not_found` otherwise) and never creates or enrolls a registration.
+The device policy's optional `badgeEnabled: true` lets the Home attach the Account's
+activity count to a remote session alert on that registration. The app opts in
+only when its badge shows unread work, permission requests and questions and
+it counts a single Home. The Home omits the push
+`badge` field if the policy field is absent or false. Badge changes alone send
+no push.
 
 In v0.3 development, `attentionDeliveryPolicyV1.mutePhoneWhenComputerFocused` is
 opt-in and defaults off. Each authenticated Home sync socket publishes `ui-focus`

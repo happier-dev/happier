@@ -135,7 +135,6 @@ import { db } from "@/storage/db";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { type Fastify } from "../../types";
@@ -897,10 +896,6 @@ export function registerSessionMessageRoutes(app: Fastify) {
             });
         }
 
-        scheduleTrackedSessionBadgeRefresh({
-            badgeAttentionChanged: result.badgeAttentionChanged,
-            sessionId,
-        });
 
         const messagePayload = {
             id: result.message.id,

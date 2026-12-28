@@ -17,7 +17,6 @@ import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import { warn } from "@/utils/logging/log";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import {
     loadSessionTranscriptPublicationRecipientProjection,
     projectSessionTranscriptPublicationRealtimeProjection,
@@ -320,10 +319,6 @@ export async function runPresenceTimeoutTick(timeoutConfig: PresenceTimeoutConfi
                         });
                     }
                 }
-                scheduleTrackedSessionBadgeRefresh({
-                    badgeAttentionChanged: result.badgeAttentionChanged,
-                    sessionId: result.sessionId,
-                });
                 if (result.activationHint) {
                     await emitPendingActivationHint({
                         sessionId: result.sessionId,

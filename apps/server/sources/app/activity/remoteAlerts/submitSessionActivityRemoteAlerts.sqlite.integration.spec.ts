@@ -104,6 +104,7 @@ describe("Home remote alert submission (SQLite)", () => {
             tempDirPrefix: "remote-alerts-", initAuth: false,
             env: {
                 HAPPIER_SERVER_IDENTITY_ID: "srv_home_a",
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
                 HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: "true",
             },
         });
@@ -256,7 +257,6 @@ describe("Home remote alert submission (SQLite)", () => {
             committedMessage: { domain: 'session_transcript' as const, seq: 1 } };
         const recipientIds = async (sessionId: string) => (await listSessionPersonalEventRecipients({ sessionId, event: 'ready' }))
             .map(recipient => recipient.accountId).sort();
-        // Account badge refresh is an independent tracked-source transport.
         // This contract owns the event alert and its companion content-free wake.
         const remoteTokens = () => [...submittedAlertPayloads(), ...submittedWakePayloads()].map(message => message.to);
         try {
@@ -665,6 +665,60 @@ describe("Home remote alert submission (SQLite)", () => {
         expect(JSON.stringify(payload)).not.toContain(session.tag);
         expect(payload?.title).toBe("Happier");
         expect(payload?.mutableContent).toBe(true);
+    });
+
+    it("includes the Account badge count only for an opted-in alert device", async () => {
+        const { follower, session } = await fixture();
+        const badgePolicy = { ...DEVICE_POLICY, badgeEnabled: true };
+        const badgeToken = await enrollRemoteAlerts(follower.id, accountSettingsWithRemoteAlerts(), badgePolicy);
+        const otherToken = `ExponentPushToken[${follower.id}-other]`;
+        await db.accountPushToken.create({ data: {
+            accountId: follower.id, token: otherToken, remoteAlerts: DEVICE_POLICY,
+        } });
+        await db.sessionAttentionStanding.create({ data: {
+            accountId: follower.id, sessionId: session.id, standing: true,
+        } });
+
+        await submitSessionActivityRemoteAlerts({
+            sessionId: session.id,
+            event: "ready",
+            committedMessage: { domain: "session_transcript", seq: 12 },
+        });
+
+        const alerts = submittedAlertPayloads();
+        expect(alerts.find(({ to }) => to === badgeToken)).toHaveProperty("badge", 1);
+        const otherAlert = alerts.find(({ to }) => to === otherToken);
+        expect(otherAlert).toBeDefined();
+        expect(otherAlert).not.toHaveProperty("badge");
+    });
+
+    it("counts once per alert however many devices the Account has", async () => {
+        const { follower, session } = await fixture();
+        const badgePolicy = { ...DEVICE_POLICY, badgeEnabled: true };
+        const first = await enrollRemoteAlerts(follower.id, accountSettingsWithRemoteAlerts(), DEVICE_POLICY);
+        await db.sessionAttentionStanding.create({ data: { accountId: follower.id, sessionId: session.id, standing: true } });
+        const submit = async (seq: number) => {
+            sendPushNotificationsAsyncSpy.mockClear();
+            const requests: string[] = [];
+            const stop = observeSqliteRequests({ before: request => { requests.push(`${request.model ?? "raw"}.${request.action}`); } });
+            try {
+                await submitSessionActivityRemoteAlerts({
+                    sessionId: session.id, event: "ready", committedMessage: { domain: "session_transcript", seq },
+                });
+            } finally { stop(); }
+            return { requests, badges: submittedAlertPayloads().map(({ badge }) => badge) };
+        };
+        const without = await submit(12);
+        expect(without.badges).toEqual([undefined]);
+        await db.accountPushToken.updateMany({ where: { token: first }, data: { remoteAlerts: badgePolicy } });
+        const one = await submit(13);
+        expect(one.badges).toEqual([1]);
+        await db.accountPushToken.createMany({ data: Array.from({ length: 49 }, (_, index) => ({
+            accountId: follower.id, token: `ExponentPushToken[${follower.id}-${index}]`, remoteAlerts: badgePolicy,
+        })) });
+        const fifty = await submit(14);
+        expect(fifty.badges).toEqual(Array.from({ length: 50 }, () => 1));
+        expect(fifty.requests).toEqual(one.requests);
     });
 
     /** Somebody only a Team that asks for a sign-in lets into the Session. */

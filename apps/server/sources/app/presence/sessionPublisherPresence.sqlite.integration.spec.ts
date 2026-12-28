@@ -760,7 +760,6 @@ describe("session publisher presence on SQLite", () => {
         });
         expect(first.status).toBe("registered");
         if (first.status !== "registered") throw new Error("expected registration");
-        expect(first.badgeAttentionChanged).toBe(false);
         const registeredRow = await db.session.findUniqueOrThrow({
             where: { id: seeded.binding.sessionId },
             select: { active: true, lastActiveAt: true, updatedAt: true },
@@ -785,7 +784,6 @@ describe("session publisher presence on SQLite", () => {
         });
         expect(replacement.status).toBe("registered");
         if (replacement.status !== "registered") throw new Error("expected replacement");
-        expect(replacement.badgeAttentionChanged).toBe(false);
         await expect(presence.checkCurrentPublisher({
             socket: predecessor,
         })).resolves.toBe(false);
@@ -840,7 +838,6 @@ describe("session publisher presence on SQLite", () => {
             latestTurnStatus: "cancelled",
         });
         // Its waiting permission and question end with the publisher, so they leave the badge.
-        expect(closed.badgeAttentionChanged).toBe(true);
         // Only fanout is replaced; the real publisher close transaction feeds the real publisher.
         const updates = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => {});
         try {
@@ -1373,7 +1370,7 @@ describe("session publisher presence on SQLite", () => {
         }
     });
 
-    it("does not report badge attention changes for reachability-only register and close transactions", async () => {
+    it("publishes participant changes for reachability-only register and close transactions", async () => {
         const seeded = await seed();
         await db.session.update({
             where: { id: seeded.binding.sessionId },
@@ -1388,12 +1385,10 @@ describe("session publisher presence on SQLite", () => {
             completeActivitySnapshot: { state: "idle", activeCount: 0 },
         });
         if (registered.status !== "registered") throw new Error("expected registration");
-        expect(registered.badgeAttentionChanged).toBe(false);
         expect(registered.recipientCursors.map(({ accountId }) => accountId).sort()).toEqual(seeded.participantIds);
 
         const closed = await presence.closePublisher({ socket });
         if (closed.status !== "closed") throw new Error("expected close");
-        expect(closed.badgeAttentionChanged).toBe(false);
         expect(closed.recipientCursors.map(({ accountId }) => accountId).sort()).toEqual(seeded.participantIds);
 
         const successorSocket = {};
@@ -1476,7 +1471,7 @@ describe("session publisher presence on SQLite", () => {
         expect(await db.automationRun.count({ where: { automation: { accountId: owner.id } } })).toBe(0);
     });
 
-    it("expires an exact fence with full cursors and no badge change while leaving Activity byte-identical", async () => {
+    it("expires an exact fence with full cursors while leaving Activity byte-identical", async () => {
         const seeded = await seed();
         await db.session.update({
             where: { id: seeded.binding.sessionId },
@@ -1504,7 +1499,6 @@ describe("session publisher presence on SQLite", () => {
         });
         expect(expired?.status).toBe("expired");
         if (expired?.status !== "expired") throw new Error("expected expiry");
-        expect(expired.badgeAttentionChanged).toBe(false);
         expect(expired.recipientCursors.map(({ accountId }) => accountId).sort()).toEqual(seeded.participantIds);
         expect(expired.recipientCursors).toEqual(await db.accountChange.findMany({
             where: { kind: "session", entityId: seeded.binding.sessionId },

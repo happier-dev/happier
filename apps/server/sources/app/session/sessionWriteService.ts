@@ -87,10 +87,6 @@ import {
 } from "@/app/activity/remoteAlerts/submitSessionActivityRemoteAlerts";
 import { parseSessionMessageSidechainId } from "./parseSessionMessageSidechainId";
 import {
-    didSessionActivityBadgeSignalChange,
-    type SessionActivityBadgeInputs,
-} from "@/app/activity/accountActivityBadge";
-import {
     type SessionReadCursorOperation,
 } from "./readCursor/resolveSessionReadCursorOperation";
 import { applyViewerReadCursorOperation, applyViewerReadCursorOperationInTx, type ApplyViewerReadCursorOperationResult } from "./personal/readState";
@@ -748,60 +744,6 @@ function pickSelectedFields<Row extends object, Select extends Readonly<Record<s
         .map(key => [key, (row as Record<string, unknown>)[key]])) as Pick<Row, Extract<keyof Select, keyof Row>>;
 }
 
-function selectSessionActivityBadgeInputs() {
-    return {
-        ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
-        latestReadyEventSeq: true,
-        latestTurnId: true,
-        pendingCount: true,
-        pendingBlockedCount: true,
-        pendingPermissionRequestCount: true,
-        pendingUserActionRequestCount: true,
-        latestTurnStatus: true,
-        lastRuntimeIssue: true,
-        active: true,
-        archivedAt: true,
-    } as const;
-}
-
-function toSessionActivityBadgeInputs(
-    value: SessionActivityBadgeInputs | null | undefined,
-): SessionActivityBadgeInputs {
-    if (!value) {
-        return {
-            seq: 0,
-            pendingCount: 0,
-            pendingBlockedCount: 0,
-            pendingPermissionRequestCount: 0,
-            pendingUserActionRequestCount: 0,
-            latestTurnStatus: null,
-            lastRuntimeIssue: null,
-            active: true,
-            archivedAt: null,
-        };
-    }
-    return {
-        accountId: value.accountId,
-        currentStorageState: value.currentStorageState,
-        acceptedThroughServerSeq: value.acceptedThroughServerSeq,
-        materializationPublicationId: value.materializationPublicationId,
-        materializedThroughSourceAt: value.materializedThroughSourceAt,
-        publishedThroughServerSeq: value.publishedThroughServerSeq,
-        lastViewedSessionSeq: value.lastViewedSessionSeq,
-        latestReadyEventSeq: value.latestReadyEventSeq,
-        latestFailureSeq: value.latestFailureSeq,
-        seq: value.seq ?? 0,
-        pendingCount: value.pendingCount ?? 0,
-        pendingBlockedCount: value.pendingBlockedCount ?? 0,
-        pendingPermissionRequestCount: value.pendingPermissionRequestCount ?? 0,
-        pendingUserActionRequestCount: value.pendingUserActionRequestCount ?? 0,
-        latestTurnStatus: value.latestTurnStatus ?? null,
-        lastRuntimeIssue: value.lastRuntimeIssue ?? null,
-        active: value.active ?? true,
-        archivedAt: value.archivedAt ?? null,
-    };
-}
-
 function parseStoredRuntimeIssue(value: unknown): SessionRuntimeIssueV1 | null {
     if (!value) return null;
     if (typeof value === "string") {
@@ -844,7 +786,10 @@ function buildLegacyThinkingProjectionWriteData(params: Readonly<{
 const SESSION_MUTATION_CONTEXT_SELECT = {
     tag: true, encryptionMode: true, agentStateVersion: true, latestTurnStatusObservedAt: true, meaningfulActivityAt: true,
     projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true, runtimeActivityScheduledWake: true,
-    ...selectSessionActivityBadgeInputs(),
+    ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
+    latestReadyEventSeq: true, latestTurnId: true, pendingCount: true, pendingBlockedCount: true,
+    pendingPermissionRequestCount: true, pendingUserActionRequestCount: true, latestTurnStatus: true,
+    lastRuntimeIssue: true, active: true, archivedAt: true,
 } as const;
 type SessionMutationContextState = Prisma.SessionGetPayload<{ select: typeof SESSION_MUTATION_CONTEXT_SELECT }>;
 
@@ -856,7 +801,6 @@ export type SessionMutationContextResult =
         sessionTag: string;
         sessionEncryptionMode: "e2ee" | "plain";
         recipientAccountIds: string[];
-        sessionActivityBadgeInputs: SessionActivityBadgeInputs;
         /** The same locked Session read, for writers that decide from its turn and storage facts. */
         sessionState: SessionMutationContextState;
         /** The same locked read's access facts for the actor, which the write's fan-out decides from. */
@@ -1373,7 +1317,6 @@ async function buildPostgresMutationContextResultFromRow(
         sessionTag: session.tag,
         sessionEncryptionMode: session.encryptionMode === "plain" ? "plain" : "e2ee",
         recipientAccountIds,
-        sessionActivityBadgeInputs: toSessionActivityBadgeInputs(session),
         sessionState: session,
         deliveryAccess: new Map([[params.actorUserId, deliveryRow]]),
         sessionOwnerAccountProfile,
@@ -1476,7 +1419,6 @@ async function readSessionMutationContextInTx(
         sessionTag: session.tag,
         sessionEncryptionMode: session.encryptionMode === "plain" ? "plain" : "e2ee",
         recipientAccountIds: await resolveCurrentSessionRecipientAccountIdsInTx(tx, { sessionId: params.sessionId, session: row }),
-        sessionActivityBadgeInputs: toSessionActivityBadgeInputs(session),
         sessionState: session,
         deliveryAccess: new Map([[params.actorUserId, row]]),
         sessionOwnerAccountProfile,
@@ -1563,7 +1505,6 @@ export type CreateSessionMessageResult =
         ok: true;
         didWrite: true;
         didUpdate: false;
-        badgeAttentionChanged: boolean;
         attentionImpact: SessionMessageAttentionImpact;
         message: SessionMessageWriteRow;
         recipientCursors: RecipientCursor[];
@@ -1575,7 +1516,6 @@ export type CreateSessionMessageResult =
         ok: true;
         didWrite: false;
         didUpdate: true;
-        badgeAttentionChanged: boolean;
         attentionImpact: SessionMessageAttentionImpact;
         message: SessionMessageWriteRow;
         /** Present when the content changed: the stored revision it replaced. */
@@ -1588,7 +1528,6 @@ export type CreateSessionMessageResult =
         ok: true;
         didWrite: false;
         didUpdate: false;
-        badgeAttentionChanged: false;
         message: SessionMessageWriteRow;
         recipientCursors: [];
       }
@@ -1777,7 +1716,6 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: toSessionMessageWriteRow(existing),
                 recipientCursors: [],
             },
@@ -1807,7 +1745,6 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: toSessionMessageWriteRow(existing),
                 recipientCursors: [],
             },
@@ -1845,7 +1782,6 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: toSessionMessageWriteRow(existing),
                 recipientCursors: [],
             },
@@ -1885,7 +1821,6 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
                     ok: true,
                     didWrite: false,
                     didUpdate: false,
-                    badgeAttentionChanged: false,
                     message: toSessionMessageWriteRow(updated),
                     recipientCursors: [],
                 },
@@ -1907,7 +1842,6 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 attentionImpact,
                 message: toSessionMessageWriteRow(updated),
                 recipientCursors,
@@ -1952,7 +1886,6 @@ async function reconcileExistingTrustedLocalIdInTx(params: Readonly<{
             ok: true,
             didWrite: false,
             didUpdate: true,
-            badgeAttentionChanged: false,
             attentionImpact,
             message: toSessionMessageWriteRow(updated, undefined, params.toolOutputPart),
             // The stored revision this content replaced: publishers relay a producer's
@@ -2309,15 +2242,6 @@ async function createSessionMessageAttempt(
                 result: "ok",
             });
 
-            const nextSessionActivityBadgeInputs = {
-                ...access.sessionActivityBadgeInputs,
-                seq: created.seq,
-            };
-            const badgeAttentionChanged = didSessionActivityBadgeSignalChange(
-                access.sessionActivityBadgeInputs,
-                nextSessionActivityBadgeInputs,
-            );
-
             observeCreateSessionMessageStage({
                 stage: "total",
                 durationMs: Date.now() - totalStartedAt,
@@ -2335,7 +2259,6 @@ async function createSessionMessageAttempt(
                 ok: true,
                 didWrite: true,
                 didUpdate: false,
-                badgeAttentionChanged,
                 attentionImpact,
                 message: toSessionMessageWriteRow(created, persisted.authorAccountProfile, params.trustedToolOutputPart),
                 recipientCursors,
@@ -2517,7 +2440,6 @@ async function createSessionMessageAttempt(
                                 ok: true as const,
                                 didWrite: false as const,
                                 didUpdate: false as const,
-                                badgeAttentionChanged: false as const,
                                 message: toSessionMessageWriteRow(existing),
                                 recipientCursors: [],
                             };
@@ -2551,7 +2473,6 @@ async function createSessionMessageAttempt(
                             ok: true as const,
                             didWrite: false as const,
                             didUpdate: false as const,
-                            badgeAttentionChanged: false as const,
                             message: toSessionMessageWriteRow(existing),
                             recipientCursors: [],
                         };
@@ -2624,7 +2545,6 @@ async function createSessionMessageAttempt(
                             ok: true as const,
                             didWrite: false as const,
                             didUpdate: false as const,
-                            badgeAttentionChanged: false as const,
                             message: toSessionMessageWriteRow(updated),
                             recipientCursors: [],
                         };
@@ -2657,7 +2577,6 @@ async function createSessionMessageAttempt(
                         ok: true as const,
                         didWrite: false as const,
                         didUpdate: true as const,
-                        badgeAttentionChanged: false as const,
                         attentionImpact,
                         message: toSessionMessageWriteRow(updated),
                         recipientCursors,
@@ -2699,7 +2618,7 @@ async function createSessionMessageAttempt(
 }
 
 export type UpdateSessionMetadataResult =
-    | { ok: true; version: number; metadata: string; recipientCursors: RecipientCursor[]; badgeAttentionChanged: boolean; privateReadCursor?: Extract<ApplyViewerReadCursorOperationResult, { ok: true }> }
+    | { ok: true; version: number; metadata: string; recipientCursors: RecipientCursor[]; privateReadCursor?: Extract<ApplyViewerReadCursorOperationResult, { ok: true }> }
     | { ok: false; error: "invalid-params" | "forbidden" | "publisher-superseded" | "session-not-found" | "version-mismatch" | "metadata_privacy_upgrade_required" | "internal"; current?: { version: number; metadata: string } };
 
 export async function updateSessionMetadata(params: {
@@ -2787,7 +2706,6 @@ export async function updateSessionMetadata(params: {
             return transactionResult(() => ({
                 ok: true as const, version: written.metadata.version, metadata: written.metadata.value,
                 recipientCursors: resolveSessionAccountChangePublications(recipientCursors),
-                badgeAttentionChanged: false,
                 ...(privateReadCursor ? { privateReadCursor: privateReadCursor.resolveResult() } : {}),
             }));
         });
@@ -2802,7 +2720,6 @@ export type UpdateSessionAgentStateResult =
         version: number;
         agentState: string | null;
         recipientCursors: RecipientCursor[];
-        badgeAttentionChanged: boolean;
         pendingPermissionRequestCount?: number;
         pendingUserActionRequestCount?: number;
         pendingRequestObservedAt?: number | null;
@@ -3383,7 +3300,7 @@ export async function updateSessionAgentState(params: {
             }
             if (!written.didWrite) return {
                 ok: true, version: written.agentState.version, agentState: written.agentState.value,
-                recipientCursors: [], badgeAttentionChanged: false,
+                recipientCursors: [],
             };
             announcePendingRequestCountChangeAfterTx(tx, sessionId, written.previous, pendingSummary);
             await publishCommittedSessionRequestOccurrencesInTx(tx, {
@@ -3403,13 +3320,9 @@ export async function updateSessionAgentState(params: {
             });
             const settledPendingRequestObservedAt = pendingSummary.pendingRequestObservedAt instanceof Date
                 ? pendingSummary.pendingRequestObservedAt.getTime() : pendingSummary.pendingRequestObservedAt;
-            const badgeAttentionChanged = didSessionActivityBadgeSignalChange(
-                toSessionActivityBadgeInputs(written.previous),
-                { ...toSessionActivityBadgeInputs(written.previous), ...pendingSummary },
-            );
             return sessionRecipientPublicationResult({
                 ok: true, version: written.agentState.version, agentState: written.agentState.value,
-                recipientCursors, badgeAttentionChanged,
+                recipientCursors,
                 ...(written.agentStateChanged ? projectNewAgentRequests(parsedUserActionRequiredOccurrences.data) : {}),
                 ...(pendingSummary.pendingPermissionRequestCount !== undefined
                     ? { pendingPermissionRequestCount: pendingSummary.pendingPermissionRequestCount } : {}),
@@ -3442,7 +3355,6 @@ export type ApplySessionTurnMutationResult =
         latestTurnStatusObservedAt: number | null;
         lastRuntimeIssue: SessionRuntimeIssueV1 | null;
         recipientCursors: RecipientCursor[];
-        badgeAttentionChanged: boolean;
         rollbackEligibleTurnStarts?: number[];
         /** Server-internal: an applied mutation's Session recipient projection, returned by its own update (null when nothing applied). */
         recipientProjection: SessionTranscriptPublicationRecipientProjectionRow | null;
@@ -3930,7 +3842,6 @@ function createSessionTurnNoOpResult(params: {
         receipt: params.receipt,
         ...params.state,
         recipientCursors: [],
-        badgeAttentionChanged: false,
         recipientProjection: null,
     };
 }
@@ -3942,7 +3853,6 @@ function createSessionTurnAppliedResult(params: {
     latestTurnStatusObservedAt: number | null;
     state?: ReturnType<typeof materializedSessionTurnState>;
     recipientCursors: SessionRecipientPublication[];
-    badgeAttentionChanged: boolean;
     rollbackEligibleTurnStarts?: number[];
     recipientProjection: SessionTranscriptPublicationRecipientProjectionRow;
     deliveryAccess: SessionDeliveryAccess;
@@ -3958,7 +3868,6 @@ function createSessionTurnAppliedResult(params: {
         latestTurnStatusObservedAt: params.state?.latestTurnStatusObservedAt ?? params.latestTurnStatusObservedAt,
         lastRuntimeIssue: params.state?.lastRuntimeIssue ?? sessionTurnRowRuntimeIssue(params.turn),
         recipientCursors: params.recipientCursors,
-        badgeAttentionChanged: params.badgeAttentionChanged,
         recipientProjection: params.recipientProjection,
         deliveryAccess: params.deliveryAccess,
         ...(params.rollbackEligibleTurnStarts !== undefined
@@ -4237,8 +4146,6 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 recipientCursors, recipientProjection: publication,
                 deliveryAccess: await readSessionDeliveryAccessInTx(tx, { sessionId,
                     recipientAccountIds: recipientCursors.map(cursor => cursor.accountId), known: access.deliveryAccess }),
-                badgeAttentionChanged: didSessionActivityBadgeSignalChange(toSessionActivityBadgeInputs(session),
-                    { ...toSessionActivityBadgeInputs(session), lastRuntimeIssue: null }),
             });
         }
 
@@ -4501,11 +4408,6 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
         const nextLatestTurnId = params.turnMutation.action === "begin" ? targetTurnId : session.latestTurnId ?? targetTurnId;
         const shouldMaterialize = nextLatestTurnId === targetTurnId
             && (params.turnMutation.action === "begin" || params.turnMutation.action === "touch_active" || terminalStatus !== null);
-        const nextActivityInputs = {
-            ...toSessionActivityBadgeInputs(session),
-            ...(shouldMaterialize ? { latestTurnStatus: appliedTurn.status } : {}),
-            ...(shouldMaterialize ? { lastRuntimeIssue: appliedTurn.lastRuntimeIssueJson ?? null } : {}),
-        };
         // Non-current settlements and annotations still change stored Turn facts.
         // The update returns this Session's publication fields for the recipient fanout below and its
         // recipient projection for the after-commit push (no re-read).
@@ -4566,9 +4468,6 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 sessionAudienceReceivesUpdate: true,
             })
             : [];
-        const badgeAttentionChanged = shouldMaterialize
-            ? didSessionActivityBadgeSignalChange(toSessionActivityBadgeInputs(session), nextActivityInputs)
-            : false;
         const rollbackEligibleTurnStarts = updatesRollbackFacet
             ? await loadSessionRollbackEligibleTurnStartsInTx(tx, params.turnMutation.sessionId)
             : undefined;
@@ -4586,7 +4485,6 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     observedAt: params.turnMutation.observedAt } }
                 : {}),
             recipientCursors,
-            badgeAttentionChanged,
             recipientProjection: publication,
             deliveryAccess: await readSessionDeliveryAccessInTx(tx, { sessionId: params.turnMutation.sessionId,
                 recipientAccountIds: recipientCursors.map(cursor => cursor.accountId), known: access.deliveryAccess }),

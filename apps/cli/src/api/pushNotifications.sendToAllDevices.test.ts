@@ -746,7 +746,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     });
   });
 
-  it('leaves the app badge to the server: no badge on alert pushes and no badge recount per push', async () => {
+  it('sends daemon alerts without a badge or a badge recount', async () => {
     (axios as any).get
       .mockResolvedValueOnce({
         data: {
@@ -761,7 +761,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
     expect(Array.isArray(chunk)).toBe(true);
     expect(chunk).toHaveLength(1);
     expect((chunk as any[])[0]).not.toHaveProperty('badge');
-    // The only HTTP read is the token list; the server's own badge_refresh owns the count.
+    // The only HTTP read is the token list.
     expect((axios as any).get).toHaveBeenCalledTimes(1);
     expect((axios as any).get).not.toHaveBeenCalledWith(
       'https://api.example.test/v1/account/activity/badge-snapshot',

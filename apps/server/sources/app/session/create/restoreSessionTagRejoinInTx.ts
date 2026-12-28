@@ -1,4 +1,3 @@
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import {
     type SessionArchiveTransitionPublication,
 } from "@/app/session/archive/publishSessionArchiveTransition";
@@ -61,7 +60,6 @@ export async function restoreSessionTagRejoinInTx(
                 sessionId: existing.id,
                 projection,
                 recipientCursors: resolveSessionAccountChangePublications(recipientCursors),
-                badgeAttentionChanged: didSessionActivityBadgeSignalChange(existing, session),
             },
         })),
         session,

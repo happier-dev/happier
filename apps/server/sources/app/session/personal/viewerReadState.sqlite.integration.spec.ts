@@ -23,7 +23,6 @@ import {
     applyViewerReadCursorOperationInTx,
     beginViewerReadTrackingOnFollowEntryInTx,
     initializeSessionOwnerReadStateInTx,
-    listRelevantAccountIdsForSessionBadgeRefresh,
     stampViewerUnreadEntryInTx,
 } from "./readState";
 import { loadSessionViewerProjection } from "./projection";
@@ -437,7 +436,6 @@ describe("private viewer read state (SQLite integration)", () => {
         const viewer = await loadSessionViewerProjection({ accountId: collaborator.id, sessionId: session.id, authentication });
         expect(viewer?.readState).toEqual({ state: "tracking", lastViewedSessionSeq: 4, unreadSince: expect.any(Number) });
         expect(viewer?.attention.needsAttention).toBe(false);
-        expect(await listRelevantAccountIdsForSessionBadgeRefresh(session.id)).toEqual([owner.id]);
 
         const read = await applyViewerReadCursorOperation({
             accountId: collaborator.id, sessionId: session.id, operation: { kind: "mark-read" }, authentication,
@@ -944,15 +942,6 @@ describe("private viewer read state (SQLite integration)", () => {
         expect(rows[0]).toMatchObject({ cursor: archived.cursor + 2, hint: {
             lastViewedSessionSeq: 5, teamSharedResourcesAffect: false, teamSharedResourcesUnchangedSinceCursor: archived.cursor,
         } });
-    });
-
-    it("schedules badge refresh only for Accounts that personally track the Session", async () => {
-        const { owner, collaborator, session } = await createSharedSession({ seq: 5 });
-
-        const accountIds = await listRelevantAccountIdsForSessionBadgeRefresh(session.id);
-
-        expect(accountIds).toEqual([owner.id]);
-        expect(accountIds).not.toContain(collaborator.id);
     });
 
     it("initializes owner tracking in the released creation transaction", async () => {

@@ -28,13 +28,7 @@ vi.mock("@/app/session/messageContent/normalizeIncomingSessionMessageContent", (
 }));
 
 
-vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
-    scheduleTrackedSessionBadgeRefresh: vi.fn(async () => {}),
-}));
 
-vi.mock("@/app/activity/accountActivityBadge", () => ({
-    didSessionActivityBadgeSignalChange: vi.fn(() => false),
-}));
 
 
 

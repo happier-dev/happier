@@ -5,7 +5,7 @@ import { inTx, type Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { acquireDiscussionMutationAccountsInTx, resolveDiscussionContextInTx } from './access';
 import { markAccountChangesForSessionAccounts } from '@/app/session/changeTracking/markAccountChangesForSessionAccounts';
-import { markDiscussionPrivateReaderChangedInTx, scheduleDiscussionReaderBadgeRefreshInTx } from './changes';
+import { markDiscussionPrivateReaderChangedInTx } from './changes';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 
 /** The sole insert-only baseline writer serves first posts and later grant entry. */
@@ -55,7 +55,6 @@ export async function setDiscussionReadCursor(input: Readonly<{
             });
             if (updated.count > 0) {
                 await markDiscussionPrivateReaderChangedInTx({ tx, discussionId: discussion.id, accountId: input.actorAccountId });
-                scheduleDiscussionReaderBadgeRefreshInTx({ tx, accountId: input.actorAccountId });
                 // The Session row shows its Discussions' news to a person who tracks it, so their devices read that row again.
                 const sessionId = discussion.anchorSessionId;
                 const viewed = sessionId === null ? null : await tx.accountSessionReadState.findUnique({

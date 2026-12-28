@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Expo } from "expo-server-sdk";
 import tweetnacl from "tweetnacl";
 
 import {
@@ -68,18 +67,12 @@ describe("session update handler on SQLite", () => {
             encryptionMode: "plain", metadata: "{}", agentState: "{}", active: true } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id,
             accountId: participant.id, accessLevel: "view" } });
-        await db.accountPushToken.create({ data: { accountId: owner.id,
-            token: "ExponentPushToken[metadata-owner-badge]" } });
         const socket = createAuthenticatedFakeSocket();
         const connection: ClientConnection = { connectionType: "user-scoped", userId: owner.id,
             socket: socket as unknown as ClientConnection["socket"] };
         sessionUpdateHandler(owner.id, connection.socket, connection);
         // Observe the socket-delivery boundary after real admission, SQLite CAS and projection.
         const emit = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => undefined);
-        // Wait for the real asynchronous badge path at its external push boundary
-        // before closing SQLite; no background query may outlive this fixture.
-        const push = vi.spyOn(Expo.prototype, "sendPushNotificationsAsync")
-            .mockResolvedValue([{ status: "ok", id: "metadata-owner-badge" }]);
         try {
             const metadata = JSON.stringify({ name: "Private owner title" });
             const metadataAck: unknown[] = [];
@@ -110,8 +103,7 @@ describe("session update handler on SQLite", () => {
                     body: expect.objectContaining({ t: "update-session", id: session.id, metadata: undefined,
                         agentState: { value: agentState, version: 1 }, pendingUserActionRequestCount: 1 }) }),
             ]);
-            await vi.waitFor(() => expect(push).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-        } finally { emit.mockRestore(); push.mockRestore(); }
+        } finally { emit.mockRestore(); }
     });
 
     it("recovers the original capability notice after Home commits but its ACK is lost", async () => {

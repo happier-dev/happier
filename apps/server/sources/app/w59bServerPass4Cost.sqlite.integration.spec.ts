@@ -23,7 +23,6 @@ import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSes
 import { reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { nativeUsageBatchReader } from "@/app/usage/readNativeUsageBatchRows";
 import { readCanonicalSessionMessagesPage } from "@/app/search/homeSearchCanonicalSessionMessages";
-import { refreshAccountActivityBadgePushes } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { readTeamLabelEnvelopeWorkInTx } from "@/app/teams/labelEnvelopes";
 import { acquireTeamMembershipAccountAdmissionInTx } from "@/app/teams/memberships/membershipService";
 import { readElapsedSessionRetentionNoticeAccounts } from "@/app/retention/sessionRetentionNoticeDelivery";
@@ -468,7 +467,7 @@ describe("W59-B Server Scale-to-500k SQL N+1, Duplicate TX Reads & SQLite P2029 
         });
     });
 
-    it("4. readCanonicalSessionMessagesPage and refreshAccountActivityBadgePushes survive 1,050 IDs with exact global ordering", async () => {
+    it("4. readCanonicalSessionMessagesPage survives 1,050 IDs with exact global ordering", async () => {
         const account = await db.account.create({
             data: { publicKey: `w59b-search-${randomUUID()}`, encryptionMode: "plain" },
         });
@@ -529,10 +528,6 @@ describe("W59-B Server Scale-to-500k SQL N+1, Duplicate TX Reads & SQLite P2029 
         });
         expect(page2.messages.map((m) => m.id)).toEqual(["w59b-msg-003"]);
         expect(page2.nextAfterId).toBeUndefined();
-
-        // refreshAccountActivityBadgePushes with 1,050 account IDs
-        const manyAccountIds = Array.from({ length: 1_050 }, (_, i) => `w59b-badge-acc-${i}`);
-        await expect(refreshAccountActivityBadgePushes({ accountIds: manyAccountIds })).resolves.toBeUndefined();
     });
 
     it("5. Teams labelEnvelopes and membershipService survive 1,050 teams / membership IDs without P2029", async () => {

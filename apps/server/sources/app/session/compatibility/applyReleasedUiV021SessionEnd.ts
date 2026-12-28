@@ -1,6 +1,4 @@
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import {
     loadSessionTranscriptPublicationRecipientProjection,
     projectSessionTranscriptPublicationRealtimeProjection,
@@ -152,19 +150,9 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
         const lastRuntimeIssue = turn?.ok
             ? turn.lastRuntimeIssue
             : parseStoredRuntimeIssue(session.lastRuntimeIssue);
-        const nextStoredRuntimeIssue = turn?.ok
-            ? (turn.lastRuntimeIssue ? JSON.stringify(turn.lastRuntimeIssue) : null)
-            : session.lastRuntimeIssue;
-        const badgeAttentionChanged = didSessionActivityBadgeSignalChange(session, {
-            ...session,
-            active: false,
-            latestTurnStatus,
-            lastRuntimeIssue: nextStoredRuntimeIssue,
-        });
         return transactionResult(() => ({
             status: "applied" as const,
             recipientCursors: resolveSessionAccountChangePublications(recipientCursors),
-            badgeAttentionChanged,
             activeChanged: session.active,
             activeAt: params.observedAt,
             activityChanged: activity.status === "applied",
@@ -214,10 +202,6 @@ export async function applyReleasedUiV021SessionEnd(params: Readonly<{
             });
         }));
     }
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: result.badgeAttentionChanged,
-        sessionId: params.sessionId,
-    });
     if (result.activeChanged) {
         eventRouter.emitEphemeral({
             userId: params.accountId,

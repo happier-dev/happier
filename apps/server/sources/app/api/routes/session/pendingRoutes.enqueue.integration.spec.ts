@@ -216,7 +216,6 @@ describe("sessionPendingRoutes (enqueue)", () => {
             pendingCount: 1,
             pendingBlockedCount: 0,
             pendingVersion: 4,
-            badgeAttentionChanged: false,
             recipientCursors: [],
         });
 
@@ -281,7 +280,6 @@ describe("sessionPendingRoutes (enqueue)", () => {
             pendingCount: 0,
             pendingBlockedCount: 0,
             pendingVersion: 4,
-            badgeAttentionChanged: false,
             recipientCursors: [],
         });
 
@@ -417,7 +415,6 @@ describe("sessionPendingRoutes (enqueue)", () => {
             pendingBlockedCount: 0,
             pendingVersion: 9,
             meaningfulActivityAt: createdAt,
-            badgeAttentionChanged: false,
             recipientCursors: [{ accountId: "owner", cursor: 41 }],
             activationTarget: {
                 accountId: "owner",

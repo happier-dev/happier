@@ -241,7 +241,6 @@ describe("sessionRoutes v2 messages", () => {
             ok: true,
             didWrite: true,
             didUpdate: false,
-            badgeAttentionChanged: false,
             attentionImpact,
             message: {
                 id: "m1",

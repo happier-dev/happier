@@ -1,5 +1,4 @@
 import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
-import { scheduleAccountActivityBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { buildUpdateSessionUpdate, eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { loadSessionViewerProjection } from "@/app/session/personal/projection";
 import { log } from "@/utils/logging/log";
@@ -40,7 +39,6 @@ export async function publishSessionReadCursorUpdate(params: Readonly<{
                 recipientFilter: { type: "all-interested-in-session", sessionId: params.sessionId },
                 ...(params.skipSenderConnection ? { skipSenderConnection: params.skipSenderConnection } : {}),
             });
-            scheduleAccountActivityBadgeRefresh({ badgeAttentionChanged: true, accountIds: [params.accountId] });
         }
     } catch (error) {
         log({ module: "session-publication", level: "warn", sessionId: params.sessionId }, `Read cursor publication failed: ${error}`);

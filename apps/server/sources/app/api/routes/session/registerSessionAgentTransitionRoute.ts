@@ -9,7 +9,6 @@ import { inReadSnapshot } from "@/storage/inTx";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { createServerFeatureGatePreHandler } from "@/app/features/catalog/serverFeatureGate";
 import {
     appendSessionTransitionDivider,
@@ -67,12 +66,6 @@ async function publishDividerWrite(
                 recipientFilter: { type: "all-interested-in-session", sessionId },
             });
         }));
-    }
-    if (write) {
-        scheduleTrackedSessionBadgeRefresh({
-            badgeAttentionChanged: write.badgeAttentionChanged,
-            sessionId,
-        });
     }
 }
 

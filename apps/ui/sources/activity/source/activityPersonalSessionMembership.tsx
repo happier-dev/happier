@@ -4,8 +4,6 @@ import * as React from 'react';
 import {
     getServerProfilesGeneration,
     getActiveServerSnapshot,
-    listServerProfiles,
-    resolveServerProfileScopeId,
     subscribeServerProfiles,
     subscribeActiveServer,
 } from '@/sync/domains/server/serverProfiles';
@@ -28,6 +26,7 @@ import { readRegisteredStorageState } from '@/sync/domains/state/storageStateRea
 import { createSessionFollowPersonalReceiverRuntime } from '@/sync/engine/sessions/sessionFollowPersonalReceiver';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { ActivityReceiverRuleEvaluationByServerId } from './activityAttentionSourceTypes';
+import { readActivityPersonalQueryHomeServerIds } from './activityPersonalQueryHomeServerIds';
 import { hasActiveActivityAuthoredFollowRule, hasActiveActivityFollowChoice } from './readActivitySessionRulePolicies';
 
 export type ActivityPersonalSessionMembership = Readonly<{
@@ -251,13 +250,6 @@ export function buildActivityPersonalQueryHomes(serverIds: readonly string[]): A
     return homes;
 }
 
-export function buildActivityPersonalQueryHomeServerIds(
-    profileServerIds: readonly string[],
-    activeServerId: string | null | undefined,
-): string[] {
-    return Array.from(new Set([activeServerId ?? '', ...profileServerIds].map((id) => id.trim()).filter(Boolean)));
-}
-
 /**
  * Activity reads the shared strict-query membership projection (`useSessionListQueryHomeStates`):
  * the applied page while one answers, otherwise the store's last-known membership for this exact
@@ -324,10 +316,7 @@ export function ActivityPersonalSessionMembershipProvider(props: React.PropsWith
         getActiveServerSnapshot,
     );
     const serverIds = React.useMemo(
-        () => buildActivityPersonalQueryHomeServerIds(
-            listServerProfiles().map(resolveServerProfileScopeId),
-            activeServer.serverId,
-        ),
+        () => readActivityPersonalQueryHomeServerIds(activeServer.serverId),
         [activeServer.serverId, profilesGeneration],
     );
     const homes = React.useMemo(() => buildActivityPersonalQueryHomes(serverIds), [serverIds]);

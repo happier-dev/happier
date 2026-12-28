@@ -1,8 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 
 /**
- * The content-free closed-app wake this Home sends beside the badge refresh and
- * the remote-alert leg.
+ * The content-free closed-app wake this Home sends beside the
+ * remote-alert leg.
  *
  * It carries identifiers and an optional mute qualifier, never content. A
  * recipient device that receives it synchronizes that exact

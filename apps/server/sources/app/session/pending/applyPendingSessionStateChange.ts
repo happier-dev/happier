@@ -4,24 +4,11 @@ import type { SessionRecipientPublication } from "@/app/session/changeTracking/m
 import type { Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { acquireSessionAccountCursorLocksInTx, sessionAccountCursorLocksHoldSessionRows } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 
 type PostgresPendingSessionStateRow = Readonly<{
     accountId: string;
-    seq: number | string;
-    currentStorageState: string;
-    acceptedThroughServerSeq: number | string | null;
-    materializationPublicationId: string | null;
-    materializedThroughSourceAt: bigint | number | string | null;
-    publishedThroughServerSeq: number | string | null;
-    beforePendingCount: number | string;
-    beforePendingBlockedCount: number | string;
-    pendingPermissionRequestCount: number | string;
-    pendingUserActionRequestCount: number | string;
-    active: boolean;
-    archivedAt: Date | string | null;
     pendingCount: number | string;
     pendingBlockedCount: number | string;
     pendingVersion: number | string;
@@ -35,40 +22,9 @@ SET
     "meaningfulActivityAt" = COALESCE(CAST($4 AS timestamp), s."meaningfulActivityAt"),
     "pendingQueueSeq" = CASE WHEN $6::integer IS NULL THEN s."pendingQueueSeq" ELSE GREATEST(s."pendingQueueSeq", $6::integer) END,
     "updatedAt" = CAST($5 AS timestamp)
-FROM (
-    SELECT
-        "id",
-        "accountId",
-        "seq",
-        "currentStorageState",
-        "acceptedThroughServerSeq",
-        "materializationPublicationId",
-        "materializedThroughSourceAt",
-        "publishedThroughServerSeq",
-        "pendingCount",
-        "pendingBlockedCount",
-        "pendingPermissionRequestCount",
-        "pendingUserActionRequestCount",
-        "active",
-        "archivedAt"
-    FROM "Session"
-    WHERE "id" = $1
-) AS prev
-WHERE s."id" = prev."id"
+WHERE s."id" = $1
 RETURNING
-    prev."accountId",
-    prev."seq",
-    prev."currentStorageState",
-    prev."acceptedThroughServerSeq",
-    prev."materializationPublicationId",
-    prev."materializedThroughSourceAt",
-    prev."publishedThroughServerSeq",
-    prev."pendingCount" AS "beforePendingCount",
-    prev."pendingBlockedCount" AS "beforePendingBlockedCount",
-    prev."pendingPermissionRequestCount",
-    prev."pendingUserActionRequestCount",
-    prev."active",
-    prev."archivedAt",
+    s."accountId",
     s."pendingCount",
     s."pendingBlockedCount",
     s."pendingVersion"`;
@@ -86,7 +42,6 @@ export async function applyPendingSessionStateChange(params: {
     pendingBlockedCount: number;
     pendingVersion: number;
     recipientCursors: SessionRecipientPublication[];
-    badgeAttentionChanged: boolean;
     meaningfulActivityAt?: Date;
 }> {
     const { tx, sessionId, meaningfulActivityAt } = params;
@@ -120,29 +75,6 @@ export async function applyPendingSessionStateChange(params: {
         );
         const row = Array.isArray(rows) ? rows[0] : undefined;
         if (row && typeof row.accountId === "string" && row.pendingVersion !== undefined) {
-            const before = {
-                accountId: row.accountId,
-                seq: Number(row.seq),
-                currentStorageState: row.currentStorageState,
-                acceptedThroughServerSeq: row.acceptedThroughServerSeq === null ? null : Number(row.acceptedThroughServerSeq),
-                materializationPublicationId: row.materializationPublicationId,
-                materializedThroughSourceAt: row.materializedThroughSourceAt === null
-                    ? null
-                    : typeof row.materializedThroughSourceAt === "bigint"
-                        ? row.materializedThroughSourceAt
-                        : BigInt(row.materializedThroughSourceAt),
-                publishedThroughServerSeq: row.publishedThroughServerSeq === null ? null : Number(row.publishedThroughServerSeq),
-                pendingCount: Number(row.beforePendingCount),
-                pendingBlockedCount: Number(row.beforePendingBlockedCount),
-                pendingPermissionRequestCount: Number(row.pendingPermissionRequestCount),
-                pendingUserActionRequestCount: Number(row.pendingUserActionRequestCount),
-                active: row.active,
-                archivedAt: row.archivedAt === null
-                    ? null
-                    : row.archivedAt instanceof Date
-                        ? row.archivedAt
-                        : new Date(row.archivedAt),
-            };
             const session = {
                 pendingCount: Number(row.pendingCount),
                 pendingBlockedCount: Number(row.pendingBlockedCount),
@@ -162,11 +94,6 @@ export async function applyPendingSessionStateChange(params: {
                 pendingBlockedCount: session.pendingBlockedCount,
                 pendingVersion: session.pendingVersion,
                 recipientCursors,
-                badgeAttentionChanged: didSessionActivityBadgeSignalChange(before, {
-                    ...before,
-                    pendingCount: session.pendingCount,
-                    pendingBlockedCount: session.pendingBlockedCount,
-                }),
                 ...(hasMeaningfulActivityAt ? { meaningfulActivityAt } : {}),
             };
         }
@@ -233,11 +160,6 @@ export async function applyPendingSessionStateChange(params: {
         pendingBlockedCount: session.pendingBlockedCount,
         pendingVersion: session.pendingVersion,
         recipientCursors,
-        badgeAttentionChanged: didSessionActivityBadgeSignalChange(before, {
-            ...before,
-            pendingCount: session.pendingCount,
-            pendingBlockedCount: session.pendingBlockedCount,
-        }),
         ...(hasMeaningfulActivityAt ? { meaningfulActivityAt } : {}),
     };
 }

@@ -8,6 +8,7 @@ import { resolveSessionPersonalFollowEventV1, type SessionPersonalEventKindV1 } 
 import type { PersonalFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { resolveFollowDeliveryV1, type FollowEventV1, type ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 
+import { computeAccountActivityBadgeCounts } from "@/app/activity/accountActivityBadge";
 import { listSessionPersonalEventRecipients } from "@/app/session/personal/eventEligibility";
 import { acceptAccountSessionFollowOnceDelivery } from '@/app/session/follow/accountFollowService';
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -287,6 +288,7 @@ export async function submitSessionActivityRemoteAlerts(
     ]);
 
     const deliveries: AccountPushDelivery[] = [];
+    const badgeDeliveriesByAccount = new Map<string, AccountPushDelivery[]>();
     const alerted = new Set<string>();
     const alertedTokens = new Set<string>();
     const mutedTokens = new Set<string>();
@@ -358,7 +360,7 @@ export async function submitSessionActivityRemoteAlerts(
                 });
                 validatedAlertTemplate = data;
             }
-            deliveries.push({
+            const delivery: AccountPushDelivery = {
                 accountId: account.id,
                 token: token.token,
                 message: {
@@ -374,7 +376,13 @@ export async function submitSessionActivityRemoteAlerts(
                     mutableContent: true,
                     data,
                 },
-            });
+            };
+            deliveries.push(delivery);
+            if (decision.badgeEnabled) {
+                const accountDeliveries = badgeDeliveriesByAccount.get(account.id);
+                if (accountDeliveries) accountDeliveries.push(delivery);
+                else badgeDeliveriesByAccount.set(account.id, [delivery]);
+            }
             alerted.add(account.id);
             alertedTokens.add(token.token);
         }
@@ -413,6 +421,18 @@ export async function submitSessionActivityRemoteAlerts(
     }
 
     if (deliveries.length === 0) return [];
+    if (badgeDeliveriesByAccount.size > 0) {
+        try {
+            const counts = await computeAccountActivityBadgeCounts([...badgeDeliveriesByAccount.keys()]);
+            for (const [accountId, accountDeliveries] of badgeDeliveriesByAccount) {
+                const count = counts.get(accountId);
+                if (count === undefined) continue;
+                for (const delivery of accountDeliveries) delivery.message.badge = count;
+            }
+        } catch (error) {
+            log({ module: 'activity-remote-alerts', level: 'warn' }, 'failed to compute badge counts for alert delivery', error);
+        }
+    }
     // All asynchronous recipient/policy/device preparation precedes this final
     // original-source check. Recovery/replacement/archive withdraws the effect.
     if (params.stalledOccurrence && !await isSessionPersonalStalledOccurrenceCurrent(params)) return [];

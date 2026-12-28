@@ -32,7 +32,6 @@ import { PendingProviderActionSchema } from '@happier-dev/protocol/sessions/pend
 import { pendingDeliveryStatusToPersistence } from './pendingDeliveryPersistence';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { resolveSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
 import { compareSessionMessageContentAndRole } from "@/app/session/sessionTranscriptWrite";
@@ -102,7 +101,6 @@ type MaterializeNextPendingMessageOutcome =
         localId?: string;
         pendingStateChanged?: boolean;
         recipientCursorsPending?: RecipientCursor[];
-        badgeAttentionChanged?: boolean;
         deliveryState?: PendingMaterializationDeliveryState;
       }
     | {
@@ -116,7 +114,6 @@ type MaterializeNextPendingMessageOutcome =
         pendingBlockedCount: number;
         pendingVersion: number;
         meaningfulActivityAt?: Date;
-        badgeAttentionChanged: boolean;
         readyProjection?: SessionReadyProjectionUpdate;
         deliveryState?: PendingMaterializationDeliveryState;
       }
@@ -168,7 +165,6 @@ async function blockPendingClaimInTx(params: {
     row: Readonly<{ localId: string; updatedAt: Date }>;
     targetExecutionRunId: string | null;
     reason: "session_input_target_unavailable" | "unknown";
-    sessionBefore: Parameters<typeof didSessionActivityBadgeSignalChange>[0];
     deliveryState: null | "delivering";
     noopDeliveryState: PendingMaterializationDeliveryState;
 }): Promise<PendingMaterializationPublications> {
@@ -243,7 +239,6 @@ async function blockPendingClaimInTx(params: {
         localId: params.row.localId,
         pendingStateChanged: true,
         recipientCursorsPending,
-        badgeAttentionChanged: didSessionActivityBadgeSignalChange(params.sessionBefore, { ...params.sessionBefore, ...session }),
         deliveryState: params.noopDeliveryState,
     };
 }
@@ -285,7 +280,7 @@ async function holdWithdrawnPublisherPendingInputInTx(params: {
     });
     const recipientCursorsPending = await markPendingStateChangedRecipients({ tx: params.tx, sessionId: params.sessionId, ...session });
     return { ok: true, didMaterialize: false, ...session, pendingStateChanged: true,
-        recipientCursorsPending: [...recipientCursorsPending], badgeAttentionChanged: false, deliveryState: params.noopDeliveryState };
+        recipientCursorsPending: [...recipientCursorsPending], deliveryState: params.noopDeliveryState };
 }
 
 async function resolvePendingProviderRejoinInTx(params: {
@@ -367,7 +362,6 @@ async function resolvePendingProviderRejoinInTx(params: {
             ...updated,
             pendingStateChanged: true,
             recipientCursorsPending: [...recipientCursorsPending],
-            badgeAttentionChanged: false,
             deliveryState: params.noopDeliveryState,
         };
     }
@@ -397,7 +391,6 @@ async function resolvePendingProviderRejoinInTx(params: {
             row,
             targetExecutionRunId: params.targetExecutionRunId,
             reason: conflict,
-            sessionBefore: session,
             deliveryState: "delivering",
             noopDeliveryState: params.noopDeliveryState,
         });
@@ -425,7 +418,6 @@ async function resolvePendingProviderRejoinInTx(params: {
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
         pendingVersion: session.pendingVersion,
-        badgeAttentionChanged: false,
         deliveryState: params.materializedDeliveryState,
     };
 }
@@ -1044,18 +1036,6 @@ async function materializePendingTargetInTx(
                     pendingBlockedCount: session.pendingBlockedCount,
                     pendingVersion: session.pendingVersion,
                     deliveryState: materializedDeliveryState,
-                    badgeAttentionChanged: didSessionActivityBadgeSignalChange(
-                        sessionBefore,
-                        {
-                            seq: session.seq,
-                            pendingCount: session.pendingCount,
-                            pendingBlockedCount: session.pendingBlockedCount,
-                            pendingPermissionRequestCount: session.pendingPermissionRequestCount,
-                            pendingUserActionRequestCount: session.pendingUserActionRequestCount,
-                            active: session.active,
-                            archivedAt: session.archivedAt,
-                        },
-                    ),
             } as const;
         })();
         if (result.ok && result.didMaterialize) {

@@ -409,7 +409,7 @@ describe("session attention standings on SQLite", () => {
         ]);
     });
 
-    it("marks the attentionStandings scope and bumps the organization checkpoint", async () => {
+    it("publishes the standing change without sending a standalone badge push", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
         const token = await createBadgePushToken(accountId);
         const unrelated = await createAccountWithSession();
@@ -436,13 +436,10 @@ describe("session attention standings on SQLite", () => {
             hint: { sessionOrganization: true, scope: "attentionStandings", sessionIds: [sessionId] },
         });
         await vi.runOnlyPendingTimersAsync();
-        await vi.waitFor(() => {
-            expect(deliveredMessages.filter((message) => message.to === token || message.to === unrelatedToken))
-                .toEqual([{ to: token, badge: 1, data: { type: "badge_refresh" } }]);
-        });
+        expect(deliveredMessages.filter((message) => message.to === token || message.to === unrelatedToken)).toEqual([]);
     });
 
-    it("does not schedule a badge refresh when the enclosing transaction rolls back", async () => {
+    it("rolls back the standing when the enclosing transaction fails", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
         const token = await createBadgePushToken(accountId);
 
@@ -465,31 +462,26 @@ describe("session attention standings on SQLite", () => {
         expect(deliveredMessages.filter((message) => message.to === token)).toEqual([]);
     });
 
-    it("does not schedule a badge refresh for a standing write that changes nothing", async () => {
+    it("preserves the checkpoint on a repeated standing write", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
         const token = await createBadgePushToken(accountId);
         const route = createStandingRouteBuilder();
 
         await route.invoke({ userId: accountId, params: { sessionId }, body: { standing: true } });
         await vi.runOnlyPendingTimersAsync();
-        await vi.waitFor(() => {
-            expect(deliveredMessages.filter((message) => message.to === token))
-                .toEqual([{ to: token, badge: 1, data: { type: "badge_refresh" } }]);
-        });
-
         const repeated = await route.invoke({ userId: accountId, params: { sessionId }, body: { standing: true } });
         expect(repeated.reply.statusCode).toBe(200);
         expect(repeated.response).toEqual({
             standing: { sessionId, standing: true, updatedAt: expect.any(Number) },
         });
         expect(vi.getTimerCount()).toBe(0);
-        expect(deliveredMessages.filter((message) => message.to === token)).toHaveLength(1);
+        expect(deliveredMessages.filter((message) => message.to === token)).toEqual([]);
         await expect(
             db.sessionOrganizationCheckpoint.findUnique({ where: { accountId }, select: { version: true } }),
         ).resolves.toEqual({ version: 1 });
     });
 
-    it("does not schedule a badge refresh when clearing a standing the account never declared", async () => {
+    it("keeps the checkpoint absent when clearing an undeclared standing", async () => {
         const { accountId, sessionId } = await createAccountWithSession();
         const token = await createBadgePushToken(accountId);
 

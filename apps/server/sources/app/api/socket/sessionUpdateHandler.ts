@@ -111,8 +111,6 @@ import { createServerRpcForwarder } from '@/app/api/socket/serverRpcForwarder';
 import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
 import { TranscriptStreamSegmentDeltaEphemeralMessageSchema, TranscriptStreamSegmentEphemeralMessageSchema } from "@happier-dev/protocol/updates";
 import type { SessionEndAckResponse } from "@happier-dev/protocol/updates";
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { canTargetSessionFromSocket } from "./sessionScopedBinding";
 
 type RestrictedSessionSocketAdmission = Extract<RestrictedSocketAdmission, Readonly<{ kind: "restricted-session" }>>;
@@ -934,12 +932,6 @@ export function sessionUpdateHandler(
                 });
             }
         }
-        if ("badgeAttentionChanged" in result && result.badgeAttentionChanged) {
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: true,
-                sessionId: sid,
-            });
-        }
         return { didWrite };
     };
 
@@ -1060,10 +1052,6 @@ export function sessionUpdateHandler(
                     ...(runtimeComposition ? { runtimeComposition } : {}),
                 });
             }
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: result.badgeAttentionChanged,
-                sessionId: observation.sessionId,
-            });
         } } };
     };
 
@@ -1213,10 +1201,6 @@ export function sessionUpdateHandler(
                 source: { kind: "legacy_v0", sessionOwnerId: userId,
                     metadata: { value: result.metadata, version: result.version } },
                 skipSenderConnection: connection,
-            });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: result.badgeAttentionChanged,
-                sessionId: sid,
             });
             callback?.({
                 result: "success",
@@ -1460,10 +1444,6 @@ export function sessionUpdateHandler(
                     agentState: { value: result.agentState, version: result.version },
                     runtimeProjection: rawRealtimeProjection },
                 skipSenderConnection: connection,
-            });
-            scheduleTrackedSessionBadgeRefresh({
-                badgeAttentionChanged: result.badgeAttentionChanged,
-                sessionId: sid,
             });
             callback?.({
                 result: "success",
@@ -2115,10 +2095,6 @@ export function sessionUpdateHandler(
                         ...(runtimeComposition ? { runtimeComposition } : {}),
                     });
                 }
-                scheduleTrackedSessionBadgeRefresh({
-                    badgeAttentionChanged: result.badgeAttentionChanged,
-                    sessionId: sid,
-                });
             } catch (error) {
                 log({ module: 'websocket', level: 'error' }, `Error in message handler: ${error}`);
                 socketMessageAckCounter.inc({ result: 'error', error: 'internal' });

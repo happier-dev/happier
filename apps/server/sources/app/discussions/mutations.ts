@@ -26,7 +26,7 @@ import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudience
 import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
 import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, bindDiscussionExecutableParticipantInTx, describeDiscussionSessionDisclosureFailureInTx } from './accessService';
-import { captureDiscussionReaderPublicationInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
+import { captureDiscussionReaderPublicationInTx } from './changes';
 import { detachDiscussionFollowSourceInTx, attachDiscussionFollowSourceInTx } from '@/app/session/follow/sessionFollowEdgeService';
 import { invalidateSessionRelationProjectionsInTx } from '@/app/session/relations/sessionRelationChanges';
 import { withdrawDiscussionInputRepliesInTx } from '@/app/session/messages/sessionMessageReply';
@@ -182,8 +182,7 @@ async function publishChangedInTx(
     tx: Tx, discussionId: string, accessChanged = false,
     options?: Readonly<{ audienceAccountIds?: readonly string[]; skipPublicationAudienceRecheck?: boolean; appendedMessageSeq?: number }>,
 ): Promise<readonly string[]> {
-    const { audienceAccountIds, cursors } = await captureDiscussionReaderPublicationInTx({ tx, discussionId, accessChanged, ...options });
-    scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: cursors.map(row => row.accountId) });
+    const { audienceAccountIds } = await captureDiscussionReaderPublicationInTx({ tx, discussionId, accessChanged, ...options });
     return audienceAccountIds;
 }
 

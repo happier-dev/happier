@@ -12,10 +12,6 @@ import { type SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protoc
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
-import {
-    didSessionActivityBadgeSignalChange,
-    type SessionActivityBadgeInputs,
-} from "@/app/activity/accountActivityBadge";
 import { hasCurrentSessionScopedMachineAccessInTx, readCurrentSessionScopedMachineAccessFactsInTx } from "@/app/api/socket/sessionScopedBinding";
 import { readCurrentSessionInputMachineTargetInTx, readRetainedCommittedSessionInputMachineTarget, readRetainedSessionMachineBinding, readSessionPlacementLifecycleReason, resolveCommittedSessionInputMachineTargetInTx, sameMachineTarget, writeSessionRuntimeMachineTargetInTx, type HomeSessionRuntimePlacement, type SessionRuntimePlacement } from "@/app/session/messages/sessionInputAdmission";
 import { deleteLeftMachineSessionSecretGrantsInTx } from '@/app/session/secretGrants/sessionSecretGrants';
@@ -176,7 +172,6 @@ export type RegisterSessionPublisherResult =
         activeAt: Date;
         activity: Extract<SessionRuntimeActivityProjectionInTxResult, { status: "applied" | "unchanged" }>;
         recipientCursors: readonly SessionRecipientCursor[];
-        badgeAttentionChanged: boolean;
         pendingState?: Readonly<{
             pendingCount: number;
             pendingBlockedCount: number;
@@ -196,7 +191,6 @@ export type TouchSessionPublisherResult =
          * audience: online/offline transitions are what readers observe.
          */
         recipientCursors: readonly SessionRecipientCursor[];
-        badgeAttentionChanged: boolean;
       }
     | { status: "unregistered" | "superseded" }
     | { status: "stale_observation" }
@@ -207,7 +201,6 @@ export type CloseSessionPublisherResult =
         status: "closed";
         activeAt: Date;
         recipientCursors: readonly SessionRecipientCursor[];
-        badgeAttentionChanged: boolean;
         lifecycleStateReason?: HomeSessionLifecycleReason;
         projection?: SessionRuntimeActivityProjectionUpdate;
         turnProjection?: Readonly<{
@@ -359,7 +352,6 @@ export type ExpireSessionPublisherResult =
         sessionId: string;
         activeAt: Date;
         recipientCursors: readonly SessionRecipientCursor[];
-        badgeAttentionChanged: boolean;
         recipientProjection?: SessionTranscriptPublicationRecipientProjectionRow;
         activationHint?: Readonly<{
             activationTarget: PendingActivationTarget;
@@ -511,10 +503,6 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                 sessionId: candidate.sessionId,
                 activeAt: candidate.observedFence,
                 recipientCursors,
-                badgeAttentionChanged: didSessionActivityBadgeSignalChange(
-                    session satisfies SessionActivityBadgeInputs,
-                    { ...session, active: false },
-                ),
                 recipientProjection: {
                     accountId: session.accountId,
                     seq: session.seq,
@@ -751,11 +739,6 @@ async function closeSessionPublisherBindingInTx(
         status: "closed",
         activeAt: session.lastActiveAt,
         recipientCursors,
-        badgeAttentionChanged: (turnResult?.ok === true && turnResult.badgeAttentionChanged)
-            || didSessionActivityBadgeSignalChange(
-                session satisfies SessionActivityBadgeInputs,
-                { ...session, active: false },
-            ),
         ...(endedPlacement ? { lifecycleStateReason: endedPlacement.lifecycleStateReason } : {}),
         ...(activity.status === "applied" ? { projection: activity.projection } : {}),
         ...(turnResult?.ok && turnResult.didApply
@@ -908,7 +891,7 @@ export async function recordMachineAccessWithdrawalOnStoppedSessions(input: Read
             });
             if (recorded.count !== 1) continue;
             const closed = sessionRecipientPublicationResult({ status: 'closed', activeAt: session.lastActiveAt,
-                lifecycleStateReason, badgeAttentionChanged: false,
+                lifecycleStateReason,
                 recipientCursors: await markSessionProjectionRecipientsChanged({ tx, sessionId: session.id,
                     usageAccountingChanged: false, memoryInputsChanged: false }) });
             afterTx(tx, () => {
@@ -1098,19 +1081,6 @@ export function createSessionPublisherPresence(options: Readonly<{
             activeAt: committedFence,
             activity,
             recipientCursors,
-            badgeAttentionChanged: didSessionActivityBadgeSignalChange(
-                session satisfies SessionActivityBadgeInputs,
-                {
-                    ...session,
-                    active: true,
-                    ...(pendingState
-                        ? {
-                            pendingCount: pendingState.pendingCount,
-                            pendingBlockedCount: pendingState.pendingBlockedCount,
-                        }
-                        : {}),
-                },
-            ),
             ...(pendingState ? { pendingState } : {}),
         });
     });
@@ -1194,7 +1164,6 @@ export function createSessionPublisherPresence(options: Readonly<{
             committedFence,
             activeAt: committedFence,
             recipientCursors: [],
-            badgeAttentionChanged: false,
         });
     };
 
@@ -1302,12 +1271,6 @@ export function createSessionPublisherPresence(options: Readonly<{
                     committedFence,
                     activeAt: committedFence,
                     recipientCursors,
-                    badgeAttentionChanged: session.active
-                        ? false
-                        : didSessionActivityBadgeSignalChange(
-                            session as SessionActivityBadgeInputs,
-                            { ...(session as SessionActivityBadgeInputs), active: true },
-                        ),
                 });
             });
             if (result.status === "touched") {
@@ -1520,7 +1483,6 @@ export function createSessionPublisherPresence(options: Readonly<{
                 ...result.activity,
                 activeAt: result.activeAt,
                 recipientCursors: result.recipientCursors,
-                badgeAttentionChanged: result.badgeAttentionChanged,
             };
         }
         if (!sameBinding(registration.binding, params.binding)) {

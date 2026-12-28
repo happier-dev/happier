@@ -38,4 +38,21 @@ describe('local attention settings persistence mutations', () => {
         expect(listener).toHaveBeenCalledTimes(2);
         unsubscribe();
     });
+
+    it.each(['enabled', 'includeUnread', 'includePendingPermissionRequests', 'includePendingUserActionRequests'] as const)(
+        'notifies when the device switches off badge.%s', async option => {
+        const persistence = await import('./settingsPersistence');
+        const overrides = localSettingsDefaults.attentionDeviceOverridesV1;
+        persistence.saveLocalSettings({
+            ...localSettingsDefaults, attentionDeviceOverridesV1: { ...overrides, enabled: true },
+        });
+        const listener = vi.fn();
+        const unsubscribe = persistence.subscribeLocalAttentionSettingsMutations(listener);
+        persistence.saveLocalSettings({
+            ...localSettingsDefaults,
+            attentionDeviceOverridesV1: { ...overrides, enabled: true, badge: { ...overrides.badge, [option]: false } },
+        });
+        expect(listener).toHaveBeenCalledTimes(1);
+        unsubscribe();
+    });
 });

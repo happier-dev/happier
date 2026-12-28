@@ -6,7 +6,6 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { resolveSessionFollowFactsInTx } from '@/app/session/personal/followFacts';
 import { createSessionListScopeWhere } from '@/app/session/personal/queries';
-import { refreshAccountActivityBadgePushes } from '@/app/activity/refreshAccountActivityBadgePushes';
 import {
     setSessionAutoFollowPreferences,
     setOtherAccountFollow,
@@ -38,19 +37,6 @@ import { normalizeAccountFollowNotificationChoiceV1, PersistedPersonalRunFollowO
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { getAccountFollowRule, setAccountFollowRule } from './accountFollowRuleService';
 import { readSessionFollowRuleProgressInTx, writeSessionFollowRuleProgressInTx } from './sessionFollowRuleProgress';
-
-// The push provider is the external boundary; Follow, transactions, badge
-// candidacy, counting and coalescing execute through their real owners.
-const sendPushNotificationsAsync = vi.hoisted(() => vi.fn(async (messages: unknown[]) => messages.map(() => ({ status: 'ok' }))));
-vi.mock('expo-server-sdk', () => {
-    class Expo {
-        static isExpoPushToken() { return true; }
-        chunkPushNotifications(messages: unknown[]) { return [messages]; }
-        async sendPushNotificationsAsync(messages: unknown[]) { return sendPushNotificationsAsync(messages); }
-        async getPushNotificationReceiptsAsync() { return {}; }
-    }
-    return { Expo };
-});
 
 const defaultAuthentication = {
     env: process.env,
@@ -623,33 +609,6 @@ describe('Account Follow service', () => {
             .toMatchObject({ ok: true, value: { changed: false, sessionIds: [key.sessionId] } });
     });
 
-    it('refreshes the affected Account badge after committed Follow choices and stays quiet on no-op', async () => {
-        const { owner, key } = await fixture();
-        const token = `ExponentPushToken[${key.accountId}]`;
-        await db.accountPushToken.createMany({ data: [
-            { accountId: key.accountId, token },
-            { accountId: owner.id, token: `ExponentPushToken[${owner.id}]` },
-        ] });
-        const preferences = { notificationLevel: 'important' as const, includeInVoice: false };
-        const expectBadge = async (badge: number) => {
-            await vi.waitFor(() => expect(sendPushNotificationsAsync.mock.calls.flatMap(([messages]) => messages))
-                .toEqual([{ to: token, badge, data: { type: 'badge_refresh' } }]));
-            sendPushNotificationsAsync.mockClear();
-        };
-        sendPushNotificationsAsync.mockClear();
-        await setAccountSessionFollow({ ...key, preferences });
-        await expectBadge(0);
-        await db.accountSessionReadState.update({ where: { accountId_sessionId: key }, data: { lastViewedSessionSeq: 5 } });
-        await setAccountSessionFollow({ ...key, preferences: { ...preferences, notificationLevel: 'all_messages' } });
-        await expectBadge(1);
-        await removeAccountSessionFollow(key);
-        await expectBadge(0);
-        expect(await removeAccountSessionFollow(key)).toEqual({ ok: true, value: { changed: false } });
-        await new Promise(resolve => setTimeout(resolve, 100));
-        expect(sendPushNotificationsAsync.mock.calls.flatMap(([messages]) => messages)).toEqual([]);
-    });
-
-
     it('removes final-access Follows and invalidates the exact affected Account set', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const viewers = await Promise.all([0, 1, 2].map(() => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })));
@@ -658,27 +617,9 @@ describe('Account Follow service', () => {
         for (const viewer of viewers) {
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id, accessLevel: 'view' } });
         }
-        const tokens = new Map(viewerIds.map(viewerId => [viewerId, `ExponentPushToken[${viewerId}]`] as const));
-        await db.accountPushToken.createMany({ data: [...tokens].map(([accountId, token]) => ({ accountId, token })) });
-        const bystander = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const bystanderToken = `ExponentPushToken[${bystander.id}]`;
-        await db.accountPushToken.create({ data: { accountId: bystander.id, token: bystanderToken } });
-        const expectBadges = (badge: number) => {
-            const delivered = sendPushNotificationsAsync.mock.calls.flatMap(([messages]) => messages);
-            expect(delivered).toHaveLength(tokens.size);
-            expect(delivered).toEqual(expect.arrayContaining([...tokens.values()].map(to => ({ to, badge, data: { type: 'badge_refresh' } }))));
-        };
-        sendPushNotificationsAsync.mockClear();
         for (const viewerId of viewerIds) {
             await setAccountSessionFollow({ accountId: viewerId, sessionId: session.id, preferences: { notificationLevel: 'important', includeInVoice: false } });
         }
-        await vi.waitFor(() => expectBadges(0));
-        sendPushNotificationsAsync.mockClear();
-        // Give each device an accepted unread badge so revocation actually changes its count.
-        await db.accountSessionReadState.updateMany({ where: { sessionId: session.id, accountId: { in: viewerIds } }, data: { lastViewedSessionSeq: 5 } });
-        await refreshAccountActivityBadgePushes({ accountIds: viewerIds });
-        expectBadges(1);
-        sendPushNotificationsAsync.mockClear();
         // Revoke every direct share so the next call observes final access loss.
         await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id } });
 
@@ -693,8 +634,6 @@ describe('Account Follow service', () => {
             await expect(db.accountChange.findFirst({ where: { accountId: viewerId, kind: 'account', entityId: 'session-follows' }, select: { hint: true } }))
                 .resolves.toMatchObject({ hint: { sessionFollows: true, full: true } });
         }
-        // Badge refresh scheduling covers the exact full Account set through the real transport.
-        await vi.waitFor(() => expectBadges(0));
         // Repeating after final loss is a no-op.
         expect(await inTx(tx => removeAccountSessionFollowsOnAccessLossInTx(tx, { sessionId: session.id, accountIds: viewerIds }))).toBe(0);
     });

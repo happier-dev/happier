@@ -1236,7 +1236,6 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
                 },
             });
             const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
-            const badgeTokenRead = vi.spyOn(db.accountPushToken, "findMany");
             emitUpdate.mockClear();
 
             const rejoined = await inTx((tx) => entry === "existing"
@@ -1274,7 +1273,6 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
                 },
             });
             expect(rejoinChange.cursor).toBeGreaterThan(creationChange.cursor);
-            expect(rejoined.publication?.badgeAttentionChanged).toBe(true);
             await publishSessionArchiveTransition(rejoined.publication!);
             expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
                 recipientFilter: {
@@ -1285,12 +1283,6 @@ describe("Layout-1 Session constructor (SQLite integration)", () => {
             expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
                 recipientFilter: { type: "user-machine-scoped-only" },
             }));
-            await vi.waitFor(() => {
-                expect(badgeTokenRead).toHaveBeenCalledWith({
-                    where: { accountId: { in: expect.arrayContaining([owner.id]) } },
-                    select: { accountId: true, token: true },
-                });
-            });
         },
     );
 

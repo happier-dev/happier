@@ -94,6 +94,7 @@ export const AccountRemoteAlertPolicyBindingV1Schema = lazyZodSchema(() => z.str
 export const DeviceRemoteAlertPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   enabled: z.boolean(),
+  badgeEnabled: z.optional(z.boolean()),
   nativeConsumer: z.enum(['ios_service_extension_v1', 'android_native_v1']),
   quietHoursOverride: z.discriminatedUnion('mode', [
     z.strictObject({ mode: z.literal('account') }),

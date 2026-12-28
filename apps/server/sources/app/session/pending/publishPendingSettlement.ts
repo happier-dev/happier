@@ -1,4 +1,3 @@
-import { scheduleTrackedSessionBadgeRefresh } from '@/app/activity/refreshAccountActivityBadgePushes';
 import { buildPendingResolvedMessageUpdate, eventRouter } from '@/app/events/eventRouter';
 import { resolveSessionMessageAccountActor } from '@/app/session/messages/projectSessionMessageAccountActors';
 import { publishSessionReadyProjectionUpdate } from '@/app/session/ready/publishSessionReadyProjectionUpdate';
@@ -35,10 +34,6 @@ export async function publishPendingMaterializationState(params: Readonly<{
         },
         recipientCursors: result.recipientCursorsPending ?? [],
     });
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: result.badgeAttentionChanged ?? false,
-        sessionId,
-    });
 }
 
 export async function publishAcceptedPendingSettlement(params: Readonly<{
@@ -61,10 +56,6 @@ export async function publishAcceptedPendingSettlement(params: Readonly<{
                 ...(executionRunId ? { recipient: { kind: "execution_run" as const, runId: executionRunId } } : {}),
             },
             recipientCursors,
-        });
-        scheduleTrackedSessionBadgeRefresh({
-            badgeAttentionChanged: result.badgeAttentionChanged ?? false,
-            sessionId: params.sessionId,
         });
         return;
     }
@@ -106,10 +97,6 @@ export async function publishAcceptedPendingSettlement(params: Readonly<{
             ...(executionRunId ? { recipient: { kind: "execution_run" as const, runId: executionRunId } } : {}),
         },
         recipientCursors: recipientCursorsPending,
-    });
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: result.badgeAttentionChanged,
-        sessionId: params.sessionId,
     });
 }
 
@@ -154,10 +141,6 @@ export async function publishPendingInputAdmissionSettlement(params: Readonly<{
         },
         recipientCursors: result.recipientCursorsPending,
     });
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: result.badgeAttentionChanged,
-        sessionId: params.sessionId,
-    });
 }
 
 export async function publishEnqueuedPendingMessage(params: Readonly<{
@@ -182,10 +165,6 @@ export async function publishEnqueuedPendingMessage(params: Readonly<{
             : {}),
         ...("resetStartWakeTarget" in res && res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
     });
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: res.badgeAttentionChanged,
-        sessionId,
-    });
 }
 
 export async function publishBlockedPendingDelivery(params: Readonly<{
@@ -204,9 +183,5 @@ export async function publishBlockedPendingDelivery(params: Readonly<{
         pendingVersion: res.pendingVersion,
         ...(executionRunId ? { recipient: { kind: "execution_run" as const, runId: executionRunId } } : {}),
         recipientCursors: res.recipientCursors,
-    });
-    scheduleTrackedSessionBadgeRefresh({
-        badgeAttentionChanged: res.badgeAttentionChanged,
-        sessionId,
     });
 }

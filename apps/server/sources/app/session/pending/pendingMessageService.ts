@@ -15,7 +15,6 @@ import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
 import { isTransactionStorageError } from '@/storage/transactionErrors';
 import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import { admitPendingResetWitness, canPendingResetEndOnMachine, pendingResetStartActionWhere, queuedPrimaryPendingWhere } from './pendingResetCustody';
-import { scheduleTrackedSessionBadgeRefresh } from "@/app/activity/refreshAccountActivityBadgePushes";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { DiscussionMessageAddressingV1Schema } from '@happier-dev/protocol/discussions/references';
 import { buildSessionInputAdmissionReceipt, isSameSessionInputAdmission, isSameSessionInputAdmissionIssuer, readCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding, readStoredCommittedSessionInputMachineTarget, readStoredSessionMachineBinding, resolveCommittedSessionInputMachineTargetInTx, readStoredSessionInputAdmissionReceipt, isSessionInputTargetCurrentForPublisherInTx, areCurrentSessionInputMachineTargetsInTx, SessionInputPermissionModesDisjointError } from "@/app/session/messages/sessionInputAdmission";
@@ -844,7 +843,6 @@ export type EnqueuePendingMessageResult =
         pendingCount: number;
         pendingBlockedCount: number;
         pendingVersion: number;
-        badgeAttentionChanged: boolean;
         recipientCursors: RecipientCursor[];
         meaningfulActivityAt?: Date;
         activationTarget?: PendingActivationTarget;
@@ -862,7 +860,6 @@ export type EnqueuePendingMessageResult =
         pendingCount: number;
         pendingBlockedCount: number;
         pendingVersion: number;
-        badgeAttentionChanged: false;
         recipientCursors: [];
       }
     | {
@@ -873,7 +870,6 @@ export type EnqueuePendingMessageResult =
         pendingCount: number;
         pendingBlockedCount: number;
         pendingVersion: number;
-        badgeAttentionChanged: boolean;
         recipientCursors: RecipientCursor[];
         /** The queued message that took over the start this continuation asked for. */
         activationTarget?: PendingActivationTarget;
@@ -1152,7 +1148,6 @@ export async function enqueueSessionReactionWakeInTx(tx: Tx, input: Readonly<{
     if (!result.ok) return { status: "rejected", failure: result };
     const committed = await pendingPublicationResult<EnqueuePendingMessageResult>(async () => result);
     afterTx(tx, () => {
-        scheduleTrackedSessionBadgeRefresh({ sessionId: input.sessionId, badgeAttentionChanged: result.badgeAttentionChanged });
         void publishPendingInputAdmissionResult({ accountId: input.actorUserId, sessionId: input.sessionId, localId },
             committed.resolveResult()).catch(error => reportPendingOperationError({
             operation: "enqueue", sessionId: input.sessionId, localId, error,
@@ -1660,7 +1655,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                             inputAdmissionReceipt: readStoredSessionInputAdmissionReceipt(accepted.inputAdmissionReceipt) ?? null,
                             deliveryResolution: readStoredSessionMessageDeliveryResolutionV1(accepted.deliveryResolution) },
                         pendingCount: session.pendingCount, pendingBlockedCount: session.pendingBlockedCount,
-                        pendingVersion: session.pendingVersion, badgeAttentionChanged: false, recipientCursors: noRecipientCursors } as const;
+                        pendingVersion: session.pendingVersion, recipientCursors: noRecipientCursors } as const;
                 }
             }
 
@@ -1773,7 +1768,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         createdAt: existing.createdAt, updatedAt: existing.updatedAt,
                     },
                     pendingCount: session.pendingCount ?? 0, pendingBlockedCount: session.pendingBlockedCount ?? 0,
-                    pendingVersion: session.pendingVersion ?? 0, badgeAttentionChanged: false, recipientCursors: noRecipientCursors,
+                    pendingVersion: session.pendingVersion ?? 0, recipientCursors: noRecipientCursors,
                 } as const : null;
                 const retainedFollow = existingReceipt?.success && existingReceipt.data.issuer === 'authenticatedAccount'
                     ? existingReceipt.data.followDeliveryV1 : undefined;
@@ -1928,7 +1923,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingCount: session.pendingCount ?? 0,
                     pendingBlockedCount: session.pendingBlockedCount ?? 0,
                     pendingVersion: session.pendingVersion ?? 0,
-                    badgeAttentionChanged: false,
                     recipientCursors: [],
                     ...(managedWakeTargetV1 ? { managedActivationLocalId: localId } : {}),
                     ...(managedWakeTargetV1 && origin?.kind === 'session-input' && origin.pendingRequestId === localId
@@ -2060,7 +2054,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingCount: session.pendingCount ?? 0,
                     pendingBlockedCount: session.pendingBlockedCount ?? 0,
                     pendingVersion: session.pendingVersion ?? 0,
-                    badgeAttentionChanged: false,
                     recipientCursors: noRecipientCursors,
                 } as const;
             }
@@ -2135,7 +2128,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         pendingCount: session.pendingCount ?? 0,
                         pendingBlockedCount: session.pendingBlockedCount ?? 0,
                         pendingVersion: session.pendingVersion ?? 0,
-                        badgeAttentionChanged: false,
                         recipientCursors: noRecipientCursors,
                     } as const;
                 }
@@ -2289,7 +2281,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ...(recovery?.kind === 'resume' || asksStartingTarget ? { resumeWhenAvailable: true }
                     : params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}),
             }) : undefined;
-            const { pendingCount, pendingBlockedCount, pendingVersion, recipientCursors, badgeAttentionChanged, meaningfulActivityAt } = await applyPendingSessionStateChange({
+            const { pendingCount, pendingBlockedCount, pendingVersion, recipientCursors, meaningfulActivityAt } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
                 pendingCountDelta: targetExecutionRunId === null ? 1 : 0,
@@ -2306,7 +2298,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 pendingCount,
                 pendingBlockedCount,
                 pendingVersion,
-                badgeAttentionChanged,
                 recipientCursors,
                 meaningfulActivityAt,
                 ...(activationTarget ? { activationTarget } : {}),
@@ -2500,7 +2491,6 @@ export type SettlePendingInputAdmissionResult =
         pendingBlockedCount: number;
         recipientCursorsPending: RecipientCursor[];
         recipientCursorsMessage: RecipientCursor[];
-        badgeAttentionChanged: boolean;
         message?: PendingTranscriptMessage;
         readyProjection?: SessionReadyProjectionUpdate;
       }>
@@ -3628,7 +3618,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
 }
 
 export type UpdatePendingMessageResult =
-    | { ok: true; localId: string; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; badgeAttentionChanged: boolean; meaningfulActivityAt?: Date }
+    | { ok: true; localId: string; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "local-id-conflict" | "pending-mutation-conflict" | "delivery-settlement-conflict" | "internal"; code?: EncryptionPolicyRejectionCode | SessionInputPermissionModesDisjointError["code"] | "session_access_forbidden" };
 
 export type UpdatePendingRequestedActionResult =
@@ -4110,7 +4100,6 @@ export async function updatePendingMessage(params: {
                     pendingCount: session.pendingCount ?? 0,
                     pendingBlockedCount: session.pendingBlockedCount ?? 0,
                     recipientCursors: [],
-                    badgeAttentionChanged: false,
                 } as const;
             }
             if (existing.replyProgress !== null) return { ok: false, error: 'delivery-settlement-conflict' } as const;
@@ -4172,7 +4161,7 @@ export async function updatePendingMessage(params: {
                 await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
             }
 
-            const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
+            const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
             });
@@ -4183,7 +4172,6 @@ export async function updatePendingMessage(params: {
                 pendingCount,
                 pendingBlockedCount,
                 recipientCursors,
-                badgeAttentionChanged,
             };
         }));
     } catch (error) {
@@ -4195,7 +4183,7 @@ export async function updatePendingMessage(params: {
 }
 
 export type DeletePendingMessageResult =
-    | { ok: true; outcome?: PendingMessageWithdrawOutcomeV1; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; badgeAttentionChanged: boolean; meaningfulActivityAt?: Date }
+    | { ok: true; outcome?: PendingMessageWithdrawOutcomeV1; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "delivery-settlement-conflict" | "internal" };
 
 export async function deletePendingMessage(params: {
@@ -4280,7 +4268,6 @@ async function withdrawQueuedInputInTx(tx: Tx, input: QueuedInput, operation: st
     if (!result.ok || !result.outcome) throw new Error("Pending input withdrawal did not settle");
     if (result.outcome === "removed" && result.recipientCursors.length) {
         afterTx(tx, () => {
-            scheduleTrackedSessionBadgeRefresh({ sessionId: input.sessionId, badgeAttentionChanged: result.badgeAttentionChanged });
             void emitPendingChanged({
                 sessionId: input.sessionId,
                 changedByAccountId: input.actorUserId,
@@ -4388,7 +4375,6 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
             pendingCount: session?.pendingCount ?? 0,
             pendingBlockedCount: session?.pendingBlockedCount ?? 0,
             recipientCursors: [],
-            badgeAttentionChanged: false,
             ...(withdraw ? { outcome: alreadyDelivered ? 'removed' as const : committed ? 'already_delivered' as const : 'delivery_unknown' as const } : {}),
         };
     }
@@ -4441,12 +4427,12 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
     }
     await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
 
-    const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
+    const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
         tx,
         sessionId,
         ...pendingQueueCountChange(targetExecutionRunId, readPendingDeliveryStatus(existing), { status: "discarded", reason: null }),
     });
-    return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged,
+    return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors,
         ...(withdraw ? { outcome: 'removed' as const } : {}) };
 }
 
@@ -4590,7 +4576,6 @@ type PendingMutationState = {
     pendingCount: number;
     pendingBlockedCount: number;
     recipientCursors: SessionRecipientPublication[];
-    badgeAttentionChanged: boolean;
 };
 
 type TargetPendingState = Pick<PendingMutationState, "pendingCount" | "pendingBlockedCount" | "pendingVersion">;
@@ -4620,7 +4605,6 @@ async function readCurrentPendingMutationState(tx: Tx, sessionId: string): Promi
         pendingCount: session?.pendingCount ?? 0,
         pendingBlockedCount: session?.pendingBlockedCount ?? 0,
         recipientCursors: [],
-        badgeAttentionChanged: false,
     };
 }
 
@@ -4634,7 +4618,6 @@ export type ResolveAcceptedPendingDeliveryResult =
         recipientCursors: RecipientCursor[];
         recipientCursorsPending?: RecipientCursor[];
         recipientCursorsMessage?: RecipientCursor[];
-        badgeAttentionChanged: boolean;
         didResolve: boolean;
         didWrite?: boolean;
         didUpdate?: boolean;
@@ -4649,7 +4632,6 @@ export type ResolveAcceptedPendingDeliveryResult =
         pendingCount?: number;
         pendingBlockedCount?: number;
         recipientCursors?: RecipientCursor[];
-        badgeAttentionChanged?: boolean;
       }
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number; correlationId?: string };
 
@@ -4767,7 +4749,6 @@ async function commitResolvedPendingDelivery(
         recipientCursors: RecipientCursor[];
         recipientCursorsPending: RecipientCursor[];
         recipientCursorsMessage: RecipientCursor[];
-        badgeAttentionChanged: boolean;
         didWrite: boolean;
         didUpdate: boolean;
         message?: PendingTranscriptMessage;
@@ -4782,7 +4763,6 @@ async function commitResolvedPendingDelivery(
         pendingCount?: number;
         pendingBlockedCount?: number;
         recipientCursors?: RecipientCursor[];
-        badgeAttentionChanged?: boolean;
       }
 >> {
     if (!canTransitionPendingDeliveryStatus(params.existing, params.target)) {
@@ -4895,7 +4875,7 @@ async function commitResolvedPendingDelivery(
             sessionId: params.sessionId,
             requestId: params.localId,
         });
-        const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
+        const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
             tx,
             sessionId: params.sessionId,
             ...(params.existing.targetExecutionRunId == null
@@ -4909,7 +4889,6 @@ async function commitResolvedPendingDelivery(
             pendingCount,
             pendingBlockedCount,
             recipientCursors,
-            badgeAttentionChanged,
         };
     }
     if (params.target.reason === 'provider_accepted') {
@@ -4980,7 +4959,7 @@ async function commitResolvedPendingDelivery(
     });
 
     const previousDeliveryStatus = readPendingDeliveryStatus(params.existing);
-    const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
+    const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
         tx,
         sessionId: params.sessionId,
         ...pendingQueueCountChange(params.existing.targetExecutionRunId, previousDeliveryStatus, { status: "discarded", reason: params.target.reason }),
@@ -5003,7 +4982,6 @@ async function commitResolvedPendingDelivery(
         recipientCursors,
         recipientCursorsPending: recipientCursors,
         recipientCursorsMessage,
-        badgeAttentionChanged,
         didWrite: committed.didWrite,
         didUpdate: committed.didUpdate,
         ...(committed.message ? { message: committed.message } : {}),
@@ -5220,7 +5198,7 @@ export async function resolveAcceptedPendingDelivery(params: {
 }
 
 export type BlockPendingDeliveryResult =
-    | { ok: true; targetPendingState?: TargetPendingState; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; badgeAttentionChanged: boolean; didUpdate: boolean }
+    | { ok: true; targetPendingState?: TargetPendingState; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; didUpdate: boolean }
     | { ok: false; error: "session-not-found" | "forbidden" | "invalid-params" | "not-found" | "delivery-settlement-conflict" | "internal" };
 
 export async function blockPendingDelivery(params: {
@@ -5395,12 +5373,12 @@ export async function blockPendingDelivery(params: {
                 });
                 await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
 
-                const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
+                const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
                     tx,
                     sessionId,
                     ...pendingQueueCountChange(targetExecutionRunId, current, target),
                 });
-                return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didUpdate: true };
+                return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, didUpdate: true };
             })();
             return await withTargetPendingStateInTx(tx, sessionId, targetExecutionRunId, result);
         }));
@@ -5416,7 +5394,6 @@ export type SendPendingDeliveryAsNewResult =
         pendingCount: number;
         pendingBlockedCount: number;
         recipientCursors: RecipientCursor[];
-        badgeAttentionChanged: boolean;
         didWrite: boolean;
         activationTarget?: PendingActivationTarget;
         newLocalId: string;
@@ -5554,13 +5531,13 @@ export async function sendPendingDeliveryAsNew(params: {
                 askedByOwner: accessDecision.access.level === "owner" && !asksWithLimitedAccess(params.authentication),
                 askedWithLimitedAccess: asksWithLimitedAccess(params.authentication),
             }) : undefined;
-            const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
+            const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
                 activationTarget,
                 ...pendingQueueCountChange(targetExecutionRunId, existingStatus, { status: "queued" }),
             });
-            return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didWrite: true, newLocalId,
+            return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, didWrite: true, newLocalId,
                 ...(activationTarget ? { activationTarget } : {}) };
         }));
     } catch {
@@ -5577,7 +5554,6 @@ export type MarkPendingDeliveryHandledResult =
         recipientCursors: RecipientCursor[];
         recipientCursorsPending?: RecipientCursor[];
         recipientCursorsMessage?: RecipientCursor[];
-        badgeAttentionChanged: boolean;
         didResolve: boolean;
         didWrite?: boolean;
         didUpdate?: boolean;
@@ -5592,7 +5568,6 @@ export type MarkPendingDeliveryHandledResult =
         pendingCount?: number;
         pendingBlockedCount?: number;
         recipientCursors?: RecipientCursor[];
-        badgeAttentionChanged?: boolean;
       };
 
 export async function markPendingDeliveryHandled(params: {
@@ -5655,7 +5630,7 @@ export async function markPendingDeliveryHandled(params: {
 }
 
 export type DismissPendingDeliveryResult =
-    | { ok: true; didDismiss: boolean; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; badgeAttentionChanged: boolean }
+    | { ok: true; didDismiss: boolean; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "delivery-settlement-conflict" | "internal" };
 
 export async function dismissPendingDelivery(params: {
@@ -5722,7 +5697,7 @@ export async function dismissPendingDelivery(params: {
 }
 
 export type DiscardPendingMessageResult =
-    | { ok: true; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; badgeAttentionChanged: boolean; meaningfulActivityAt?: Date }
+    | { ok: true; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "delivery-settlement-conflict" | "internal" };
 
 export async function discardPendingMessage(params: {
@@ -5786,7 +5761,6 @@ export async function discardPendingMessage(params: {
                     pendingCount: session?.pendingCount ?? 0,
                     pendingBlockedCount: session?.pendingBlockedCount ?? 0,
                     recipientCursors: [],
-                    badgeAttentionChanged: false,
                 } as const;
             }
 
@@ -5802,12 +5776,12 @@ export async function discardPendingMessage(params: {
             await settleUnacceptedSessionInputReplyInTx(tx, sessionId, localId, reason === 'resume_failed' ? 'failed' : 'cancelled');
             await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
 
-            const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
+            const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
                 ...pendingQueueCountChange(targetExecutionRunId, readPendingDeliveryStatus(existing), target),
             });
-            return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged };
+            return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, };
         }));
     } catch {
         return { ok: false, error: "internal" };
@@ -5815,7 +5789,7 @@ export async function discardPendingMessage(params: {
 }
 
 export type RestorePendingMessageResult =
-    | { ok: true; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; badgeAttentionChanged: boolean; meaningfulActivityAt?: Date }
+    | { ok: true; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "not-found" | "delivery-settlement-conflict" | "internal" }
     | { ok: false; error: "transaction-unavailable"; retryAfterMs: number };
 
@@ -5886,13 +5860,13 @@ export async function restorePendingMessage(params: {
                 });
             }
 
-            const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged } = await applyPendingSessionStateChange({
+            const { pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, } = await applyPendingSessionStateChange({
                 tx,
                 sessionId,
                 pendingCountDelta: targetExecutionRunId === null && existing.status === "discarded" ? 1 : 0,
                 ...(reservedPosition !== undefined ? { pendingQueueSeq: reservedPosition } : {}),
             });
-            return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged };
+            return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, };
         }));
     } catch (error) {
         if (isTransactionStorageError(error)) {
@@ -5903,7 +5877,7 @@ export async function restorePendingMessage(params: {
 }
 
 export type ReorderPendingMessagesResult =
-    | { ok: true; didWrite: boolean; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; badgeAttentionChanged: boolean; meaningfulActivityAt?: Date }
+    | { ok: true; didWrite: boolean; pendingVersion: number; pendingCount: number; pendingBlockedCount: number; recipientCursors: RecipientCursor[]; meaningfulActivityAt?: Date }
     | { ok: false; error: PendingSessionAccessError | "forbidden" | "invalid-params" | "internal" };
 
 export async function reorderPendingMessages(params: {

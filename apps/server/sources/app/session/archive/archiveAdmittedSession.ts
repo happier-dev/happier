@@ -9,7 +9,6 @@ import { prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolTranspo
 import { isAutomationOriginRunPublisherTx } from "@/app/automations/automationTriggerCauseChain";
 import { inTx, type Tx } from "@/storage/inTx";
 import { db } from "@/storage/db";
-import { didSessionActivityBadgeSignalChange } from "@/app/activity/accountActivityBadge";
 import { SESSION_TRANSCRIPT_PUBLICATION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { publishSessionArchiveTransition } from "@/app/session/archive/publishSessionArchiveTransition";
 import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
@@ -113,10 +112,6 @@ export async function archiveAdmittedSession(input: Readonly<{
                 ...(runtimeActivityClear.didWrite ? runtimeActivityClear.projection : {}),
             },
             recipientCursors,
-            badgeAttentionChanged: didSessionActivityBadgeSignalChange(session, {
-                ...session,
-                archivedAt: new Date(archivedAt),
-            }),
         };
     }, {
         transactionClass: "session-archive",
@@ -132,7 +127,6 @@ export async function archiveAdmittedSession(input: Readonly<{
         sessionId,
         projection: res.projection,
         recipientCursors: resolveSessionAccountChangePublications(res.recipientCursors),
-        badgeAttentionChanged: res.badgeAttentionChanged,
     }).then(() => {
         log({ module: "session-archive", sessionId, operation: "archive", phase: "publication_completed" }, "Published Session archive transition");
     }, () => {

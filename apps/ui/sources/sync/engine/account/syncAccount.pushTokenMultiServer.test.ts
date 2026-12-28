@@ -629,10 +629,11 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
         await serverProfiles.setActiveServerId(home.id, { scope: 'device' });
         const accountToken = tokenForAccount('account-optout');
         await TokenStorage.setCredentials({ token: accountToken });
-        const enrolled = {
+        const withoutBadge = {
             v: 1, enabled: true, nativeConsumer: 'ios_service_extension_v1',
             quietHoursOverride: { mode: 'account' }, foregroundBehavior: 'account', previewCeiling: 'account', soundVolume: 1,
         };
+        const enrolled = { ...withoutBadge, badgeEnabled: true };
         runtimeFetchMock.mockImplementation(async (request) => {
             if (/\/v1\/features(?:\/authenticated)?$/.test(String(request.url))) return Response.json({
                 features: { sessions: { enabled: true, following: { enabled: true } } }, capabilities: {},
@@ -672,6 +673,18 @@ describe('registerPushTokenIfAvailable (multi-server)', () => {
         const registrations = runtimeFetchMock.mock.calls.filter(([request]) =>
             request.init?.method === 'POST' && String(request.url).endsWith('/v1/push-tokens'));
         expect(registrations).toHaveLength(1);
+
+        // A second Home adds to the number on the icon, so this Home may no longer send its own.
+        await serverProfiles.upsertServerProfile({ serverUrl: 'https://second.example.test', name: 'Second' });
+        runtimeFetchMock.mockClear();
+        await registerPushTokenIfAvailable({ credentials: { token: accountToken }, log: { log: () => undefined },
+            getAccountSettings: () => ({ sessionRemoteAlertsEnabled: true }),
+            getLocalSettings: () => ({ deviceRemoteAlertsEnabled: true }),
+        });
+        expect(readRemoteAlertBodies()).toEqual([{
+            token: 'ExponentPushToken[optout]',
+            remoteAlerts: { registrationId: 'exact-row', policy: withoutBadge },
+        }]);
     });
 
     it('repairs a removed generic push registration on the next wake without Session Follow', async () => {

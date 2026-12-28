@@ -243,7 +243,6 @@ describe("session realtime publication privacy (SQLite integration)", () => {
                 lastRuntimeIssue: null,
                 rollbackEligibleTurnStarts: [2, 7],
                 recipientCursors,
-                badgeAttentionChanged: false,
                 // The applied mutation's own update returns this row; the fixture reads the committed one.
                 recipientProjection: await loadSessionTranscriptPublicationRecipientProjection(session.id),
             };

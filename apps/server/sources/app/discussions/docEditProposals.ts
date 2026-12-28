@@ -6,7 +6,7 @@ import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { readDiscussionMessageWithContextInTx } from './queries';
 import { resolveDiscussionDocSourcesInTx, type DiscussionArtifactSource, type DiscussionDocSource } from './docPassages';
-import { markDiscussionReadersChangedInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
+import { markDiscussionReadersChangedInTx } from './changes';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
 
 export interface StoredArtifactEditProposal {
@@ -74,7 +74,6 @@ export async function setDocEditProposalDispositionInTx(tx: Tx, input: Readonly<
         data: { docEditProposalDispositionV1: disposition.data },
     });
     if (changed.count !== 1) return false;
-    const cursors = await markDiscussionReadersChangedInTx({ tx, discussionId: input.proposalRef.discussion.discussionId });
-    scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: cursors.map(row => row.accountId) });
+    await markDiscussionReadersChangedInTx({ tx, discussionId: input.proposalRef.discussion.discussionId });
     return true;
 }

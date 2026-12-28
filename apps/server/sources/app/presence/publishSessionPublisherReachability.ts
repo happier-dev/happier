@@ -1,4 +1,3 @@
-import { scheduleTrackedSessionBadgeRefresh } from '@/app/activity/refreshAccountActivityBadgePushes';
 import {
     buildPendingChangedUpdate, buildSessionActivityEphemeral, buildUpdateSessionUpdate, eventRouter, type ClientConnection,
 } from '@/app/events/eventRouter';
@@ -73,12 +72,6 @@ export async function publishSessionPublisherReachability(params: Readonly<{
             }
         }),
     );
-    if (result.badgeAttentionChanged) {
-        scheduleTrackedSessionBadgeRefresh({
-            badgeAttentionChanged: true,
-            sessionId,
-        });
-    }
     // As at the close: on another person's Machine the publisher is that Machine's Account.
     publishSessionOnline({ sessionId, accountId: session?.accountId ?? publisherAccountId, activeAt: result.activeAt.getTime() });
 }

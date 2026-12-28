@@ -950,7 +950,6 @@ describe("sessionWriteService", () => {
                     transcriptObservationProvenance: { kind: "non_dependent", source: "history" },
                     createdAt: ingestedAt,
                 },
-                badgeAttentionChanged: false,
             });
             expect(currentTx.sessionMessage.create).toHaveBeenCalledWith(expect.objectContaining({
                 data: expect.objectContaining({
@@ -1473,7 +1472,6 @@ describe("sessionWriteService", () => {
                     ok: true,
                     didWrite: false,
                     didUpdate: false,
-                    badgeAttentionChanged: false,
                     recipientCursors: [],
                     message: { sourceUpdatedAt: new Date(201) },
                 });
@@ -1727,7 +1725,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 recipientCursors: [{ accountId: "u1", cursor: 101 }],
             });
 
@@ -1776,7 +1773,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: {
                     id: "m1",
                     seq: 4,
@@ -2062,7 +2058,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 attentionImpact: {
                     affectsUnread: false,
                     affectsMeaningfulActivity: false,
@@ -2161,7 +2156,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 attentionImpact: {
                     affectsUnread: true,
                     affectsMeaningfulActivity: true,
@@ -2243,7 +2237,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: {
                     id: winner.id,
                     seq: winner.seq,
@@ -2528,7 +2521,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: true,
-                badgeAttentionChanged: false,
                 recipientCursors: [{ accountId: "u1", cursor: 101 }],
             });
 
@@ -2614,8 +2606,6 @@ describe("sessionWriteService", () => {
 
             expect(res.message.id).toBe("m1");
             expect(res.message.seq).toBe(10);
-            // Owner D6 (2026-11-04): ordinary messages do not schedule badge-only pushes.
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(res.recipientCursors).toEqual([
                 { accountId: "u1", cursor: 101 },
                 { accountId: "u2", cursor: 102 },
@@ -2686,7 +2676,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: {
                     sessionId: "s1",
@@ -2750,7 +2739,6 @@ describe("sessionWriteService", () => {
                 affectsUnread: false,
                 affectsMeaningfulActivity: false,
             });
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: {
@@ -2783,7 +2771,6 @@ describe("sessionWriteService", () => {
                 actorUserId: 'u1', sessionId: 's1', content, localId, messageRole: 'event' });
             expect(result.ok).toBe(true);
             if (!result.ok || result.didWrite === false) throw new Error('Expected the owner event to be written');
-            expect(result.badgeAttentionChanged).toBe(false);
             expect(result.attentionImpact).toEqual({ affectsUnread: false, affectsMeaningfulActivity: false });
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -2834,7 +2821,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: {
@@ -2906,7 +2892,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok || res.didWrite === false) throw new Error("expected ok + didWrite");
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(res.attentionImpact).toEqual({
                 affectsUnread: false,
                 affectsMeaningfulActivity: false,
@@ -3042,7 +3027,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
             expect(currentTx.session.update).toHaveBeenCalledTimes(1);
         });
@@ -3095,7 +3079,6 @@ describe("sessionWriteService", () => {
 
             expect(res.ok).toBe(true);
             if (!res.ok) return;
-            expect(res.badgeAttentionChanged).toBe(false);
             expect(currentTx.accountSessionReadState.updateMany).toHaveBeenCalledWith({
                 where: {
                     sessionId: "s1",
@@ -3682,7 +3665,6 @@ describe("sessionWriteService", () => {
                 ok: true,
                 didWrite: false,
                 didUpdate: false,
-                badgeAttentionChanged: false,
                 message: {
                     id: "m1",
                     seq: 4,
@@ -3946,7 +3928,6 @@ describe("sessionWriteService", () => {
                 version: 5,
                 metadata: "{\"a\":1,\"b\":2}",
                 recipientCursors: [],
-                badgeAttentionChanged: false,
             });
             expect(currentTx.session.updateMany).not.toHaveBeenCalled();
         });
@@ -4833,7 +4814,6 @@ describe("sessionWriteService", () => {
                 latestTurnStatusObservedAt: 100,
                 lastRuntimeIssue: null,
                 recipientCursors: [{ accountId: "u1", cursor: 101 }],
-                badgeAttentionChanged: false,
                 receipt: {
                     appliedAt: 2_000,
                 },
@@ -5344,7 +5324,6 @@ describe("sessionWriteService", () => {
                 latestTurnStatusObservedAt: 200,
                 lastRuntimeIssue: null,
                 recipientCursors: [],
-                badgeAttentionChanged: false,
             });
         });
 
@@ -6191,7 +6170,6 @@ describe("sessionWriteService", () => {
                 latestTurnStatusObservedAt: 200,
                 lastRuntimeIssue: null,
                 recipientCursors: [],
-                badgeAttentionChanged: false,
             });
         });
 
@@ -6335,7 +6313,6 @@ describe("sessionWriteService", () => {
                 latestTurnStatusObservedAt: 100,
                 lastRuntimeIssue: null,
                 recipientCursors: [],
-                badgeAttentionChanged: false,
                 receipt: {
                     sessionId: "s1",
                     mutationId: "mutation-begin",
@@ -6574,7 +6551,6 @@ describe("sessionWriteService", () => {
                     latestTurnStatus: status,
                     latestTurnStatusObservedAt: 200,
                     recipientCursors: [],
-                    badgeAttentionChanged: false,
                 });
             },
         );

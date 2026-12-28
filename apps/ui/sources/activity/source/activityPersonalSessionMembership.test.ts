@@ -1,3 +1,4 @@
+import { buildActivityPersonalQueryHomeServerIds } from './activityPersonalQueryHomeServerIds';
 import { describe, expect, it } from 'vitest';
 
 import type { SessionListQueryHomeState } from '@/sync/domains/session/listing/sessionListQueryController';
@@ -5,7 +6,6 @@ import { buildSessionListQueryKey } from '@/sync/domains/session/listing/session
 
 import {
     ACTIVITY_PERSONAL_SESSION_QUERY,
-    buildActivityPersonalQueryHomeServerIds,
     buildActivityPersonalQueryHomes,
     projectActivityPersonalSessionMembership,
 } from './activityPersonalSessionMembership';

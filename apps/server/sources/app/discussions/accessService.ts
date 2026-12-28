@@ -38,7 +38,7 @@ import { acquireDiscussionMutationAccountsInTx, discussionContextStorageAdapter,
     resolveDiscussionContextInTx, type DiscussionContext, type DiscussionStorageMode } from "./access";
 import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from "./serviceTypes";
 import { initializeDiscussionCursorsOnGrantEntryInTx } from "./trackingEntry";
-import { markDiscussionAudiencesChangedInTx, markDiscussionReadersChangedInTx, scheduleDiscussionBadgeRefreshInTx } from "./changes";
+import { markDiscussionAudiencesChangedInTx, markDiscussionReadersChangedInTx } from "./changes";
 import { attachDiscussionFollowSourceInTx, detachDiscussionFollowSourceInTx } from "@/app/session/follow/sessionFollowEdgeService";
 import { withdrawDiscussionInputRepliesInTx } from "@/app/session/messages/sessionMessageReply";
 import { admitDiscussionSecondOpinionSourceInTx, admitDiscussionSecondOpinionGrantInTx } from './secondOpinion';
@@ -219,9 +219,6 @@ async function reconcileDiscussionGrantAudiencesInTx(
         publicationAudiences.set(discussionId, [...new Set([...previousAudiences.get(discussionId) ?? [], ...audience])]);
     }
     await markDiscussionAudiencesChangedInTx(tx, publicationAudiences, true);
-    for (const accountIds of publicationAudiences.values()) {
-        scheduleDiscussionBadgeRefreshInTx({ tx, accountIds });
-    }
 }
 
 async function mutationResultInTx(tx: Tx, input: DiscussionActorInput, ownerAccountId: string, changed: boolean): Promise<DiscussionResult<DiscussionAccessGrantMutationResponseV1>> {
@@ -806,9 +803,6 @@ export async function eraseDiscussionAccessGrantsForAccountInTx(tx: Tx, input: R
     const owned = await resolveDiscussionAudiencesInTx(tx,
         rows.filter(row => row.ownerAccountId === input.accountId).map(row => row.id));
     await markDiscussionAudiencesChangedInTx(tx, owned, true);
-    for (const accountIds of owned.values()) {
-        scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: accountIds.filter(accountId => accountId !== input.accountId) });
-    }
     for (const row of rows) {
         if (row.ownerAccountId === input.accountId) continue;
         const previousAudience = await resolveDiscussionAudienceInTx(tx, row.id);

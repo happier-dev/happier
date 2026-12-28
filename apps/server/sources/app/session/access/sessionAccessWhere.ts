@@ -292,7 +292,7 @@ function groupSnapshotRowsByAccount<Row extends { accountId: string | null }>(ro
  * One membership and credential view for a set of Accounts sharing one
  * credential context.
  *
- * Background badge refresh asks for this on behalf of every recipient of one
+ * The badge count on an alert asks for this on behalf of every recipient of one
  * batch, so the memberships behind them are read once for the set and the Team
  * qualification is taken once for the credential they share — not once per
  * Account and once per membership inside the transaction. A credential-bearing

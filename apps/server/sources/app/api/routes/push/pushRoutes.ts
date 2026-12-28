@@ -6,7 +6,6 @@ import { markAccountPushRegistrationsChanged } from '@/app/activity/markAccountP
 import { inTx } from '@/storage/inTx';
 import { PushNotificationTestResultSchema } from '@happier-dev/protocol/push/pushNotificationTest';
 import { sendAccountExpoPushMessages } from '@/app/activity/accountPushTransport';
-import { forgetAccountActivityBadgeDevice } from '@/app/activity/refreshAccountActivityBadgePushes';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { type Fastify } from "../../types";
 import { db, getActivePrismaRuntime } from "@/storage/db";
@@ -155,7 +154,7 @@ export function pushRoutes(app: Fastify) {
                 && (clientServerUrl === undefined || current.clientServerUrl === clientServerUrl)) {
                 return reply.send(recordAssembledResponse(PushTokenSuccessResponse200Schema, { success: true }));
             }
-            const registration = await inTx(async tx => {
+            await inTx(async tx => {
                 const row = await tx.accountPushToken.upsert({
                     where,
                     update: { ...update, signInId },
@@ -165,9 +164,7 @@ export function pushRoutes(app: Fastify) {
                 if (row.id !== current?.id || (clientServerUrl !== undefined && current?.clientServerUrl !== clientServerUrl)) {
                     await markAccountPushRegistrationsChanged(tx, [userId]);
                 }
-                return row;
             });
-            if (registration.id !== current?.id) forgetAccountActivityBadgeDevice(userId, token);
 
             return reply.send(recordAssembledResponse(PushTokenSuccessResponse200Schema, { success: true }));
         } catch (error) {
@@ -199,7 +196,6 @@ export function pushRoutes(app: Fastify) {
                 const removed = await tx.accountPushToken.deleteMany({ where: { accountId: userId, token } });
                 if (removed.count) await markAccountPushRegistrationsChanged(tx, [userId]);
             });
-            forgetAccountActivityBadgeDevice(userId, token);
 
             return reply.send(recordAssembledResponse(PushTokenSuccessResponse200Schema, { success: true }));
         } catch (error) {

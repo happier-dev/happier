@@ -1,4 +1,3 @@
-import { didSessionActivityBadgeSignalChange } from '@/app/activity/accountActivityBadge';
 import type { SessionAccessOperationInput } from '@/app/session/access/sessionAccess';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { resolveSessionAccountChangePublications } from '@/app/session/changeTracking/markAccountChangesForSessionAccounts';
@@ -46,7 +45,6 @@ export async function unarchiveSessionInTx(tx: Tx, input: Readonly<{
         ok: true as const,
         didWrite: true as const,
         recipientCursors,
-        badgeAttentionChanged: didSessionActivityBadgeSignalChange(session, { ...session, archivedAt: null }),
     };
 }
 
@@ -58,7 +56,6 @@ export async function publishCommittedUnarchive(sessionId: string, result: Await
         sessionId,
         projection: { archivedAt: null },
         recipientCursors: resolveSessionAccountChangePublications(result.recipientCursors),
-        badgeAttentionChanged: result.badgeAttentionChanged,
     }).then(() => {
         log({ module: 'session-archive', sessionId, operation: 'unarchive', phase: 'publication_completed' }, 'Published Session archive transition');
     }, () => {

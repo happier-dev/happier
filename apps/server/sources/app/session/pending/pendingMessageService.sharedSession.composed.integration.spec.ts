@@ -7920,7 +7920,6 @@ describe("pendingMessageService (shared sessions)", () => {
         expect(accepted.recipientCursors).toEqual([
             expect.objectContaining({ accountId: owner.id, cursor: expect.any(Number) }),
         ]);
-        expect(accepted).toHaveProperty("badgeAttentionChanged", false);
 
         const messageKey = { sessionId_localId: { sessionId: session.id, localId } };
         const firstBlocked = await db.sessionPendingMessage.findUniqueOrThrow({ where: messageKey });
