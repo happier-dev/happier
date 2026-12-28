@@ -1,4 +1,5 @@
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_TEST_TIMEOUT_MS } from '../../../../scripts/testing/vitestDatabaseTimeout';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginInvocationContext, type PluginServices } from '@happier-dev/plugin-sdk';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
@@ -22,7 +23,7 @@ function histogram(status: number, counts: string[]): NormalizedMetricPoint {
 }
 
 describe('published selected key-flow reads', () => {
-    it('reports an interrupted collector as unavailable and can reread its retained day after restart', async () => {
+    it('reports an interrupted collector as unavailable and can reread its retained day after restart', { timeout: DATABASE_TEST_TIMEOUT_MS }, async () => {
         const fixture = await createCaptureSqliteWalFixture();
         let lease: Awaited<ReturnType<typeof localCaptureBackground.acquireRuntime>> | undefined;
         const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];

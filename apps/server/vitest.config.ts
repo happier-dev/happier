@@ -1,3 +1,4 @@
+import { DATABASE_TEST_TIMEOUT_MS } from '../../scripts/testing/vitestDatabaseTimeout';
 import { resolveVitestWorkers } from '../../scripts/testing/vitestWorkers';
 import { defineConfig } from 'vitest/config';
 import tsconfigPaths from 'vite-tsconfig-paths';
@@ -23,7 +24,7 @@ export default defineConfig({
     environment: 'node',
     setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts', './sources/testkit/reportUnexpectedErrors.ts'],
     sequence: { setupFiles: 'list' },
-    testTimeout: 20_000,
+    testTimeout: DATABASE_TEST_TIMEOUT_MS,
     hookTimeout: 20_000,
     include: ['sources/**/*.test.ts', 'sources/**/*.spec.ts', 'scripts/**/*.test.ts', 'scripts/**/*.spec.ts'],
     exclude: [

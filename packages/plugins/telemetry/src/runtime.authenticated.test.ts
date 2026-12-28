@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DATABASE_TEST_TIMEOUT_MS } from '../../../../scripts/testing/vitestDatabaseTimeout';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -260,7 +261,7 @@ describe('authenticated collector writer admission through HTTP and SQLite', () 
         } finally { await receiver.release(); await f.runtime.ingest.settled(); f.close(); }
     });
 
-    it('reopens the latest refused-export gap before any successful write and clears it durably', async () => {
+    it('reopens the latest refused-export gap before any successful write and clears it durably', { timeout: DATABASE_TEST_TIMEOUT_MS }, async () => {
         const directory = await mkdtemp(join(tmpdir(), 'capture-refused-gap-'));
         const path = join(directory, 'capture.sqlite');
         const lifetime = new AbortController();

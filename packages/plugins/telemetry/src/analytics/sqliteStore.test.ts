@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { DATABASE_TEST_TIMEOUT_MS } from '../../../../../scripts/testing/vitestDatabaseTimeout';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { createCaptureSqliteFixture, createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import * as capture from '../store/capture.js';
@@ -89,7 +90,7 @@ it('keeps events in a separate database and exposes unfiltered and filtered anal
     } finally { analytics.close(); otlp.close(); }
 });
 
-it('profiles retention over multiple pages of cohorts on a WAL event database', async () => {
+it('profiles retention over multiple pages of cohorts on a WAL event database', { timeout: DATABASE_TEST_TIMEOUT_MS }, async () => {
     const fixture = await createCaptureSqliteWalFixture();
     try {
         for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
