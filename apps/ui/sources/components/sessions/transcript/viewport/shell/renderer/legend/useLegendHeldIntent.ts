@@ -115,12 +115,14 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     pendingViewportCauseRef: MutableRef<TranscriptViewportMutationCause>;
     readWebScrollMetrics: () => WebTranscriptScrollMetrics | null;
     suppressAutoEndLatchRef: MutableRef<boolean>;
+    autoFollowWhenPinned: boolean;
     targetWindowHasMoreNewer?: boolean;
     toSourceIndex: (legendIndex: number) => number;
     webScrollableElementRef: MutableRef<HTMLElement | null>;
     webDomObservation: WebDomScrollObservation;
 }>) {
     const {
+        autoFollowWhenPinned,
         data,
         dataKey,
         dataLength,
@@ -958,6 +960,11 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
             if (clearHeldIntent) setHeldScrollIntent(null);
             cancelScheduledHeldIntentSettle();
             tryAcknowledgeInitialPresentationSettlement();
+            // Entry placement can reach the end with auto-follow off, then releases it.
+            if (intent.kind === 'end' && !autoFollowWhenPinned && heldScrollIntentRef.current === intent) {
+                heldIntentSettleUntilRef.current = 0;
+                setHeldScrollIntent(null);
+            }
         };
         if (entryPlacementActive) {
             lastEntryPlacementExactAlignmentRef.current = false;
@@ -1235,7 +1242,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         }
 
         resumeHeldIntentSettle(options?.deferFirstVerification === true);
-    }, [cancelScheduledHeldIntentSettle, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
+    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, finishEntryPlacement, isUserScrollInputLive, isWebFrame, legendListRef, readHeldIntentLanding, requestNativePhysicalEntryLanding, requestWebHeldEndMaterialization, requestWebKeyedIdentityMaterialization, setHeldScrollIntent, tryAcknowledgeInitialPresentationSettlement, writeHeldIntentResidual]);
 
     const observeInitialPresentationSettlement = React.useCallback((
         request: TranscriptInitialPresentationSettlementRequest,
@@ -1275,7 +1282,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
     // hold-plus-settle transaction as explicit commands. A flag-only path would leave Legend
     // maintenance without bounded confirmation after a late row/footer geometry change.
     const latchHeldEndIntent = React.useCallback((): boolean => {
-        if (targetWindowHasMoreNewer) return false;
+        if (!autoFollowWhenPinned || targetWindowHasMoreNewer) return false;
         suppressAutoEndLatchRef.current = false;
         setHeldScrollIntent({ kind: 'end' });
         heldIntentSettleUntilRef.current = Date.now() + LEGEND_HELD_INTENT_SETTLE_MS;
@@ -1284,7 +1291,7 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         cancelScheduledHeldIntentSettle();
         requestHeldIntentSettle();
         return true;
-    }, [cancelScheduledHeldIntentSettle, requestHeldIntentSettle, setHeldScrollIntent, suppressAutoEndLatchRef, targetWindowHasMoreNewer]);
+    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, requestHeldIntentSettle, setHeldScrollIntent, suppressAutoEndLatchRef, targetWindowHasMoreNewer]);
 
     const hasLiveWebHold = React.useCallback((target: TranscriptRendererWebHoldTarget): boolean => {
         const held = heldScrollIntentRef.current;
@@ -1377,13 +1384,20 @@ export function useLegendHeldIntent<TItem>(params: Readonly<{
         invalidateUserInertiaContinuation();
         suppressAutoEndLatchRef.current = false;
         pendingViewportCauseRef.current = 'command';
-        setHeldScrollIntent({ kind: 'end' });
+        const intent = { kind: 'end' } as const;
+        setHeldScrollIntent(intent);
         heldIntentSettleUntilRef.current = Date.now() + LEGEND_HELD_INTENT_SETTLE_MS;
         lastHeldIntentCorrectionRef.current = null;
         pendingWebTailMaterializationKeyRef.current = null;
         cancelScheduledHeldIntentSettle();
-        settleLegendScroll(legendListRef.current?.scrollToEnd(scrollParams));
-    }, [cancelScheduledHeldIntentSettle, invalidateUserInertiaContinuation, legendListRef, pendingViewportCauseRef, setHeldScrollIntent, suppressAutoEndLatchRef]);
+        settleLegendScroll(legendListRef.current?.scrollToEnd(scrollParams), autoFollowWhenPinned ? undefined : () => {
+            if (heldScrollIntentRef.current !== intent) return;
+            heldIntentSettleUntilRef.current = 0;
+            setHeldScrollIntent(null);
+            cancelScheduledHeldIntentSettle();
+            tryAcknowledgeInitialPresentationSettlementRef.current();
+        });
+    }, [autoFollowWhenPinned, cancelScheduledHeldIntentSettle, invalidateUserInertiaContinuation, legendListRef, pendingViewportCauseRef, setHeldScrollIntent, suppressAutoEndLatchRef]);
 
     /**
      * Latch a keyed index hold for an explicit scroll-to-index command so later measurement

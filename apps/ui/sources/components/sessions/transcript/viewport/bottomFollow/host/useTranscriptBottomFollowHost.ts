@@ -51,6 +51,7 @@ export type TranscriptBottomFollowHostDeps = Readonly<{
     commitScrollPinState(next: TranscriptScrollPinState): void;
     currentBottomFollowModeStateRef: MutableRef<TranscriptBottomFollowModeState>;
     executeViewportCommand(command: TranscriptViewportCommand): boolean;
+    autoFollowWhenPinned: boolean;
     followBottomIntentKey: string | number | null | undefined;
     invalidateViewportAnchorCapture(): void;
     isPinnedRef: MutableRef<boolean>;
@@ -91,6 +92,7 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
         commitScrollPinState,
         currentBottomFollowModeStateRef,
         executeViewportCommand,
+        autoFollowWhenPinned,
         followBottomIntentKey,
         invalidateViewportAnchorCapture,
         isPinnedRef,
@@ -175,7 +177,7 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
         // THE single choke point for every automatic bottom-follow write, blank recovery included:
         // native top-edge overscroll reads as an invalid offset, and a fault response must not
         // throw a reader who scrolled up into history back to the live tail.
-        if (isReaderParkedAwayFromLiveTail()) return false;
+        if (!autoFollowWhenPinned || isReaderParkedAwayFromLiveTail()) return false;
         return executeViewportCommand(resolveViewportCommand({
             type: 'pin-bottom',
             sessionId,
@@ -185,6 +187,7 @@ export function useTranscriptBottomFollowHost(deps: TranscriptBottomFollowHostDe
             animated: false,
         }));
     }, [
+        autoFollowWhenPinned,
         executeViewportCommand,
         isReaderParkedAwayFromLiveTail,
         resolveViewportCommand,

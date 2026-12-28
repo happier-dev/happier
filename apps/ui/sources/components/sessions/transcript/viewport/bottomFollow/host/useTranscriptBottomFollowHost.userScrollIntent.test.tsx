@@ -27,7 +27,7 @@ function createRef<T>(current: T): { current: T } {
     return { current };
 }
 
-function buildDeps(userScrollIntent: ReturnType<typeof createTranscriptUserScrollIntentOwner>) {
+function buildDeps(userScrollIntent: ReturnType<typeof createTranscriptUserScrollIntentOwner>, autoFollowWhenPinned: boolean) {
     const executeViewportCommand = vi.fn(() => true);
     const authorizeImmediateBottomFollowWriteRef = createRef<
         (writer: string, reason: string) => boolean
@@ -36,6 +36,7 @@ function buildDeps(userScrollIntent: ReturnType<typeof createTranscriptUserScrol
         applyFollowBottomIntentTakeoverApplyEffects: vi.fn(),
         applyNativeExplicitJumpConfirmationEffects: vi.fn(),
         authorizeImmediateBottomFollowWriteRef,
+        autoFollowWhenPinned,
         commitBottomFollowModeState: vi.fn(),
         commitExplicitReturnToLiveTailState: vi.fn(),
         commitScrollPinState: vi.fn(),
@@ -75,9 +76,10 @@ function buildDeps(userScrollIntent: ReturnType<typeof createTranscriptUserScrol
 async function runAutomaticFollowWrite(
     userScrollIntent: ReturnType<typeof createTranscriptUserScrollIntentOwner>,
     writer = 'automatic-live-tail',
+    autoFollowWhenPinned = true,
 ): Promise<{ pinWrites: number; unmount: () => Promise<void> }> {
     const { authorizeImmediateBottomFollowWriteRef, deps, executeViewportCommand } =
-        buildDeps(userScrollIntent);
+        buildDeps(userScrollIntent, autoFollowWhenPinned);
     const hook = await renderHook(
         (next: BottomFollowHostDeps) => useTranscriptBottomFollowHost(next),
         { initialProps: deps },
@@ -159,13 +161,13 @@ describe('blank recovery for a reader parked away from the live tail', () => {
         vi.restoreAllMocks();
     });
 
-    it('still recovers a blank viewport for a reader at the live tail', async () => {
+    it.each([true, false])('allows automatic tail recovery at the live tail only with auto-follow (%s)', async (enabled) => {
         const nowMs = 100_000;
         vi.spyOn(Date, 'now').mockReturnValue(nowMs);
 
-        const { pinWrites, unmount } = await runAutomaticFollowWrite(parkReader(nowMs, 40), 'blank-recovery');
+        const { pinWrites, unmount } = await runAutomaticFollowWrite(parkReader(nowMs, 40), 'blank-recovery', enabled);
 
-        expect(pinWrites).toBe(1);
+        expect(pinWrites).toBe(enabled ? 1 : 0);
         await unmount();
         vi.restoreAllMocks();
     });

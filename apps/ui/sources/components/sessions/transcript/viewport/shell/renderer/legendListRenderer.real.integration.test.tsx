@@ -466,6 +466,61 @@ describe('Legend installed web-package cleanup', () => {
         expect(distanceFromLiveTail(findInstalledScrollElement())).toBeLessThanOrEqual(1);
     });
 
+    it.each([true, false])('opens and jumps to the end with automatic follow %s, then honors it on arrival', async (enabled) => {
+        useMeasuredLegendGeometry = true;
+        deliverBrowserScrollEventsAsynchronously();
+        const Renderer = legendListRenderer.Component;
+        const listRef = React.createRef<TranscriptListShellRef<Row>>();
+        const frame = resolveMainTranscriptListShellFrame({
+            legendInitialScrollAtEnd: true,
+            maintainScrollAtEndThreshold: 0.1,
+            nativeID: 'installed-pinned-host',
+            platformOS: 'web',
+        });
+        const webDomObservation = createWebDomScrollObservation();
+        const keyExtractor = (item: Row) => item.id;
+        let data = Array.from({ length: 20 }, (_, index) => ({ id: `pinned-auto-follow-${index}`, height: 72 }));
+        const render = () => <Renderer
+            autoFollowWhenPinned={enabled}
+            data={data}
+            dataKey="pinned-auto-follow"
+            frame={frame}
+            getEstimatedItemSize={(item) => item.height}
+            keyExtractor={keyExtractor}
+            ref={listRef}
+            renderItem={renderRow}
+            webDomObservation={webDomObservation}
+        />;
+        const append = async (id: string) => {
+            data = [...data, { id, height: 72 }];
+            await act(async () => root.render(render()));
+            await flushLegendWork();
+        };
+        await act(async () => root.render(render()));
+        await flushLegendWork();
+        const scroller = findInstalledScrollElement();
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+
+        const entryOffset = scroller.scrollTop;
+        await append('first-arrival');
+        if (enabled) expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        else {
+            expect(scroller.scrollTop).toBe(entryOffset);
+            expect(distanceFromLiveTail(scroller)).toBeGreaterThan(1);
+        }
+
+        await act(async () => { void listRef.current?.scrollToEnd({ animated: false }); });
+        await flushLegendWork();
+        expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        const explicitOffset = scroller.scrollTop;
+        await append('second-arrival');
+        if (enabled) expect(distanceFromLiveTail(scroller)).toBeLessThanOrEqual(1);
+        else {
+            expect(scroller.scrollTop).toBe(explicitOffset);
+            expect(distanceFromLiveTail(scroller)).toBeGreaterThan(1);
+        }
+    });
+
     it('revokes a pending tail command through the real wheel takeover before its commit', async () => {
         const Renderer = legendListRenderer.Component;
         const listRef = React.createRef<TranscriptListShellRef<Row>>();

@@ -92,6 +92,88 @@ afterEach(() => {
 });
 
 describe('ChatList (jump-to-bottom)', () => {
+    it.each([true, false])('uses the pinned auto-follow setting (%s) for new transcript activity', async (enabled) => {
+        let settingReads = 0;
+        const settings = { ...storage.getState().settings };
+        Object.defineProperty(settings, 'transcriptScrollAutoFollowWhenPinned', {
+            configurable: true,
+            enumerable: true,
+            get: () => { settingReads += 1; return enabled; },
+        });
+        storage.setState({ settings });
+
+        const message = { kind: 'agent-text', id: 'a1', localId: null, createdAt: 1, text: 'First line' } as const;
+        const source = createTestSessionTranscriptSource({ sessionId: session.id, messages: [message] });
+        const scroller = createChatListHarnessWebScroller({ clientHeight: 600, scrollHeight: 3000, scrollTop: 2400 });
+        const onRender = vi.fn();
+        const render = (followBottomIntentKey = 0) => (
+            <React.Profiler id="transcript" onRender={onRender}>
+                <ChatList session={session} sessionSurfaceKey={JSON.stringify(['test-server', session.id])}
+                    followBottomIntentKey={followBottomIntentKey} />
+            </React.Profiler>
+        );
+        await withChatListHarnessWebScrollerDom(scroller, async () => {
+            const screen = await renderWithSessionTranscriptSource(render(), source);
+            try {
+                const readLegendProps = () => chatListHarnessState.legendListProps as LegendListProps<unknown>;
+                await triggerLegendChatListInitialFill(screen, {
+                    contentHeight: 3000, layoutHeight: 600,
+                    state: { startBuffered: 0, endBuffered: readLegendProps().data.length - 1, scroll: 2400 },
+                });
+                await act(async () => readLegendProps().onLoad?.({ elapsedTimeInMs: 0 }));
+                expect(readLegendProps().initialScrollAtEnd).toBe(true);
+                expect(scroller.scrollTop).toBe(2400);
+
+                onRender.mockClear();
+                const readsBeforeStream = settingReads;
+                for (const piece of ['second line', 'third line', 'fourth line']) {
+                    await act(async () => {
+                        source.update({
+                            messages: [{ ...message, text: piece }],
+                            metadata: null, agentState: null, reducerState: null,
+                        });
+                    });
+                    expect(screen.getTextContent()).toContain(piece);
+                }
+                const streamReads = settingReads - readsBeforeStream;
+                expect(streamReads).toBe(0);
+                if (enabled) {
+                    expect(onRender.mock.calls.length).toBeLessThanOrEqual(7);
+                    expect(readLegendProps().maintainScrollAtEnd).toMatchObject({
+                        isMaintainingScrollAtEnd: expect.any(Function),
+                    });
+                } else {
+                    expect(readLegendProps().maintainScrollAtEnd).toBe(false);
+                }
+
+                await detachFromTail(scroller);
+                expect(readLegendProps().maintainScrollAtEnd).toBe(false);
+                await act(async () => {
+                    source.update({
+                        messages: [message, { ...message, id: 'a2', createdAt: 2, text: 'New message' }],
+                        metadata: null, agentState: null, reducerState: null,
+                    });
+                });
+                expect(scroller.scrollTop).toBe(200);
+                const list = chatListHarnessState.legendListRefHandle as CapturingLegendListMockState['refHandle'];
+                list.scrollToEnd.mockImplementation(() => {
+                    scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+                    return Promise.resolve();
+                });
+                await screen.pressByTestIdAsync('transcript-jump-to-bottom');
+                expect(scroller.scrollTop).toBe(2400);
+
+                await detachFromTail(scroller);
+                // The composer increments this key after accepting a local send.
+                await screen.update(render(1));
+                expect(scroller.scrollTop).toBe(2400);
+                if (!enabled) expect(readLegendProps().maintainScrollAtEnd).toBe(false);
+            } finally {
+                await screen.unmount();
+            }
+        });
+    });
+
     it('shows a jump-to-bottom button when unpinned and new messages arrive', async () => {
         const onViewportChange = vi.fn();
         const messages: Message[] = [

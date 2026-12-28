@@ -568,6 +568,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     }, []);
     const waitForNextVisualUpdate = React.useCallback(waitForNextTranscriptVisualUpdate, []);
     const { motionConfig, reducedMotionPreferred } = useTranscriptMotionConfig();
+    const autoFollowWhenPinned = useSetting('transcriptScrollAutoFollowWhenPinned');
     const transcriptScrollPinEnabled = useSetting('transcriptScrollPinEnabled');
     const transcriptScrollPinOffsetThresholdPx = useSetting('transcriptScrollPinOffsetThresholdPx');
     const transcriptToolCallsCollapsedPreviewCountSetting = props.toolChromeCommon.transcriptToolCallsCollapsedPreviewCount;
@@ -1753,6 +1754,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         resolveViewportCommand,
     ]);
     const bottomFollowHost = useTranscriptBottomFollowHost({
+        autoFollowWhenPinned,
         applyFollowBottomIntentTakeoverApplyEffects,
         applyNativeExplicitJumpConfirmationEffects,
         authorizeImmediateBottomFollowWriteRef,
@@ -2390,6 +2392,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     onScrollEndDrag={scrollObservationHost.onScrollEndDrag}
                     onMomentumScrollBegin={scrollObservationHost.onMomentumScrollBegin}
                     onMomentumScrollEnd={scrollObservationHost.onMomentumScrollEnd}
+                    autoFollowWhenPinned={autoFollowWhenPinned}
                     targetWindowHasMoreNewer={targetWindowHostFacts.hasMoreNewer}
                     onRendererAtEndChange={handleRendererAtEndChange}
                     onEntryPlacementEvent={onEntryPlacementEvent}

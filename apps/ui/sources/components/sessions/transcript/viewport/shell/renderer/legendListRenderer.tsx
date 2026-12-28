@@ -675,6 +675,7 @@ function LegendListTranscriptRendererInner<TItem>(
         scrollRendererToEnd,
         tryAcknowledgeInitialPresentationSettlement,
     } = useLegendHeldIntent({
+        autoFollowWhenPinned: props.autoFollowWhenPinned ?? true,
         data,
         dataKey: props.dataKey,
         dataLength,
