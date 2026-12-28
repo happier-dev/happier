@@ -68,11 +68,11 @@ describe('Team credential usage export Action', () => {
     },
   );
 
-  it('requires the export root and its Machine target grant before client delivery', async () => {
+  it('requires the export grant and refuses Machine-limited tokens before client delivery', async () => {
     const granted = { ...context, externalActionTarget: { kind: 'machine' as const, machineId: 'machine-1' },
       externalActionCredential: { accountId: 'alice', principalId: 'token', credentialId: 'token', grant: {
         v: 1 as const, actions: { families: [], ids: ['teams.credentials.usage.export'] },
-        targets: { sessions: [], machines: ['machine-1'] }, approve: false, origins: [], models: null,
+        targets: null, approve: false, origins: [], models: null,
         permissionModes: null, create: null,
       } } };
     let deliveries = 0;
@@ -84,14 +84,22 @@ describe('Team credential usage export Action', () => {
       return { ok: true, result: clientFile };
     } } as ActionExecutorDeps);
     expect(await executor.execute('teams.credentials.usage.export', { query }, granted))
-      .toMatchObject({ ok: true });
+      .toEqual({ ok: true, result: clientFile });
     expect(deliveries).toBe(1);
-    for (const denied of [
-      { ...granted, externalActionTarget: { kind: 'machine' as const, machineId: 'other-machine' } },
-      { ...granted, externalActionCredential: { ...granted.externalActionCredential,
-        grant: { ...granted.externalActionCredential.grant, actions: { families: [], ids: ['teams.credentials.usage.query'] } } } },
-    ]) expect(await executor.execute('teams.credentials.usage.export', { query }, denied))
-      .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    const credential = granted.externalActionCredential;
+    const restrictedToClientMachine = { ...credential, grant: {
+      ...credential.grant, targets: { sessions: [], machines: ['machine-1'] },
+    } };
+    expect(await executor.execute('teams.credentials.usage.export', { query }, {
+      ...granted, externalActionCredential: restrictedToClientMachine,
+    })).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+
+    const queryOnly = { ...credential, grant: {
+      ...credential.grant, actions: { families: [], ids: ['teams.credentials.usage.query'] },
+    } };
+    expect(await executor.execute('teams.credentials.usage.export', { query }, {
+      ...granted, externalActionCredential: queryOnly,
+    })).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'action_not_granted' } });
     expect(deliveries).toBe(1);
   });
 });
