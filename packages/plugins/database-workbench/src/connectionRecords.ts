@@ -1,5 +1,5 @@
 import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-protocol/v1';
-import { computeSha256HexDigest, createCanonicalJsonSigningInput, DeploymentDatabaseEndpointV1Schema, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, createCanonicalJsonSigningInput, DeploymentDatabaseEndpointV1Schema, isPluginError, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases/access';
 import { DatabaseConnectionSavedSecretReadResultV1Schema } from '@happier-dev/database-protocol';
 import type { PluginDynamicResourceInvocationOptionsV1 } from '@happier-dev/plugin-sdk/resources';
@@ -7,7 +7,7 @@ import { defineAccountCollection, type PluginAccountCollectionForDefinition } fr
 import {
     databaseAccessRefusalMessageV1, DatabaseAgentAccessV1Schema, DatabaseConnectionRefV1Schema, DatabaseEngineIdV1Schema, DatabaseTargetsConnectScopeV1Schema,
     type DatabaseAgentAccessV1, type DatabaseDescriptorV1, type DatabaseManagedDeploymentTargetV1, type DatabaseOperationClassV1, type DatabaseRequesterKindV1,
-    type DatabaseTargetV1,
+    type DatabaseTargetV1, type DatabaseTargetsListResultV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
@@ -175,7 +175,9 @@ function readConnectionDescriptor(record: DatabaseConnectionV1, context: Connect
 }
 
 export async function listDatabaseConnectionDescriptors(
-    { accountId, teamId, projectKey, cursor }: Readonly<{ accountId: string; teamId?: string; projectKey?: string; cursor?: string }>,
+    { accountId, teamId, projectKey, cursor, origin }: Readonly<{
+        accountId: string; teamId?: string; projectKey?: string; cursor?: string; origin?: string;
+    }>,
     context: AccountDataContext,
 ) {
     const audience: ConnectionAudience = teamId ? { kind: 'team', teamId } : { kind: 'account', ownerAccountId: accountId };
@@ -190,6 +192,7 @@ export async function listDatabaseConnectionDescriptors(
     const targets = page.rows.flatMap(row => {
         const ownerAccountId = 'ownerAccountId' in row ? row.ownerAccountId : accountId;
         const value = row.value;
+        if (origin && (!value.originScope || createCanonicalJsonSigningInput(value.originScope) !== origin)) return [];
         const descriptor = value.ownerAccountId === ownerAccountId && value.connectionId === row.rowId
             ? readConnectionDescriptor({ ...value, ownerAccountId, connectionId: row.rowId }, connectionContext, !teamId)
             : undefined;
@@ -203,6 +206,29 @@ export async function listDatabaseConnectionDescriptors(
             : page.nextCursor ? { complete: false as const, reason: 'page' as const } : { complete: true as const },
         ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     };
+}
+
+/** A checkout list has no continuation: visit the indexed project pages to find every exact origin. */
+export async function listCheckoutDatabaseConnections(
+    scope: Extract<ConnectionOrigin, { kind: 'worktree' }>, context: AccountDataContext,
+): Promise<Pick<DatabaseTargetsListResultV1, 'targets' | 'completeness'> | undefined> {
+    if (!context.services.storage.account) return undefined;
+    const origin = createCanonicalJsonSigningInput(scope);
+    const targets: DatabaseDescriptorV1[] = [];
+    let cursor: string | undefined;
+    let complete = true;
+    try {
+        do {
+            const page = await listDatabaseConnectionDescriptors({ accountId: scope.accountId, projectKey: scope.projectKey, origin, cursor }, context);
+            targets.push(...page.targets);
+            if (!page.completeness.complete && page.completeness.reason !== 'page') complete = false;
+            cursor = page.nextCursor;
+        } while (cursor);
+    } catch (error) {
+        if (!isPluginError(error) || error.code !== 'requester_account_material_unavailable') throw error;
+        complete = false;
+    }
+    return { targets, completeness: complete ? { complete: true } : { complete: false, reason: 'transport_unproven' } };
 }
 
 /** A one-time connection is the person's own: no row, no grant, no agent. Agents use saved connections. */

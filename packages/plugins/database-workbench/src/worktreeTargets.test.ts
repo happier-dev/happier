@@ -8,12 +8,15 @@ import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { JsonValue, PluginServiceLaunchEnvironmentInputV1, WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_DESCRIBE_ACTION_ID_V1,
-    DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+    DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { plugin } from './manifest.js';
 import { computerOwnerEngines } from './computerFiles.testkit.js';
+import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
+import { databaseConnections } from './connectionRecords.js';
 
 // The daemon KV is the persistent boundary; discovery and Action handlers stay real.
 const { storage } = createMemoryDaemonStorageFixture();
@@ -51,6 +54,39 @@ it('carries the existing dotenv scan evidence across the empty target-list Actio
         expect(await kit.invokeAction(list, { scope, include: 'dotenvDiscovery' }, identity)).toEqual({ ...plain as object,
             dotenvDiscovery: { kind: 'checked', missingFiles: ['.env'] } });
     } finally { await kit.dispose(); }
+});
+
+it('reopens a saved connection only in its original checkout, including beyond the first project page', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'db-worktree-reopen-'));
+    const file = join(directory, 'saved.db');
+    const seeded = openSqliteDatabaseSync(file);
+    seeded.exec('CREATE TABLE saved(id INTEGER PRIMARY KEY)');
+    seeded.close();
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    // The collection transport can return a continuation after a single indexed row.
+    const paged = { ...collection, query: (query: Parameters<typeof collection.query>[0], options: Parameters<typeof collection.query>[1]) =>
+        collection.query({ ...query, limit: 1 }, options) };
+    const account: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Saved connections use a Collection'); },
+        collection: definition => resolveWorkbenchAccountCollectionFixture(definition, databaseConnections, paged),
+    };
+    const unexpectedSecretOperation = async (): Promise<never> => { throw new Error('Expected to read a Saved Secret'); };
+    const services = { databaseEngines: computerOwnerEngines, storage: { ...storage, account },
+        secrets: { async readSavedSecret() { return `sqlite:${file}`; }, saveShared: unexpectedSecretOperation,
+            status: unexpectedSecretOperation, get: unexpectedSecretOperation, set: unexpectedSecretOperation, delete: unexpectedSecretOperation } };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services });
+    try {
+        const connect = databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1);
+        const list = databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+        const sibling = { ...scope, workspace: { ...workspace, workspaceId: 'sibling', rootPath: '/sibling' } };
+        const other = await kit.invokeAction(connect, { scope: sibling, savedSecretRef: 'earlier', label: 'Sibling' }, identity);
+        const saved = await kit.invokeAction(connect, { scope, savedSecretRef: 'later', label: 'Saved' }, identity);
+        expect(await kit.invokeAction(list, { scope }, identity)).toEqual({ targets: [saved], completeness: { complete: true } });
+        expect(await kit.invokeAction(list, { scope: sibling }, identity)).toEqual({ targets: [other], completeness: { complete: true } });
+    } finally {
+        await kit.dispose();
+        await rm(directory, { recursive: true, force: true });
+    }
 });
 
 it('lists the databases of the calling Session’s own Project from its Session alone', async () => {

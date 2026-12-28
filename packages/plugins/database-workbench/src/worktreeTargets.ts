@@ -15,6 +15,8 @@ import type {
     DatabaseTargetsListResultV1,
     DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
+import { listCheckoutDatabaseConnections } from './connectionRecords.js';
+import type { AccountDataContext } from './accountDataContext.js';
 import { admitDatabaseFile, findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
 
 type WorktreeListScope = Extract<DatabaseTargetsListInputV1['scope'], { kind: 'worktree' | 'project' }>;
@@ -26,7 +28,7 @@ type Request = Readonly<{ identity: Pick<PluginInvocationContext, 'requesterAcco
     storage: LevelStore | undefined; databaseEngines?: DatabaseEnginesServiceV1;
     worktreeEnvironment?: PluginServices['worktreeEnvironment']; signal?: AbortSignal }>;
 type ListRequest = Request & Readonly<{ input: Pick<DatabaseTargetsListInputV1, 'include'> & { scope: WorktreeListScope };
-    storage: (LevelStore & Pick<StorageService['daemon'], 'getMany'>) | undefined }>;
+    storage: (LevelStore & Pick<StorageService['daemon'], 'getMany'>) | undefined; accountContext?: AccountDataContext }>;
 type AdmissionRequest = Request & Readonly<{ input: DatabaseOperationInputV1; access: DatabaseOperationClassV1 }>;
 
 function unavailable(): never { throw new PluginError({ code: 'database_target_unavailable' }); }
@@ -244,7 +246,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
                 ? entry.scope.accountId === scope.accountId && entry.scope.installationId === scope.installationId
                     && entry.scope.projectKey === scope.projectKey
                 : scopeKey(entry.scope) === scopeKey(scope));
-            const [services, dotenvScan] = await Promise.all([
+            const [services, dotenvScan, saved] = await Promise.all([
               Promise.all(matching.map(async entry => {
                 const projection = await entry.readEnvironment();
                 return entry.variables.map(variable => {
@@ -257,6 +259,9 @@ export function createWorktreeDatabaseTargets(): Readonly<{
               })),
               scope.kind === 'worktree'
                 ? request.worktreeEnvironment?.listDotenv({ workspace: scope.workspace, projectKey: scope.projectKey })
+                : undefined,
+              scope.kind === 'worktree' && request.accountContext
+                ? listCheckoutDatabaseConnections(scope, request.accountContext)
                 : undefined,
             ]);
             const launched = services.flat().filter(item => item !== undefined);
@@ -273,14 +278,14 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             const levels = request.requester === 'agent' && candidates.length > 0
                 ? await levelStore(request).getMany(candidates.map(candidate => worktreeAccessKey(candidate.target)), { signal: request.signal })
                 : [];
-            return { targets: candidates.map((candidate, index) => ({ ...candidate,
+            return { targets: [...candidates.map((candidate, index) => ({ ...candidate,
                 access: summarizeDatabaseAccessV1(accessFacts(candidate.target, request.requester,
                     chosenLevel(levels[index]) ?? DEFAULT_WORKTREE_AGENT_ACCESS)),
-            })),
+            })), ...saved?.targets ?? []],
                 ...(dotenvScan?.unavailable?.length ? {
                     completeness: { complete: false as const, reason: 'transport_unproven' as const },
                     dotenvUnavailable: [...dotenvScan.unavailable],
-                } : { completeness: { complete: true as const } }),
+                } : { completeness: saved?.completeness ?? { complete: true as const } }),
                 ...(dotenvScan?.filesRead.length ? { dotenvFilesRead: [...dotenvScan.filesRead] } : {}),
                 ...(request.input.include === 'dotenvDiscovery' && dotenvScan?.discovery ? { dotenvDiscovery: dotenvScan.discovery } : {}) };
         },
