@@ -257,6 +257,7 @@ it.each([
       if (pathname === '/v1/auth/challenge') return answer(200, { ...challenge, challengeId: 'key_sign_in_challenge' });
       if (pathname !== '/v1/auth') return answer(200, { status: 'signed_out' });
       const request = body as Record<string, unknown>;
+      expect(request.credentialKind).toBeUndefined();
       keySignIns.push(request);
       if (request.expectedAccountId) return answer(200, { success: true, token: certificateToken('account') });
       if (request.proofSuite !== 'ed25519') return answer(401, { error: 'Invalid signature' });
@@ -299,7 +300,7 @@ it.each([
       provenance: { v: 1, kind: credentialKind, authority: credentialKind === 'terminal' ? 'account_automation' : 'present_user' },
       extras: { sid: `certificate-${credentialKind}-sign-in` },
     })).toString('base64url')}.fixture`;
-    const token = certificateToken('terminal');
+    const token = certificateToken('account');
     const code = 'pending-certificate-enrollment-code';
     const operation = createMtlsAccountEnrollmentContinuationV1(code);
     const challenge = {
@@ -342,6 +343,7 @@ it.each([
           return new Response(null, { status: 307, headers: { Location: 'https://unrelated.example.test/certificate' } });
         }
         const body = JSON.parse(String(init?.body));
+        expect(body.credentialKind).toBeUndefined();
         if (restoreOnly) {
           terminal.choice = 'web';
           return Response.json({ error: 'restore-required' }, { status: 409 });
@@ -374,7 +376,8 @@ it.each([
         expect(body).toMatchObject({ purpose: operation.kind, code, challengeId: challenge.challengeId, proofSuite: 'ed25519' });
         expect(createHash('sha256').update(body.proof, 'utf8').digest('hex')).toBe(proofHash);
         const locator = decodeBase64(body.publicKey, 'base64');
-        const credentialKind = body.credentialKind ?? 'account';
+        expect(body.credentialKind).toBeUndefined();
+        const credentialKind = 'account';
         expect(tweetnacl.sign.detached.verify(createKeyChallengeProofSigningInputV3({
           proofSuite: 'ed25519', purpose: operation.kind, credentialKind, locator, challenge, continuation: operation.digest,
         }), decodeBase64(body.signature, 'base64'), locator)).toBe(true);

@@ -144,11 +144,12 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
 
   const keyed = input.method === 'certificate-enroll';
   const proof = keyed ? createExternalAuthProof() : undefined;
-  const credentialKind = 'terminal';
+  const credentialKind = 'account';
+  // The wire only sends a credential kind when requesting a terminal sign-in.
   input.signal?.throwIfAborted();
   const started = await postBeforeClaim(gateway, '/v1/auth/mtls', proof
-    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash, credentialKind }
-    : { credentialKind });
+    ? { purpose: 'mtls_account_enrollment', proofHash: proof.proofHash }
+    : {});
   if (!started) return { kind: 'connection_unavailable' };
   const pending = await readPayload(started);
   if (!started.ok) return readRefusal(started, pending);
@@ -202,7 +203,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
     // A sent claim can commit even if the terminal is cancelled. Read it and
     // show its recovery key before returning to the normal custody checks.
     const answer = await post(input.runtime.runtimeOrigin, '/v1/auth/mtls/claim', {
-      purpose: operation.kind, code, proof: proof.proof, challengeId: challenge.data.challengeId, proofSuite: 'ed25519', credentialKind,
+      purpose: operation.kind, code, proof: proof.proof, challengeId: challenge.data.challengeId, proofSuite: 'ed25519',
       publicKey: encodeBase64(signing.publicKey, 'base64'), signature: encodeBase64(signature, 'base64'),
       contentPublicKey: encodeBase64(contentPublicKey, 'base64'), contentPublicKeySig: encodeBase64(contentPublicKeySig, 'base64'),
       ...(hosted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
@@ -222,7 +223,7 @@ export async function signInWithCliHomeCertificate(input: Readonly<{
         name: 'Home', signal: input.signal,
         signIn: () => runWithServerHttpBaseUrl(runtimeOrigin, () => authenticateExistingAccountWithLegacySecret({
           secret, serverApiUrl: runtimeOrigin, serverIdentityId: input.serverIdentityId, canonicalServerUrl: input.canonicalServerUrl,
-          signal: input.signal,
+          signal: input.signal, credentialKind,
         })),
       }));
       if (!token) {

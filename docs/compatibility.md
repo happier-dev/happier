@@ -20092,11 +20092,11 @@ backup preserves the original settings for restoration with its matching 0.2 ins
 
 ### Certificate sign-in credentials (0.3 development)
 
-The CLI requests `credentialKind: 'terminal'` during direct certificate sign-in
-and in the signed certificate enrollment claim. Home checks the requested kind
-in the keyed proof and issues the terminal credential with Account automation
-authority. Browser and App claims that omit the kind receive an Account
-credential. Use matching 0.3 development CLI and Home builds for this entry.
+CLI certificate sign-in and enrollment use the Account credential kind,
+as do password and explicit recovery-key sign-in. The certificate requests
+omit the wire field, and the enrollment proof signs the Account kind.
+Pairing continues to issue a terminal credential. Previously issued terminal
+credentials retain their authority until replaced by a new sign-in.
 
 ### Native email/password authentication (0.3 development)
 
