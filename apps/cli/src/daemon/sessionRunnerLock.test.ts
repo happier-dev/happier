@@ -1,13 +1,116 @@
-import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { EventEmitter, on, once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 import { acquireSessionRunnerLock, releaseSessionRunnerLock, sessionRunnerLockPathForSessionId } from './sessionRunnerLock';
 
+function startClaim(happyHomeDir: string, lockPath: string, pauseAt?: 'publication' | 'stale-removal') {
+  const child = spawn(process.execPath, [
+    '--conditions=happier-source',
+    '--import', fileURLToPath(new URL('../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
+    '-e', `
+      const fs = require('node:fs/promises');
+      const { once } = require('node:events');
+      const [module, happyHomeDir, lockPath, pauseAt] = process.argv.slice(1);
+      async function pause() {
+        const resume = once(process, 'message');
+        process.send('paused');
+        await resume;
+      }
+      if (pauseAt === 'publication') {
+        const { link, open, writeFile } = fs;
+        fs.writeFile = async (path, data, options) => {
+          if (path !== lockPath) return writeFile(path, data, options);
+          const file = await open(path, options.flag);
+          try {
+            await pause();
+            await file.writeFile(data, options);
+          } finally {
+            await file.close();
+          }
+        };
+        fs.link = async (from, to) => {
+          if (to === lockPath) await pause();
+          return link(from, to);
+        };
+        require('node:module').syncBuiltinESMExports();
+      }
+      (async () => {
+        const { acquireSessionRunnerLock } = await import(module);
+        const result = await acquireSessionRunnerLock({
+          happyHomeDir, sessionId: 'concurrent',
+          ...(pauseAt === 'stale-removal' ? {
+            readProcessRunState: async pid => {
+              const { readProcessRunState } = await import(new URL('./processRunState.ts', module));
+              const state = await readProcessRunState(pid);
+              await pause();
+              return state;
+            }
+          } : {}),
+        });
+        const finish = once(process, 'message');
+        process.send(result.ok ? { ok: true, pid: result.pid } : result);
+        await finish;
+        if (result.ok) await result.release();
+        process.disconnect();
+      })().catch(error => { console.error(error); process.exitCode = 1; process.disconnect(); });
+    `,
+    new URL('./sessionRunnerLock.ts', import.meta.url).href, happyHomeDir, lockPath, pauseAt ?? '',
+  ], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+  const messages = on(child, 'message');
+  const exited = once(child, 'exit');
+  return {
+    pid: child.pid,
+    read: () => Promise.race([
+      messages.next().then(result => result.value?.[0]),
+      exited.then(([code]) => { throw new Error(`Session runner ended before sending a result (${code})`); }),
+    ]),
+    resume: () => child.send('resume'),
+    async stop() {
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await exited;
+      await messages.return?.();
+    },
+  };
+}
+
 describe('sessionRunnerLock', () => {
+  it.each(['publication', 'stale-removal'] as const)(
+    'leaves one live owner across concurrent claims during %s',
+    async (pauseAt) => {
+      const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-session-claims-'));
+      onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+      const lockPath = sessionRunnerLockPathForSessionId({ happyHomeDir, sessionId: 'concurrent' })!;
+      if (pauseAt === 'stale-removal') {
+        const exitedOwner = spawnSync(process.execPath, ['-e', '']);
+        expect(exitedOwner.status).toBe(0);
+        await mkdir(dirname(lockPath), { recursive: true });
+        await writeFile(lockPath, JSON.stringify({
+          sessionId: 'concurrent', pid: exitedOwner.pid, acquiredAtMs: 1,
+        }));
+      }
+      const first = startClaim(happyHomeDir, lockPath, pauseAt);
+      onTestFinished(() => first.stop());
+      expect(await first.read()).toBe('paused');
+
+      const second = startClaim(happyHomeDir, lockPath);
+      onTestFinished(() => second.stop());
+      expect(await second.read()).toEqual({ ok: true, pid: second.pid });
+
+      first.resume();
+      expect(await first.read()).toEqual({ ok: false, reason: 'already_running', heldByPid: second.pid });
+      expect(JSON.parse(await readFile(lockPath, 'utf8'))).toMatchObject({
+        sessionId: 'concurrent', pid: second.pid,
+      });
+    },
+    20_000,
+  );
+
   it('persists command identity from the same canonical OS sample as its start witness', async () => {
     const { hashProcessCommand } = await import('./sessionRegistry');
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-session-runner-sample-'));
@@ -100,6 +203,36 @@ describe('sessionRunnerLock', () => {
       } else {
         process.env.HAPPIER_SESSION_RUNNER_LOCK_MAX_BASENAME_CHARS = old;
       }
+    }
+  });
+
+  it('acquires and releases an existing long Session lock path', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-session-runner-lock-'));
+    onTestFinished(() => rm(happyHomeDir, { recursive: true, force: true }));
+    const previousLimit = process.env.HAPPIER_SESSION_RUNNER_LOCK_MAX_BASENAME_CHARS;
+    process.env.HAPPIER_SESSION_RUNNER_LOCK_MAX_BASENAME_CHARS = '240';
+    try {
+      const sessionId = 'a'.repeat(240);
+      const lockPath = sessionRunnerLockPathForSessionId({ happyHomeDir, sessionId })!;
+      expect(basename(lockPath)).toBe(sessionId + '.json');
+      const exitedOwner = spawnSync(process.execPath, ['-e', '']);
+      expect(exitedOwner.status).toBe(0);
+      await mkdir(dirname(lockPath), { recursive: true });
+      await writeFile(lockPath, JSON.stringify({
+        sessionId, pid: exitedOwner.pid, acquiredAtMs: 1,
+      }));
+
+      const acquired = await acquireSessionRunnerLock({ happyHomeDir, sessionId });
+      expect(acquired.ok).toBe(true);
+      if (!acquired.ok) return;
+      expect(JSON.parse(await readFile(lockPath, 'utf8'))).toMatchObject({
+        sessionId, pid: process.pid,
+      });
+      await acquired.release();
+      await expect(readFile(lockPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      if (previousLimit === undefined) delete process.env.HAPPIER_SESSION_RUNNER_LOCK_MAX_BASENAME_CHARS;
+      else process.env.HAPPIER_SESSION_RUNNER_LOCK_MAX_BASENAME_CHARS = previousLimit;
     }
   });
 

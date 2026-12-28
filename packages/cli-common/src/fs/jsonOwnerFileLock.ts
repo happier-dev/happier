@@ -3,7 +3,7 @@
  * Host-owned exact-owner filesystem lock implementation.
  * Its low-level compatibility controls are not author-facing API.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, readdir, rename, rmdir, stat, unlink } from 'node:fs/promises';
 import { uptime } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -140,8 +140,17 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function parseLockArtifact(lockPath: string, name: string): LockArtifact | null {
-  const lockName = escapeRegExp(basename(lockPath));
+function compactLockArtifactStem(lockPath: string): string {
+  return `.lock-${createHash('sha256').update(basename(lockPath)).digest('hex')}`;
+}
+
+function fileLockArtifactPath(lockPath: string, suffix: string): string {
+  // A sibling artifact must fit the filesystem's filename limit even when the public name does.
+  if (Buffer.byteLength(basename(lockPath) + suffix) <= 255) return lockPath + suffix;
+  return join(dirname(lockPath), compactLockArtifactStem(lockPath) + suffix);
+}
+
+function parseLockArtifact(lockPath: string, name: string, lockName: string): LockArtifact | null {
   const uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
   const privateMatch = name.match(new RegExp(`^${lockName}(?:\\.reclaim)?\\.owner-(\\d+)-(\\d+)-(${uuid})$`, 'i'));
   if (privateMatch) {
@@ -179,8 +188,10 @@ async function readArtifactOwner(artifact: LockArtifact): Promise<JsonOwnerFileL
 
 async function inspectAndScavengeLockArtifacts(lockPath: string, staleAfterMs: number): Promise<boolean> {
   const entries = await readdir(dirname(lockPath)).catch(() => [] as string[]);
+  const lockName = `(?:${[basename(lockPath), compactLockArtifactStem(lockPath), compactLockArtifactStem(`${lockPath}.reclaim`)]
+    .map(escapeRegExp).join('|')})`;
   const artifacts = entries
-    .map((name) => parseLockArtifact(lockPath, name))
+    .map((name) => parseLockArtifact(lockPath, name, lockName))
     .filter((artifact): artifact is LockArtifact => artifact !== null)
     .sort((left, right) => Number(right.isLegacyDirectory) - Number(left.isLegacyDirectory));
   let hasArbitratingQuarantine = false;
@@ -343,7 +354,7 @@ async function quarantineExactFile(
   match: SnapshotMatch = 'exact',
 ): Promise<ReclaimResult> {
   if (!(await snapshotStillMatches(path, expected, match))) return 'successor_preserved';
-  const quarantinePath = `${path}.${quarantineLabel}-${process.pid}-${Date.now()}-${randomUUID()}`;
+  const quarantinePath = fileLockArtifactPath(path, `.${quarantineLabel}-${process.pid}-${Date.now()}-${randomUUID()}`);
   try {
     await rename(path, quarantinePath);
   } catch (error) {
@@ -368,7 +379,7 @@ async function quarantineExactFile(
 }
 
 async function publishReclaimGuard(path: string): Promise<{ snapshot: FileSnapshot; privatePath: string } | ReclaimResult> {
-  const privatePath = `${path}.reclaim.owner-${process.pid}-${Date.now()}-${randomUUID()}`;
+  const privatePath = fileLockArtifactPath(`${path}.reclaim`, `.owner-${process.pid}-${Date.now()}-${randomUUID()}`);
   const observedStartMs = readProcessStartTimeMsSync(process.pid);
   if (observedStartMs === null) return 'ownership_unknown';
   const raw = serializeOwner(Date.now(), observedStartMs);
@@ -408,10 +419,13 @@ export {
   snapshotStillMatches as jsonOwnerFileLockSnapshotStillMatches,
 };
 
+const RECLAIM_GUARD_STALE_MS = 60_000;
+const readLockBytes = (path: string): Promise<string> => readFile(path, 'utf8');
+
 export async function reclaimJsonOwnerFileLockSnapshot(
   path: string,
   expected: string | FileSnapshot,
-  readQuarantinedRaw: (path: string) => Promise<string> = async (quarantinePath) => await readFile(quarantinePath, 'utf8'),
+  readQuarantinedRaw: (path: string) => Promise<string> = readLockBytes,
 ): Promise<ReclaimResult> {
   return await reclaimFileLock(path, expected, readQuarantinedRaw);
 }
@@ -424,7 +438,7 @@ async function reclaimFileLock(
   // A reclaimer can die after publishing its guard but before removing it. Recover a
   // guard whose owner is proven dead (or whose unparseable bytes are safely stale)
   // before attempting to publish the next exact-owner reclaim.
-  await recoverStaleReclaimGuard(path, 60_000, readQuarantinedRaw);
+  await recoverStaleReclaimGuard(path, RECLAIM_GUARD_STALE_MS, readQuarantinedRaw);
   const guard = await publishReclaimGuard(path);
   if (typeof guard === 'string') return guard;
 
@@ -794,6 +808,67 @@ function serializeOwner(nowMs: number, observedStartMs: number): string {
   } satisfies JsonOwnerFileLockRecord);
 }
 
+/** Publish a complete caller-owned record with the shared reclaim/publication arbitration. */
+export async function tryPublishJsonOwnerFileLockRecord(path: string, raw: string): Promise<boolean> {
+  await recoverStaleReclaimGuard(path, RECLAIM_GUARD_STALE_MS, readLockBytes);
+  return (await publishFileLockRecord(path, raw, readLockBytes)) !== null;
+}
+
+async function publishFileLockRecord(
+  path: string,
+  raw: string,
+  readQuarantinedRaw: (path: string) => Promise<string>,
+  owner?: Readonly<{ errorCode: string; hasArbitratingArtifact: () => Promise<boolean> }>,
+): Promise<FileSnapshot | null> {
+  const privatePath = fileLockArtifactPath(path, `.owner-${process.pid}-${Date.now()}-${randomUUID()}`);
+  let handle: Awaited<ReturnType<typeof open>> | null = null;
+  let snapshot: FileSnapshot | null = null;
+  let published = false;
+  const reclaimIsActive = () => stat(`${path}.reclaim`).then(() => true, () => false);
+  try {
+    handle = await open(privatePath, 'wx', 0o600);
+    // The record is visible only once the complete bytes have been written.
+    await handle.writeFile(raw, 'utf8');
+    const info = await handle.stat();
+    snapshot = {
+      raw,
+      identity: { dev: info.dev, ino: info.ino },
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      ctimeMs: info.ctimeMs,
+    };
+    await handle.close();
+    handle = null;
+    if (await reclaimIsActive()) return null;
+
+    try {
+      await link(privatePath, path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') return null;
+      throw error;
+    }
+    published = true;
+    if (await reclaimIsActive() || await owner?.hasArbitratingArtifact()) {
+      const removed = await quarantineExactFile(path, snapshot, 'publication', readQuarantinedRaw, 'content');
+      if (removed === 'reclaimed') return null;
+      throw Object.assign(new Error('lock reclaim raced publication'), { code: 'EEXIST' });
+    }
+    return snapshot;
+  } catch (error) {
+    if (published && snapshot) {
+      const release = await reclaimFileLock(path, snapshot, readQuarantinedRaw);
+      if (release === 'ownership_unknown') {
+        throw new Error(owner ? `${owner.errorCode}_compromised` : 'Lock ownership could not be confirmed after publication');
+      }
+    }
+    throw error;
+  } finally {
+    await handle?.close().catch(() => {});
+    const privateSnapshot = snapshot ?? await readSnapshot(privatePath);
+    if (privateSnapshot) await unlinkExactFile(privatePath, privateSnapshot, 'content');
+  }
+}
+
 export async function withJsonOwnerFileLock<TResult>(
   rawOptions: JsonOwnerFileLockOptions,
   effect: () => Promise<TResult>,
@@ -826,74 +901,37 @@ export async function withJsonOwnerFileLock<TResult>(
       readQuarantinedRaw,
       options.readProcessStartedAtMs,
     );
-    const ownerTempPath = `${options.lockPath}.owner-${process.pid}-${Date.now()}-${randomUUID()}`;
-    let handle: Awaited<ReturnType<typeof open>> | null = null;
-    let ownerPublished = false;
-    try {
-      const observedStartMs = await (
-        options.readProcessStartedAtMs?.(process.pid)
-        ?? Promise.resolve(readProcessStartTimeMsSync(process.pid))
-      ).catch(() => null);
-      if (observedStartMs === null || !Number.isSafeInteger(observedStartMs) || observedStartMs < 0) {
-        throw new Error(`${options.errorCode}_identity_unavailable`);
-      }
-      const ownRaw = serializeOwner(Date.now(), observedStartMs);
-      handle = await open(ownerTempPath, 'wx', 0o600);
-      // Not flushed to disk: the record only has to outlive its process, which the page cache
-      // guarantees. Bytes lost to a power failure are reclaimed by `predatesThisBoot`.
-      await handle.writeFile(ownRaw, 'utf8');
-      const info = await handle.stat();
-      ownerSnapshot = {
-        raw: ownRaw,
-        identity: { dev: info.dev, ino: info.ino },
-        size: info.size,
-        mtimeMs: info.mtimeMs,
-        ctimeMs: info.ctimeMs,
-      };
-      await handle.close();
-      handle = null;
-      if (await stat(`${options.lockPath}.reclaim`).then(() => true, () => false)) {
-        throw Object.assign(new Error('lock reclaim in progress'), { code: 'EEXIST' });
-      }
-      await link(ownerTempPath, options.lockPath);
-      ownerPublished = true;
-      if (await stat(`${options.lockPath}.reclaim`).then(() => true, () => false)
-        || await inspectAndScavengeLockArtifacts(options.lockPath, options.staleAfterMs)) {
-        const removed = await quarantineExactFile(options.lockPath, ownerSnapshot, 'publication', readQuarantinedRaw, 'content');
-        if (removed === 'reclaimed') ownerPublished = false;
-        throw Object.assign(new Error('lock reclaim raced publication'), { code: 'EEXIST' });
-      }
-      await unlinkExactFile(ownerTempPath, ownerSnapshot, 'content');
-      break;
-    } catch (error) {
-      await handle?.close().catch(() => {});
-      if (ownerSnapshot) await unlinkExactFile(ownerTempPath, ownerSnapshot, 'content');
-      else {
-        const privateSnapshot = await readSnapshot(ownerTempPath);
-        if (privateSnapshot) await unlinkExactFile(ownerTempPath, privateSnapshot);
-      }
-      if (ownerPublished && ownerSnapshot) {
-        const release = await reclaimFileLock(options.lockPath, ownerSnapshot, readQuarantinedRaw);
-        if (release === 'ownership_unknown') throw new Error(`${options.errorCode}_compromised`);
-        throw error;
-      }
-      ownerSnapshot = null;
-      if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw error;
-      if (Date.now() - startedAtMs >= options.timeoutMs) throw new Error(options.errorCode);
-      const observed = await readSnapshot(options.lockPath);
-      if (observed && await shouldReclaimCurrent(
-        observed,
-        options.staleAfterMs,
-        options.readProcessStartedAtMs,
-      )) {
-        const reclaim = await reclaimJsonOwnerFileLockSnapshot(options.lockPath, observed.raw, readQuarantinedRaw);
-        if (reclaim === 'ownership_unknown') throw new Error(`${options.errorCode}_compromised`);
-      } else {
-        reportWait(observed ? parseCurrentOwner(observed.raw) : null);
-      }
-      if (Date.now() - startedAtMs >= options.timeoutMs) throw new Error(options.errorCode);
-      await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    const observedStartMs = await (
+      options.readProcessStartedAtMs?.(process.pid)
+      ?? Promise.resolve(readProcessStartTimeMsSync(process.pid))
+    ).catch(() => null);
+    if (observedStartMs === null || !Number.isSafeInteger(observedStartMs) || observedStartMs < 0) {
+      throw new Error(`${options.errorCode}_identity_unavailable`);
     }
+    ownerSnapshot = await publishFileLockRecord(
+      options.lockPath,
+      serializeOwner(Date.now(), observedStartMs),
+      readQuarantinedRaw,
+      {
+        errorCode: options.errorCode,
+        hasArbitratingArtifact: () => inspectAndScavengeLockArtifacts(options.lockPath, options.staleAfterMs),
+      },
+    );
+    if (ownerSnapshot) break;
+    if (Date.now() - startedAtMs >= options.timeoutMs) throw new Error(options.errorCode);
+    const observed = await readSnapshot(options.lockPath);
+    if (observed && await shouldReclaimCurrent(
+      observed,
+      options.staleAfterMs,
+      options.readProcessStartedAtMs,
+    )) {
+      const reclaim = await reclaimJsonOwnerFileLockSnapshot(options.lockPath, observed.raw, readQuarantinedRaw);
+      if (reclaim === 'ownership_unknown') throw new Error(`${options.errorCode}_compromised`);
+    } else {
+      reportWait(observed ? parseCurrentOwner(observed.raw) : null);
+    }
+    if (Date.now() - startedAtMs >= options.timeoutMs) throw new Error(options.errorCode);
+    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
   }
 
   try {
