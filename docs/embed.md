@@ -189,7 +189,8 @@ the workspace or computer.
 A visitor's credential reads the owner's Session. Where an HTTP answer or a live update leaves Home for it, Home reduces
 every failure in a Session, turn, message or Pending row to whether writing again can help
 (`projectSessionRuntimeIssueForVisitorV1`, applied by `embedVisitorFailureProjection.ts`): no Provider, account, plan or computer.
-A visitor's entity tag names the reduced answer. The owner and people the Session is shared with read the full failure.
+What the owner's computer answers to a visitor's Action loses its words and details the same way and keeps its codes, so the
+frame can still explain why a Session didn't start. A visitor's entity tag names the reduced answer. The owner and people the Session is shared with read the full failure.
 A row in an encrypted transcript is sealed with the Session key the frame holds, so Home can't reduce it: the frame shows
 the short sentence, but the visitor's browser can read the row's full failure.
 

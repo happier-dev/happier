@@ -643,7 +643,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         });
     }
 
-    const { body: parsed, execution } = readRemoteMcpExecution(result);
+    const { body: parsed, execution } = readRemoteMcpExecution(result, request);
     if (execution) {
         if (execution.ok === true) {
             const outcome = execution.result;

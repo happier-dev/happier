@@ -78,6 +78,7 @@ import {
     resolveCommittedExternalActionInputMachine, type ExternalActionDaemonDispatcher,
 } from "@/app/api/socket/externalActionDispatcher";
 import { ExternalActionAdmissionUnexpectedError } from '@/app/machines/managed/managedAcquire';
+import { projectActionAnswerForRequester } from "@/app/session/access/embedVisitorFailureProjection";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { auth, ApiTokenOperationError, type AdmittedHttpSessionSource } from "@/app/auth/auth";
 import { readActiveMachineAdmissionInTx, readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission, readAccessibleMachineOpeningsInTx, type MachineAdmissionInput } from "@/app/machines/machineAccess";
@@ -2147,7 +2148,10 @@ export function registerExternalActionRoutes(
                 );
                 return sendExternalActionJson(reply, projected.statusCode, projected.payload);
             }
-            return sendExternalActionResponse(reply, result.prepared);
+            // An encrypted answer stays opaque to Home.
+            const answer = result.prepared.response.v === 1 ? projectActionAnswerForRequester(request, result.prepared.response) : null;
+            return sendExternalActionResponse(reply, answer === null || answer === result.prepared.response
+                ? result.prepared : prepareExternalActionResponseEnvelopeV1(answer));
         } finally {
             lifetime.dispose();
         }

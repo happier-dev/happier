@@ -1,6 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { normalizeLegacyAgentVocabularySessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
-import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isApiTokenGrantActionAllowedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ComposerOptionsInputV1Schema, projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -8,6 +8,9 @@ import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } fr
 import { AgentStateSchema } from '@happier-dev/session-core/state';
 import { projectSessionRuntimeIssueForVisitorV1 } from '@happier-dev/protocol/sessions/control/visitorRuntimeIssueV1';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/spawnSession';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { readEmbedVisitorSender } from './sessionAccessAuthentication';
 
 /**
@@ -153,6 +156,79 @@ export function projectHttpAnswerForRequester<T>(
     projected = at(projected, 'reply', within(reply => at(reply, 'progress', within(projectReplyProgress))));
     projected = at(projected, 'entries', each(entry => at(entry, 'progress', within(projectReplyProgress))));
     return projected as T;
+}
+
+const keep = (...keys: readonly string[]) => (row: Row): Row =>
+    Object.fromEntries(keys.flatMap(key => row[key] === undefined ? [] : [[key, row[key]]]));
+
+/** Only the owner can go on from these. The frame decides that from the code, and the first two stand beside a more general one. */
+const OWNER_CAUSES: readonly unknown[] = ['codex_continuation_unreachable', 'AGENT_RESUME_PROVIDER_STATE_MISSING',
+    CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired];
+
+/** Why a Session didn't start. The page explains the code; the rest names the owner's folders, computers and accounts. */
+function projectStartFailure(value: unknown): Row {
+    const detail = normalizeSpawnSessionErrorDetail(value);
+    const launch = detail?.kind === 'launch_error' ? detail : undefined;
+    const cause = detail?.kind === 'connected_service_resume_unreachable' ? detail.reason
+        : launch?.code === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT ? undefined : launch?.uxDiagnostic?.code;
+    const reduced = { kind: 'launch_error', code: OWNER_CAUSES.includes(cause) ? cause : readSpawnSessionRefusalCode(detail),
+        message: 'The Session could not start.', ...(launch?.policyPath === undefined ? {} : { policyPath: launch.policyPath }),
+        // That no account in the owner's pool can run it, without naming one.
+        ...(launch?.connectedAccountPool ? { connectedAccountPool: { serviceId: launch.connectedAccountPool.serviceId, excluded: [] } } : {}) };
+    return SessionSpawnLaunchErrorV1Schema.safeParse(reduced).success ? reduced : { ...reduced, code: 'resume_failed' };
+}
+
+/** A refused new chat. Its launch keeps the producer's own code, which has to match the refusal's. */
+const projectSpawnRefusal = (refusal: Row): Row => at(at(at(
+    keep('type', 'code', 'reason', 'retryable', 'sessionId', 'effectAttempted', 'agentId', 'failureCause', 'details', 'launchError', 'providerError')(refusal),
+    'details', within(keep('kind', 'operation', 'component', 'reason'))),
+    'launchError', within(launch => ({ ...projectStartFailure(launch), code: launch.code }))),
+    'providerError', within(keep('v', 'code', 'retryable', 'action')));
+
+const projectStartDetails = (details: Row): Row => at(keep('errorDetail')(details), 'errorDetail', projectStartFailure);
+
+/** The failure details a visitor keeps, by Action. Any other failure tells its code alone. */
+const FAILURE_DETAILS: Readonly<Record<string, (details: Row) => Row>> = {
+    [SESSION_OPEN_ACTION_ID_V1]: projectStartDetails,
+    [SESSION_MESSAGE_SEND_ACTION_ID_V1]: projectStartDetails,
+    [SESSION_SPAWN_NEW_ACTION_ID_V1]: details => details.type === 'error' ? projectSpawnRefusal(details) : {},
+    // Which model runs and which one was asked for: the page offers the restart from it.
+    [SESSION_MODEL_SET_ACTION_ID_V1]: keep('status', 'activeSelection', 'requestedSelection', 'unsavedIntent'),
+    // The answer arrived and only its extra step failed: the page offers that step again, not the answer.
+    [SESSION_PERMISSION_RESPOND_ACTION_ID_V1]: keep('answered', 'followUp', 'kind', 'artifactId', 'actionId'),
+    'transcript.follow': keep('retryAfterMs'),
+};
+
+const projectTurnFailure = within(turn => at(turn.kind === 'failed' && typeof turn.message === 'string'
+    ? { ...turn, message: 'The answer failed.' } : turn, 'runtimeIssueV1', projectIssue));
+
+/** What the approved Action came to. */
+const projectApproved = (row: Row): Row => at(row, 'execution', within(({ error, ...execution }) =>
+    error === undefined || execution.errorCode === undefined ? execution : { ...execution, error: execution.errorCode }));
+
+function projectResult(actionId: string, result: Row): Row {
+    if (actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) return result.type === 'error' ? projectSpawnRefusal(result) : result;
+    if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) return projectApproved(result);
+    if (actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1) return at(result, 'request', within(projectApproved));
+    let projected = at(at(at(result, 'startFailure', projectStartFailure), 'errorDetail', projectStartFailure), 'runtimeIssueV1', projectIssue);
+    for (const key of ['outcome', 'settlementResult', 'result']) projected = at(projected, key, projectTurnFailure);
+    projected = at(projected, 'reply', within(reply => at(reply, 'progress', within(projectReplyProgress))));
+    // One answer for each Session it was sent to.
+    return at(projected, 'results', each(entry => at(entry, 'result', within(projectExecution(actionId)))));
+}
+
+const projectExecution = (actionId: string) => (execution: Row): Row => {
+    if (execution.ok !== false) return at(execution, 'result', within(result => projectResult(actionId, result)));
+    const details = isRow(execution.details) && Object.hasOwn(FAILURE_DETAILS, actionId) ? FAILURE_DETAILS[actionId](execution.details) : {};
+    return { ...keep('ok', 'errorCode', 'effectAttempted', 'requestId', 'failureCause')(execution), error: execution.errorCode,
+        ...(Object.keys(details).length > 0 ? { details } : {}) };
+};
+
+/** What the owner's computer answered to an Action. Its words can hold a program's own output, so a visitor gets the codes. */
+export function projectActionAnswerForRequester<T extends Row & Readonly<{ actionId: string }>>(
+    request: Partial<Pick<FastifyRequest, 'apiTokenPrincipal' | 'externalActionExecutionAuthorized'>>, answer: T): T {
+    return readEmbedVisitorSender(request.apiTokenPrincipal) && request.externalActionExecutionAuthorized !== true
+        ? at(answer, 'execution', within(projectExecution(answer.actionId))) as T : answer;
 }
 
 /** A live Run in the Session, without the owner's accounts, limits and profile. Its error's own code can name a limit too. */
