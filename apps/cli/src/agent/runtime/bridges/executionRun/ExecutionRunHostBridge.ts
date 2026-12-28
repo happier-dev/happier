@@ -3633,6 +3633,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (input.sessionId === sessionId && !input.parentRunId && !this.takenWorkerUpdateWakes.has(input.localId)
         && shouldWakeParentForExecutionRunUpdate(input)) return input;
     }
+    return undefined;
   }
 
   private projectWorkerUpdate(input: RetainedExecutionRunWorkerUpdate): Extract<HostContextOnlySourceInput, { kind: 'worker_update' }> {
