@@ -184,11 +184,13 @@ export function findPluginCliLoginLaunch<T extends Pick<PluginAgentCliLoginLaunc
  * primary one. GitHub CLI's two declarations are one command, so its primary login already is the device-code login.
  */
 export function offersPluginCliDeviceCodeLogin(
-  launches: readonly Pick<PluginAgentCliLoginLaunch, 'kind' | 'args' | 'initialInput'>[] | undefined,
+  launches: readonly Pick<PluginAgentCliLoginLaunch, 'kind' | 'target' | 'args' | 'initialInput'>[] | undefined,
 ): boolean {
   const deviceCode = findPluginCliLoginLaunch(launches, 'device_code');
   const primary = findPluginCliLoginLaunch(launches);
-  return deviceCode !== undefined && !(primary !== undefined && primary.initialInput === deviceCode.initialInput
+  return deviceCode !== undefined && !(primary !== undefined
+    && (primary.target ?? 'provider_cli') === (deviceCode.target ?? 'provider_cli')
+    && primary.initialInput === deviceCode.initialInput
     && primary.args.length === deviceCode.args.length && primary.args.every((arg, index) => arg === deviceCode.args[index]));
 }
 
