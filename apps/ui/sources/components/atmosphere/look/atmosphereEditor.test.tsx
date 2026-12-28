@@ -108,6 +108,50 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             standardCleanup(); vi.unstubAllGlobals(); await account.dispose();
         }
     });
+    it('keeps the effect on the rotated New Session picture when Look reopens', async () => {
+        const first = ATMOSPHERE_PICTURES[2]!;
+        const rotated = ATMOSPHERE_PICTURES[3]!;
+        const effect = [releaseLook(first).effect, releaseLook(rotated).effect].includes('haze') ? 'mosaic' : 'haze';
+        const defaults = settingsParse({}).homeAtmosphere;
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+            homeAtmosphere: { ...defaults, source: 'picture', showOn: ['new-session'],
+                moments: { ...defaults.moments, idleResettle: true },
+                picture: { ...defaults.picture, ref: { kind: 'builtin', id: first.id } },
+            },
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
+        }) });
+        const { LookChip } = await import('./LookChip');
+        const { atmosphereResettleFact } = await import('../atmosphereStage');
+        const { MOMENT_TRIGGER_WINDOWS_MS } = await import('@happier-dev/brand/planet-moments');
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+        try {
+            for (const picture of [first, rotated]) await pictureStore.put({ localId: `builtin:${picture.id}`,
+                kind: 'builtin', data: new Blob(['pixels']), source: picture.src });
+            const seen = await renderHook(() => useAtmosphere('new-session'));
+            await vi.waitFor(() => expect(seen.getCurrent().builtinPicture?.id).toBe(first.id));
+            now.mockReturnValue(1_800_000_000_000 + MOMENT_TRIGGER_WINDOWS_MS.resettle);
+            await act(async () => { atmosphereResettleFact.announce(`builtin:${rotated.id}`, true); });
+            await vi.waitFor(() => expect(seen.getCurrent().builtinPicture?.id).toBe(rotated.id));
+
+            const screen = await renderScreen(<LookChip target={{ surface: 'new-session' }} />);
+            await screen.pressByTestIdAsync('look-chip');
+            const tile = `look-effect:${effect}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId(tile)).toBeTruthy());
+            await screen.pressByTestIdAsync(tile);
+            await vi.waitFor(() => expect(account.settingsWrites).toHaveLength(1));
+            expect(account.persistedSettings.homeAtmosphere.looks).toEqual({ [rotated.id]: { look: effect } });
+
+            await screen.pressByTestIdAsync('look-chip');
+            await screen.pressByTestIdAsync('look-chip');
+            await vi.waitFor(() => expect(screen.findHostByTestId(tile)?.props.accessibilityState?.checked).toBe(true));
+            await screen.unmount();
+        } finally {
+            standardCleanup(); atmosphereResettleFact.clear(); now.mockRestore();
+            for (const picture of [first, rotated]) await pictureStore.remove(`builtin:${picture.id}`);
+            await account.dispose();
+        }
+    });
+
     it('does not open the Home picture when Project Look already supplies its editor', async () => {
         const home = { ...settingsParse({}).homeAtmosphere, source: 'picture' as const,
             picture: { ref: { kind: 'user' as const, localId: 'unused-home-editor' }, layout: 'wallpaper' as const } };
