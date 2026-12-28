@@ -26,6 +26,7 @@ import {
   ConversationStartSourceV1Schema,
   ConversationProviderConnectionInputV1Schema,
   ConversationOutboundTextLimitV1Schema,
+  normalizeConversationStartedThreadResultV1,
   ConversationPermissionMediationSourceCurrentnessInputV1Schema,
   ConversationPermissionMediationSourceCurrentnessResultV1Schema,
   ConversationResolvedEndpointV1Schema,
@@ -3392,17 +3393,6 @@ async function readConversationOutwardDeliveryCurrentness(input: Readonly<{
   return currentness;
 }
 
-/** External-effect evidence cannot bind a returned thread to a different mailbox. */
-export function normalizeConversationStartedThreadResult(
-  obligation: ConversationStoredOutwardDeliveryObligation,
-  result: ConversationDeliveryResultV1,
-): ConversationDeliveryResultV1 {
-  if (obligation.newThread === undefined || (result.kind !== 'delivered' && result.kind !== 'outcomeUnknown')
-    || result.endpoint === undefined
-    || (result.endpoint.kind === 'thread' && result.endpoint.parentId === obligation.endpoint.id)) return result;
-  return { kind: 'outcomeUnknown', ...(result.providerMessageIds === undefined ? {} : { providerMessageIds: result.providerMessageIds }) };
-}
-
 /** Invocation-local evidence only; rejoining terminal custody is not a new settlement. */
 type ConversationOutwardDeliveryAttemptSettlement = Readonly<{
   custodyId: string;
@@ -3660,7 +3650,7 @@ export async function deliverConversationOutwardDelivery(input: Readonly<{
   const settled = settleConversationDeliveryAttempt({
     custody: claimed.record.custody,
     attemptId: input.attemptId,
-    result: normalizeConversationStartedThreadResult(claimed.record.obligation, providerResult),
+    result: normalizeConversationStartedThreadResultV1(claimed.record.obligation, providerResult),
     now: input.now(),
   });
   if (settled.kind === 'staleAttempt') {
@@ -3776,7 +3766,7 @@ export async function reconcileConversationOutwardDeliveryAttempt(input: Readonl
   const settled = settleConversationDeliveryAttempt({
     custody: input.record.custody,
     attemptId: input.record.custody.attemptId,
-    result: normalizeConversationStartedThreadResult(input.record.obligation, providerResult),
+    result: normalizeConversationStartedThreadResultV1(input.record.obligation, providerResult),
     now: input.now(),
   });
   if (settled.kind === 'staleAttempt') {

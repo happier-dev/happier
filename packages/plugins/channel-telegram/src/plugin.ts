@@ -1,4 +1,5 @@
 import { setupTelegramNotificationDestination } from './channelActions.js';
+import { TELEGRAM_MAX_MESSAGE_CODE_POINTS } from './telegramBotApi.js';
 import {
   ConversationProvidersContributionProtocolV1,
   CONVERSATION_CORE_PLUGIN_ID_V1,
@@ -58,6 +59,7 @@ const notifications = createConversationNotificationDeliveryV1<PluginInvocationC
   channelContributionId: TELEGRAM_NOTIFICATION_CHANNEL_V1.localId,
   credentialPurpose: TELEGRAM_BOT_CREDENTIAL_PURPOSE,
   hostAccess: ['telegram-bot-api', TELEGRAM_BOT_CREDENTIAL_PURPOSE],
+  outboundTextLimit: { maximum: TELEGRAM_MAX_MESSAGE_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
   deliver: deliverTelegramHostMessage,
 });
 

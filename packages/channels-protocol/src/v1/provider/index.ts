@@ -83,6 +83,8 @@ export type {
     ConversationDeliveryResultV1,
 } from './delivery.js';
 
+export { deliverConversationTextChunksV1, normalizeConversationStartedThreadResultV1 } from './deliveryChunks.js';
+
 export {
     ConversationConnectionTestInputV1JsonSchema,
     ConversationConnectionTestInputV1Schema,

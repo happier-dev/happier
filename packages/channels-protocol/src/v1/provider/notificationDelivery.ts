@@ -12,6 +12,8 @@ import {
 } from './connection.js';
 import { type ConversationDeliveryResultV1, ConversationDeliveryInputV1Schema, ConversationDeliveryResultV1Schema } from './delivery.js';
 import { ConversationNotificationDestinationV1Schema } from './notifications.js';
+import { deliverConversationTextChunksV1 } from './deliveryChunks.js';
+import type { ConversationOutboundTextLimitV1 } from './setup.js';
 
 export const CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1 = 'notifications/deliver';
 
@@ -58,6 +60,7 @@ export function createConversationNotificationDeliveryV1<TContext extends Conver
     channelContributionId: string;
     credentialPurpose: string;
     hostAccess: readonly string[];
+    outboundTextLimit?: ConversationOutboundTextLimitV1;
     deliver(input: unknown, context: TContext, attachments?: readonly NotificationAttachment[]): Promise<ConversationDeliveryResultV1>;
 }>) {
     const action = {
@@ -75,9 +78,14 @@ export function createConversationNotificationDeliveryV1<TContext extends Conver
                 throw new PluginError({ code: 'notification_sender_required', message: 'Delivery requires the registered notification sender.' });
             }
             const { delivery, attachments } = notificationDeliveryInput.parse(input);
-            return options.deliver(delivery, context, attachments?.map(({ filename, mime, base64 }) => ({
-                filename, mime, bytes: decodeBase64(base64),
-            })));
+            const files = attachments?.map(({ filename, mime, base64 }) => ({ filename, mime, bytes: decodeBase64(base64) }));
+            const result = await deliverConversationTextChunksV1({
+                delivery,
+                ...(options.outboundTextLimit === undefined ? {} : { limit: options.outboundTextLimit }),
+                signal: context.signal,
+                deliver: chunk => options.deliver(chunk, context, chunk.chunkIndex ? undefined : files),
+            });
+            return result.kind === 'suppressedBeforeProviderEffect' ? { kind: 'notDelivered', retry: 'safe' } as const : result;
         },
     } as const;
 

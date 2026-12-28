@@ -1,4 +1,5 @@
 import { setupSlackNotificationDestination } from './slackActions.js';
+import { SLACK_MAX_MESSAGE_CODE_POINTS } from './slackDelivery.js';
 import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, QualifiedConnectedAccountRefJsonSchema } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -52,6 +53,7 @@ const notifications = createConversationNotificationDeliveryV1({
   channelContributionId: 'alerts',
   credentialPurpose: SLACK_CREDENTIAL_PURPOSE,
   hostAccess: webAccess,
+  outboundTextLimit: { maximum: SLACK_MAX_MESSAGE_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
   deliver: deliverSlackHostMessage,
 });
 

@@ -1,4 +1,5 @@
 import { setupDiscordNotificationDestination } from './discordActions.js';
+import { DISCORD_MESSAGE_MAXIMUM_CODE_POINTS } from './discordDelivery.js';
 import { definePlugin, type DefinedPlugin } from '@happier-dev/plugin-sdk';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { ActionContract } from '@happier-dev/plugin-sdk/actions';
@@ -73,6 +74,7 @@ const notifications = createConversationNotificationDeliveryV1({
   channelContributionId: 'alerts',
   credentialPurpose: DISCORD_BOT_CREDENTIAL_PURPOSE,
   hostAccess: ['discord-rest', DISCORD_BOT_CREDENTIAL_PURPOSE],
+  outboundTextLimit: { maximum: DISCORD_MESSAGE_MAXIMUM_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
   deliver: deliverDiscordHostMessage,
 });
 
