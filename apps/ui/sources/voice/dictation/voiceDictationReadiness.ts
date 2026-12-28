@@ -27,6 +27,7 @@ import type {
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { projectVoiceExecutionMachineReadiness, type VoiceExecutionMachineSelection } from '@/voice/settings/executionMachine';
 import {
+  isVoiceDaemonFeatureOrMachineReadiness,
   projectVoiceDaemonModelReadinessFact,
   projectVoiceDaemonRuntimeReadinessFact,
   resolveVoiceDaemonHeavyAudioReadiness,
@@ -150,12 +151,7 @@ export function resolveVoiceDictationReadiness(input: Readonly<{
         executionMachineSelectionKind: input.executionMachineSelectionKind,
       })
     : null;
-  if (
-    daemonPrerequisiteReadiness?.code === 'server_feature_disabled'
-    || daemonPrerequisiteReadiness?.code === 'execution_machine_missing'
-    || daemonPrerequisiteReadiness?.code === 'execution_machine_incompatible'
-    || daemonPrerequisiteReadiness?.code === 'execution_machine_unknown'
-  ) {
+  if (daemonPrerequisiteReadiness && isVoiceDaemonFeatureOrMachineReadiness(daemonPrerequisiteReadiness)) {
     return daemonPrerequisiteReadiness;
   }
   const readiness = resolveVoiceRoleReadiness({

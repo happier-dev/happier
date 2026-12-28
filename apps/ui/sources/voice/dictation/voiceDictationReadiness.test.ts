@@ -844,10 +844,16 @@ describe('resolveVoiceDictationReadiness', () => {
     });
   });
 
-  it('reports the exact disabled daemon feature before unknown runtime and model catalog facts', () => {
+  it.each([
+    [undefined, 'unavailable', 'server_feature_disabled', 'switch_provider'],
+    ['checking', 'unavailable', 'server_feature_unknown', 'switch_provider'],
+    ['unknown', 'unavailable', 'server_feature_unknown', 'switch_provider'],
+    ['policy_disabled', 'needs_setup', 'feature_policy_disabled', 'open_features'],
+  ] as const)('reports daemon feature %s before unknown runtime and model catalog facts', (availability, status, code, recoveryAction) => {
     const catalogUnknownAvailability = resolveVoiceProviderLocalAvailability({
       platformOs: 'web',
       daemonFeatureEnabled: false,
+      daemonFeatureAvailability: availability,
       serverFeatures: null,
       daemonDirectRouteAvailability: 'available',
       daemonPcmCapture: 'available',
@@ -876,9 +882,9 @@ describe('resolveVoiceDictationReadiness', () => {
       },
     })).toMatchObject({
       providerId: 'local_neural',
-      status: 'unavailable',
-      code: 'server_feature_disabled',
-      recoveryAction: 'switch_provider',
+      status,
+      code,
+      recoveryAction,
     });
   });
 });

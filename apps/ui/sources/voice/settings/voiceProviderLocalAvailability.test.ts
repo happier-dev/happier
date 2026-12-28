@@ -175,6 +175,26 @@ describe('resolveVoiceProviderLocalAvailability', () => {
         },
     );
 
+    it.each([
+        ['checking', 'server_feature_unknown'],
+        ['unknown', 'server_feature_unknown'],
+        ['server_disabled', 'server_feature_disabled'],
+    ] as const)('projects daemon feature %s as %s', (featureAvailability, code) => {
+        expect(resolveVoiceDaemonHeavyAudioReadiness({
+            role: 'conversation_stt',
+            providerId: 'local_conversation',
+            executionMachineId: 'machine-online',
+            daemon: {
+                featureEnabled: false,
+                featureAvailability,
+                route: 'unavailable',
+                modelState: 'unknown',
+                runtimeState: 'unknown',
+                pcmCapture: 'unknown',
+            },
+        })).toMatchObject({ code });
+    });
+
     it('projects an Account-disabled daemon feature as setup with the Settings repair action', () => {
         expect(resolveVoiceDaemonHeavyAudioReadiness({
             role: 'conversation_stt',

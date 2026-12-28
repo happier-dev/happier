@@ -33,7 +33,7 @@ import {
     type DeviceSpeechRecognitionAvailability,
 } from '@/voice/input/deviceSpeechRecognitionAvailability';
 import { resolveDaemonSpeechPcmCaptureAvailability } from '@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability';
-import { projectVoiceReadinessRequirement, type VoiceReadinessFact, type VoiceRoleReadiness } from '@/voice/registry/readiness';
+import { projectVoiceReadinessRequirement, type VoiceReadinessFact, type VoiceRoleReadiness, type VoiceServerFeatureReadinessFact } from '@/voice/registry/readiness';
 
 import type {
     ResolveVoiceProviderAvailabilityInput,
@@ -64,6 +64,20 @@ export type VoiceDaemonModelCatalogAvailability = Readonly<{
 type ServerFeaturesForRelay = Pick<FeaturesResponse, 'capabilities' | 'features'> | null | undefined;
 export type VoiceDaemonDirectRouteAvailability = 'available' | 'unavailable';
 
+export function projectVoiceServerFeatureReadinessFact(availability: FeatureAvailabilityArm): VoiceServerFeatureReadinessFact {
+    if (availability === 'available') return 'ready';
+    if (availability === 'policy_disabled') return 'policy_disabled';
+    if (availability === 'checking' || availability === 'unknown') return 'unknown';
+    return 'missing';
+}
+
+/** These prerequisites take precedence over a provider's downstream catalog readiness. */
+export function isVoiceDaemonFeatureOrMachineReadiness(readiness: VoiceRoleReadiness): boolean {
+    const { code } = readiness;
+    return code === 'server_feature_disabled' || code === 'server_feature_unknown' || code === 'feature_policy_disabled'
+        || code === 'execution_machine_missing' || code === 'execution_machine_incompatible' || code === 'execution_machine_unknown';
+}
+
 /**
  * Canonical passive projection for daemon heavy-audio prerequisites. Exact
  * feature, machine, and route failures take precedence over catalog facts that
@@ -79,8 +93,9 @@ export function resolveVoiceDaemonHeavyAudioReadiness(input: Readonly<{
 }>): VoiceRoleReadiness | null {
     if (!input.daemon) return null;
     if (input.daemon.featureEnabled !== true) {
+        const fact = projectVoiceServerFeatureReadinessFact(input.daemon.featureAvailability ?? 'server_disabled');
         return projectVoiceReadinessRequirement(input.role, input.providerId, 'server_feature',
-            input.daemon.featureAvailability === 'policy_disabled' ? 'policy_disabled' : 'missing');
+            fact === 'ready' ? 'unknown' : fact);
     }
     const machineReadiness = projectVoiceReadinessRequirement(input.role, input.providerId, 'execution_machine',
         projectVoiceExecutionMachineReadiness(input.executionMachineSelectionKind, input.executionMachineId));
