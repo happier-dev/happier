@@ -315,6 +315,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         backendChoices,
         initialBackendChoice,
         selectedBackendChoice,
+        modelAgentTargetKey,
         targetRequirement,
         targetMatchesParent,
         inheritedDraftSelection: inheritsModel && !params.inheritedTeamCredentialModel ? params.inheritedModelSelection ?? null : null,

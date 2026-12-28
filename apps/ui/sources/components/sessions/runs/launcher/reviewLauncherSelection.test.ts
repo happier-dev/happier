@@ -54,7 +54,9 @@ describe('review launcher submission', () => {
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
         const changed = selectReviewLauncherRunner({ roleId: 'reviewer', modelId: 'sonnet',
             connectedServices: { account: 'claude' }, modelSelection: { modelId: 'sonnet' },
-            teamCredentialModel: { resourceId: 'claude-team' } }, runnerAgentTarget);
+            teamCredentialModel: { resourceId: 'claude-team' },
+            teamCredentialSessionBindingConsent: { v: 1, sessionId: 'session-1', teamId: 'team-1',
+                resourceId: 'claude-team', expectedResourceRevision: 1 } }, runnerAgentTarget);
         expect(changed).toEqual({ roleId: 'reviewer', runnerAgentTarget });
     });
     it('edits one repeated panel member without sharing its selected account with another member', () => {

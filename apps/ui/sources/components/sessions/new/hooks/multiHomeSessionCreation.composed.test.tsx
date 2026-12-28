@@ -4064,10 +4064,7 @@ describe('multi-Home Session creation composition', () => {
                 const run = journey === 'run-refresh-selection' ? await renderHook(() => {
                     const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({});
                     return { actionInput, ...useExecutionRunTeamCredentialModel({ sessionId: 'session-run', serverId: homeBScopeId, machineId: 'machine-b',
-                        hasBackendChoices: true, selectedBackendChoice: {
-                            backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
-                            targetKey: 'agent:happier.agent.codex/codex', backendId: 'codex', agentId: 'codex', title: 'Codex', disabled: false,
-                        }, actionInput, setActionInput }) };
+                        hasBackendChoices: true, modelAgentTargetKey: 'agent:happier.agent.codex/codex', actionInput, setActionInput }) };
                 }) : null;
                 try {
                     if (run) await vi.waitFor(() => expect((run.getCurrent().pickerProps.teamCredentialResourceStatusByKey?.get('runner-team:runner-resource')?.kind === 'current')).toBe(true));

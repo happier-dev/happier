@@ -496,7 +496,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         sessionId: props.sessionId,
         serverId,
         backendChoices: options.backendChoices,
-        selectedBackendChoice: options.selectedBackendChoice,
+        modelAgentTargetKey: options.modelAgentTargetKey,
         actionInput,
         setActionInput,
         inheritedSelection: options.inheritedDraftTeamCredentialModel,

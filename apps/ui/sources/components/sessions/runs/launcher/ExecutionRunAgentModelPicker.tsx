@@ -140,7 +140,7 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
         props.selectBackend(props.choice.targetKey);
         props.setActionInput(update);
     }, [props.choice.targetKey, props.selectBackend, props.setActionInput]);
-    const team = useExecutionRunTeamCredentialModel({ ...props, selectedBackendChoice: props.choice,
+    const team = useExecutionRunTeamCredentialModel({ ...props, modelAgentTargetKey: props.choice.targetKey,
         inheritedSelection: props.inheritedTeamCredentialModel,
         // Browsing another Agent does not normalize or commit the draft.
         hasBackendChoices: false, setActionInput: setSelection });

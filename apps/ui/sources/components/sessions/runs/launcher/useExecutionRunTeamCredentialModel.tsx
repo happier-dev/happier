@@ -1,4 +1,3 @@
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { TeamCredentialProviderModelSelectionV1Schema, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import * as React from 'react';
 
@@ -8,8 +7,6 @@ import { admitTeamCredentialSelection } from '@/components/sessions/teamCredenti
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { t } from '@/text';
-
-import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 
 export type ExecutionRunTeamCredentialModel = Readonly<{
     /** The Team credential model this start will run on, when one is chosen. */
@@ -32,7 +29,7 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
     sessionId: string | null;
     serverId: string | null;
     machineId: string | null;
-    selectedBackendChoice: ExecutionRunLauncherBackendChoice | null;
+    modelAgentTargetKey?: string;
     hasBackendChoices: boolean;
     actionInput: Record<string, unknown>;
     /** Applied parent choice for picker display only; never copied to this Run's Action input. */
@@ -49,9 +46,7 @@ export function useExecutionRunTeamCredentialModel(params: Readonly<{
         const parsed = TeamCredentialProviderModelSelectionV1Schema.safeParse(params.actionInput.teamCredentialModel);
         return parsed.success ? parsed.data : null;
     }, [params.actionInput.teamCredentialModel]);
-    const selectedAgentTargetKey = params.selectedBackendChoice
-        ? buildBackendTargetKeyV2(params.selectedBackendChoice.backendTarget)
-        : null;
+    const selectedAgentTargetKey = params.modelAgentTargetKey ?? null;
     const catalog = useHomeTeamCredentialModelCatalog({
         serverId,
         machineId: params.machineId,

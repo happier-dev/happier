@@ -1079,6 +1079,31 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(outbound).toEqual([]);
     });
 
+
+    it('retains the only review runner’s Team model and consent when reopening the draft', async () => {
+        teamModelsEnabled = true;
+        backends.roborev = { available: true, intents: ['review'] };
+        const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        reviewRunners = { roborev: { runnerSelection: 'perMember', runnerAgents: [{ agentTarget: runnerAgentTarget, providerProtocols: ['openai-responses'] }] } };
+        const consent = { v: 1 as const, sessionId: 'session_1', teamId: teamModel.teamId,
+            resourceId: teamModel.resourceId, expectedResourceRevision: teamModel.expectedResourceRevision };
+        const reviewers = [{ kind: 'engine', engineId: 'roborev', runnerAgentTarget,
+            teamCredentialModel: teamModel, teamCredentialSessionBindingConsent: consent }];
+        const scope = { serverId, accountId: 'account_1' };
+        const address = { kind: 'session', sessionId: 'session_1' } as const;
+        writeExistingSessionDraft({ scope, sessionId: address.sessionId, patch: { executionRunLauncher: { key: 'review', patch: {
+            selection: { identity: { correlationId: 'review-draft', inputLocalId: 'review-input' }, actionInput: { reviewers } },
+        } } } });
+
+        await mount({ intent: 'review' });
+        await waitFor(() => expect(agentRows().some(option => option.testID === 'contextual-start-agent:roborev')).toBe(true));
+        await settle();
+        const draftKey = composer().launcherDraftKey;
+        if (!draftKey) throw new Error('Expected the retained Review draft');
+        expect(getSessionDraftDocumentField(getSessionDraftSnapshot(scope, address)?.document ?? null,
+            executionRunLauncherDraftFieldPath(draftKey, 'selection'))?.value).toMatchObject({ actionInput: { reviewers } });
+    });
+
     it('adds an independently configured panel member through the shared runner model picker', async () => {
         backends.roborev = { available: true, intents: ['review'] };
         const runnerAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };

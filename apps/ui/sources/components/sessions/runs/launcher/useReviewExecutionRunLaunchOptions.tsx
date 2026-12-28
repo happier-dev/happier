@@ -51,7 +51,7 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
     sessionId: string | null;
     serverId: string | null;
     backendChoices: readonly ExecutionRunLauncherBackendChoice[];
-    selectedBackendChoice: ExecutionRunLauncherBackendChoice | null;
+    modelAgentTargetKey?: string;
     actionInput: Record<string, unknown>;
     setActionInput: React.Dispatch<React.SetStateAction<Record<string, unknown>>>;
     inheritedSelection?: Parameters<typeof useExecutionRunTeamCredentialModel>[0]['inheritedSelection'];
@@ -80,10 +80,9 @@ export function useReviewExecutionRunLaunchOptions(params: Readonly<{
             return retainDeep(previous, next);
         });
     }, [profile, setLaunchInput]);
-    const chosenBackend = params.selectedBackendChoice;
     const teamCredential = useExecutionRunTeamCredentialModel({ sessionId: params.sessionId, serverId: params.serverId,
         machineId,
-        selectedBackendChoice: chosenBackend, hasBackendChoices: params.backendChoices.length > 0, actionInput: launchInput,
+        modelAgentTargetKey: params.modelAgentTargetKey, hasBackendChoices: params.backendChoices.length > 0, actionInput: launchInput,
         setActionInput: setLaunchInput, inheritedSelection: params.inheritedSelection, onSelectionChange: params.onSelectionChange });
     const controls = readExecutionRunSecretRequirements(profile).length === 0 ? null :
         <ExecutionRunSecretReferenceOverlayField profile={profile} machineId={machineId} serverId={params.serverId}
