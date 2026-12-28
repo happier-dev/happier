@@ -469,7 +469,21 @@ it('preserves a locally edited bundled Prompt until the recipient confirms repla
     ]);
     expect(await applyStoreCopyWorkflowUpdate({ definitionId, expectedRevision: updated.revision,
         latestVersion: '3', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'replaced' });
-    expect(instructions((await reopen()).definition)).toEqual([prompts[1].markdown, added.markdown]);
+    const replaced = await reopen();
+    expect(instructions(replaced.definition)).toEqual([prompts[1].markdown, added.markdown]);
+
+    const [deletedId] = readStoreWorkflowPromptCandidatesV1(replaced.definition);
+    const deleted = fixture.boundary.read(deletedId!)!;
+    expect(await executor.confirmed('artifact.delete', { artifactId: deleted.id,
+        expectedRevision: { headerVersion: deleted.headerVersion, bodyVersion: deleted.bodyVersion! },
+    }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    expect(fixture.boundary.read(deleted.id)).toBeNull();
+
+    offer({ ...authored.replacedReference, version: '4' });
+    expect(await check(replaced)).toMatchObject({ state: 'needs_choice', memberContentChanged: true });
+    expect((await compare('4')).comparison?.prompts).toEqual([
+        { key: authored.replacedReference.prompts![0]!.key, current: prompts[1] },
+    ]);
 });
 
 it('compares and replaces each child Workflow with its own next version after the publisher reorders, adds and renames them', async () => {

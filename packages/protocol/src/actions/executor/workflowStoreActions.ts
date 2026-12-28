@@ -111,7 +111,7 @@ function requireStoreWorkflowNextSource(lineage: RegistryCopyLineageV1, latestVe
 
 async function readBundlePrompt(artifactId: string, source: RegistryItemPointerV1, ports: WorkflowStorePorts) {
   const artifact = await ports.getArtifact(artifactId);
-  if (!artifact) throw createActionExecuteFailureError({ ok: false, errorCode: 'not_found', error: 'The saved bundle reference is unavailable.' });
+  if (!artifact) return undefined;
   if (artifact.header.kind !== PROMPT_DOC_ARTIFACT_KIND_V2) return null;
   const lineage = readStoreArtifactCopyLineageV1(artifact.header);
   const key = lineage?.source.sourceId === source.sourceId && lineage.source.itemId === source.itemId
@@ -142,7 +142,8 @@ async function workflowBundleMemberContentChanged(input: Readonly<{
     for (const artifactId of readStoreWorkflowPromptCandidatesV1(definition)) {
       if (visited.has(artifactId)) continue;
       visited.add(artifactId);
-      if ((await readBundlePrompt(artifactId, source, input.ports))?.locallyModified) return true;
+      const prompt = await readBundlePrompt(artifactId, source, input.ports);
+      if (prompt === undefined || prompt?.locallyModified) return true;
     }
     return false;
   };
