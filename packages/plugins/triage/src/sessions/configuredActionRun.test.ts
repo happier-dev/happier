@@ -305,6 +305,28 @@ describe('configured action execution through the shared Session owner', () => {
         },
     );
 
+    it('reports the entries left out when Attach all opens the composer', async () => {
+        const host = {
+            version: () => ({ methods: ['openNewSession'] }),
+            openNewSession: async () => {},
+            executeAction: async (id: string) => {
+                if (triageBoundaryActionId(id) === 'actions/read-v1') return catalog;
+                if (id === 'projects.list') return { items: [], truncated: false };
+                throw new Error('Unexpected host Action ' + id);
+            },
+        } as unknown as TriageConfiguredActionRunHostV1;
+        const request = { action, entries: [entry], destination: 'attachAllToNewSession' as const };
+        const result = await runTriageConfiguredActionV1(host, { ...request, actionId: action.actionId, unavailableKeys: ['remote-missing'] });
+        const owner = createTriageBulkEntrySessionsController(host);
+        try {
+            await owner.getSnapshot().prepareAction({ ...request, unavailableKeys: ['local-missing'] }, { signal: new AbortController().signal });
+            const publicResult = TriagePublicHandoffActionResultV1Schema.parse({ ...result, handoff: { kind: 'entryExecution', status: result.status } });
+            owner.getSnapshot().settleAction({ status: 'success', result: publicResult });
+            expect(result).toMatchObject({ status: 'seeded', unavailableKeys: ['remote-missing'] });
+            expect(owner.getSnapshot().phase).toMatchObject({ kind: 'seeded', unavailableKeys: ['remote-missing', 'local-missing'] });
+        } finally { owner.dispose(); }
+    });
+
     it.each(['attachAllToNewSession', 'oneSessionPerEntry'] as const)('retains a typed bulk %s refusal through the public result', async (destination) => {
         const host = {
             version: () => ({ methods: ['openNewSession', 'selectActionInput'] }),

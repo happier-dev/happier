@@ -320,7 +320,7 @@ function TriageBulkPhaseStatus(props: Readonly<{
   }
   if (phase.kind === 'seeded') {
     const applied = phase.outcomes.filter((outcome) => outcome.newSessionSeed === 'applied').length;
-    const refused = phase.outcomes.length - applied + phase.refusals.length;
+    const refused = phase.outcomes.length - applied + phase.refusals.length + phase.unavailableKeys.length;
     const seeded = (
       <Status
         tone={refused === 0 ? 'secondary' : 'warning'}

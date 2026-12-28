@@ -884,6 +884,7 @@ export async function runTriageConfiguredActionV1(
             ...(state === null ? {} : { recovery: { entries: selectedEntries, state } }),
         };
         if (phase.kind === 'seeded') return { v: 1, status: 'seeded', entries: [...phase.outcomes],
+            ...(phase.unavailableKeys.length === 0 ? {} : { unavailableKeys: [...phase.unavailableKeys] }),
             refusals: phase.refusals.map((refusal) => ({ entryRef: refusal.entry.entryRef, reason: refusal.reason })),
         };
         if (phase.kind === 'unavailable') return { ...refuse(phase.reason),

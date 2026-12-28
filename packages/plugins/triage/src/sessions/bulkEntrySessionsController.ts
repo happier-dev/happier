@@ -138,6 +138,7 @@ export type TriageBulkSessionsPhaseV1 =
     /** The whole selection was placed on the host's New Session screen. */
     | Readonly<{
         kind: 'seeded';
+        unavailableKeys: readonly string[];
         outcomes: readonly TriageBulkEntryOutcomeV1[];
         refusals: readonly TriageBulkActionRefusalV1<TriageBulkSelectedEntryV1>[];
     }>
@@ -869,6 +870,7 @@ export function createTriageBulkEntrySessionsController(
                     }
                     setPhase(Object.freeze({
                         kind: 'seeded',
+                        unavailableKeys: request.unavailableKeys ?? [],
                         outcomes: projectTriageBulkSeedOutcomesV1(
                             plan.entries,
                             'applied',
@@ -1178,18 +1180,19 @@ export function createTriageBulkEntrySessionsController(
                 refusals.push({ entry: { entryRef: refusal.entryRef }, reason: refusal.reason });
             }
         }
+        const unavailableKeys = [...(result.unavailableKeys ?? []), ...(request.unavailableKeys ?? [])];
         if (result.status === 'seeded') {
             const fullRefusals = refusals.flatMap(refusal => {
                 const entry = request.entries.find(entry => sameTriageEntryReference(entry.entryRef, refusal.entry.entryRef));
                 return entry === undefined ? [] : [{ entry, reason: refusal.reason }];
             });
-            setPhase({ kind: 'seeded', outcomes: result.entries ?? [], refusals: fullRefusals });
+            setPhase({ kind: 'seeded', outcomes: result.entries ?? [], refusals: fullRefusals, unavailableKeys });
         } else if (result.status === 'cancelled') setPhase(IDLE);
         else if (result.status === 'bulk') {
             configuredSettlement = { kind: 'settled', results, refusals,
                 ...(result.failure === undefined ? {} : { failure: result.failure }),
                 selectionKeys: [...request.entries.map(entry => entry.key), ...(request.unavailableKeys ?? [])],
-                unavailableKeys: [...(result.unavailableKeys ?? []), ...(request.unavailableKeys ?? [])] };
+                unavailableKeys };
             setPhase(configuredSettlement);
         }
         else setPhase(unavailable('dispatch', result.failure));
