@@ -69,7 +69,8 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
   return 'test-action-confirmation';
 }));
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
-const withdrawals: ((path: string) => string)[] = [];
+const withdrawals: ((path: string) => Response)[] = [];
+const sourceReadOverrides = new Map<string, () => Response>();
 const sourceQueue: string[] = [];
 const nativeTriageActionHost = vi.hoisted(() => ({ enabled: false }));
 
@@ -192,13 +193,15 @@ async function createHarness() {
       if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json(createSessionListSourceFixture({
         sessions: [...sessionRows.values()], nextCursor: null, hasNext: false,
       }));
+      const sourceRead = sourceReadOverrides.get(path + target.search);
+      if (sourceRead) return sourceRead();
       if (path === '/v2/sessions/old/pending') return Response.json({ pendingVersion: 3, pending: sourceQueue.map((localId, position) => ({
         localId, position, status: 'queued', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
         createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null })) });
       if (path.startsWith('/v2/sessions/old/messages/by-local-id/')) return Response.json({ error: 'not-found' }, { status: 404 });
       const withdrawal = /^\/v2\/sessions\/(.+)\/withdraw$/.exec(path);
       if (withdrawal) {
-        return Response.json({ ok: true, outcome: withdrawals.shift()!(withdrawal[1]) });
+        return withdrawals.shift()!(withdrawal[1]);
       }
       const sessionRead = /^\/v2\/sessions\/([^/]+)$/.exec(path);
       if (sessionRead) {
@@ -452,6 +455,7 @@ afterAll(async () => {
 
 describe('useCreateNewSession (ACP mode seeding)', () => {
   beforeEach(() => {
+    sourceReadOverrides.clear();
     unservedReads.reset();
     unservedReads.reportOnFailure();
     modalAlertSpy.mockReset();
@@ -1546,7 +1550,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
 
     const order: string[] = [];
     withdrawals.length = 0;
-    withdrawals.push(...outcomes.map(outcome => (path: string) => { order.push(path); return outcome; }));
+    withdrawals.push(...outcomes.map(outcome => (path: string) => { order.push(path); return Response.json({ ok: true, outcome }); }));
     sessionSpawnNewRpcSpy.mockImplementation(async () => { order.push('start'); return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'no' } as never; });
     const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
       draftScope: scope, draftId, promptStore: createNewSessionPromptStore(input),
@@ -1586,9 +1590,109 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     order.length = 0;
     withdrawals.length = 0;
     const stillWaiting = withdrawn.length === 1 ? ['two'] : [];
-    withdrawals.push(...stillWaiting.map(() => (path: string) => { order.push(path); return 'removed'; }));
+    withdrawals.push(...stillWaiting.map(() => (path: string) => { order.push(path); return Response.json({ ok: true, outcome: 'removed' }); }));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
     expect(order).toEqual([...stillWaiting.map(id => `old/pending/${id}`), 'start']);
+    await hook.unmount();
+  });
+
+  it.each([
+    { name: 'truncated JSON', reply: () => new Response('{"ok":true,"outcome":') },
+    { name: 'broken stream', reply: () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('connection closed during response')); },
+    })) },
+    { name: 'an acknowledgement without an outcome', reply: () => Response.json({ ok: true }) },
+    { name: 'a retained undelivered transcript row', moved: true, reply: () => new Response('{"ok":') },
+    { name: 'a message already with the Agent', delivered: true, reply: () => new Response('{"ok":') },
+    { name: 'a failed confirming read', retry: true, reply: () => new Response('{"ok":') },
+    { name: 'a connection lost before status', retry: true, reply: () => { throw new TypeError('connection closed'); } },
+    { name: 'an older Home without the withdraw route', queued: true, reply: () => new Response(null, { status: 404 }) },
+    { name: 'a 404 from a Home that cannot read the source Session', missing: true, reply: () => new Response(null, { status: 404 }) },
+  ] satisfies readonly {
+    name: string; moved?: boolean; delivered?: boolean; retry?: boolean; queued?: boolean; missing?: boolean; reply: () => Response;
+  }[])('keeps waiting message custody through $name', async ({ name, reply, moved, delivered, retry, queued, missing }) => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const { t } = await import('@/text');
+    const { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } =
+      await import('@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1');
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const draftId = `custody-${name}`;
+    const draft = { scope, draftId };
+    const localId = 'waiting';
+    const text = 'Take these words along';
+    sourceQueue.splice(0, Infinity, localId);
+    writeNewSessionDraftToRepository({ ...draft, materializationIntent: 'seeded', draft: {
+      input: text, selectedMachineId: 'm1', selectedPath: '/tmp', entryIntent: 'session', selectedProfileId: null,
+      selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+      continuedSession: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'old', forkPoint: { type: 'latest' }, continuation: true },
+        waiting: { someStay: false, messages: [{ localId, text }] } },
+    } });
+    const confirmingQueue = '/v2/sessions/old/pending?includeDiscarded=1&includeNativeAnswers=1';
+    if (retry || missing) sourceReadOverrides.set(confirmingQueue, () => new Response(null, { status: missing ? 404 : 403 }));
+    const agentMessages: string[] = [];
+    const publishTranscript = () => sourceReadOverrides.set(`/v2/sessions/old/messages/by-local-id/${localId}`, () => Response.json({
+      message: { id: 'transcript-message', localId, seq: 1, messageRole: 'user', accountActor: null,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } }, createdAt: 1, updatedAt: 2,
+        ...(moved ? { notDelivered: { reason: SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } } : {}) },
+    }));
+    if (delivered) {
+      // The old Agent takes the message between opening the draft and pressing Send.
+      sourceQueue.length = 0;
+      agentMessages.push(text);
+      publishTranscript();
+    }
+    const withdraw = vi.fn(() => {
+      // Commit the Home's mutation before the client gets the response stream.
+      if (!queued && !missing && !delivered) {
+        expect(sourceQueue.pop()).toBe(localId);
+        if (moved) publishTranscript();
+      }
+      return reply();
+    });
+    withdrawals.splice(0, Infinity, withdraw);
+    sessionSpawnNewRpcSpy.mockImplementation(async ({ initialInput }) => {
+      if (initialInput?.text) agentMessages.push(initialInput.text);
+      return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'no' } as never;
+    });
+    const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      draftScope: scope, draftId, promptStore: createNewSessionPromptStore(text),
+    })));
+    const send = async () => { await act(async () => { await hook.getCurrent().handleCreateSession(); }); };
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    await send();
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(`old/pending/${localId}`);
+    const kept = () => readNewSessionDraftFromRepository(draft);
+    if (delivered || queued) {
+      expect(kept()?.input).toBe('');
+      expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(t('session.sourceContext.mayHaveArrivedTitle'),
+        t('session.sourceContext.mayHaveArrivedRemoved', { message: text }));
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(agentMessages).toEqual(delivered ? [text] : []);
+      expect(sourceQueue).toEqual(queued ? [localId] : []);
+      await hook.unmount();
+      return;
+    }
+    expect(kept()?.input).toBe(text);
+    expect(sourceQueue).toEqual(missing ? [localId] : []);
+    if (retry || missing) {
+      expect(kept()?.continuedSession?.waiting?.messages).toEqual([{ localId, text }]);
+      expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(t('common.error'), expect.any(String));
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(agentMessages).toEqual([]);
+      if (missing) {
+        await hook.unmount();
+        return;
+      }
+      sourceReadOverrides.delete(confirmingQueue);
+      const replay = vi.fn(() => Response.json({ ok: true, outcome: 'delivery_unknown' }));
+      withdrawals.push(replay);
+      await send();
+      expect(replay).toHaveBeenCalledExactlyOnceWith(`old/pending/${localId}`);
+    }
+    expect(kept()?.continuedSession?.waiting?.messages).toEqual([{ localId, text, takenOut: true }]);
+    expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+    expect(agentMessages).toEqual([text]);
     await hook.unmount();
   });
 

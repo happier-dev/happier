@@ -1,7 +1,7 @@
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
-import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1, SessionMessageNotDeliveredV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { readSessionMessageByLocalId } from '@/sync/api/session/readSessionMessageByLocalId';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -3782,9 +3782,8 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
             let response = await withdraw(params.withdrawReason ? { reason: params.withdrawReason } : {});
             // A Home from before the reason refuses the whole request; the message still has to leave.
             if (response.status === 400 && params.withdrawReason) response = await withdraw({});
-            if (response.status === 404) return 'delivery_unknown';
-            await assertPendingResponseOk(response, 'Failed to withdraw pending message');
-            const body: unknown = await response.json().catch(() => undefined);
+            if (response.status !== 404) await assertPendingResponseOk(response, 'Failed to withdraw pending message');
+            const body: unknown = response.status === 404 ? undefined : await response.json().catch(() => undefined);
             const parsed = PendingMessageWithdrawOutcomeV1Schema.safeParse(
                 isPlainObject(body) && body.ok === true ? body.outcome : undefined,
             );
@@ -3793,7 +3792,7 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
             const outcome = parsed.success ? parsed.data : 'delivery_unknown';
             let removedProjection = existing;
             if (
-                outcome === 'delivery_unknown' && parsed.success && !withdrawalRecipient
+                outcome === 'delivery_unknown' && !withdrawalRecipient
                 && params.withdrawReason === SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1
             ) {
                 // Use the Home's full list, including any fenced row hidden by the projection.
@@ -3804,9 +3803,19 @@ export async function deletePendingMessageV2(params: PendingMessageDeletionParam
                 const queue = parsePendingRows(await fresh.json().catch(() => undefined), params.outboxScope.serverId);
                 if (!queue?.complete) throw new Error(t('common.requestFailed'));
                 if (queue.rows.some(row => row.localId === localId)) return outcome;
-                const delivered = await readSessionMessageByLocalId(request, sessionId, localId);
-                if (delivered.ok) return 'already_delivered';
-                if (delivered.status !== 404) throw new Error(t('common.requestFailed'));
+                const transcript = await readSessionMessageByLocalId(request, sessionId, localId);
+                if (transcript.status !== 404) {
+                    await assertPendingResponseOk(transcript, 'Failed to confirm pending withdrawal');
+                    const body: unknown = await transcript.json().catch(() => undefined);
+                    if (!isPlainObject(body) || !isPlainObject(body.message) || body.message.localId !== localId) {
+                        throw new Error(t('common.requestFailed'));
+                    }
+                    // Home can keep a transcript row after a waiting message is taken back undelivered.
+                    if (body.message.notDelivered === undefined) return 'already_delivered';
+                    const undelivered = SessionMessageNotDeliveredV1Schema.safeParse(body.message.notDelivered);
+                    if (!undelivered.success) throw new Error(t('common.requestFailed'));
+                    if (undelivered.data.reason !== SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1) return 'already_delivered';
+                }
                 removedProjection = findComposerPendingProjection(sessionId, localId, recipient, params.outboxScope)
                     ?? findPendingOutboxProjection(sessionId, localId, params.outboxScope) ?? existing;
             } else if (outcome !== 'removed') return outcome;
