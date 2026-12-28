@@ -107,6 +107,55 @@ const { PresentedDetailNavigationProvider, usePresentedDetailNavigationChrome } 
 const { TranscriptListShell } = await import('@/components/sessions/transcript/viewport/shell/TranscriptListShell');
 const { Modal } = await import('@/modal');
 
+it.each(['gallery', 'failed preview'] as const)('saves the committed Item PNG from the %s', async surface => {
+    const { serverId, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { hashBinaryContent } = await import('@/sync/encryption/binaryContent');
+    const { ItemDiscussionThread } = await import('./ItemDiscussionThread');
+    const { t } = await import('@/text');
+    const bytes = decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lSgAAAAASUVORK5CYII=');
+    const file = { blobId: '5bdba3b7-8150-44b7-91a6-c0f17fe355df', mime: 'image/png',
+        sizeBytes: bytes.length, sha256: hashBinaryContent(bytes) };
+    const anchor = { kind: 'task' as const, entry: { source: { pluginId: 'happier.triage', localId: 'internal' },
+        kindId: 'task', collisionScope: 'personal', entryId: 'receipt-task' } };
+    expect((await client.create({ creationLocalId: 'item-image', messageLocalId: 'root', title: 'Review receipt',
+        content: { v: 1, parts: [{ t: 'text', text: 'Receipt' }] } })).kind).toBe('succeeded');
+    fixture.stored()!.discussion.anchor = anchor;
+    const message = fixture.messages[0]!;
+    message.content = { t: 'plain', v: { v: 1, parts: [{ t: 'attachment',
+        attachment: { kind: 'file', id: file.blobId, name: 'receipt.png', file } }] } };
+    const route = `/v1/discussions/${message.discussionId}/messages/${message.id}/attachments/${file.blobId}`;
+    let unavailable = surface === 'failed preview';
+    homes.answer(serverId, `GET ${route}`, { select: () => unavailable
+        ? { status: 409, body: { error: 'binary_content_unavailable' } }
+        : { body: { blobId: file.blobId, content: { t: 'plain', v: encodeBase64(bytes) } } } });
+    const save = vi.spyOn(await import('@/sync/runtime/files/saveFileBytes'), 'saveFileBytes').mockResolvedValue(undefined);
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('item-image-gallery');
+    const screen = await renderScreen(<AppPaneProvider><ItemDiscussionThread serverId={serverId} anchor={anchor.entry} /></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('item-discussion-thread.timeline')).not.toBeNull());
+        const tile = `message-attachments-inline-image:${file.blobId}`;
+        if (surface === 'gallery') {
+            await vi.waitFor(() => expect(screen.findByTestId(`message-attachments-inline-image-preview:${file.blobId}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(tile);
+            const gallery = show.mock.lastCall?.[0]?.props?.items;
+            expect(gallery).toHaveLength(1);
+            await act(async () => gallery[0].openFile());
+        } else {
+            await vi.waitFor(() => expect(screen.findByTestId(tile)?.props.accessibilityHint)
+                .toBe(t('files.sessionMedia.previewUnavailableA11y')));
+            unavailable = false;
+            await screen.pressByTestIdAsync(tile);
+        }
+        await vi.waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fileName: 'receipt.png', bytes })));
+        expect(show).toHaveBeenCalledTimes(surface === 'gallery' ? 1 : 0);
+    } finally {
+        await screen.unmount();
+        save.mockRestore();
+        show.mockRestore();
+    }
+});
+
 it('keeps the mounted thread out of unrelated pane, Session visibility and Discussion list updates', async () => {
     const { serverId, scope, client, accountLifetime } = await prepareLongDiscussion();
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
