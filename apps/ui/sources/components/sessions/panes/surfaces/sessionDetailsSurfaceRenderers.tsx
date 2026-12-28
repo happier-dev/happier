@@ -377,6 +377,7 @@ export function createSessionDetailsSurfaceRenderers(
                 if (!resource) return null;
                 return (
                     <SessionGalleryDetailsView
+                        scopeId={options.scopeId}
                         sessionId={options.sessionId}
                         serverId={options.serverId ?? null}
                         resource={resource}

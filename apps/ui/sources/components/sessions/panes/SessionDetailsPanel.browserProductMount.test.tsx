@@ -8,7 +8,7 @@ import { PEER_MEDIATION_OBSERVABILITY_SUBSCRIBE_SOCKET_EVENT } from '@happier-de
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { z } from 'zod/mini';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/ui';
-import { createMachineFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import type { BrowserLaunchpadRow } from '@/sync/domains/browser/targets';
@@ -94,7 +94,7 @@ async function renderInput(tab: DetailsTabState, active = true): Promise<Details
     const scope = { kind: 'session' as const, sessionId: 's1', serverId: runtime.serverId, machineId: 'machine-1' };
     return { tab, scope, region: 'details', active,
         descriptor: createDetailsSurfaceDescriptor({ tab, scope, region: 'details' }),
-        callbacks: { replaceTab: runtime.pane.replaceDetailsTab },
+        callbacks: { replaceTab: (...args) => runtime.pane.replaceDetailsTab(...args) },
     };
 }
 
@@ -104,12 +104,52 @@ async function renderers(overrides: Partial<Parameters<typeof import('./surfaces
         sessionId: 's1', scopeId: 'session:s1', serverId: runtime.serverId, machineId: 'machine-1',
         openFileTab: (path, intent) => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab(path), { intent }),
         getStartEditingFileHandler: () => () => {},
-        sessionScreenTestIdsEnabled: true, closeDetailsTab: runtime.pane.closeDetailsTab,
+        sessionScreenTestIdsEnabled: true, closeDetailsTab: (key) => runtime.pane.closeDetailsTab(key),
         ...overrides,
     });
 }
 
 describe('SessionDetailsPanel browser product mount', () => {
+    it('shows a folder gallery in Files within the destination that opened it', async () => {
+        const { createWorkspaceGalleryDetailsTab } = await import('@/components/appShell/panes/details/galleryDetailsTab');
+        const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
+        const scopeId = 'session:s1:detached';
+        storage.getState().applySessions([createSessionFixture({
+            id: 's1', serverId: runtime.serverId, active: true,
+            metadata: { machineId: 'machine-1', path: '/repo', host: 'test-machine' },
+        })]);
+        const machine = createHydratedPlainMachineFixture({
+            id: 'machine-1', accountId: 'account-a', machine: { activeAt: Date.now(), presenceProtocolVersion: 1 },
+        });
+        storage.getState().applyMachines([machine], true, { sourceServerId: runtime.serverId });
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const accountScope = runtime.accountScope;
+        if (!accountScope) throw new Error('Expected the Gallery Home');
+        await publishMachineInventoryForTest(accountScope, [machine]);
+        const { sync } = await import('@/sync/sync');
+        expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
+            serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
+        })).kind).toBe('available');
+        const input = await renderInput(createWorkspaceGalleryDetailsTab({ kind: 'gallery', path: 'media/screenshots' }));
+        const renderer = (await renderers({ scopeId })).find(candidate => candidate.id === 'session-gallery')!;
+        let destination: ReturnType<typeof useAppPaneScope> | undefined;
+        function GalleryDestination() {
+            destination = useAppPaneScope(scopeId);
+            return <>{renderer.render(input)}</>;
+        }
+        const screen = await renderScreen(<runtime.Wrapper><GalleryDestination /></runtime.Wrapper>);
+        try {
+            const header = screen.root.findAll(node => Array.isArray(node.props.menuActions)
+                && node.props.menuActions.some((item: { id: string }) => item.id === 'show-in-files'))[0]!;
+            const showInFiles = header.props.menuActions.find((item: { id: string }) => item.id === 'show-in-files');
+            await act(async () => showInFiles.onSelect());
+            expect(destination?.scopeState?.right.activeTabId).toBe('files');
+            expect(runtime.pane.scopeState?.right.activeTabId).not.toBe('files');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['local', 'remote'] as const)('retires a controlled %s Browser page on Close tab while preserving a switched-away page', async kind => {
         const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
         const { BrowserShell } = await import('@/components/browser/BrowserShell');

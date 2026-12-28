@@ -78,6 +78,8 @@ vi.mock('@/components/appShell/panes/AppPaneProvider', () => ({
     useOptionalAppPaneContext: (select = (value: unknown) => value) => select({ state: { scopes: { 'session:s1': scopeState(), 'session:address:home-1:s1': scopeState() } }, dispatch: vi.fn() }),
 }));
 
+import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
+
 const shell = (id: string, title?: string) => ({ id, target: { kind: 'workspace_shell' }, ...(title ? { title } : {}) });
 
 describe('SessionBottomPanel', () => {
@@ -89,6 +91,24 @@ describe('SessionBottomPanel', () => {
         terminalWorkspaceMock = undefined;
         machineTargetMock = null;
         machineRpc.mockReset();
+    });
+
+    it('opens Jump for the detached terminal workspace', async () => {
+        const { SessionBottomPanel } = await import('./SessionBottomPanel');
+        const scopeId = 'session:address:home-1:s1:detached';
+        const open = vi.fn();
+        const screen = await renderScreen(<UniversalSearchRuntimeProvider value={{ open, buildCommands: () => [] }}>
+            <SessionBottomPanel sessionId="s1" scopeId={scopeId} />
+        </UniversalSearchRuntimeProvider>);
+        try {
+            const menu = screen.root.findAll(node => Array.isArray(node.props.items)
+                && node.props.items.some((item: { id: string }) => item.id === 'jump'))[0];
+            expect(menu).toBeDefined();
+            await act(async () => menu.props.onSelect('jump'));
+            expect(open).toHaveBeenCalledWith(undefined, undefined, { terminals: { scopeId } });
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('offers a terminal the session’s Agent opened under its own name in +, and shows it as a tab', async () => {

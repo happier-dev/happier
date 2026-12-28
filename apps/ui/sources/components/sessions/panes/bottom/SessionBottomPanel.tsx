@@ -187,12 +187,12 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     const onPaneMenuSelect = React.useCallback((itemId: string) => {
         if (openActions.select(itemId)) return;
         switch (itemId) {
-            case 'jump': return openJump?.({ sessionId: props.sessionId, serverId });
+            case 'jump': return openJump?.({ sessionId: props.sessionId, serverId, scopeId: props.scopeId });
             case 'showList': return void run('session.terminals.list_view', { showList: !workspace.showList });
             case 'hide': return requestClose();
             case 'settings': return router.push('/settings/features' as never);
         }
-    }, [openActions, openJump, props.sessionId, requestClose, router, run, serverId, workspace.showList]);
+    }, [openActions, openJump, props.scopeId, props.sessionId, requestClose, router, run, serverId, workspace.showList]);
 
     const renderLeaf = React.useCallback((member: SessionTerminalMemberV1, state: Readonly<{ focused: boolean; descriptor: SessionTerminalDescriptor | null }>) => (
         <SessionEmbeddedTerminalPane
