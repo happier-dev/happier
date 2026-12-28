@@ -689,6 +689,81 @@ export async function validateWorkflowSessionContentPlacementV1(input: WorkflowD
   return forest.ok ? readWorkflowSessionContentPlacementRefusalV1(forest.definitions.values(), placement) : forest.error;
 }
 
+function workflowInputDefaults(definition: WorkflowDefinitionV1): WorkflowResolvedInputsV1 {
+  return Object.fromEntries(definition.inputs.filter(input => input.default !== undefined).map(input => [input.name, input.default!]));
+}
+
+async function collectWorkflowSourceInputsV1(definitions: ReadonlyMap<string, WorkflowDefinitionV1>, context: WorkflowBindingContext,
+  purpose: 'run' | 'definition', resolveSessionTarget?: ResolveWorkflowSessionTargetV1) {
+  // Reused child definitions may bind different immutable inputs at each parent use.
+  // Enumerate those admitted values, while invocation identity stays with its ordinary frame.
+  const sourceInputs = new Map<string, WorkflowResolvedInputsV1[]>([['$root', [context.inputs]]]);
+  const { origin } = context;
+  const inputFrames = [{ sourceKey: '$root', inputs: context.inputs }];
+  while (inputFrames.length > 0) {
+    const frame = inputFrames.pop()!;
+    const authored = definitions.get(frame.sourceKey)!;
+    for (const leaf of leavesOf(authored)) {
+      if (leaf.kind !== 'workflow') continue;
+      const child = definitions.get(leaf.workflowRef);
+      if (!child) continue;
+      const frameContext = { inputs: frame.inputs, origin };
+      for (const item of actionItemContexts(authored, leaf.id, frameContext) ?? [undefined]) {
+        const inputs: WorkflowResolvedInputsV1 = workflowInputDefaults(child);
+        for (const [name, reference] of Object.entries(leaf.input)) inputs[name] = boundValue(reference, frameContext, leaf.id, purpose, item);
+        if (purpose === 'run') {
+          try {
+            // Ordinary data may still depend on a prior invocation. Only
+            // Session context defaults must be concrete at parent admission.
+            const contextFields = child.inputs.filter(field => field.defaultFrom
+              || field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'agentParticipant');
+            Object.assign(inputs, await resolveWorkflowContextInputsV1({ definition: { ...child, inputs: contextFields },
+              inputs: Object.fromEntries(contextFields.filter(field => Object.hasOwn(inputs, field.name)).map(field => [field.name, inputs[field.name]!])),
+              originSessionId: origin?.originSessionId, resolveSessionTarget }));
+          } catch (error) {
+            if (error instanceof WorkflowInputErrorV1) throw new WorkflowMaterializationFailureV1(invalidInput(leaf.id, error.issues).error);
+            throw error;
+          }
+        }
+        const previous = sourceInputs.get(leaf.workflowRef) ?? [];
+        if (previous.some(candidate => sameStrictJsonValue(candidate, inputs))) continue;
+        sourceInputs.set(leaf.workflowRef, [...previous, inputs]);
+        inputFrames.push({ sourceKey: leaf.workflowRef, inputs });
+      }
+    }
+  }
+  return sourceInputs;
+}
+
+function readBoundWorkflowPlacementRefusalV1(definitions: ReadonlyMap<string, WorkflowDefinitionV1>,
+  placement: WorkflowSessionContentPlacementV1 | undefined, sourceInputs: ReadonlyMap<string, WorkflowResolvedInputsV1[]>,
+  context: Pick<WorkflowMaterializationContextV1, 'machineId' | 'origin'>, purpose: 'run' | 'definition') {
+  const inputsByDefinition = new Map([...definitions].map(([key, definition]) => [definition, sourceInputs.get(key) ?? []] as const));
+  return readWorkflowSessionContentPlacementRefusalV1(definitions.values(), placement, {
+    machineId: context.machineId,
+    readActionMachineIds: (definition, leaf) => {
+      const machineId = leaf.input.machineId;
+      if (!machineId) return [];
+      return (inputsByDefinition.get(definition) ?? []).flatMap(inputs =>
+        bindWorkflowLeafInputsV1(definition, { id: leaf.id, input: { machineId } },
+          { inputs, origin: context.origin }, purpose).map(bound => bound.machineId));
+    },
+  });
+}
+
+/** Check the exact Workflow and known inputs that a shared computer's scheduled start would hold. */
+export async function readHeldScheduleWorkflowPlacementRefusalV1(input: Readonly<{
+  root: WorkflowDefinitionV1; children: ArmedWorkflowCopyV1['children']; inputs?: WorkflowResolvedInputsV1;
+  machineId: string; originSessionId?: string;
+}>): Promise<WorkflowSessionContentPlacementRefusalV1 | undefined> {
+  const definitions = new Map<string, WorkflowDefinitionV1>([['$root', input.root]]);
+  for (const [ref, child] of Object.entries(input.children)) definitions.set(ref, child.definition);
+  const context = { machineId: input.machineId, inputs: { ...workflowInputDefaults(input.root), ...input.inputs },
+    origin: input.originSessionId ? { kind: 'direct' as const, originSessionId: input.originSessionId } : undefined };
+  const sourceInputs = await collectWorkflowSourceInputsV1(definitions, context, 'definition');
+  return readBoundWorkflowPlacementRefusalV1(definitions, 'unavailable', sourceInputs, context, 'definition');
+}
+
 /** The one pre-effect pass for direct, saved, inline and trigger admission. */
 export async function materializeWorkflowAcceptedSnapshotV1(input: MaterializeWorkflowAcceptedSnapshotV1Input): Promise<MaterializeWorkflowAcceptedSnapshotV1Result> {
   return materializeWorkflowV1(input, 'run');
@@ -776,58 +851,17 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   if (!forest.ok) return forest;
   const { definitions } = forest;
   const concrete = new Map<string, WorkflowDefinitionV1>();
-  // Reused child definitions may bind different immutable inputs at each parent use.
-  // Enumerate those admitted values, while invocation identity stays with its ordinary frame.
-  const sourceInputs = new Map<string, WorkflowResolvedInputsV1[]>([['$root', [input.context.inputs]]]);
-  const inputFrames = [{ sourceKey: '$root', inputs: input.context.inputs }];
-  while (inputFrames.length > 0) {
-    const frame = inputFrames.pop()!;
-    const authored = definitions.get(frame.sourceKey)!;
-    for (const leaf of leavesOf(authored)) {
-      if (leaf.kind !== 'workflow') continue;
-      const child = definitions.get(leaf.workflowRef);
-      if (!child) continue;
-      const context = { inputs: frame.inputs, origin: input.context.origin };
-      for (const item of actionItemContexts(authored, leaf.id, context) ?? [undefined]) {
-        const inputs: WorkflowResolvedInputsV1 = Object.fromEntries(child.inputs.filter(input => input.default !== undefined)
-          .map(input => [input.name, input.default!]));
-        for (const [name, reference] of Object.entries(leaf.input)) inputs[name] = boundValue(reference, context, leaf.id, purpose, item);
-        if (purpose === 'run') {
-          try {
-            // Ordinary data may still depend on a prior invocation. Only
-            // Session context defaults must be concrete at parent admission.
-            const contextFields = child.inputs.filter(field => field.defaultFrom
-              || field.inputType && 'hostType' in field.inputType && field.inputType.hostType === 'agentParticipant');
-            Object.assign(inputs, await resolveWorkflowContextInputsV1({ definition: { ...child, inputs: contextFields },
-              inputs: Object.fromEntries(contextFields.filter(field => Object.hasOwn(inputs, field.name)).map(field => [field.name, inputs[field.name]!])),
-              originSessionId: input.context.origin?.originSessionId, resolveSessionTarget }));
-          } catch (error) {
-            if (error instanceof WorkflowInputErrorV1) return invalidInput(leaf.id, error.issues);
-            throw error;
-          }
-        }
-        const previous = sourceInputs.get(leaf.workflowRef) ?? [];
-        if (previous.some(candidate => sameStrictJsonValue(candidate, inputs))) continue;
-        sourceInputs.set(leaf.workflowRef, [...previous, inputs]);
-        inputFrames.push({ sourceKey: leaf.workflowRef, inputs });
-      }
-    }
+  let sourceInputs: Awaited<ReturnType<typeof collectWorkflowSourceInputsV1>>;
+  try {
+    sourceInputs = await collectWorkflowSourceInputsV1(definitions, input.context, purpose, resolveSessionTarget);
+  } catch (error) {
+    if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error };
+    throw error;
   }
   if (!replay && (input.sessionContentPlacement || input.holdsOnlyRunKey)) {
-    const inputsByDefinition = input.holdsOnlyRunKey
-      ? new Map([...definitions].map(([key, definition]) => [definition, sourceInputs.get(key) ?? []] as const))
-      : undefined;
-    const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions.values(), input.sessionContentPlacement,
-      inputsByDefinition && {
-        machineId: input.context.machineId,
-        readActionMachineIds: (definition, leaf) => {
-          const machineId = leaf.input.machineId;
-          if (!machineId) return [];
-          return (inputsByDefinition.get(definition) ?? []).flatMap(inputs =>
-            bindWorkflowLeafInputsV1(definition, { id: leaf.id, input: { machineId } },
-              { inputs, origin: input.context.origin }, purpose).map(bound => bound.machineId));
-        },
-      });
+    const refusal = input.holdsOnlyRunKey
+      ? readBoundWorkflowPlacementRefusalV1(definitions, input.sessionContentPlacement, sourceInputs, input.context, purpose)
+      : readWorkflowSessionContentPlacementRefusalV1(definitions.values(), input.sessionContentPlacement);
     if (refusal) return { ok: false, error: refusal };
   }
   // Session and originless admissions cannot substitute for a Discussion context owner.

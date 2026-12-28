@@ -17,6 +17,8 @@ import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsRe
 import type { AutomationDefinitionDetail, AutomationDefinitionReconcileRequest, AutomationTriggerDetail, AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { WorkflowDefinitionV1Schema } from '../../workflows/workflowV1.js';
 import { WorkflowDefinitionCreateRequestV1Schema } from '../../workflows/actionsV1.js';
+import { MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
+import { MACHINE_VITALS_GET_ACTION_ID_V1 } from '../specs/machineVitalsActionIdsV1.js';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { getWorkflowStarterExamplesV1 } from '../../workflows/builtins/examples.js';
 import { resolveWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionResolverV1.js';
@@ -1273,6 +1275,41 @@ function manualReceipt(automationId: string): AutomationV3RunMutationResponse {
     attempt: 0, errorCode: null, producedSessionId: null, executionDispatchState: null, executionAttempt: 0,
     replyHandoffState: 'none', replyHandoffAttempt: 0, replyHandoffDueAt: null, createdAt: 1, updatedAt: 1 } };
 }
+
+it.each([
+  { actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, targetMachine: project.machineId, refused: true },
+  { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, targetMachine: 'another-machine', refused: true },
+  { actionId: MACHINE_VITALS_GET_ACTION_ID_V1, targetMachine: project.machineId, refused: false },
+])('checks $actionId on $targetMachine before saving an encrypted schedule on a shared computer', async ({ actionId, targetMachine, refused }) => {
+  const saved = WorkflowDefinitionV1Schema.parse({ version: 1,
+    inputs: [{ name: 'machine', valueType: 'string', required: true }],
+    blocks: [{ kind: 'action', id: 'machine-action', actionId,
+      input: { machineId: { kind: 'input', name: 'machine' } } }],
+  });
+  const f = fixture(saved);
+  const host = createAccountWorkflowTriggerActions({
+    automations: f.deps.automations, resolveWorkflow: f.deps.resolveWorkflow, resolveWorkflowTeamIds: async () => [],
+    newId: () => crypto.randomUUID(), randomBytes: length => new Uint8Array(length).fill(3),
+    resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+      material: createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+        material: { type: 'legacy', secret: new Uint8Array(32).fill(7), contentRoot: new Uint8Array(32).fill(9) } }),
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }) }),
+    // The device boundary asks for the real held copy before publication.
+    workflowRequesterCustody: { retire: async () => {}, retain: async (_scope, options) => {
+      if (!options?.readKeptWorkflow) throw new Error('Expected a held schedule');
+      await options.readKeptWorkflow({ accountId: 'friend', installationId: 'friend-install', installationXWingPublicKey: 'friend-key' },
+        async () => ({ accounts: [] }), async () => null);
+    } },
+  });
+  const save = host.add({ target: { kind: 'workflow', ref: workflow }, project, trigger, inputs: { machine: targetMachine } },
+    { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } });
+  if (refused) {
+    await expect(save).rejects.toMatchObject({ code: 'placement_requires_own_computer', details: { blockId: 'machine-action' } });
+    expect(f.rows.size).toBe(0);
+  } else {
+    await expect(save).resolves.toMatchObject({ set: { context: { armedWorkflow: { holder: { machineId: project.machineId } } } } });
+  }
+});
 
 it('hands an encrypted person’s schedule on another person’s computer the Workflow it runs, and says when that copy is old', async () => {
   const f = fixture();

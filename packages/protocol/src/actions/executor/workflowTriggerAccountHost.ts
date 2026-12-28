@@ -112,6 +112,7 @@ import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
 import type { AutomationStoredContentEnvelopeV1 } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
+import { readHeldScheduleWorkflowPlacementRefusalV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { listStepsFailingWithoutAccountKeysV1, readWorkflowSessionContentPlacementRefusalV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
 import { readRunProviderRefusalV1 } from '../../workflows/workflowRunProvidersV1.js';
 import { mayRenewArmedWorkflowV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
@@ -1151,7 +1152,8 @@ if (trigger.kind === 'sessionLifecycle') {
         roleOverrides: content.roleOverrides, resolveWorkflow,
         readActionsSettings: params.readActionsSettings, readProviderConnections: params.readProviderConnections,
         readRequesterRoles: params.readRequesterRoles, signal });
-      const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'unavailable');
+      const refusal = await readHeldScheduleWorkflowPlacementRefusalV1({ root: read.source.definition,
+        children: workflowCopy.children, inputs: content.inputs, machineId: scope.machineId, originSessionId: kept.scopeSessionId ?? undefined });
       if (refusal) unavailable(refusal.code, refusal);
       const holder = { kind: 'computer' as const, machineId: scope.machineId, ...computer };
       // Nobody pressed Save: only the very computer the person saved it for gets a newer copy, with a Workflow only they saved.
