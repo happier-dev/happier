@@ -143,7 +143,7 @@ export async function startConnectedAccountTlsRecordingProxy(input: Readonly<{
   pinnedHttpsHost?: string;
   responseForRequest?: (
     request: RecordedConnectedAccountTlsRequest,
-    context: Readonly<{ wasHeld: boolean }>,
+    context: Readonly<{ wasHeld: boolean; rawBody: Buffer }>,
   ) => ConnectedAccountTlsResponse | Promise<ConnectedAccountTlsResponse>;
 }> = {}): Promise<ConnectedAccountTlsRecordingProxy> {
   const tlsFixture = await createEphemeralTlsServerFixture({
@@ -185,7 +185,7 @@ export async function startConnectedAccountTlsRecordingProxy(input: Readonly<{
       await hold.released;
     }
     const result: ConnectedAccountTlsResponse = input.responseForRequest
-      ? await input.responseForRequest(entry, { wasHeld: Boolean(hold) })
+      ? await input.responseForRequest(entry, { wasHeld: Boolean(hold), rawBody: body })
       : {
           statusCode: hold ? 400 : 502,
           body: {

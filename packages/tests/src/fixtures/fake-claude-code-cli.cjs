@@ -16,6 +16,7 @@ const os = require('node:os');
 const fs = require('node:fs');
 const readline = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { resolveClaudeProjectId } = require('../testkit/claudeProjectId.cjs');
 const {
@@ -1347,7 +1348,28 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
-    if (scenario === 'review-json') {
+    if (scenario === 'incident-workflow' && promptText.includes('Implement the requested work in this new worktree')) {
+      const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+      const branch = git('branch', '--show-current');
+      if (!branch || branch === 'main') throw new Error('Incident fix requires a feature worktree');
+      fs.appendFileSync('README.md', '\nHandle the expired checkout before charging the customer.\n');
+      git('add', 'README.md');
+      git('commit', '-m', 'Fix expired checkout');
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
+        ready: true, branch, title: 'Fix expired checkout', body: 'Reject an expired checkout before charging.',
+      }) }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    if (scenario === 'incident-workflow' && !promptText.includes('Challenge this incident investigation')) {
+      emitSdk(createAssistantMessage([{ type: 'text', text:
+        'An expired checkout reaches the payment handler. Reproduce with an expired cart and check that no charge is made.' }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    if (scenario === 'review-json' || scenario === 'incident-workflow') {
       if (promptText.includes('Question for the guest conversation:')) {
         emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(promptText) }]));
         emitSdk(createResultSuccess());
