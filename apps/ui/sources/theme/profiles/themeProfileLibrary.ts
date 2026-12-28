@@ -71,7 +71,7 @@ function assertAcknowledgedContent(requested: ThemeProfileDocument, acknowledged
 
 export type ThemeProfileLibraryWithRead = ThemeProfileLibrary & Readonly<{
     read(reference: ThemeReference, includeDocument: boolean): Promise<Readonly<{
-        entry: ThemeLibraryEntry; document?: ThemeProfileDocument;
+        entry: ThemeLibraryEntry; document?: ThemeProfileDocument; revision?: ArtifactRevisionV1;
     }> | null>;
 }>;
 
@@ -140,10 +140,11 @@ export function createThemeProfileLibrary(context: ThemeProfileLibraryContext): 
                 const document = await library.get(reference);
                 return document ? { entry: projectThemeLibraryEntry(document), ...(includeDocument ? { document } : {}) } : null;
             }
-            const document = includeDocument ? (await artifacts.get(reference.id))?.document : undefined;
-            if (includeDocument && !document) return null;
+            const record = includeDocument ? await artifacts.get(reference.id) : null;
+            if (includeDocument && !record) return null;
             const summary = await artifacts.getSummary(reference.id);
-            return summary ? { entry: summary.entry, ...(document ? { document } : {}) } : null;
+            return summary ? { entry: summary.entry,
+                ...(record ? { document: record.document, revision: artifactRevision(record) } : {}) } : null;
         },
         save: async ({ document, expectedRevision }) => (await save(document, 'save', expectedRevision)).result,
         keep: async ({ document, mode }) => {
