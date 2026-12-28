@@ -961,6 +961,70 @@ it('reports a permission asked while the input was still being delivered', async
   }
 });
 
+it('reclaims a materialized Session input with an open reply before its Workflow receipt was saved', async () => {
+  const sessionId = 'c' + 'a'.repeat(24);
+  const runId = 'reclaimed-run';
+  const invocationRecordId = 'reclaimed-invocation';
+  const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId, invocationRecordId });
+  const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
+  const existing = { ...workspace, sessionId,
+    agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
+  const enqueue = vi.fn(async () => { throw new Error('Reclaim must not enqueue the original input'); });
+  const accepted: unknown[] = [];
+  let replyVisible = false;
+  socketBoundary.create.mockImplementation(() => Object.assign(new EventEmitter(), {
+    connected: false, connect: vi.fn(), disconnect: vi.fn(), close: vi.fn(),
+  }));
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const { pathname } = new URL(url);
+    if (pathname.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } };
+    if (pathname.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session:
+      createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true }) } };
+    if (pathname.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+    if (pathname.endsWith(`/by-local-id/${encodeURIComponent(localId)}/reply`)) return { status: 200, data: {
+      v: 1, status: 'available', progress: { v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: 'turn',
+        ...(replyVisible ? { outcome: { kind: 'answer', result: { sessionId, messageId: 'recovered-reply' } } } : {}) },
+    } };
+    if (pathname.endsWith(`/by-local-id/${encodeURIComponent(localId)}`)) return { status: 200, data: { message: {
+      id: 'original-prompt', localId, seq: 1, createdAt: 1, updatedAt: 1,
+      content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } },
+    } } };
+    if (pathname.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 2, turns: [] } };
+    if (pathname.endsWith('/messages')) return { status: 200, data: { hasMore: false, messages: [{
+      id: 'recovered-reply', seq: 2, createdAt: 2, content: { t: 'plain', v: {
+        role: 'agent', content: { type: 'text', text: 'Recovered answer' },
+      } },
+    }] } };
+    throw new Error(`Unexpected reclaim read: ${url}`);
+  });
+  const execute = createWorkflowSessionStepExecutor({
+    credentials: { token: 'token', encryption: null },
+    prepareConversation: async () => ({ kind: 'workflow_session_conversation', existing }),
+    materializeConversation: async () => ({ sessionId, machineAdmissionTransport: enqueue }),
+    sessionInput: { enqueue, observe: observeWorkflowSessionInputResult },
+  });
+  const result = await execute({
+    runId, invocationRecordId, workspace, observationOnly: true,
+    step: { kind: 'step', id: 'draft', document: { text: 'Work', references: [], attachments: [] },
+      input: [], result: { kind: 'text' } },
+    invocation: { kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'draft', scope: [] },
+      attempt: '0', logicalInvocationRecordId: invocationRecordId },
+    input: { text: 'Work', references: [], attachments: [], values: [] }, execution: {}, executionTarget: { kind: 'session' },
+    authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
+    beforeInputAdmission: async () => { throw new Error('Reclaim must not admit another input'); },
+    onInputAccepted: async (execution, acceptedAtMs) => {
+      accepted.push({ execution, acceptedAtMs });
+      // The reply arrives after the snapshot, as the same input is rejoined.
+      if (accepted.length === 2) replyVisible = true;
+    },
+  });
+  expect(result, JSON.stringify({ result, accepted })).toMatchObject({ kind: 'completed', result: 'Recovered answer' });
+  expect(accepted).toContainEqual({ execution: { kind: 'session', sessionId, localInputId: localId }, acceptedAtMs: 1 });
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
 it('reads settled exact input evidence once even when resolving transport passes the observation deadline', async () => {
   const sessionId = 'c' + 'a'.repeat(24);
   const localId = 'input-1';

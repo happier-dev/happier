@@ -1150,7 +1150,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       const observe = (snapshot: boolean) => observeSessionInput({
         credentials: deps.credentials, sessionId: conversation.sessionId, localId,
         onAttentionRequired: observeAttention(conversation.sessionId, localId),
-        ...(snapshot ? { deadlineMs: Date.now() } : params.invocation.observationDeadline?.kind === 'at'
+        ...(snapshot ? { snapshotAtMs: Date.now() } : params.invocation.observationDeadline?.kind === 'at'
           ? { deadlineMs: Date.parse(params.invocation.observationDeadline.expiresAt) }
           : params.step.timeoutMs === undefined ? {} : { timeoutAfterInputMs: params.step.timeoutMs }),
         onInputMaterialized: async (acceptedAtMs) => {
