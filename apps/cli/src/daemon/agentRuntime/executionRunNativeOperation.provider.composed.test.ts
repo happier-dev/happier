@@ -81,7 +81,6 @@ it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted
       const frame = await readAgentLaunchFrame(Readable.from([launch.stdinPreamble!], { objectMode: false }), undefined, true);
       if ('action' in frame) throw new Error('Expected native Agent payload');
       expect(frame.runtimeHome).toBe(expectedRoot);
-      expect(frame.retireOperationRuntime).toBeUndefined();
       expect(frame.environment[agentId === 'fx' ? 'FX_HOME' : 'KIMI_CODE_HOME']).toBe(join(expectedRoot, 'native-home', ...(agentId === 'fx' ? ['.fx'] : [])));
       expect(frame.selectedMaterials.map(file => file.relativePath)).toContain(agentId === 'fx' ? 'native-home/.fx/settings.json' : 'native-home/config.toml');
       const config = frame.selectedMaterials.find(file => file.relativePath.endsWith(agentId === 'fx' ? 'settings.json' : 'config.toml'))!;

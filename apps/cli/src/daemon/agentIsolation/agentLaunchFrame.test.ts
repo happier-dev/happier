@@ -6,7 +6,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { runAgentLaunchShim } from '../../cli/commands/agentLaunch';
 
 import {
-  AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED,
   encodeAgentLaunchFrame,
   encodeAgentLaunchTerminalFrame,
   parseAgentLaunchPayload,
@@ -130,7 +129,6 @@ describe('Agent launch PTY frame', () => {
       runtimeHome,
       environment: {},
       selectedMaterials: [],
-      retireOperationRuntime: true,
     })));
     const savedExitCode = process.exitCode;
     const uid = process.getuid!();
@@ -145,10 +143,8 @@ describe('Agent launch PTY frame', () => {
       await runAgentLaunchShim([]);
       expect(process.exitCode).toBe(42);
       expect(Buffer.concat(stderrChunks).toString()).toBe('');
-      expect(Buffer.concat(stdoutChunks).toString()).toContain(AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED);
       expect(Buffer.concat(stdoutChunks).toString()).not.toContain('agent_launch_failed');
       expect(Buffer.concat(stdoutChunks).toString()).not.toContain('stage=child_exit');
-      await expect(filesystem.stat(runtimeHome)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       process.exitCode = savedExitCode;
       vi.mocked(os.userInfo).mockReset();

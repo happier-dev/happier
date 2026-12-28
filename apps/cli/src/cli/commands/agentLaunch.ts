@@ -1,7 +1,6 @@
 import { constants, userInfo } from 'node:os';
 import type { CommandHandler } from '../commandRegistry';
 import {
-  AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED,
   AGENT_LAUNCH_TERMINAL_ACCEPTED,
   AGENT_LAUNCH_TERMINAL_READY,
   AgentLaunchFrameError,
@@ -68,7 +67,6 @@ export async function runAgentLaunchShim(args: readonly string[]): Promise<void>
       input: process.stdin, stdout: process.stdout, stderr: process.stderr, signal: controller.signal,
       ...(terminal ? { terminal: {
         accepted: () => { process.stdout.write(AGENT_LAUNCH_TERMINAL_ACCEPTED); },
-        operationRuntimeRetired: () => { process.stdout.write(AGENT_LAUNCH_OPERATION_RUNTIME_RETIRED); },
       } } : {}) });
     // In terminal mode, stdout and stderr share the PTY stream and the parent
     // observes the child's exit code directly from pty.onExit; never pollute
