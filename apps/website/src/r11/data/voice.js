@@ -37,6 +37,8 @@ const CROP_SETUP_TRYIT = [680, 214, 520, 600];
 const CROP_DICTATION = [900, 130, 1740, 1720];
 const CROP_CONTINUE_PHONE = [350, 0, 1060, 920];
 const CROP_PIPELINE = [900, 130, 1740, 1460];
+/** The pipeline alone: the services below it name one that runs through Happier. */
+const CROP_PIPELINE_STAGES = [900, 130, 1740, 835];
 const CROP_PRIVACY = [900, 130, 1740, 1860];
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
@@ -54,9 +56,11 @@ const paintAll = (root) => {
    Owner framing 12-02: the feature is talking to Happier; Happier Voice, your own Hear/Think/Speak pipeline and realtime
    providers you bring are three equal engines, and all three steer the same sessions and run the same Actions. One stage
    card per engine shows who runs Hear, Think and Speak (one merged stage when one service runs the whole loop); the Voice
-   window beside it stays the same on every engine, which is the point. Happier Voice never names what runs it. */
+   window beside it stays the same on every engine, which is the point. Happier Voice never names what runs it, and is on
+   the page only while the production Home runs it (CATALOG.hostedVoiceAvailable). */
+const HOSTED = CATALOG.hostedVoiceAvailable;
 const ENGINES = [
-  {
+  ...(HOSTED ? [{
     id: 'happier',
     tab: 'Happier Voice',
     idea: 'Happier runs it for you, with no setup and no keys.',
@@ -66,12 +70,12 @@ const ENGINES = [
     stages: [
       {
         stage: 'Hear → Think → Speak',
-        text: `Happier runs the voice engine for you. There is nothing to install, no provider account to create, and no key to paste.${CATALOG.hostedVoiceAvailable ? ' Included with every paid plan, with remaining minutes tracked in Plans and prepaid packs when you want extra time.' : ''}`,
+        text: 'Happier runs the voice engine for you. There is nothing to install, no provider account to create, and no key to paste. Included with every paid plan, with remaining minutes tracked in Plans and prepaid packs when you want extra time.',
         chips: [{ icon: 'check', label: 'Nothing to install' }, { icon: 'key', label: 'No keys' }, { icon: 'clock', label: 'Included in Pro & Team' }],
       },
     ],
     note: 'Happier Voice processes audio in transit rather than end-to-end encryption, and Happier does not log your transcripts or tool results. Metered features stop at your limit; you are never billed past your plan.',
-  },
+  }] : []),
   {
     id: 'pipeline',
     tab: 'Your own pipeline',
@@ -115,7 +119,7 @@ const ENGINES = [
     note: 'Your key stays an encrypted Saved Secret. Audio flows straight between your device and the provider you choose.',
   },
 ];
-const ENGINE_START = 1;
+const ENGINE_START = ENGINES.findIndex((e) => e.id === 'pipeline');
 
 /* Every engine's card is in the page from the first paint; the cards share one grid cell, so the stage keeps the height of
    the tallest and nothing below moves when you switch. The inactive ones are hidden and inert. */
@@ -144,7 +148,7 @@ const engineCard = (e, i) => {
 };
 
 const pipelineHTML = () => `<div class="vpipe" data-vpipe>
-  <div class="vpipe__rail" role="tablist" aria-label="Ways to run the voice engine">${ENGINES.map((e, i) => `
+  <div class="vpipe__rail" style="--n:${ENGINES.length}" role="tablist" aria-label="Ways to run the voice engine">${ENGINES.map((e, i) => `
     <button type="button" class="vpipe__btn" role="tab" id="vpipe-t-${e.id}" aria-controls="vpipe-p-${e.id}" aria-selected="${i === ENGINE_START}" tabindex="${i === ENGINE_START ? 0 : -1}" data-vp="${i}">
       <span class="vpipe__btn-h">${dotIcon(e.icon, 20)}<b>${esc(e.tab)}</b><i class="vpipe__radio" aria-hidden="true"></i></span>
       <span class="vpipe__btn-i">${esc(e.idea)}</span>
@@ -165,9 +169,9 @@ const pipelineHTML = () => `<div class="vpipe" data-vpipe>
       </figure>
     </div>
   </div>
-  <p class="ed-cap vpipe__all">${dotIcon('sessions', 18)}<span>All three work with your coding sessions and Happier Actions; approval and history controls follow each engine’s capabilities.</span></p>
-  <p class="vag__more vpipe__plans">${moreLink('/plans', 'See Happier Cloud plans')}<span>Export or self-host anytime.</span></p>
-</div>`;
+  <p class="ed-cap vpipe__all">${dotIcon('sessions', 18)}<span>${HOSTED ? 'All three' : 'Both'} work with your coding sessions and Happier Actions; approval and history controls follow each engine’s capabilities.</span></p>
+${HOSTED ? `  <p class="vag__more vpipe__plans">${moreLink('/plans', 'See Happier Cloud plans')}<span>Export or self-host anytime.</span></p>
+` : ''}</div>`;
 
 function mountPipeline(sec) {
   const root = sec.querySelector('[data-vpipe]');
@@ -652,9 +656,8 @@ start · end · mute toggle · Brief me · say this now · open history`,
 
 const MATRIX_CODE = {
   title: 'Voice engines & verified neural packs',
-  html: `<span class="c-sun">Three ways to run the voice engine</span>
-  Happier Voice       · run by Happier, no setup, no keys
-  Your own pipeline   · Hear, Think, Speak: each on-device or your key
+  html: `<span class="c-sun">${HOSTED ? 'Three' : 'Two'} ways to run the voice engine</span>
+${HOSTED ? '  Happier Voice       · run by Happier, no setup, no keys\n' : ''}  Your own pipeline   · Hear, Think, Speak: each on-device or your key
   Realtime providers  · OpenAI Realtime · ElevenLabs · xAI · Codex Live
 
 <span class="c-sun">Verified Local Neural Packs</span>
@@ -676,8 +679,7 @@ const POLICY_CODE = {
 <span class="c-dim"># Privacy defaults</span>
 File paths     : <span class="c-sun">off until you turn them on</span>
 Tool details   : <span class="c-sun">off until you turn them on</span>
-Happier Voice audio : <span class="c-sun">hosted bridge</span>
-External audio      : <span class="c-sun">provider connection</span>`,
+${HOSTED ? 'Happier Voice audio : <span class="c-sun">hosted bridge</span>\nExternal audio      ' : 'External audio '}: <span class="c-sun">provider connection</span>`,
 };
 
 const SDK_CODE = {
@@ -762,8 +764,10 @@ export default {
       type: 'custom',
       id: 'pipeline',
       eyebrow: 'Voice engines',
-      title: 'Three ways to run the voice engine',
-      lede: `Run the voice agent on your own hardware, models, and coding agents with no Happier Voice fee, or turn on Happier Voice for a hosted setup${CATALOG.hostedVoiceAvailable ? ' included with every paid plan' : ''}. Switch engines any time.`,
+      title: `${HOSTED ? 'Three' : 'Two'} ways to run the voice engine`,
+      lede: HOSTED
+        ? 'Run the voice agent on your own hardware, models, and coding agents with no Happier Voice fee, or turn on Happier Voice for a hosted setup included with every paid plan. Switch engines any time.'
+        : 'Run the voice agent on your own hardware, local models, and your own coding agents, or bring your own keys for a realtime provider. Switch engines any time.',
       html: pipelineHTML(),
       mount: mountPipeline,
     },
@@ -854,7 +858,7 @@ export default {
           label: 'Dictation & Read aloud',
           icon: 'voice',
           title: 'Dictation & Read aloud',
-          text: 'The composer mic works even with Voice conversations off. Dictation can follow the conversation’s speech engine or use its own, including Happier Voice. Your words land in the draft and never send on their own. You can opt into cleanup or retry a recoverable recording. Read aloud plays replies sentence by sentence without microphone permission.',
+          text: `The composer mic works even with Voice conversations off. Dictation can follow the conversation’s speech engine or use its own${HOSTED ? ', including Happier Voice' : ''}. Your words land in the draft and never send on their own. You can opt into cleanup or retry a recoverable recording. Read aloud plays replies sentence by sentence without microphone permission.`,
           pic: { ...SETTINGS_DICTATION, crop: CROP_DICTATION, alt: 'Voice Dictation settings showing Hear to Write composer draft flow, speech engine choices, and independent dictation language.' },
           cap: 'Dictation has its own settings and works even with voice conversations off.',
         },
@@ -873,7 +877,7 @@ export default {
           icon: 'machines',
           title: 'Local Voice agent memory & Teleport',
           text: 'Let Happier keep the Voice agent on one machine, or pin it to the machine you choose. Teleport it into a session’s project when you want it to work there, choose whether its transcripts are kept, and clear Voice History when you are done.',
-          pic: { ...REAL_HERO, alt: 'Real Happier Voice app session anchored to your machine with durable conversation history.' },
+          pic: { ...REAL_HERO, alt: 'The Happier app with a live Voice conversation about a session, on Local voice, with Mute, Interrupt and End.' },
           cap: 'The Voice agent runs on your machine and can move into a project when you ask.',
         },
         {
@@ -891,7 +895,9 @@ export default {
           icon: 'capture',
           title: 'Current UI context',
           text: 'Set Current UI context to Off, On demand, or Automatic. Voice reads the page you have open in Happier as text, such as a Workflow, a Design or an Artifact, <a href="/features/voice-control#in-happier">and can change it for you</a>. It never includes other apps; those you share one at a time.',
-          pic: { ...SETTINGS_PIPELINE, crop: CROP_PIPELINE, alt: 'Voice conversations settings showing Hear, Think, and Speak pipeline and provider selection.' },
+          pic: HOSTED
+            ? { ...SETTINGS_PIPELINE, crop: CROP_PIPELINE, alt: 'Voice conversations settings showing Hear, Think, and Speak pipeline and provider selection.' }
+            : { ...SETTINGS_PIPELINE, crop: CROP_PIPELINE_STAGES, alt: 'Voice conversations settings showing the Hear, Think, and Speak pipeline on your own machine.' },
           cap: 'Choose whether voice can see the Happier window: off, on demand, or automatic.',
         },
         {
@@ -948,10 +954,10 @@ export default {
         },
         {
           title: 'Which voice engines you can use',
-          claim: 'Run by Happier, built by you, or brought by you',
-          body: 'Three ways to run the voice engine, and the speech models that run entirely on your machine.',
+          claim: HOSTED ? 'Run by Happier, built by you, or brought by you' : 'Built by you, or brought by you',
+          body: `${HOSTED ? 'Three' : 'Two'} ways to run the voice engine, and the speech models that run entirely on your machine.`,
           specs: [
-            ['Happier Voice', 'Run by Happier, with no setup and no keys'],
+            ...(HOSTED ? [['Happier Voice', 'Run by Happier, with no setup and no keys']] : []),
             ['Your own pipeline', 'Each stage on-device, with your own key, or on your own speech server'],
             ['Realtime providers', 'OpenAI Realtime, ElevenLabs, xAI and Codex Live with your key'],
             ['Live transcription, local', 'English, a 73 MB download, plus 25 languages for dictation'],
@@ -962,10 +968,10 @@ export default {
         {
           title: 'Privacy and team controls',
           claim: 'Private by default, and admins can turn it off',
-          body: 'File paths and tool details are not sent to a voice provider unless you turn them on. Happier Voice routes audio through its hosted bridge. Realtime providers you bring use their own connections.',
+          body: `File paths and tool details are not sent to a voice provider unless you turn them on.${HOSTED ? ' Happier Voice routes audio through its hosted bridge.' : ''} Realtime providers you bring use their own connections.`,
           specs: [
             ['Not shared by default', 'File paths and tool details'],
-            ['Happier Voice audio', 'Through the hosted bridge to speech providers'],
+            ...(HOSTED ? [['Happier Voice audio', 'Through the hosted bridge to speech providers']] : []),
             ['External realtime audio', 'Through the provider connection'],
             ['Teams', 'Admins can turn voice off on managed computers'],
             ['Your own key', 'Bring your own provider key on any plan'],
@@ -1000,20 +1006,20 @@ export default {
           'Dictation is the microphone inside the composer. It turns what you say into editable text in your draft and never sends it, and it works even when Voice conversations are off. A Voice conversation answers out loud, can brief you, and can message, ask, approve or answer for your sessions.',
         ],
         [
-          'Do all three voice engines work with my coding sessions and Happier Actions?',
-          'Yes. Happier Voice, your own Hear, Think, and Speak pipeline, and supported realtime providers (OpenAI Realtime, ElevenLabs, xAI, and Codex Live) all work with your sessions and Actions. Spoken approval and history support depend on the engine—for example, Codex Live reads requests aloud and keeps approvals tap-only.',
+          `Do ${HOSTED ? 'all three' : 'both'} voice engines work with my coding sessions and Happier Actions?`,
+          `Yes. ${HOSTED ? 'Happier Voice, your own Hear, Think, and Speak pipeline, and' : 'Your own Hear, Think, and Speak pipeline and'} supported realtime providers (OpenAI Realtime, ElevenLabs, xAI, and Codex Live) all work with your sessions and Actions. Spoken approval and history support depend on the engine—for example, Codex Live reads requests aloud and keeps approvals tap-only.`,
         ],
         [
           'Do I need an API key to talk to Happier?',
-          `No. Happier Voice ${CATALOG.hostedVoiceAvailable ? 'is included with every paid plan with no keys to paste' : 'has no keys to paste'}, and a self-run pipeline on your own hardware works on any plan. Bring a provider key only when you choose a cloud stage in your own pipeline or a realtime provider you bring.`,
+          `No. ${HOSTED ? 'Happier Voice is included with every paid plan with no keys to paste, and a' : 'A'} self-run pipeline on your own hardware works on any plan. Bring a provider key only when you choose a cloud stage in your own pipeline or a realtime provider you bring.`,
         ],
         [
           'Is Voice end-to-end encrypted?',
-          'A fully local on-device pipeline keeps all audio on your hardware. Happier Voice and external providers require a server-side speech processor to hear you and speak back. Happier’s voice orchestrator does not log your transcripts or tool results, and file paths and tool details are filtered by your Voice privacy settings.',
+          `A fully local on-device pipeline keeps all audio on your hardware. ${HOSTED ? 'Happier Voice and external' : 'External'} providers require a server-side speech processor to hear you and speak back. Happier’s voice orchestrator does not log your transcripts or tool results, and file paths and tool details are filtered by your Voice privacy settings.`,
         ],
         [
           'What happens if I switch voice engines?',
-          'Nothing about your sessions or Actions changes. You can switch between Happier Voice, your own pipeline, and realtime providers you bring at any time in Voice settings.',
+          `Nothing about your sessions or Actions changes. You can switch between ${HOSTED ? 'Happier Voice, your own pipeline, and' : 'your own pipeline and'} realtime providers you bring at any time in Voice settings.`,
         ],
         [
           'Can I approve tool permissions by voice?',
@@ -1057,7 +1063,7 @@ export default {
         ],
         [
           'What does Voice send to cloud speech providers?',
-          'File paths and tool details stay out of Voice context unless you turn them on. You choose whether Voice may share session summaries, recent messages, tool names or permission requests. Happier Voice sends audio through the hosted bridge to its speech provider. Realtime providers you bring use their own connections. Voice settings show where each provider processes your audio. For no cloud audio at all, use fully local speech.',
+          `File paths and tool details stay out of Voice context unless you turn them on. You choose whether Voice may share session summaries, recent messages, tool names or permission requests.${HOSTED ? ' Happier Voice sends audio through the hosted bridge to its speech provider.' : ''} Realtime providers you bring use their own connections. Voice settings show where each provider processes your audio. For no cloud audio at all, use fully local speech.`,
         ],
         [
           'Can teams or admins turn Voice off, or use their own keys on any plan?',
@@ -1070,7 +1076,7 @@ export default {
   close: {
     guide: 'https://docs.happier.dev/voice',
     title: 'Say the next change out loud',
-    text: 'Install Happier to talk through your work across sessions, on your own hardware or with Happier Voice.',
+    text: `Install Happier to talk through your work across sessions, on your own hardware or with ${HOSTED ? 'Happier Voice' : 'your own keys'}.`,
     gaTitle: 'Say the next change out loud',
     gaText: 'Install Happier to steer your coding agents hands-free from desktop or phone.',
   },

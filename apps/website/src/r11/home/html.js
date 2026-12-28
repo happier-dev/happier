@@ -1,6 +1,7 @@
 // Home's scenes as HTML, in the order they are read. Everything a scene says is here at build time, for search engines, for a
 // page without JavaScript and for reduced motion; mount.js adds what moves when a scene comes near.
 import { homeTreeHTML } from '../engines/home-tree-html.js';
+import { CATALOG } from '../data/cloudPlans';
 import { FEATURE_GROUPS } from '../navigation';
 import { faqHTML } from './faq';
 import { html as app } from './scenes/app.js';
@@ -57,6 +58,6 @@ const SCENES = [
 const anchors = (ids = []) => ids.map((id) => `<span class="sc__at" id="${id}"></span>`).join('');
 const sectionHTML = ({ name, id, was, html, more }) => (name === 'map'
   ? `<section class="map" id="${id}" aria-labelledby="${id}-h">${anchors(was)}<div class="page">${homeTreeHTML()}<p class="sc__more map__more">${link('/features', 'Browse all features')}</p></div></section>`
-  : `<section class="sc sc--${name}" id="${id}" data-scene="${name}" aria-labelledby="${id}-h">${anchors(was)}${html({ id, more })}</section>`);
+  : `<section class="sc sc--${name}" id="${id}" data-scene="${name}" aria-labelledby="${id}-h">${anchors(was)}${html({ id, more, hostedVoice: CATALOG.hostedVoiceAvailable })}</section>`);
 
 export const scenesHTML = () => `<div class="scenes">${SCENES.map(sectionHTML).join('\n')}\n${faqHTML()}</div>`;

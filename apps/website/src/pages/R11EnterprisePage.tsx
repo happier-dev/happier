@@ -3,7 +3,7 @@ import { Island } from '../islands';
 import { NAMED_AGENTS } from '../r11/agentRoster';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { R11Layout } from '../r11/components/R11Layout';
-import { TEAM_PRICING_SUMMARY } from '../r11/data/cloudPlans';
+import { CATALOG, TEAM_PRICING_SUMMARY } from '../r11/data/cloudPlans';
 import ENTERPRISE_DEMOS from '../r11/data/enterprise.js';
 import { computeTopologyHTML } from '../r11/engines/compute-topology.js';
 import { extrasListHTML, heroFigureHTML, spotlightsHTML, tabsBlockHTML } from '../r11/editorialRenderer';
@@ -528,7 +528,7 @@ const FAQ_ITEMS: ReadonlyArray<FaqItem> = [
         q: 'What changes in the 0.3 encryption preview?',
         a: [
             'In the 0.3 preview, Happier uses X-Wing (X25519 with ML-KEM-768) key wrapping for verified, eligible recipients and ML-DSA-65 proofs for enrolled Accounts. Messages added to an existing Session after an ordinary upgrade use that Session’s existing key. Copies of a key sealed with X25519 alone keep that protection.',
-            'Happier Voice, Always-On inbound payloads and the external model API are processed in transit, and any machine you choose to run a session on sees what is sent to it.',
+            `${CATALOG.hostedVoiceAvailable ? 'Happier Voice, ' : ''}Always-On inbound payloads and the external model API are processed in transit, and any machine you choose to run a session on sees what is sent to it.`,
         ],
     },
     {
@@ -1056,8 +1056,8 @@ export function R11EnterprisePage() {
                             </ol>
                             <figcaption className="ent-keys__cap">
                                 <b>End-to-end encrypted Session sync.</b>{' '}
-                                The Machine running a Session sees what is sent to it. Hosted services you turn on, including Happier Voice
-                                and Always-On, can process the data they receive.
+                                The Machine running a Session sees what is sent to it. Hosted services you turn on, including{' '}
+                                {CATALOG.hostedVoiceAvailable ? 'Happier Voice and ' : ''}Always-On, can process the data they receive.
                             </figcaption>
                         </figure>
                         <div className="ent-where" data-quiet="">

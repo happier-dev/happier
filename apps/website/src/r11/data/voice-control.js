@@ -10,6 +10,9 @@ import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme, reduced } from '../engines/runtime.ts';
 import { CATALOG } from './cloudPlans.ts';
 
+/** Happier Voice is on the page only while the production Home runs it. */
+const HOSTED = CATALOG.hostedVoiceAvailable;
+
 const FULL = [2880, 1800];
 /** The same moment on a phone, for the walk: a desktop frame cropped to 390 px loses either the page or the bar. */
 const onPhone = (id, crop) => ({ r11: `voice-control/${id}-phone`, size: [780, 1688], crop, mcrop: crop });
@@ -347,28 +350,28 @@ export default {
       type: 'tabs',
       id: 'your-model',
       eyebrow: 'Your model, your account',
-      title: 'Ready to use, on your subscription, or fully&nbsp;local',
+      title: HOSTED ? 'Ready to use, on your subscription, or fully&nbsp;local' : 'On your subscription, your own keys, or fully&nbsp;local',
       lede: 'You choose who hears you, who thinks and who speaks, and you can switch any time. To see your screen, it needs a model that reads images.',
       railLabel: 'Who runs voice control',
       items: [
-        {
+        ...(HOSTED ? [{
           id: 'happier-voice',
           label: 'Happier Voice',
           icon: 'voice',
           title: 'Press the key and talk',
-          text: `Happier runs all of it for you, with no key to paste and no other account to make.${CATALOG.hostedVoiceAvailable ? ' It’s included in every <a href="/plans">paid plan</a>.' : ''}`,
+          text: 'Happier runs all of it for you, with no key to paste and no other account to make. It’s included in every <a href="/plans">paid plan</a>.',
           points: ['It stops when your minutes are used up, so there’s no surprise bill.'],
           pic: pic('set-hosted', [1080, 540, 1420, 760], [1080, 640, 1000, 640], 'Voice settings with Happier Voice chosen: run by Happier, nothing to set up, with a voice and a language.', [2880, 2200]),
-        },
+        }] : []),
         {
           id: 'your-account',
           label: 'What you already pay for',
           icon: 'key',
           title: 'Bring your own agent or key',
           text: 'Let Claude Code, Codex or another agent do the thinking on the subscription you have. Or connect OpenAI Realtime, ElevenLabs or xAI with your own key.',
-          points: ['It uses no Happier Voice minutes, and works on every plan.', 'Your keys stay encrypted, in <a href="/features/secrets">Saved Secrets</a>.'],
+          points: [HOSTED ? 'It uses no Happier Voice minutes, and works on every plan.' : 'It works on every plan.', 'Your keys stay encrypted, in <a href="/features/secrets">Saved Secrets</a>.'],
           marks: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'openai', label: 'OpenAI' }, { mark: 'grok', label: 'xAI' }],
-          pic: pic('set-account', [1080, 540, 1420, 920], [1080, 960, 1420, 640], 'Voice settings with your own provider account: OpenAI Realtime, the Work account, its model and its voice.', [2880, 2200]),
+          pic: pic('set-account', ...(HOSTED ? [[1080, 540, 1420, 920], [1080, 960, 1420, 640]] : [[1080, 796, 1420, 600], [1080, 930, 1420, 466]]), 'Voice settings with your own provider account: OpenAI Realtime, the Work account, its model and its voice.', [2880, 2200]),
         },
         {
           id: 'local',
@@ -377,7 +380,7 @@ export default {
           title: 'Keep all of it at home',
           text: 'Speech runs on your computer, and so does the model, through Ollama or LM Studio. What you say, what’s on your screen and the answers never leave your machines.',
           points: ['Pick a local model that reads images, and one your computer can run.', '<a href="/features/providers">See the local models Happier finds for you</a>.'],
-          pic: pic('set-local', [1080, 540, 1420, 1470], [1080, 760, 1420, 760], 'Local Voice in settings: Parakeet hears, Qwen3-VL thinks through Ollama on the MacBook Pro, Kokoro speaks. 100% on-device.', [2880, 2200]),
+          pic: pic('set-local', ...(HOSTED ? [[1080, 540, 1420, 1470], [1080, 760, 1420, 760]] : [[1080, 796, 1420, 1214], [1080, 796, 1420, 760]]), 'Local Voice in settings: Parakeet hears, Qwen3-VL thinks through Ollama on the MacBook Pro, Kokoro speaks. 100% on-device.', [2880, 2200]),
         },
       ],
     },
@@ -399,9 +402,9 @@ export default {
       title: 'Questions about voice control',
       items: [
         ['Which computers does it work on?', 'Mac, Windows and Linux, with the Happier desktop app. From an iPhone, iPad or Android device you can use it on any of those computers. On Linux with Wayland, what Happier may see and click depends on your desktop.'],
-        ['Do I need a paid plan?', `No. With your own agents, your own keys or local models, voice control works on every plan.${CATALOG.hostedVoiceAvailable ? ' Paid plans include <a href="/plans">Happier Voice</a>, so there’s nothing to set up.' : ''}`],
+        ['Do I need a paid plan?', `No. With your own agents, your own keys or local models, voice control works on every plan.${HOSTED ? ' Paid plans include <a href="/plans">Happier Voice</a>, so there’s nothing to set up.' : ''}`],
         ['Can it run without the internet?', 'Yes. Put the speech models and a model that reads images on your own computer, and <a href="/features/self-hosting">host your Home</a> on your own network. Whatever you ask it to do online still needs a connection, of course.'],
-        ['What does it see, and what is kept?', 'It sees the tab, window or screen you share, while you share it. Pictures and drawings are kept if you attach them. In a Local Voice call to a session that accepts pictures, the picture is a session attachment. What you said and what it did stay in your Voice history, which you can clear.\nWith Happier Voice, your words and the shared picture are processed outside end-to-end encryption to answer you. With your own key they go to that provider. For session attachments, the selected coding agent handles the picture. Standalone Local Voice can send the shared view with each question to the picture-capable model named when you share. When you have to enter a password, the microphone and the picture pause.'],
+        ['What does it see, and what is kept?', `It sees the tab, window or screen you share, while you share it. Pictures and drawings are kept if you attach them. In a Local Voice call to a session that accepts pictures, the picture is a session attachment. What you said and what it did stay in your Voice history, which you can clear.\n${HOSTED ? 'With Happier Voice, your words and the shared picture are processed outside end-to-end encryption to answer you. With your own key they' : 'With your own key, your words and the shared picture'} go to that provider. For session attachments, the selected coding agent handles the picture. Standalone Local Voice can send the shared view with each question to the picture-capable model named when you share. When you have to enter a password, the microphone and the picture pause.`],
         ['Can it get something wrong?', 'Yes. It looks again after each step and tells you when it isn’t sure something worked, but keep an eye on it for things that matter. You can also leave it on See only, so it can show you but never click.'],
         ['How is this different from ChatGPT’s Skydive?', 'As of 25 December 2026, Skydive works in the ChatGPT desktop app on Mac and Windows, with your ChatGPT plan. Happier works with the agent, model and account you choose, local ones included, and from your phone too.'],
         ['Can it hand work to a coding agent?', 'Yes. Name the session, or let it start one, and the work carries on there after you hang up. <a href="/features/voice">Voice can also check on, message and answer for your sessions</a>.'],

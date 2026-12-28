@@ -1,9 +1,10 @@
 import { NAMED_AGENTS } from '../agentRoster';
+import { CATALOG } from '../data/cloudPlans';
 
 /** Home's questions. An answer is a list of paragraphs, in HTML. The languages other than English read src/data/faq.ts. */
 export const HOME_FAQ: ReadonlyArray<{ id: string; q: string; a: ReadonlyArray<string> }> = [
     { id: 'free', q: 'Is Happier free?', a: [
-        'Yes. All Happier software is free: the CLI, mobile apps, desktop app, web app and server are free to run on your own infrastructure. You can self-host with your own limits or use Happier Cloud for free. Paid Happier Cloud plans cover only services Happier runs for you, such as longer history, more storage, Always-On and hosted voice.',
+        `Yes. All Happier software is free: the CLI, mobile apps, desktop app, web app and server are free to run on your own infrastructure. You can self-host with your own limits or use Happier Cloud for free. Paid Happier Cloud plans cover only services Happier runs for you, such as longer history, more storage${CATALOG.hostedVoiceAvailable ? ', Always-On and hosted voice' : ' and Always-On'}.`,
         'Happier runs the CLI you already have on your own computer, using the subscription or API key you already pay for. Your AI provider still bills you directly.',
         'Sponsors and paid plans pay for Happier, not your data. <a class="ul" href="/open">How Happier stays free</a> · <a class="ul" href="/plans">Plans &amp; Supporters</a>',
     ] },

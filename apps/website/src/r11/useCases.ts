@@ -1,3 +1,9 @@
+import { CATALOG } from './data/cloudPlans';
+
+/** Happier Voice is offered only while the production Home runs it; without it, Voice is what the reader sets up. */
+const HOSTED = CATALOG.hostedVoiceAvailable;
+const VOICE = HOSTED ? 'Happier Voice' : 'Voice';
+
 export type UseCaseMood = 'warm' | 'blue' | 'dawn' | 'calm' | 'ember';
 
 export type UseCasePalette =
@@ -1119,7 +1125,7 @@ export const USE_CASES: UseCaseRecord[] = [
         metaTitle: 'Code from Anywhere · Phone, Voice and Push | Happier',
         metaDescription: 'Start a coding session on your own machine from your phone, answer requests from notifications, steer by voice, check the terminal and review the diff.',
         ogTitle: 'Pick up a coding fix on your phone',
-        ogDescription: 'Start, steer and review a session from your phone, with notifications, Happier Voice, the terminal and the diff.',
+        ogDescription: `Start, steer and review a session from your phone, with notifications, ${VOICE}, the terminal and the diff.`,
         steps: [
             {
                 title: 'Start the session on an online machine',
@@ -1149,7 +1155,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Hear what changed and steer the next turn',
-                detail: 'Say “brief me” to Happier Voice while you walk: it tells you what needs you first, then what failed and what is ready. Say the correction, and it goes to the session you follow.',
+                detail: `Say “brief me” to ${VOICE} while you walk: it tells you what needs you first, then what failed and what is ready. Say the correction, and it goes to the session you follow.`,
                 featureSlug: '/features/voice',
                 featureLabel: 'Voice',
                 shot: {
@@ -1259,7 +1265,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'Does Voice steering work with any coding agent?',
-                a: 'Yes. Use Happier Voice or your own Voice setup; the instruction goes to the session, whichever agent it runs.',
+                a: `Yes. Use ${HOSTED ? 'Happier Voice or your own Voice setup' : 'your own agent, your own keys or a local model for Voice'}; the instruction goes to the session, whichever agent it runs.`,
             },
         ],
     },
@@ -2235,7 +2241,7 @@ export const USE_CASES: UseCaseRecord[] = [
         palette: 'aurora',
         eyebrow: 'USE CASE · VOICE',
         title: 'Talk through a task while your sessions run.',
-        lede: 'Discuss architecture with a voice colleague that knows which screen you are on, watches followed sessions during your call, and runs on your own pipeline or on Happier Voice.',
+        lede: `Discuss architecture with a voice colleague that knows which screen you are on, watches followed sessions during your call, and runs on ${HOSTED ? 'your own pipeline or on Happier Voice' : 'your own agents, your own keys or local models'}.`,
         heroShot: {
             kind: 'lab',
             id: 'voice/island',
@@ -2256,7 +2262,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsLede: 'What the voice colleague hears, watches and does for you, from a question about retries to a confirmed test run.',
         metaTitle: 'A Voice Colleague for Your Coding Sessions · Happier',
         metaDescription:
-            'Talk a task through with a voice assistant that watches the sessions you follow and says when one needs you. Run it on your own pipeline or Happier Voice.',
+            `Talk a task through with a voice assistant that watches the sessions you follow and says when one needs you. Run it on ${HOSTED ? 'your own pipeline or Happier Voice' : 'your agents, keys or local models'}.`,
         ogTitle: 'Talk through a task while your sessions run',
         ogDescription:
             'A voice colleague that watches your followed sessions, briefs you when you step away, and lets you answer by voice.',
@@ -2276,17 +2282,26 @@ export const USE_CASES: UseCaseRecord[] = [
                 },
             },
             {
-                title: 'Choose Happier Voice or your own Voice setup',
-                detail: 'Use Happier Voice with Pro or a paid Team plan, or run Voice on your own Machine or provider keys. Plans shows your remaining hosted minutes and offers prepaid packs when available.',
+                title: HOSTED ? 'Choose Happier Voice or your own Voice setup' : 'Choose who hears, thinks and speaks',
+                detail: HOSTED
+                    ? 'Use Happier Voice with Pro or a paid Team plan, or run Voice on your own Machine or provider keys. Plans shows your remaining hosted minutes and offers prepaid packs when available.'
+                    : 'Let your own agent or a local model do the thinking. Speech runs on your own Machine or with your own provider keys, on every plan.',
                 featureSlug: '/features/voice',
                 featureLabel: 'Voice',
-                shot: {
+                shot: HOSTED ? {
                     kind: 'media',
                     id: 'voice/settings-pipeline',
                     size: [2880, 4440],
                     crop: [1000, 190, 1560, 1410],
                     mcrop: [1030, 990, 1000, 600],
                     alt: 'Voice settings: a local Hear, Think and Speak pipeline on devbox, and the services you can switch to.',
+                } : {
+                    kind: 'media',
+                    id: 'voice-control/set-local',
+                    size: [2880, 2200],
+                    crop: [1080, 796, 1420, 1214],
+                    mcrop: [1080, 796, 1420, 760],
+                    alt: 'Voice settings: Parakeet hears, Qwen3-VL thinks through Ollama on the MacBook Pro and Kokoro speaks, all on your own computer.',
                 },
             },
             {
@@ -2396,7 +2411,9 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 icon: 'key',
                 title: 'Your engine, your choice',
-                detail: 'Run speech on your own machine or keys, or use Happier Voice with nothing to install.',
+                detail: HOSTED
+                    ? 'Run speech on your own machine or keys, or use Happier Voice with nothing to install.'
+                    : 'Run speech on your own machine or keys, and let your own agent or a local model do the thinking.',
                 href: '/features/voice',
             },
         ],
@@ -2404,7 +2421,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/voice',
                 label: 'Voice',
-                why: 'Three ways to run the voice engine, all able to see and steer your sessions.',
+                why: `${HOSTED ? 'Three ways to run the voice engine, all' : 'Two ways to run the voice engine, both'} able to see and steer your sessions.`,
                 icon: 'sound',
             },
             {
@@ -2437,10 +2454,10 @@ export const USE_CASES: UseCaseRecord[] = [
                 q: 'Can it run entirely on my own machine?',
                 a: 'Yes. Pick each stage yourself (hear, think, speak) on-device or with your own provider keys. The thinking can be a local model, your connected account, or your coding session.',
             },
-            {
+            ...(HOSTED ? [{
                 q: 'What does Happier Voice add?',
                 a: 'Happier runs the voice engine for you: no setup and no keys, with minutes included in your plan. It can see and steer your sessions like the other two options.',
-            },
+            }] : []),
         ],
     },
     {
@@ -4207,7 +4224,7 @@ export const USE_CASES: UseCaseRecord[] = [
         stepsTitle: 'From “why is this red?” to fixed.',
         stepsLede: 'Maya runs a small shop. A payout failed, and the admin page doesn’t say what to do.',
         metaTitle: 'Voice That Sees Your Screen and Guides You · Happier',
-        metaDescription: 'Share one window with Happier Voice, circle what you mean and ask. It explains, points at the next step, or does it for you while you keep control.',
+        metaDescription: `Share one window with ${VOICE}, circle what you mean and ask. It explains, points at the next step, or does it for you while you keep control.`,
         ogTitle: 'Have Voice guide you through an app',
         ogDescription: 'Share one window, draw on it, ask out loud, and take control back whenever you want.',
         steps: [

@@ -28,7 +28,7 @@
 }
 
 /* ── Voice engines (#pipeline): three equal engine tiles, one stage card, the same Voice window on every engine ─────── */
-.vpipe__rail { margin: 0 0 clamp(20px, 2.4vw, 28px); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.vpipe__rail { margin: 0 0 clamp(20px, 2.4vw, 28px); display: grid; grid-template-columns: repeat(var(--n), minmax(0, 1fr)); gap: 12px; }
 .vpipe__btn { position: relative; display: grid; align-content: start; gap: 8px; min-width: 0; padding: 16px 18px 18px; border-radius: 14px; border: 1px solid var(--line); font: 400 14.5px/1.45 var(--sans); text-align: left; color: var(--fg-3); background: transparent; transition: color .2s, background-color .2s, border-color .2s, transform .15s var(--ease-out); }
 .vpipe__btn:hover { border-color: var(--line-2); }
 .vpipe__btn:active { transform: scale(.99); }
@@ -94,8 +94,8 @@
 @media (max-width: 860px) {
   .vpipe__grid { grid-template-columns: minmax(0, 1fr); }
 }
-/* Phones: the three engines stay one equal row of short tiles (name only); the Voice window steps aside because the
-   next section (#across-sessions) plays the same conversation, and the shared line says what all three do. */
+/* Phones: the engines stay one equal row of short tiles (name only); the Voice window steps aside because the
+   next section (#across-sessions) plays the same conversation, and the shared line says what they all do. */
 @media (max-width: 720px) {
   .vpipe__stage { padding: 12px; }
   .vpipe__bar, .vpipe__privacy { padding: 12px 14px; }

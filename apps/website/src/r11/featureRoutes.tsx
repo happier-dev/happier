@@ -55,6 +55,7 @@ import terminalData from './data/terminal.js';
 import usageData from './data/usage.js';
 import voiceData from './data/voice.js';
 import voiceControlData from './data/voice-control.js';
+import { CATALOG } from './data/cloudPlans';
 import workflowsData from './data/workflows.js';
 
 export { terminalData, usageData };
@@ -237,17 +238,17 @@ const NEW_FEATURES: FeatureMeta[] = [
             'Talk to your coding agents, show Voice what’s on your screen, and let it do the work. Hands-free on phone or desktop, on the engine you choose.',
         ogTitle: 'Talk to it. Show it. Let it do it.',
         ogDescription:
-            'Ask what needs you, steer any session out loud, and have Voice show you how or do it for you. Your own agents, your own models, or Happier Voice.',
+            `Ask what needs you, steer any session out loud, and have Voice show you how or do it for you. Your own agents, ${CATALOG.hostedVoiceAvailable ? 'your own models, or Happier Voice' : 'your own keys or local models'}.`,
         data: voiceData,
     },
     {
         slug: 'voice-control',
         title: 'Voice control — say it, watch it happen | Happier',
         description:
-            'Talk, and Happier clicks, types and shows you how in your own apps. Use your own agent, local models or Happier Voice. It asks before it sends.',
+            `Talk, and Happier clicks, types and shows you how in your own apps. Use your own agent, ${CATALOG.hostedVoiceAvailable ? 'local models or Happier Voice' : 'your own keys or local models'}. It asks before it sends.`,
         ogTitle: 'Say it. Watch it happen.',
         ogDescription:
-            'Happier works on your screen while you talk, circles where to click, and waits for your yes. On your own subscription, a local model or Happier Voice.',
+            `Happier works on your screen while you talk, circles where to click, and waits for your yes. On your own subscription, ${CATALOG.hostedVoiceAvailable ? 'a local model or Happier Voice' : 'your own keys or a local model'}.`,
         data: voiceControlData,
     },
     {
