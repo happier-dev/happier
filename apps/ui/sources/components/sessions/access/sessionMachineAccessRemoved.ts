@@ -1,13 +1,9 @@
-import * as React from 'react';
-
-import { subscribeServerScopedMachineTargets } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { resolveServerScopedMachineInventory } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { getStorage } from '@/sync/domains/state/storageStore';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import type { Machine, Session } from '@/sync/domains/state/storageTypes';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { readMachineListing, useMachineListing, type MachineListing } from '@/sync/store/machineListing';
 
 /** A full Session or its list row. */
 type EndedSession = Readonly<{
@@ -37,32 +33,10 @@ function readMachineTarget(session: NonNullable<EndedSession>, serverId: string 
 }
 
 /**
- * What the Home's computer list says about one computer: `unread` until this start has read the whole list,
- * `unnamed` when the Session doesn't tell this reader which computer it ran on.
- */
-export type SessionMachineListing = 'listed' | 'missing' | 'unread' | 'unnamed';
-
-function readMachineListing(target: Readonly<{ serverId: string; machineId: string }>): SessionMachineListing {
-    if (!target.serverId || !target.machineId) return 'unnamed';
-    const state = getStorage().getState();
-    const inventory = resolveServerScopedMachineInventory<Machine>({
-        ...target,
-        // The active display fallback is no evidence of this Home's own list.
-        activeServerId: '',
-        activeMachines: [],
-        machineListByServerId: state.machineListByServerId,
-        machineRecordsByServerId: state.machineRecordsByServerId,
-        machineListStatusByServerId: state.machineListStatusByServerId,
-    });
-    if (inventory.status !== 'idle') return 'unread';
-    return inventory.machines?.length ? 'listed' : 'missing';
-}
-
-/**
  * The record says that access was withdrawn when the Session ended, and it stays when access comes back; only a read
  * list tells whether it still holds. Somebody else's Session never names its computer: there the record is all there is.
  */
-function holdsWithdrawal(session: NonNullable<EndedSession>, listing: SessionMachineListing): boolean {
+function holdsWithdrawal(session: NonNullable<EndedSession>, listing: MachineListing): boolean {
     return listing === 'missing' || (listing === 'unnamed' && !isSessionAccessOwner(session.access, session.accessLevel));
 }
 
@@ -76,15 +50,6 @@ export function isSessionMachineMissing({ session, serverId }: Readonly<{ sessio
     return session != null && readMachineListing(readMachineTarget(session, serverId)) === 'missing';
 }
 
-/** The listing for a rendered reader. It follows that one computer only, and nothing while there is no target. */
-function useMachineListing(serverId: string | undefined, machineId: string | undefined): SessionMachineListing {
-    const subscribe = React.useCallback((listener: () => void) => subscribeServerScopedMachineTargets(
-        () => getStorage().getState(), machineId ? [{ serverId, machineId }] : [], listener,
-    ), [machineId, serverId]);
-    const read = () => readMachineListing({ serverId: serverId ?? '', machineId: machineId ?? '' });
-    return React.useSyncExternalStore(subscribe, read, read);
-}
-
 /** The same answer for a rendered Session, followed only while a withdrawal is recorded. */
 export function useSessionMachineAccessRemoved(session: EndedSession, serverId?: string | null): boolean {
     const target = isWithdrawalRecorded(session) ? readMachineTarget(session, serverId) : null;
@@ -93,12 +58,7 @@ export function useSessionMachineAccessRemoved(session: EndedSession, serverId?:
 }
 
 /** The listing for a rendered Session that no longer runs. */
-export function useSessionMachineListing(session: EndedSession, serverId?: string | null): SessionMachineListing {
+export function useSessionMachineListing(session: EndedSession, serverId?: string | null): MachineListing {
     const target = session?.active === false ? readMachineTarget(session, serverId) : null;
     return useMachineListing(target?.serverId, target?.machineId);
-}
-
-/** The Home's settled list no longer names a computer that a draft has chosen. */
-export function useMachineMissing(serverId: string | null, machineId: string | null): boolean {
-    return useMachineListing(serverId ?? undefined, machineId ?? undefined) === 'missing';
 }

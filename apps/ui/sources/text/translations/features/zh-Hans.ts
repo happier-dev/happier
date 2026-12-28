@@ -304,6 +304,7 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
   recording: {
     title: '记录',
     keptOn: ({ machine }) => `保存在 ${machine}。`,
+    collectorMissing: '存储此应用遥测数据的电脑已无法访问。',
     appCollector: ({ name }) => `正在使用你自己的采集器 · ${name}`,
     nextDeploy: '更改将在下次部署时生效。',
     vercelTracingIntegration: '已配置的 Vercel 跟踪集成可能正在接收你的跟踪数据。',

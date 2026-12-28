@@ -304,6 +304,7 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
   recording: {
     title: 'Registro',
     keptOn: ({ machine }) => `Guardado em ${machine}.`,
+    collectorMissing: 'O computador que guarda a telemetria desta aplicação já não está disponível para si.',
     appCollector: ({ name }) => `Usa o teu próprio coletor · ${name}`,
     nextDeploy: 'As mudanças valem a partir do próximo deploy.',
     vercelTracingIntegration: 'Uma integração de rastreamento configurada na Vercel pode estar recebendo seus traces.',

@@ -65,6 +65,7 @@ import { Typography } from '@/constants/Typography';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { useMachineMissing } from '@/sync/store/machineListing';
 import { t, usePreferredLanguage } from '@/text';
 import { getAppFormattingLocale, formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -504,6 +505,7 @@ export function useTelemetryCaptureList(
       // A push refresh keeps the last admitted page, including an empty page.
       reading: data === null && reading,
       failure: resourceFailure ?? current?.failure ?? null,
+      resourceFailure,
       loadingMore: active && current?.pending === true && pendingPage.current !== null,
     },
     more,
@@ -540,6 +542,7 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   usePreferredLanguage();
   const locale = getAppFormattingLocale();
   const collectorLabel = useServerScopedMachineLabel(serverId, collectorId);
+  const collectorMissing = useMachineMissing(serverId, canManage ? collectorId : null);
   const machine = collectorLabel ?? t('projects.deployments.aMachine');
   const { presenceOnline: collectorOnline } = useMachinePresenceSummary(serverId, collectorId, lifetime, sameCollectorPresence);
   const fixtures = React.useContext(TelemetryCaptureTransportContext);
@@ -703,6 +706,8 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
   const capabilitySample = tab === 'llmCalls' ? status?.capabilityLastSampleAt?.appLlmCost
     : tab === 'metrics' ? status?.capabilityLastSampleAt?.metrics : undefined;
   const waitsForDeploy = telemetryApplied === false || readiness === 'redeploy_required';
+  // Environment readers can have capture access without a direct computer share.
+  const showCollectorMissing = collectorMissing && !trace && (state.resourceFailure !== null || (waitsForDeploy && state.data === null));
   // A full collector drops what arrives: it needs the person, so it speaks in the attention ink (Clear is in "…").
   const storageFull = !waitsForDeploy && status?.storageFull === true;
   const collectorLabelText = waitsForDeploy
@@ -849,7 +854,18 @@ export const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTa
           />
         )}
         status={(
-          !detail || retainedFailure ? null : tab === 'product' && offline ? (
+          showCollectorMissing ? (
+            <SurfaceFreshnessLine
+              testID="project-deployments.telemetry.collector-missing"
+              tone="warning"
+              reason={t('deploymentTelemetry.recording.collectorMissing')}
+              action={onOpenSettingsMenu ? {
+                label: t('sessionHandoff.failure.chooseAnotherMachine'),
+                testID: 'project-deployments.telemetry.choose-collector',
+                onPress: onOpenSettingsMenu,
+              } : undefined}
+            />
+          ) : !detail || retainedFailure ? null : tab === 'product' && offline ? (
             <SurfaceFreshnessLine
               testID="project-deployments.telemetry.collector-offline"
               presentation="chip"

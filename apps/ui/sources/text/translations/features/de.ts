@@ -298,6 +298,7 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
   recording: {
     title: 'Aufzeichnung',
     keptOn: ({ machine }) => `Gespeichert auf ${machine}.`,
+    collectorMissing: 'Der Computer für die Telemetrie dieser App steht dir nicht mehr zur Verfügung.',
     appCollector: ({ name }) => `Verwendet deinen eigenen Collector · ${name}`,
     nextDeploy: 'Änderungen gelten ab dem nächsten Deployment.',
     vercelTracingIntegration: 'Eine konfigurierte Vercel-Tracing-Integration kann deine Traces empfangen.',

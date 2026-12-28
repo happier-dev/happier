@@ -201,6 +201,7 @@ export type Copy = Readonly<{
   recording: Readonly<{
     title: string;
     keptOn: (p: MachineName) => string;
+    collectorMissing: string;
     appCollector: (p: Name) => string;
     nextDeploy: string;
     vercelTracingIntegration: string;
@@ -418,6 +419,7 @@ const en: Copy = {
   recording: {
     title: 'Recording',
     keptOn: ({ machine }) => `Kept on ${machine}.`,
+    collectorMissing: 'The computer for this app’s telemetry is no longer available to you.',
     appCollector: ({ name }) => `Uses your own collector · ${name}`,
     nextDeploy: 'Changes apply at the next deploy.',
     vercelTracingIntegration: 'A configured Vercel tracing integration may receive your traces instead.',

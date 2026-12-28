@@ -30,7 +30,7 @@ import { createNewSessionLinkedFilesActionChip } from '@/components/sessions/age
 import { canAttemptMachineSpawn, type MachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { resolveMachineDestinationPurposeEligibility, describeMachineDestinationWorkerFacts } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { useMachineMissing } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import { useMachineMissing } from '@/sync/store/machineListing';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { describeMachineOwnerShareRequired, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';

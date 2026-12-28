@@ -40,6 +40,7 @@ import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePre
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServer } from '@/sync/store/hooks';
+import { useMachineMissing } from '@/sync/store/machineListing';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -352,7 +353,8 @@ export function DeploymentTelemetrySheet(
       })),
     });
   });
-  const collectorName = name(collectorId);
+  const collectorMissing = useMachineMissing(lifetime.scope.serverId, collectorId);
+  const collectorName = collectorMissing ? null : name(collectorId);
   const onSave = useEventCallback(save);
   const saveTitle = confirmingDelete
     ? t('deploymentTelemetry.sheet.deleteAndSave')
@@ -425,7 +427,7 @@ export function DeploymentTelemetrySheet(
             serverId={lifetime.scope.serverId}
             machines={collectors}
             machineId={collectorId}
-            machineName={collectorName}
+            machineName={collectorMissing ? t('newSession.machineUnavailableStatus') : collectorName}
             title={t('deploymentTelemetry.sheet.machine')}
             awayMachinesChoosable
             disabled={saving || !canManage || !requests}

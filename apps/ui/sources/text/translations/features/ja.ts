@@ -304,6 +304,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
   recording: {
     title: '記録',
     keptOn: ({ machine }) => `${machine} に保存されます。`,
+    collectorMissing: 'このアプリのテレメトリーを保存するコンピューターは、現在利用できません。',
     appCollector: ({ name }) => `独自のコレクターを使用中 · ${name}`,
     nextDeploy: '変更は次回のデプロイで反映されます。',
     vercelTracingIntegration: '設定済みの Vercel トレーシング連携がトレースを受信している可能性があります。',

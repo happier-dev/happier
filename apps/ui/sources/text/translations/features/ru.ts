@@ -312,6 +312,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
   recording: {
     title: 'Запись',
     keptOn: ({ machine }) => `Хранится на ${machine}.`,
+    collectorMissing: 'Компьютер, на котором хранятся данные телеметрии этого приложения, больше вам недоступен.',
     appCollector: ({ name }) => `Используется ваш коллектор · ${name}`,
     nextDeploy: 'Изменения вступят в силу при следующем развёртывании.',
     vercelTracingIntegration: 'Настроенная интеграция трассировки Vercel может получать ваши трассировки.',

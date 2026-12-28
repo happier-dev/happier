@@ -35,7 +35,7 @@ import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHa
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -2087,6 +2087,121 @@ describe('Environment Telemetry capability views', () => {
     const detail = setUpDetail();
     return { ...detail, content: { ...detail.content, telemetry } };
   };
+
+  it('explains a withdrawn saved collector and opens its replacement picker', async () => {
+    const home = { ...lifetime, scope: { ...lifetime.scope, serverId: 'collector-withdrawal-home' } };
+    const shared = createMachineFixture({
+      id: 'guest-collector', active: false, presenceProtocolVersion: 1,
+      metadata: createMachineMetadataFixture({ host: 'Garden Studio' }),
+    });
+    const share = createPlainSharedMachineRowFixture({ id: shared.id, custodianAccountId: 'friend', machine: shared });
+    const detail = setUpDetail('manager', shared.id);
+    const pending = createDeferred<unknown>();
+    const { invoke } = collector(call => call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1 ? pending.promise : answers(call));
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: false, lifetime: home }));
+    const recovery = 'project-deployments.telemetry.choose-collector';
+    try {
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      // The Home still lists the shared computer even when it is offline.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...shared, access: share.access }]); });
+      expect(screen.getTextContent()).toContain(t('deploymentTelemetry.recording.keptOn', { machine: 'Garden Studio' }));
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...shared, access: share.access, metadata: null, availability: undefined }]); });
+      expect(screen.findByTestId(recovery)).toBeNull();
+
+      // The Home's next complete list omits the withdrawn computer.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, []); });
+      expect(screen.getTextContent()).not.toContain(t('deploymentTelemetry.recording.nextDeploy'));
+      expect(screen.getTextContent()).toContain(t('deploymentTelemetry.recording.collectorMissing'));
+      await screen.pressByTestIdAsync(recovery);
+      expect(screen.findByTestId('project-deployments.telemetry.collector.field')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('newSession.machineUnavailableStatus'));
+      await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
+      await act(async () => pending.resolve({ ok: true, source, items: [checkout] }));
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(screen.findByTestId(recovery)).toBeNull();
+    } finally {
+      try {
+        if (screen.findByTestId('project-deployments.telemetry.cancel')) {
+          await screen.pressByTestIdAsync('project-deployments.telemetry.cancel');
+        }
+      } finally { await screen.unmount(); }
+    }
+  });
+
+  it('keeps view-only Environment capture readable with an unlisted collector, and shows known offline presence', async () => {
+    const home = { ...lifetime, scope: { serverId: 'collector-reader-home', accountId: 'environment-reader' } };
+    const base = setUpDetail('reader');
+    const detail = { ...base, content: { ...base.content, eventsPublicKey: 'pub_collector_reader', telemetry: { events: true } } };
+    const collectorMachine = createMachineFixture({ id: 'collector', active: false, presenceProtocolVersion: 1 });
+    const share = createPlainSharedMachineRowFixture({ id: collectorMachine.id, custodianAccountId: 'collector-owner', machine: collectorMachine });
+    await publishMachineInventoryForTest(home.scope, []);
+    const { invoke } = collector(answers);
+    const screen = await renderScreen(panel(invoke, detail, { telemetryApplied: true, lifetime: home }));
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.collector-missing')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.choose-collector')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.menu')).toBeNull();
+
+      // A separate computer share gives the member a trustworthy offline observation.
+      await act(async () => { await publishMachineInventoryForTest(home.scope, [{ ...collectorMachine, access: share.access }]); });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:product');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.collector-offline')).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('only warns an Environment manager with an unlisted collector while the capture read fails', async () => {
+    const home = { ...lifetime, scope: { ...lifetime.scope, serverId: 'collector-manager-capture-home' } };
+    await publishMachineInventoryForTest(home.scope, []);
+    let unreachable = false;
+    const { invoke } = collector(call => unreachable && call.actionId === DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1
+      ? { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }
+      : answers(call));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const screen = await renderScreen(panel(invoke, setUpDetail(), { telemetryApplied: true, lifetime: home }, transport));
+    const missing = () => screen.findByTestId('project-deployments.telemetry.collector-missing');
+    try {
+      await settle();
+      expect(screen.findByTestId('telemetry.capture.endpoint.POST /checkout')).not.toBeNull();
+      expect(missing()).toBeNull();
+      unreachable = true;
+      await act(async () => transport.invalidate());
+      await settle();
+      expect(missing()).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.retry')).not.toBeNull();
+      unreachable = false;
+      await screen.pressByTestIdAsync('project-deployments.telemetry.retry');
+      await settle();
+      expect(missing()).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('renders the unlisted collector as unavailable and non-editable in a view-only Environment sheet', async () => {
+    const { showDeploymentTelemetrySheet } = await import('./DeploymentTelemetrySheet');
+    const home = { ...lifetime, scope: { serverId: 'collector-reader-sheet-home', accountId: 'environment-reader' } };
+    await publishMachineInventoryForTest(home.scope, []);
+    const screen = await renderScreen(<ModalProvider />);
+    try {
+      await act(async () => { showDeploymentTelemetrySheet({ detail: setUpDetail('reader'), lifetime: home,
+        environmentName: 'Production', setTelemetry: vi.fn(), setBindings: vi.fn(), onSaved: vi.fn() }); });
+      expect(screen.findByTestId('project-deployments.telemetry.no-access')).not.toBeNull();
+      expect(screen.getTextContent()).toContain(t('newSession.machineUnavailableStatus'));
+      const field = screen.findByTestId('project-deployments.telemetry.collector.field');
+      expect(field).not.toBeNull();
+      const rows = screen.findAllByTestId('project-deployments.telemetry.collector');
+      expect(rows.some(row => row.props.disabled === true || row.props['aria-disabled'] === true)).toBe(true);
+      expect(rows.some(row => typeof row.props.onPress === 'function' || typeof row.props.onClick === 'function')).toBe(false);
+    } finally {
+      try { await screen.pressByTestIdAsync('project-deployments.telemetry.cancel'); }
+      finally { await screen.unmount(); }
+    }
+  });
 
   it.each([true, false])('opens Settings with one total status read (panel demand: %s)', async telemetryApplied => {
     const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));

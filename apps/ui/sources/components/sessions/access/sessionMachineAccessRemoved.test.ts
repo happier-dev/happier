@@ -6,8 +6,9 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { useMachineMissing } from '@/sync/store/machineListing';
 
-import { isSessionMachineAccessRemoved, isSessionMachineMissing, useMachineMissing, useSessionMachineAccessRemoved, useSessionMachineListing } from './sessionMachineAccessRemoved';
+import { isSessionMachineAccessRemoved, isSessionMachineMissing, useSessionMachineAccessRemoved, useSessionMachineListing } from './sessionMachineAccessRemoved';
 
 const serverId = 'server-a';
 const initial = getStorage().getState();
