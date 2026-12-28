@@ -35,6 +35,26 @@ afterEach(() => {
 });
 
 describe('useSessionListViewFilters', () => {
+    it('keeps both open lists on their shared saved Space draft when either list changes source', async () => {
+        const defaults = resolveSessionListViewContextDefaults({ kind: 'global' }, ['home-a'], 'all').defaults;
+        const savedSpace = { accountScopeKey: 'account-a', id: 'saved', filter: { ...defaults, source: 'persisted' as const } };
+        const input = { contextKey: 'global', defaults, savedSpace,
+            accountScopeResolutions: boundAccountScopes({ serverId: 'home-a', accountId: 'account-a' }) };
+        const first = await renderHook(() => useSessionListViewFilters(input));
+        const second = await renderHook(() => useSessionListViewFilters(input));
+        const other = await renderHook(() => useSessionListViewFilters({ ...input, contextKey: 'other' }));
+
+        await act(async () => first.getCurrent().setSearchQuery('existing search'));
+        await act(async () => first.getCurrent().updateFilters(current => ({ ...current, source: 'direct' })));
+        expect(second.getCurrent().filters).toMatchObject({ source: 'direct', searchQuery: 'existing search' });
+        expect(other.getCurrent().filters).toMatchObject({ source: 'persisted', searchQuery: '' });
+        await act(async () => second.getCurrent().updateFilters(current => ({ ...current, source: 'persisted' })));
+        expect(first.getCurrent().filters).toMatchObject({ source: 'persisted', searchQuery: 'existing search' });
+        await act(async () => second.getCurrent().resetFilters());
+        expect(first.getCurrent().filters).toMatchObject({ source: 'persisted', searchQuery: '' });
+        expect(first.getCurrent().savedLens?.source).toBe('persisted');
+    });
+
     it('retires a pending machine navigation on a credential change before the global list mounts', async () => {
         showMachineSessionsInSessionList({ serverId: 'home-a', accountId: 'account-a' }, 'machine-a');
         retireSessionListViewFilterCredentialContributions('home-a');
