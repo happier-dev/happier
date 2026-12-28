@@ -24,6 +24,7 @@ import type { requestExecutionRunConnectedServicesMaterialization } from '@/daem
 import { resolveExecutionRunConnectedServicesEnv } from './connectedServicesEnv';
 import { prepareCodexConnectedAccountLaunchEnvironment } from '../../../../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys';
 import { activate, PLUGIN_MANIFEST } from '../../../../../../../../packages/plugins/review-deepsec/src/index';
+import { spawnFromDeepSecRun } from '../../../../../../../../packages/plugins/review-deepsec/src/agent/reviews/testkit';
 import { buildGitSnapshot } from '../../../../../../../../packages/plugins/scm-git/src/statusSnapshot';
 import { applyExecutionRunChildSelection } from '../../../../../../../ui/sources/components/sessions/runs/launcher/executionRunChildChoice';
 import { ApiClient } from '@/api/api';
@@ -149,6 +150,7 @@ describe('DeepSec consumes the canonical host Account selection', () => {
             actions: { ...unavailable.actions,
                 execute: vi.fn<PluginServices['actions']['execute']>().mockResolvedValue({ success: true, snapshot }) },
             exec: { ...unavailable.exec,
+                spawn: spawnFromDeepSecRun((request, options) => services.exec.run(request, options)),
                 agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'codex' }] }) },
                 systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'deepsec-cli' }, executablePath: '/native/deepsec' }) },
                 async run(request) {

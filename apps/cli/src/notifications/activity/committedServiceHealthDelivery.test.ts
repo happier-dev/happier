@@ -47,7 +47,7 @@ import { PLUGIN_MANIFEST as telegramManifest, activate as activateTelegram } fro
 import { PLUGIN_MANIFEST as emailManifest } from '@happier-dev/plugins-channel-email';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import {
-  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1,
+  CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1,
   ConversationNotificationDestinationSetupResultV1Schema,
 } from '@happier-dev/channels-protocol';
 import type { NotificationSendRequest } from '@happier-dev/plugin-sdk/notifications';
@@ -57,7 +57,7 @@ import { parseEmail } from '../../../../../packages/plugins/channel-email/src/em
 type Provider = 'Discord' | 'Telegram' | 'Email';
 type HostHttpRequest = Parameters<PluginInvocationContext['services']['http']['request']>[0];
 
-/** The Action service of a sending chat plugin: Channels answers with the connection, the plugin's own delivery runs for real. */
+/** Channels supplies the connection. The sending plugin resolves endpoints and delivers through its registered Actions. */
 function routeChatPluginActions(options: Readonly<{
   kit: Awaited<ReturnType<typeof createPluginTestkit>>;
   connection: Readonly<{ connectionId: string }>;
@@ -68,11 +68,11 @@ function routeChatPluginActions(options: Readonly<{
       return { [options.connection.connectionId]: options.connection };
     }
     const context = options.context();
-    const deliver = options.kit.registration('actions', CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1);
-    if (action.pluginId !== context.plugin.id || action.localId !== CONVERSATION_NOTIFICATION_DELIVERY_ACTION_ID_V1 || !deliver) {
+    const handler = options.kit.registration('actions', action.localId);
+    if (action.pluginId !== context.plugin.id || !handler) {
       throw new Error(`Unexpected Action ${action.pluginId}/${action.localId}`);
     }
-    return deliver(StrictJsonValueSchema.parse(input), { ...context, caller: { kind: 'plugin', pluginId: context.plugin.id, contribution: context.contribution,
+    return handler(StrictJsonValueSchema.parse(input), { ...context, caller: { kind: 'plugin', pluginId: context.plugin.id, contribution: context.contribution,
       occurrenceId: 'chat-plugin', sourceCustody: { kind: 'development', registeredRootId: 'chat-plugin' } } });
   } };
 }
