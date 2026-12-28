@@ -1,5 +1,6 @@
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import * as React from 'react';
+import { Dimensions } from 'react-native';
 import { act, type ReactTestInstance } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from 'vitest';
 
@@ -15,6 +16,7 @@ import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateS
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerReplaceSpy = vi.fn();
+const routerPushSpy = vi.fn();
 const viewport = vi.hoisted(() => ({ width: 800, height: 600, scale: 1, fontScale: 1 }));
 let routeFocused = true;
 let routeParams: { discussionId: string; serverId?: string; messageId?: string } = {
@@ -33,7 +35,7 @@ installSessionRouteCommonModuleMocks({
     modal: async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module,
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        const boundary = createExpoRouterMock({ router: { replace: routerReplaceSpy } });
+        const boundary = createExpoRouterMock({ router: { replace: routerReplaceSpy, push: routerPushSpy } });
         return { ...boundary.module, useLocalSearchParams: () => routeParams };
     },
     nativeNavigation: async () => {
@@ -72,6 +74,7 @@ beforeEach(() => {
     routeParams = { discussionId: 'discussion-1', serverId: runtime.serverId };
     routeFocused = true;
     routerReplaceSpy.mockClear();
+    routerPushSpy.mockClear();
 });
 afterEach(async () => { await homes.reset(); });
 
@@ -275,6 +278,51 @@ describe('DiscussionRouteScreen', () => {
         } finally {
             publishAppliedActiveServerRuntimeAvailability(true);
             await screen?.unmount();
+        }
+    });
+
+    it('keeps Participants and management reachable on a Classic phone and retains the draft in Cockpit', async () => {
+        Object.assign(viewport, { width: 390, height: 844 });
+        const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
+            credentials: runtime.credentials, active: false });
+        answerDiscussionThreadForTests(homes, serverId, { accountId: 'account-a', loseCreate: false, loseFirstRejoin: false });
+        const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+        const client = createDiscussionClient({ scope: runtime.accountScope!, availability: 'available' });
+        const created = await client.create({ creationLocalId: 'classic-phone-create', messageLocalId: 'classic-phone-message',
+            title: 'Phone discussion', content: { v: 1, parts: [{ t: 'text', text: 'First message' }] } });
+        expect(created.kind).toBe('succeeded');
+        routeParams = { discussionId: 'committed-thread', serverId };
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        getStorage().getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' });
+        const restorePopoverWebGlobals = withPopoverWebGlobals();
+        const dimensions = vi.spyOn(Dimensions, 'get').mockImplementation(() => viewport);
+        const screen = await renderDiscussionRoute();
+        try {
+            await waitForHomeGovernance(() => expect(hostText(screen.findHostByTestId('session-discussion-message-content-committed-root'))).toContain('First message'));
+            expect(screen.findByType(SurfaceStateSizeProvider).props.size).toBe('phone');
+            await screen.pressByTestIdAsync('discussion-participants-toggle');
+            expect(screen.findByTestId('discussion-participants-panel')).not.toBeNull();
+            await screen.pressByTestIdAsync('discussion-participants-done');
+
+            const { PageHeaderMenu } = await import('@/components/ui/layout/PageHeaderEntityParts');
+            const menu = screen.findAllByType(PageHeaderMenu).find(node => node.props.triggerTestID === 'session-discussion-actions-menu');
+            expect(menu?.props.actions.map((action: { id: string }) => action.id)).toEqual(expect.arrayContaining(['rename', 'storage']));
+            await act(async () => menu!.props.actions.find((action: { id: string }) => action.id === 'storage').onSelect());
+            expect(routerPushSpy).toHaveBeenCalledWith(expect.stringContaining('/discussions/storage?serverId='));
+            await act(async () => screen.changeTextByTestId('new-session-composer-input', 'Keep this draft'));
+            await act(async () => getStorage().getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' }));
+            expect(screen.findByTestId('new-session-composer-input')?.props.value).toBe('Keep this draft');
+            expect(screen.findAllByTestId('discussion-participants-toggle')).toHaveLength(0);
+            await act(async () => getStorage().getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' }));
+            const classicMenu = screen.findAllByType(PageHeaderMenu).find(node => node.props.triggerTestID === 'session-discussion-actions-menu');
+            await act(async () => classicMenu!.props.actions.find((action: { id: string }) => action.id === 'rename').onSelect());
+            expect(screen.findByTestId('session-discussion-rename-input')?.props.value).toBe('Phone discussion');
+        } finally {
+            await screen.unmount();
+            dimensions.mockRestore();
+            restorePopoverWebGlobals();
+            getStorage().getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'classic' });
         }
     });
 

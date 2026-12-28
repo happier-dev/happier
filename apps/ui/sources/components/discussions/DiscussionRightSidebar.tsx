@@ -210,7 +210,8 @@ export function DiscussionPaneHost(props: Readonly<{
     });
     const execute = useMountedScopeActionCommand(navigation.scope);
     const selectKeyboardTab = React.useCallback((id: string) => selectDiscussionNavigationItem(execute, navigation, id), [execute, navigation]);
-    useRightSidebarKeyboardCommands(navigation.items, selectKeyboardTab, phone || props.paneEnabled !== false);
+    const panelsEnabled = phone || props.paneEnabled !== false;
+    useRightSidebarKeyboardCommands(navigation.items, selectKeyboardTab, panelsEnabled);
     const adapters = React.useMemo(() => {
         const render = ({ scopeId }: Readonly<{ scopeId: string }>) => <DiscussionNavigationContext.Provider value={navigation}>
             <DiscussionRightSidebar scopeId={scopeId} store={store} /></DiscussionNavigationContext.Provider>;
@@ -232,7 +233,7 @@ export function DiscussionPaneHost(props: Readonly<{
         return { sidebar, pane, details };
     }, [store, navigation, items, props.scope?.serverId]);
     return (
-        <DiscussionRightSidebarPanelsContext.Provider value={store}>
+        <DiscussionRightSidebarPanelsContext.Provider value={panelsEnabled ? store : null}>
             <DiscussionNavigationContext.Provider value={navigation}>
             <DiscussionPhoneSurfacePresentation items={items} store={store} surface={surface} onBackToThread={props.onBackToThread}
                 main={<AppPaneScopeHost
