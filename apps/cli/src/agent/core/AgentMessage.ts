@@ -64,6 +64,8 @@ type AcpToolChildObservationProjector = NonNullable<AcpSessionUpdateCodec['proje
  * Tool call message - agent is calling a tool
  */
 export interface ToolCallMessage {
+  /** A native transcript event can belong to the conversation beyond the foreground turn. */
+  sessionScoped?: true;
   type: 'tool-call';
   toolName: string;
   args: unknown;
@@ -91,6 +93,7 @@ export interface ToolProgressMessage {
  * Tool result message - result from a tool call
  */
 export interface ToolResultMessage {
+  sessionScoped?: true;
   type: 'tool-result';
   /** Native results correlate by call id and need not repeat the tool name. */
   toolName?: string;

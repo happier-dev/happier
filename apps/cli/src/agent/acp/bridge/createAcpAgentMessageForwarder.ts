@@ -1,4 +1,4 @@
-import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { isAsyncSubAgentLaunchToolResult, namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { ACPMessageData, ACPProvider } from '../../../api/session/sessionMessageTypes';
 import {
   carriesLiveToolOutput,
@@ -27,6 +27,7 @@ export function createAcpAgentMessageForwarder(params: {
   sidechainId?: string;
   makeId: () => string;
   thinkingDeltaCoalesceWindowMs?: number;
+  keepSessionScopedCallsOnTurnEnd?: boolean;
   /** Shows a running tool's output in its call's row without storing it. */
   live?: Readonly<{
     policy: LiveToolOutputPolicy;
@@ -35,6 +36,7 @@ export function createAcpAgentMessageForwarder(params: {
 }): {
   forward: (msg: AgentMessage) => void;
   flush: () => void;
+  settleUnansweredTools: (reason: 'cancelled' | 'failed') => void;
   dispose: () => void;
 } {
   const sidechainId = params.sidechainId;
@@ -50,7 +52,7 @@ export function createAcpAgentMessageForwarder(params: {
   const terminalToolCallId = ns('happier:terminal-output');
   let terminalToolCallSent = false;
   const suppressedThinkToolCallIds = new Set<string>();
-  const runningCallRowIds = new Map<string, string>();
+  const runningCalls = new Map<string, { rowId: string; sessionScoped?: true }>();
   const unansweredCallIds = new Set<string>();
   const liveToolOutput = createLiveToolOutputJoiner();
   let pendingThinkingDelta = '';
@@ -108,8 +110,29 @@ export function createAcpAgentMessageForwarder(params: {
   const dispose = (): void => {
     clearThinkingDeltaTimer();
     pendingThinkingDelta = '';
-    for (const callId of runningCallRowIds.keys()) liveToolOutput.settle(callId);
-    runningCallRowIds.clear();
+    for (const callId of runningCalls.keys()) liveToolOutput.settle(callId);
+    runningCalls.clear();
+  };
+
+  // A real result that arrives after this fallback still owns the row.
+  const settleUnansweredTools = (reason: 'cancelled' | 'failed', keepSessionScoped = false): void => {
+    flushPendingThinkingDelta();
+    for (const [callId, row] of runningCalls) {
+      if (keepSessionScoped && row.sessionScoped) continue;
+      runningCalls.delete(callId);
+      liveToolOutput.settle(callId);
+      unansweredCallIds.add(callId);
+      forwardAcpToolResult({
+        sendAcp: params.sendAcp,
+        provider: params.provider,
+        callId,
+        output: buildUnansweredToolResultOutput(reason),
+        id: params.makeId(),
+        isError: true,
+        ...(sidechainId ? { sidechainId } : {}),
+        ...(row.sessionScoped ? { meta: { source: 'runtime', runtimeEventKind: 'tool-result' } } : {}),
+      });
+    }
   };
 
   const ensureTerminalToolCall = (): void => {
@@ -144,22 +167,7 @@ export function createAcpAgentMessageForwarder(params: {
       }
       case 'status':
         if (msg.status === 'stopped' || msg.status === 'error') {
-          flushPendingThinkingDelta();
-          // A call can't outlive its turn. A result that still comes replaces this one.
-          for (const callId of runningCallRowIds.keys()) {
-            liveToolOutput.settle(callId);
-            unansweredCallIds.add(callId);
-            forwardAcpToolResult({
-              sendAcp: params.sendAcp,
-              provider: params.provider,
-              callId,
-              output: buildUnansweredToolResultOutput(msg.status === 'stopped' ? 'cancelled' : 'failed'),
-              id: params.makeId(),
-              isError: true,
-              ...(sidechainId ? { sidechainId } : {}),
-            });
-          }
-          runningCallRowIds.clear();
+          settleUnansweredTools(msg.status === 'stopped' ? 'cancelled' : 'failed', params.keepSessionScopedCallsOnTurnEnd);
         }
         return;
       case 'permission-response':
@@ -179,8 +187,8 @@ export function createAcpAgentMessageForwarder(params: {
         }
         const rowId = msg.localId ?? params.makeId();
         const callId = ns(msg.callId);
-        const isSnapshot = sidechainId !== undefined && runningCallRowIds.has(callId);
-        runningCallRowIds.set(callId, rowId);
+        const isSnapshot = sidechainId !== undefined && (msg.sessionScoped || runningCalls.has(callId));
+        runningCalls.set(callId, { rowId, sessionScoped: msg.sessionScoped });
         forwardAcpToolCall({
           sendAcp: params.sendAcp,
           provider: params.provider,
@@ -200,7 +208,7 @@ export function createAcpAgentMessageForwarder(params: {
       case 'tool-progress': {
         const { live } = params;
         const callId = ns(msg.callId);
-        const localId = runningCallRowIds.get(callId);
+        const localId = runningCalls.get(callId)?.rowId;
         if (!live || localId === undefined) return;
         const sendSnapshot = (): void => {
           const snapshot = projectLiveToolSnapshot(msg.progress, undefined, live.policy.redact);
@@ -213,26 +221,32 @@ export function createAcpAgentMessageForwarder(params: {
         return;
       }
 
-      case 'tool-result':
+      case 'tool-result': {
         flushPendingThinkingDelta();
-        liveToolOutput.settle(ns(msg.callId));
-        runningCallRowIds.delete(ns(msg.callId));
-        if (suppressedThinkToolCallIds.has(ns(msg.callId))) {
-          suppressedThinkToolCallIds.delete(ns(msg.callId));
-          return;
+        const callId = ns(msg.callId);
+        if (suppressedThinkToolCallIds.delete(callId)) return;
+        const sessionScoped = msg.sessionScoped || runningCalls.get(callId)?.sessionScoped;
+        const launchAcknowledged = sessionScoped && !msg.isError && isAsyncSubAgentLaunchToolResult(msg.result);
+        if (!launchAcknowledged) {
+          liveToolOutput.settle(callId);
+          runningCalls.delete(callId);
         }
+        const wasUnanswered = unansweredCallIds.has(callId);
+        if (wasUnanswered && launchAcknowledged) return;
+        unansweredCallIds.delete(callId);
         forwardAcpToolResult({
           sendAcp: params.sendAcp,
           provider: params.provider,
-          callId: ns(msg.callId),
+          callId,
           output: msg.result,
           id: params.makeId(),
           ...(msg.localId ? { localId: msg.localId } : {}),
-          ...(typeof (msg as any).isError === 'boolean' ? { isError: (msg as any).isError } : {}),
+          ...(msg.isError === undefined ? {} : { isError: msg.isError }),
           ...(sidechainId ? { sidechainId } : {}),
-          ...(unansweredCallIds.delete(ns(msg.callId)) ? { meta: { source: 'runtime', runtimeEventKind: 'tool-result' } } : {}),
+          ...(wasUnanswered || sessionScoped ? { meta: { source: 'runtime', runtimeEventKind: 'tool-result' } } : {}),
         });
         return;
+      }
 
       case 'permission-request': {
         flushPendingThinkingDelta();
@@ -353,5 +367,5 @@ export function createAcpAgentMessageForwarder(params: {
     }
   };
 
-  return { forward, flush: flushPendingThinkingDelta, dispose };
+  return { forward, flush: flushPendingThinkingDelta, settleUnansweredTools, dispose };
 }

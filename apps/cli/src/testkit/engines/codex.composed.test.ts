@@ -3,6 +3,7 @@ import { copyFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ExecutionRunCancelTurnResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import { applyReducedMessages } from '@happier-dev/session-core';
 import type { Message } from '@happier-dev/session-core/messages';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
@@ -620,6 +621,78 @@ it('answers Codex question choices through the Session without treating answer l
 describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => {
   const parent = { threadId: '$conversation', turnId: '$turn' };
 
+  it.each(surface === 'Run' ? [false, true] : [false])('stops running helpers and can answer another message (attached: %s)', attached => withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const events: AgentSessionRuntimeEvent[] = [];
+    const observed = withRuntimeObserver(engine, event => { events.push(event); });
+    const conversation = surface === 'Session'
+      ? await openSession(observed, 'First message')
+      : await startRun(observed, 'First message', attached ? { attached: createRunParentSession(observed) } : {});
+    const custody = surface === 'Session' ? installChildCustodyHttpBoundary() : undefined;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      // Codex 0.177.3 reports subAgentActivity and a separate turn for each helper.
+      const launchChild = async (threadId: string, turnId: string, interruptible: boolean) => {
+        const request = vendor.openChildModelRequest(threadId, turnId, interruptible);
+        await vendor.replay!([
+          { method: 'item/started', params: { ...parent, item: { id: threadId, type: 'subAgentActivity',
+            kind: 'started', agentThreadId: threadId, agentPath: '/root/helper' } } },
+          { method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } },
+        ]);
+        return request;
+      };
+      const stopped = await launchChild('running-child', 'running-turn', true);
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-call' && event.toolName === 'SubAgent')).toHaveLength(1));
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(stopped.aborted()).toBe(false);
+
+      await conversation.send('Message to stop');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      const refused = await launchChild('refused-child', 'refused-turn', false);
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-call' && event.toolName === 'SubAgent')).toHaveLength(2));
+      await conversation.stop();
+      expect(await conversation.outcome()).toEqual({ status: 'cancelled', reason: '' });
+      await vi.waitFor(() => expect(stopped.aborted()).toBe(true));
+      expect(refused.receivedInterrupt()).toBe(true);
+      expect(refused.aborted()).toBe(false);
+      // The helper can acknowledge Stop after the foreground turn has settled.
+      stopped.settle();
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-result'
+        && (event.toolCallId === JSON.stringify(['running-child', 'running-turn'])
+          || event.toolCallId === JSON.stringify(['refused-child', 'refused-turn'])))).toEqual([
+        expect.objectContaining({ kind: 'tool-result', output: expect.objectContaining({ threadId: 'running-child', status: 'interrupted' }) }),
+      ]));
+      // A standalone Run has no Session transcript in which to materialize tool cards.
+      if (surface === 'Session' || attached) await vi.waitFor(() => {
+        const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+        const state = createReducer();
+        const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+        const cards = sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+        const statuses = cards.flatMap(card => card.kind === 'tool-call'
+          ? [{ id: card.tool.id, status: resolveToolStatusIndicatorKind(card.tool) }] : []);
+        const callId = (threadId: string, turnId: string) => {
+          const id = JSON.stringify([threadId, turnId]);
+          return sidechainId ? namespaceSidechainCallId({ sidechainId, toolCallId: id }) : id;
+        };
+        expect(statuses).toContainEqual({ id: callId('running-child', 'running-turn'), status: 'stopped' });
+        expect(statuses).toContainEqual({ id: callId('refused-child', 'refused-turn'), status: 'running' });
+      });
+      if (custody) await vi.waitFor(() => expect(custody.writes).toContainEqual(expect.objectContaining({ status: 'aborted' })));
+      await vi.waitFor(() => expect(conversation.working).toBe(false));
+      await conversation.send('Message after Stop');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+      expect(vendor.prompts[2]?.conversation).toBe(vendor.prompts[0]?.conversation);
+      await vendor.say('Answer after Stop');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(conversation.shown()).toContain('Answer after Stop');
+    } finally {
+      custody?.restore();
+      await conversation.dispose();
+    }
+  }));
+
   it('shows an activity-only child and sends the person’s approval back to Codex', async () => {
     await withCodexEngine(async engine => {
       const { vendor } = engine;
@@ -689,6 +762,61 @@ describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => 
     });
   });
 });
+
+it.each(['one-time completion', 'kept Run Stop', 'runtime exit'] as const)(
+  'settles a pending helper card in an attached Run after %s',
+  ending => withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun(engine, 'Start a helper', {
+      attached: createRunParentSession(engine),
+      ...(ending === 'one-time completion' ? { bounded: true, delegatedByParent: true, notifyParentOnCompletion: false } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('Starting a helper.');
+      vendor.openChildModelRequest('pending-child', 'pending-turn', false);
+      await vendor.replay!([
+        { method: 'item/started', params: { threadId: '$conversation', turnId: '$turn',
+          item: { id: 'pending-child', type: 'subAgentActivity', kind: 'started',
+            agentThreadId: 'pending-child', agentPath: '/root/helper' } } },
+        { method: 'turn/started', params: { threadId: 'pending-child', turn: { id: 'pending-turn', status: 'inProgress' } } },
+      ]);
+      const readHelper = () => {
+        const { rows, agentState, sidechainId } = run.readAppTranscriptSources();
+        expect(sidechainId).toBeDefined();
+        const state = createReducer();
+        reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+        const callId = namespaceSidechainCallId({
+          sidechainId: sidechainId!, toolCallId: JSON.stringify(['pending-child', 'pending-turn']),
+        });
+        const card = projectSidechainMessages(state, sidechainId!).find(message =>
+          message.kind === 'tool-call' && message.tool.id === callId);
+        return card?.kind === 'tool-call' ? card.tool : undefined;
+      };
+      await vi.waitFor(() => expect(readHelper()?.state).toBe('running'));
+
+      const summary = 'The foreground work is finished.';
+      if (ending === 'one-time completion') await vendor.say(`${summary}\n\n${JSON.stringify({ summary, deliverables: [] })}`);
+      await vendor.finishTurn();
+      if (ending === 'one-time completion') {
+        await run.waitForRunTerminal();
+        expect(run.readRun()?.status).toBe('succeeded');
+      } else {
+        expect(await run.outcome()).toMatchObject({ status: 'completed' });
+        expect(readHelper()?.state).toBe('running');
+        if (ending === 'kept Run Stop') {
+          expect(await run.stopAppRun()).toMatchObject({ ok: true, status: 'cancelled' });
+        } else {
+          vendor.endConnection();
+          await vi.waitFor(() => expect(run.readRun()?.lifecycle?.state).toBe('recoverable'));
+        }
+      }
+      await vi.waitFor(() => expect(readHelper()?.state).toBe('error'));
+    } finally {
+      await run.dispose();
+    }
+  }),
+);
 
 it('finishes a Session-attached Codex Run when durable child publication is unavailable', async () => {
   await withCodexEngine(async engine => {

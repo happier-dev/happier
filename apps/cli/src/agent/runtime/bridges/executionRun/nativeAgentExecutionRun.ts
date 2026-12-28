@@ -860,18 +860,18 @@ function sessionEventToHostMessage(
 ): AgentMessage | null {
     switch (event.kind) {
         case 'tool-call':
-            return event.turnId !== undefined && event.sidechainId === undefined
-                ? { type: 'tool-call', callId: event.toolCallId, toolName: event.toolName, args: event.input }
-                : null;
+            if (event.sidechainId !== undefined) return null;
+            return { type: 'tool-call', callId: event.toolCallId, toolName: event.toolName, args: event.input,
+                ...(event.turnId === undefined ? { sessionScoped: true } : {}) };
         case 'tool-progress':
             return event.turnId !== undefined && event.sidechainId === undefined
                 ? { type: 'tool-progress', callId: event.toolCallId, progress: event.progress }
                 : null;
         case 'tool-result':
-            return event.turnId !== undefined && event.sidechainId === undefined
-                ? { type: 'tool-result', callId: event.toolCallId, result: event.output,
-                    ...(event.isError === undefined ? {} : { isError: event.isError }) }
-                : null;
+            if (event.sidechainId !== undefined) return null;
+            return { type: 'tool-result', callId: event.toolCallId, result: event.output,
+                ...(event.turnId === undefined ? { sessionScoped: true } : {}),
+                ...(event.isError === undefined ? {} : { isError: event.isError }) };
         case 'message-delta':
             if (event.turnId === undefined || event.sidechainId !== undefined) return null;
             return event.channel === 'assistant'

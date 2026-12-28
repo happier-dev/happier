@@ -99,6 +99,7 @@ export async function settleExecutionRunController(args: Readonly<{
       if (args.controller.kind === 'backend') {
         const { controller, runId } = args;
         const { backend } = controller;
+        controller.settleToolTranscript?.(args.failure ? 'failed' : 'cancelled');
         // Keep the exact permission binding available to its cleanup. A delayed
         // Home write cannot hold provider disposal or terminal waiters open.
         void Promise.resolve()

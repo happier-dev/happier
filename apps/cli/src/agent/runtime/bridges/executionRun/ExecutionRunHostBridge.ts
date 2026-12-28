@@ -1182,7 +1182,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     controller.cancelled = true;
     if (canReopen) {
       this.runs.set(runId, { ...run, inputTurns });
-      await settleExecutionRunController({ runId, controller, controllers: this.controllers });
+      await settleExecutionRunController({ runId, controller, controllers: this.controllers,
+        failure: createExecutionRunDiagnosticError(
+          event.diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' }, event.emittedAtMs, run.backendId,
+        ),
+      });
       this.emitPublicStateUpdated(runId);
       if (run.sessionId !== null) await this.reconcilePendingExecutionRunTarget(runId);
       return;

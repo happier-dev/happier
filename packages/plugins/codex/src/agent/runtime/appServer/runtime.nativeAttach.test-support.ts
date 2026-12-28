@@ -110,7 +110,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   goalRead?: () => Record<string, unknown> | null | undefined;
   goalThreadsVisibleOnlyWhenLoaded?: boolean;
   onTurnStart?: (input: Readonly<{ socket: WebSocket; params: Record<string, unknown>; turnId: string }>) => void | Promise<void>;
-  onTurnInterrupt?: () => boolean;
+  onTurnInterrupt?: (params: Record<string, unknown>) => boolean;
+  onChildTurnInterrupt?: (params: Record<string, unknown>) => { error?: { code: number; message: string } } | undefined;
   turnCompletedBeforeInterrupt?: () => boolean;
   beforeTurnStartResponse?: () => Promise<void>;
   beforeTurnInterruptResponse?: () => Promise<void>;
@@ -325,8 +326,12 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         }
       } else if (message.method === 'turn/interrupt') {
         const turn = turns.find((entry) => entry.id === params.turnId);
-        if (!turn) throw new Error('Cannot interrupt an unknown fixture turn');
-        if (options.turnCompletedBeforeInterrupt?.()) {
+        const childInterrupt = options.onChildTurnInterrupt?.(params);
+        if (childInterrupt) {
+          error = childInterrupt.error;
+        } else if (!turn) {
+          error = { code: -32600, message: 'no active turn to interrupt' };
+        } else if (options.turnCompletedBeforeInterrupt?.()) {
           turn.status = 'completed';
           error = { code: -32600, message: 'no active turn to interrupt' };
         } else turn.status = 'interrupted';
@@ -372,7 +377,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         socket.send(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));
       }
       if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId });
-      if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.()) {
+      if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.(params)) {
         emitNotification('turn/completed', { threadId: params.threadId, turn: { id: params.turnId, status: 'interrupted' } });
       }
       if (message.method === 'thread/realtime/start') {

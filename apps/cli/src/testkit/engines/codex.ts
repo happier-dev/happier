@@ -39,6 +39,7 @@ type CodexEngine = SimulatedEngine & {
     requestUserInput(questions: unknown[]): Promise<unknown>;
     endConnection(): void;
     finishWithoutTerminal(): void;
+    openChildModelRequest(threadId: string, turnId: string, interruptible: boolean): { aborted(): boolean; receivedInterrupt(): boolean; settle(): void };
     emitStdout(line: string): void;
     failTurn(message: string): void;
   };
@@ -62,6 +63,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   let completedBeforeInterrupt = false;
   let interruptResponse: Promise<void> | undefined;
   const recordedThreads = new Set<string>();
+  const childModelRequests = new Map<string, { turnId: string; abort: AbortController; interruptible: boolean }>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const codex = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });
@@ -153,6 +155,15 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         get stops() { return sent('turn/interrupt').length; }, get running() { return running; },
         holdInterruptResponse(release) { interruptResponse = release; },
         finishWithoutTerminal() { completedBeforeInterrupt = true; },
+        openChildModelRequest(threadId, turnId, interruptible) {
+          const abort = new AbortController();
+          childModelRequests.set(threadId, { turnId, abort, interruptible });
+          return {
+            aborted: () => abort.signal.aborted,
+            settle: () => emitNotification('turn/completed', { threadId, turn: { id: turnId, status: 'interrupted' } }),
+            receivedInterrupt: () => sent('turn/interrupt').some(params => params.threadId === threadId && params.turnId === turnId),
+          };
+        },
         async say(text, use) {
           const { threadId, turnId } = readNative();
           const item = { id: `message-${++calls}`, type: 'agentMessage', text };
@@ -288,7 +299,18 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       completedBeforeInterrupt = false;
       return completed;
     },
-    onTurnInterrupt: () => {
+    onChildTurnInterrupt: ({ threadId, turnId }) => {
+      const child = typeof threadId === 'string' ? childModelRequests.get(threadId) : undefined;
+      if (!child) return undefined;
+      if (child.turnId !== turnId || !child.interruptible) {
+        return { error: { code: -32600, message: 'no active turn to interrupt' } };
+      }
+      child.abort.abort();
+      return {};
+    },
+    onTurnInterrupt: ({ threadId }) => {
+      if (typeof threadId === 'string' && childModelRequests.has(threadId)) return true;
+      if (threadId !== native?.threadId) return false;
       const replay = recordedStop;
       recordedStop = undefined;
       replay?.();

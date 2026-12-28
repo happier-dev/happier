@@ -199,7 +199,14 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     provider: args.parentProvider,
     sidechainId: args.sidechainId,
     makeId: () => randomUUID(),
+    keepSessionScopedCallsOnTurnEnd: args.runs.get(args.runId)?.runClass === 'long_lived',
   });
+  args.ctrl.settleToolTranscript = reason => {
+    // Let accepted events already in the host queue reach the forwarder. Retirement does not wait on Home.
+    args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(args.ctrl, async () => {
+      forwarder.settleUnansweredTools(reason);
+    });
+  };
   let permissionCapability: ExecutionRunPermissionCapability = args.ctrl.backend.permissionCapability ?? 'static';
   let outputTurnEpoch = args.ctrl.turnEpoch;
   let assistantOutput = createAssistantTurnOutput();

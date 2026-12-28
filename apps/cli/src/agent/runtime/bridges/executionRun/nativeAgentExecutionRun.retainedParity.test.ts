@@ -532,7 +532,7 @@ describe('native Session Run parity', () => {
             await expect(host.waitForTurnCompletion!()).rejects.toMatchObject({ code: 'native_terminal_host_unavailable' });
         } finally { await host.dispose(); }
     });
-    it('projects only proven foreground text and tool facts into the Run', async () => {
+    it('projects foreground text and top-level tool facts into the Run', async () => {
         let publishRuntimeEvent: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         const turnId = 'run-scope-turn-1';
         // An arbitrary installed Agent is the external boundary; host admission and projection stay real.
@@ -570,6 +570,7 @@ describe('native Session Run parity', () => {
             for (const { label, scope } of [
                 { label: 'session', scope: {} },
                 { label: 'sidechain', scope: { turnId, sidechainId: 'child' } },
+                { label: 'session-sidechain', scope: { sidechainId: 'child' } },
                 { label: 'older', scope: { turnId: 'older-turn' } },
                 { label: 'foreground', scope: { turnId } },
             ]) {
@@ -591,6 +592,8 @@ describe('native Session Run parity', () => {
                 { type: 'model-output', fullText: 'foreground final answer', messageId: 'foreground-assistant' },
             ]);
             expect(messages.filter(message => message.type === 'tool-call' || message.type === 'tool-result')).toEqual([
+                { type: 'tool-call', callId: 'session-tool', toolName: 'read_file', args: ['README.md'], sessionScoped: true },
+                { type: 'tool-result', callId: 'session-tool', result: null, sessionScoped: true },
                 { type: 'tool-call', callId: 'foreground-tool', toolName: 'read_file', args: ['README.md'] },
                 { type: 'tool-result', callId: 'foreground-tool', result: null },
             ]);

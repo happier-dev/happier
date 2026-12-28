@@ -1975,8 +1975,8 @@ export function createCodexAppServerRuntime(
     parentThreadId: () => threadId,
     subagents: params.host.subagents,
     logger: params.host.logger,
-    // Runs deliver child transcript events under the host's active parent turn.
-    publish: (event) => publishRuntimeEvent(params.happierSessionId === undefined && pendingTurn
+    // Runs route live helper text through the active turn. Helper cards have an independent lifecycle.
+    publish: (event) => publishRuntimeEvent(event.kind === 'message-delta' && params.happierSessionId === undefined && pendingTurn
       ? { ...event, turnId: pendingTurn.sessionTurnId }
       : event),
     observeReasoning: observeAssistantReasoningNotification,
@@ -3785,6 +3785,14 @@ export function createCodexAppServerRuntime(
       return;
     }
     activeTurn.interruptionReason = reason;
+    if (client) {
+      // Helpers have independent turns and can outlive the parent turn that launched them.
+      for (const { threadId, turnId } of nativeChildren.readRunningChildren()) {
+        void requestCodexTurnInterrupt({ client, logger: params.host.logger, threadId, turnId }).catch(error => {
+          params.host.logger.warn('Codex child turn interrupt failed', buildCodexAppServerSafeErrorIdentity(error));
+        });
+      }
+    }
     const agentTurnId = activeTurn.agentTurnId;
     if (!agentTurnId) {
       preAckCancelledTurns.add(activeTurn);
