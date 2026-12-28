@@ -3,7 +3,6 @@ import type { CSSProperties } from 'react';
 import { DownloadBadges } from '../components/DownloadBadges';
 import { DownloadStats } from '../components/DownloadStats';
 import { InstallCommand } from '../components/InstallCommand';
-import { VerifyInstaller } from '../components/VerifyInstaller';
 import {
     ANDROID_APK_URL,
     ANDROID_PLAY_URL,
@@ -326,13 +325,12 @@ export function R11DownloadPage() {
                         </div>
 
                         <div className="dl-cli-box">
-                            <Island name="install-command" component={InstallCommand} />
+                            <Island name="install-command" component={InstallCommand} props={{ showVerification: true }} />
                             <p style={{ fontSize: 15, lineHeight: 1.6, color: 'var(--fg-2)', maxWidth: '64ch' }}>
                                 The command adapts to your platform: PowerShell on Windows, curl-to-bash everywhere else.
                                 Neither needs root, and both verify what they fetch (checksums and minisign signatures)
                                 before running any of it.
                             </p>
-                            <VerifyInstaller />
                         </div>
 
                         <ul

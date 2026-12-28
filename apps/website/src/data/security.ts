@@ -212,13 +212,7 @@ export const SECURITY_INVISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
     {
         id: 'code',
         title: 'Your repository',
-        // NOT "never sent". Verified false: docs features/git.mdx:213 — "Direct file
-        // preview, file download, folder download, and review/diff loading all use the
-        // same transfer/decryption path for session workspace data." A reader who has
-        // downloaded a folder from the app would catch it, on the page where being
-        // caught costs most. The true claim is narrower and still strong: the repo is
-        // never synced or mirrored, and anything that does move is sealed like the rest.
-        body: 'Your repository is never synced or mirrored. The agent reads and writes files on the computer it runs on, and that computer stays the only full copy. When you ask for a file, a folder or a diff, it travels the same sealed path as everything else, because you asked for it, not because Happier keeps a copy.',
+        body: 'During an ordinary encrypted session, your repository stays on the computer running the agent, where it reads and writes files. When you request a file, folder or diff, it is encrypted for your device so the relay cannot read it. If you choose a handoff that copies or syncs files, the selected workspace files transfer to another computer you choose. A handoff without moving files leaves the workspace files in place.',
     },
 ];
 
@@ -236,8 +230,8 @@ export const SECURITY_KEYS: ReadonlyArray<string> = [
     'This is why a brand-new browser can sign in to your account and still show you nothing from last week. Signing in proves who you are to the Home. Reading an old session needs the key, and the key is not on the Home to send. Restoring the device is the step that moves it, from a device that already has it, from the secret key you kept, or with a password you set.',
     'It also means the loss case is real and worth stating once: if every signed-in device, the secret key and any password you set are gone, the encrypted sessions cannot be recovered by us or by anyone. A Home that could hand them back would be a Home that could read them.',
     'Re-pairing an existing Machine preserves its Machine identity and session history without creating a duplicate. Signing out a device is a separate action that refuses its next request to your Home without deleting what is already on that device. For eligible off-site backups, you can add Backup Vault with customer-held recovery material.',
-    'A computer your Team makes for you starts without your encryption key when your account is encrypted. Ordinary Sessions work there. You can choose Give full access on its page: this computer then gets your encryption key. It is sent through this Home, so choose this only if you trust the people who run it.',
     'If your device cannot independently verify a shared Machine’s key, its identity comes from your Home. A compromised Home could substitute that key.',
+    'A computer your Team makes for you starts without your encryption key when your account is encrypted. Ordinary Sessions work there. You can choose Give full access on its page: this computer then gets your encryption key. It is sent through this Home, so choose this only if you trust the people who run it.',
 ];
 
 /** Pairing: direct QR possession and optional Home-owned approval are distinct. */

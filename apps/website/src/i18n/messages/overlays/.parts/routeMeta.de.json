@@ -120,7 +120,7 @@
   },
   "/features/terminal": {
     "title": "Claude Code und Codex im Terminal – und in der App",
-    "description": "Fahr Claude Code, Codex oder OpenCode in ihrer eigenen TUI und verfolg dieselbe Session vom Handy. Häng dich über tmux an oder gib sie zurück.",
+    "description": "Nutze Claude Code, Codex oder OpenCode im Terminal und verfolge dieselbe Session vom Handy. Sieh nach, wie du dich bei jedem Agent verbindest.",
     "ogTitle": "Behalt deine Claude-Code-, Codex- und OpenCode-Terminals – oder arbeite aus der App",
     "ogDescription": "Eine Session, zwei Frontends: die eigene TUI des Providers in deiner Shell und Happier auf dem Handy. Gleiche Session-ID, gleiches Transcript, gleiche Warteschlange auf beiden Seiten des Wechsels.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."

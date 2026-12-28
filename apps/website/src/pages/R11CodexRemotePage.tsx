@@ -26,11 +26,11 @@ const FAQ_ITEMS = [
     },
     {
         q: 'How does live TUI handoff work for Codex in Happier?',
-        a: 'Start a Codex session from your phone or desktop app, then run `happier attach <session-id>` on that computer to enter Codex’s own TUI on the same session inside tmux. Local control is exclusive, so messages sent from the app while the TUI owns the turn wait in the pending queue until the turn finishes.',
+        a: 'On macOS and Linux with Codex CLI 0.131.0 or later, run `happier attach <session-id>` on the computer running your App Server session. The terminal and app stay connected to the same session. You can send messages and approve requests from the app while attached, and new messages wait for the active turn to finish. Earlier Codex versions and Windows can run remote App Server sessions without terminal attachment. ACP sessions do not offer local attachment.',
     },
     {
         q: 'How does account pooling work for Codex subscriptions and OpenAI keys?',
-        a: 'Connect multiple Codex subscriptions or OpenAI API keys you own, pick the profile at session start, and view quota snapshots in the auth picker. If you group accounts into a pool, automatic fallback stays bounded (at most once per turn and three times per session hour by default), and the same Codex credential can also be shared with OpenCode.',
+        a: 'Connect multiple Codex subscriptions or OpenAI API keys you own, pick the profile at session start, and view quota snapshots in the auth picker. If you group accounts into a pool, Happier can switch a running Codex session to another usable account. It defaults to the account whose long quota window resets first or whose non-renewing subscription ends first. The same Codex credential can also be shared with OpenCode.',
     },
     {
         q: 'Can I start a Session in Codex Cloud from Happier?',

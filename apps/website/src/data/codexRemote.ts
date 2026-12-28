@@ -212,36 +212,16 @@ export const CODEX_SECTION = {
             // (packages/protocol/src/connect/connectedServiceBindings.ts:3).
             // Codex consumes openai-codex + openai; OpenCode consumes
             // openai-codex, openai, claude-subscription and anthropic
-            // (packages/agents/src/manifest.ts). Switching is bounded:
-            // maxSwitchesPerTurn default 1, maxSwitchesPerSessionHour default 3
-            // (connectedServiceSchemas.ts:519-520). Quota snapshots exist for
-            // openai-codex, claude-subscription and gemini, behind the
-            // `connectedServices.quotas` gate (docs/features/connected-services.mdx).
-            // Was "Your accounts, pooled, with the meters showing." — a caption,
-            // not a heading. See the note on the matching card in comparison.ts.
-            // "load-balance" was here on the same mistaken reasoning as the
-            // comparison.ts card — see the full correction there. Short version:
-            // `least_limited` orders failover candidates, it does not move work
-            // off a healthy account, and the product calls the feature
-            // "Automatic fallback". The schema rejects `round_robin` too, so
-            // that word must not appear here either.
-            //
-            // Worded differently from the comparison.ts card on purpose: the two
-            // are byte-identical today on two separately indexed pages, which is
-            // a duplicate-dek signal on pages deliberately kept from competing.
+            // (packages/agents/src/manifest.ts). Pools follow the qualified
+            // connected-account group policy. Automatic fallback chooses the
+            // next usable account when the active one hits a limit.
             title: 'Pick the account a session runs on, or pool several to fall back.',
-            body: 'Connect more than one profile per service — a personal Codex subscription and a work one, an OpenAI key — and pick which one a session runs on when you start it. Pools are pools of accounts rather than of agents: the same Codex subscription is usable by any agent that runs on it, OpenCode included. Where the quota surface is enabled, Codex, Claude and Gemini profiles carry a usage snapshot in the auth picker, so you can see what is left before committing a long run to it. When a pool does move a running session to another account, it is bounded — at most once a turn and three times a session hour by default — and mid-session switching is Claude Code and Codex only.',
+            body: 'Connect more than one profile per service — a personal Codex subscription and a work one, an OpenAI key — and pick which one a session runs on when you start it. Pools are pools of accounts rather than of agents: the same Codex subscription is usable by any agent that runs on it, OpenCode included. Where the quota surface is enabled, Codex, Claude and Gemini profiles carry a usage snapshot in the auth picker, so you can see what is left before committing a long run to it. Claude Code and Codex can switch mid-session. By default, the next usable account is the one whose long quota window resets first or whose non-renewing subscription ends first.',
         },
         {
             id: 'terminal',
-            // remote-dev/apps/docs/content/docs/providers/codex.mdx: "start the
-            // session from the Happier app… later run `happier attach
-            // <session-id>` from a terminal on that same machine… switch into
-            // local control". Codex local control is exclusive and tmux-backed
-            // (packages/agents/src/manifest.ts:140), and a message sent from the
-            // app while the TUI owns the session waits in the pending queue.
             title: 'Switch between the terminal and the app, mid-session.',
-            body: 'Start a Codex session from your phone, then run `happier attach <session-id>` on that computer and you are in Codex’s own TUI, in the same session, with the history already there. Or start it in the terminal and pick it up in the app. Codex’s local control is exclusive, so while the TUI has the session a message from the app waits in the pending queue until that turn finishes, aborts or exits — Happier will not type into a running turn, because that is how you lose work you wanted.',
+            body: 'On macOS and Linux with Codex CLI 0.131.0 or later, run `happier attach <session-id>` on the computer running your App Server session. The terminal and app stay connected to the same session. You can send messages and approve requests from the app while attached, and new messages wait for the active turn to finish.',
         },
         {
             id: 'machines',

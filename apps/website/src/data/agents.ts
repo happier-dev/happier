@@ -173,8 +173,9 @@ export type AgentFaqItem = {
  * Whether a session can move between your terminal and the app, read from
  * `localControl` in the shipped manifest (packages/agents/src/manifest.ts).
  *
- * Three entries declare an attach strategy that exists — claude and codex over
- * tmux, opencode over its own attach. Three more (kiro, cursor, grok) declare
+ * Three entries declare an attach strategy that exists — Claude Code over tmux,
+ * Codex over its App Server socket, and OpenCode over its own attach. Three more
+ * (kiro, cursor, grok) declare
  * `localControl.supported` with `attachStrategy: 'unsupported'`, which is not a
  * hand-off anyone can perform, and the remaining seven declare nothing at all.
  * Both of those collapse to 'none' here, because a page that distinguished them
@@ -514,7 +515,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         installKind: 'happier-managed-release',
         managedSource: 'openai/codex',
         runtime: {
-            localControl: { kind: 'tmux', topology: 'exclusive' },
+            localControl: { kind: 'provider-attach', topology: 'shared' },
             toolsDelivery: 'native-mcp',
             connectedServices: ['openai-codex', 'openai'],
             terminalPromptInjection: false,
@@ -524,8 +525,8 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'The openai/codex CLI runs on hardware you own, under your own ChatGPT subscription or API key. Happier is the window onto it from wherever you happen to be.',
         lead: [
             'Codex is the agent Happier launches in App Server mode by default, and the useful consequence is a refusal: if that mode is unavailable for a new session the launch fails instead of dropping quietly to something weaker, so ACP or MCP are choices you make on purpose rather than fallbacks that happen to you behind a session that then behaves differently from the last one.',
-            'What is at stake in that choice is written down rather than felt. On the default runtime a Codex conversation can be forked, rolled back to an earlier point, and asked whether a usage limit has cleared yet; pick the MCP or ACP runtime instead and the release drops all three, which is exactly why a quiet downgrade would be the wrong kindness. Codex also keeps a vendor TUI you can be handed back — `happier attach` gives you the real Codex interface on the session already running, and while that terminal holds it, anything you send from the app waits in the queue instead of arriving underneath your cursor.',
-            'It is also one of the two agents whose account can change mid-session. Connect a Codex subscription or an OpenAI key once, and a session that runs into a limit on one of them can be carried onto another profile in the same group instead of being abandoned — at most once a turn, and three times in a session hour, so it is a recovery rather than a rotation. The sign-in itself stays the vendor’s: the provider page runs `codex login` on the computer you chose, and the credential it writes stays there.',
+            'What is at stake in that choice is written down rather than felt. On the default runtime a Codex conversation can be forked, rolled back to an earlier point, and asked whether a usage limit has cleared yet; pick the MCP or ACP runtime instead and the release drops all three, which is exactly why a quiet downgrade would be the wrong kindness. With Codex CLI 0.131.0 or later on macOS and Linux, `happier attach` opens the Codex terminal on the running App Server session. You can still send messages and approve requests from the app. New messages wait for the active turn to finish.',
+            'It is also one of the two agents whose account can change mid-session. Connect a Codex subscription or an OpenAI key once, and a session that runs into a limit on one of them can be carried onto another profile in the same group. By default, Happier prefers the usable account whose long quota window resets first or whose non-renewing subscription ends first. The sign-in itself stays the vendor’s: the provider page runs `codex login` on the computer you chose, and the credential it writes stays there.',
         ],
         whatItDoes: [
             'Codex CLI is OpenAI’s terminal coding agent, shipped as a release binary from the openai/codex repository. `happier codex` starts that binary in the repository you point it at — same approval prompts, same working directory, same account as running it yourself.',
@@ -690,8 +691,8 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Copilot can use the GitHub login on its machine or a GitHub Connected Account you select in Happier. You can also select your own model Provider and keep that GitHub account for features such as code search and the GitHub MCP server.',
             'Machine-local sign-in follows the CLI on the computer running the Session. The CLI checks `COPILOT_GITHUB_TOKEN`, `GH_TOKEN` and `GITHUB_TOKEN` before falling back to a stored login or the GitHub CLI. Check the chosen machine when you use its local login.',
-            'Enable account status for your selected GitHub account to see its Copilot allowance during a running Session.',
-            'The thing that is easy to miss, and the thing worth having on a phone: your skills come with it. SKILL.md bundles under `.github/skills` in the repository and `~/.copilot/skills` on that computer are discovered as prompt assets, so the instructions you wrote for Copilot at your desk are in force in a session you started from a train. Tools go the other way — Copilot does not take MCP servers directly, so the ones you defined in Happier reach it through the `happier tools` shell bridge, as commands rather than as inventory, and the app shows you which surface a session got before it starts.',
+            'Enable account status for your selected GitHub account to see its Copilot allowance during a running Session. That account supplies GitHub access. If you also select a model from your own Provider, requests for that model use the Provider’s credentials while GitHub features keep using the selected GitHub account.',
+            'Copilot uses the skills in `.github/skills` in your repository and `~/.copilot/skills` on the computer running the session. When you select MCP servers for a session, Happier passes those settings to Copilot in a temporary launch file. A server you select for the session takes precedence over a global server with the same name. The global settings stay as they were, so you can keep a different setup in your own shell.',
         ],
         whatItDoes: [
             'GitHub ships a Copilot agent for the command line that works against a repository the way the other CLIs here do, on the Copilot entitlement you already have. `happier copilot` runs that binary under your GitHub identity.',
@@ -744,7 +745,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Qwen Code is an open-source coding agent for the terminal. It has its own authentication and model configuration, and Happier starts it with the environment on your machine.',
             'Qwen carries a single approval mode of its own, and Happier translates into it at launch rather than layering a policy of its own on top. The command is `qwen --acp --approval-mode`, and the value is `plan` when you chose Read-only or a plan mode, `auto-edit` for Safe YOLO, `yolo` when you have decided you do not want to be asked, and `default` the rest of the time. Change the setting in the app and that flag is what changes, so what the CLI enforces and what the app shows you cannot drift apart.',
-            'Sign-in is the same shape: Qwen keeps its authentication behind a slash command, so the provider page starts `qwen` on the computer you picked and types `/auth` into it for you. What Happier will not do is go rummaging afterwards to work out whether it took — some of these commands print credentials to a terminal, so the status probe is left off and the page says Unknown rather than reading something it should not. Tools reach it through the `happier tools` shell bridge instead of native MCP: the same surface, handed over as commands it can run.',
+            'Sign-in is the same shape: Qwen keeps its authentication behind a slash command, so the provider page starts `qwen` on the computer you picked and types `/auth` into it for you. What Happier will not do is go rummaging afterwards to work out whether it took — some of these commands print credentials to a terminal, so the status probe is left off and the page says Unknown rather than reading something it should not. Happier passes your configured MCP servers to Qwen Code when the session starts.',
         ],
         whatItDoes: [
             'Qwen Code is Alibaba’s terminal coding agent, distributed as an npm package. `happier qwen` starts it in your repository with the credentials the CLI already has, and does not put a model of its own in the path.',
@@ -984,7 +985,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         lead: [
             'Auggie is the agent whose two names catch people out. The CLI is Auggie; the vendor is Augment Code; the Happier documentation page is filed at `/providers/augment` and is the same page. Underneath the naming it is an npm install of `@augmentcode/auggie`, run under whichever Augment entitlement that computer is signed in with. Augment Code’s own framing is that it puts agentic coding “in your terminal, on your server, or anywhere your code runs”, which is the half of the product Happier is here for.',
             'Indexing is the setting to know about. Auggie can index a repository, and Happier does not turn that on for you: the flag is added only when `HAPPIER_AUGGIE_ALLOW_INDEXING` is set in the environment of the session, so a repository you have not decided about is one it has not indexed. It is opt-in per environment rather than a global preference, which is the right shape for the case where one of your computers holds work code and another does not.',
-            'Permissions are the other thing this integration does its own way, because Auggie wants them tool by tool. Happier expands a single choice into a `--permission` rule for every tool the CLI publishes — its editing and file tools, its process tools, web search and fetch, its task list, and its named sub-agents for reviewing code, building components, designing databases and writing tests. Read-only adds Auggie’s own ask mode and then denies the editing and process tools by name on top of it, rather than trusting one flag to cover both. Tools going the other way arrive through the `happier tools` shell bridge, since Auggie takes no MCP inventory directly.',
+            'Permissions are the other thing this integration does its own way, because Auggie wants them tool by tool. Happier expands a single choice into a `--permission` rule for every tool the CLI publishes — its editing and file tools, its process tools, web search and fetch, its task list, and its named sub-agents for reviewing code, building components, designing databases and writing tests. Read-only adds Auggie’s own ask mode and then denies the editing and process tools by name on top of it, rather than trusting one flag to cover both. Happier passes your configured MCP servers to Auggie when the session starts.',
         ],
         whatItDoes: [
             'Auggie is Augment Code’s command-line agent. `happier auggie` runs it against your repository from an npm-installed binary, with the account the CLI is already signed in with.',

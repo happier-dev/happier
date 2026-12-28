@@ -454,10 +454,10 @@ const TERMINAL: Route = {
     // "Happier keeps your terminal" and the share card's "Keep your terminal. Or
     // never open one." are both legible only to a reader who already knows what
     // Happier is. The agents are the nouns people search for, so the agents are
-    // in the title; tmux is in the description for the same reason.
+    // in the title.
     title: 'Claude Code and Codex in your terminal, and in the app',
     description:
-        'Run Claude Code, Codex or OpenCode in their own TUI and follow the same session from your phone. Attach over tmux, or hand control back to the app.',
+        'Use Claude Code, Codex or OpenCode in the terminal and follow the same session from your phone. See what each agent supports for local attachment.',
     ogTitle: 'Keep your Claude Code, Codex and OpenCode terminals, or work from the app',
     ogDescription:
         'One session, two front ends: the provider’s own TUI in your shell and Happier on your phone. Same session id, same transcript, same queue on both sides of the switch.',

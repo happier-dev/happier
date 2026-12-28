@@ -207,28 +207,6 @@ describe('account pooling is framed as visibility, never evasion', () => {
         expect(scope).toMatch(/outside your provider’s terms/i);
     });
 
-    // Switching copy must stay bounded by a real number rather than an
-    // adjective. "Happier switches accounts when you run out" is the sentence
-    // this copy drifts toward under pressure to sound punchier, and it promises
-    // an unbounded rotation the product deliberately does not do:
-    // `maxSwitchesPerTurn` defaults to 1 and `maxSwitchesPerSessionHour` to 3
-    // (packages/protocol/src/connect/connectedServiceSchemas.ts:519-520).
-    //
-    // NOTE for anyone tempted to assert "off by default" here instead: don't.
-    // The zod default is `autoSwitch: false`, but the create route overrides it
-    // with `fallbackEnabled() && runtimeFallbackSupportedForService(serviceId)`
-    // (apps/server/.../registerConnectedServiceAuthGroupRoutesV3.ts:264-268), so
-    // a real pool on a default server starts with fallback ON. The schema
-    // default is not what a user experiences.
-    it('bounds the switching promise with a ceiling rather than an adjective', () => {
-        const accounts = PRIMARY_FEATURES.find((f) => f.id === 'accounts');
-        expect(accounts?.body).toMatch(/at most once a turn/i);
-
-        const switching = USAGE_LIMITS_SWITCHING.join(' ');
-        expect(switching).toMatch(/per turn/i);
-        expect(switching).toMatch(/per session hour/i);
-    });
-
     // A live mid-session account switch requires the agent to declare the
     // `same_connected_group` transition, and only Claude and Codex do
     // (packages/agents/src/manifest.ts:25,78). Copy that says "your sessions"

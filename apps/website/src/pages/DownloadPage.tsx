@@ -1,7 +1,6 @@
 import { DownloadHub } from '../components/DownloadHub';
 import { InstallCommand } from '../components/InstallCommand';
 import { P, PageHeader, PageShell, Prose } from '../components/PageShell';
-import { VerifyInstaller } from '../components/VerifyInstaller';
 import { Island } from '../islands';
 
 /**
@@ -47,13 +46,12 @@ export function DownloadPage() {
                 </P>
                 {/* locationOf resolves the surrounding data-section, so the copy
                     event lands as location: 'download-cli' with no override. */}
-                <Island name="install-command" component={InstallCommand} />
+                <Island name="install-command" component={InstallCommand} props={{ showVerification: true }} />
                 <P>
                     The command adapts to your platform: PowerShell on Windows, curl-to-bash
                     everywhere else. Neither needs root, and both verify what they fetch
                     (checksums and minisign signatures) before running any of it.
                 </P>
-                <VerifyInstaller />
             </Prose>
         </PageShell>
     );

@@ -8,7 +8,7 @@ const SSR_RELEASES = [
         version: '0.3 Preview',
         title: 'Bots, Software Factory, 97 built-in plugins, and zero-install remote workspaces',
         summary:
-            'Happier 0.3 expands from a multi-agent remote client into a complete open-source workspace for coding agents: proactive Bots on schedules and PR CI watches, end-to-end Software Factory boards with worktrees and artifacts, linked workspaces with remote worker pools, 1Password and E2EE secrets with masked approvals, local OTLP monitoring, and one-command MIT self-hosting.',
+            'Happier 0.3 expands from a multi-agent remote client into a complete workspace for coding agents: proactive Bots on schedules and PR CI watches, end-to-end Software Factory boards with worktrees and artifacts, linked workspaces with remote worker pools, 1Password and E2EE secrets with masked approvals, local OTLP monitoring, and one-command self-hosting. The apps, CLI and daemon are MIT. You can self-host the server for free under the Functional Source License.',
     },
     {
         version: '0.2 Stable',

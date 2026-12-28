@@ -633,7 +633,7 @@ export default {
         ],
         [
           'Which coding agents support happier attach?',
-          'Live local terminal attachment via happier attach supports Claude Code, Codex (on macOS and Linux), and OpenCode, across tmux, zellij, Herdr, and Windows hosts.',
+          'Claude Code can attach through a terminal host. OpenCode uses its own attach command. Codex CLI 0.131.0 or later on macOS and Linux attaches through the App Server socket, so the app stays usable while you work in the terminal. Older Codex versions and Windows still support remote App Server sessions. ACP sessions have no local attachment.',
         ],
         [
           "Do I need tmux installed to use Happier's terminal features?",

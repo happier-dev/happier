@@ -104,8 +104,8 @@ export function VerifyInstaller({ windowsShell = false }: { windowsShell?: boole
                 >
                     <code>
                         {windowsShell
-                            ? 'iwr https://happier.dev/install.ps1 -useb -OutFile install.ps1\nnotepad install.ps1   # read it first\n.\\install.ps1'
-                            : 'curl -fsSL https://happier.dev/install.sh -o happier-install.sh\nless happier-install.sh   # read it first\nbash happier-install.sh'}
+                            ? `iwr ${scriptUrl} -useb -OutFile install.ps1\nnotepad install.ps1   # read it first\n.\\install.ps1`
+                            : `curl -fsSL ${scriptUrl} -o happier-install.sh\nless happier-install.sh   # read it first\nbash happier-install.sh`}
                     </code>
                 </pre>
 

@@ -120,7 +120,7 @@
   },
   "/features/terminal": {
     "title": "Claude Code と Codex、ターミナルとアプリで",
-    "description": "Claude Code、Codex、OpenCode を各自の TUI で動かし、同じセッションをスマートフォンから。tmux で接続も。",
+    "description": "Claude Code、Codex、OpenCode をターミナルで使いながら、スマートフォンで同じセッションを確認できます。各エージェントへの接続方法をご覧ください。",
     "ogTitle": "Claude Code、Codex、OpenCode のターミナルはそのまま、アプリからも",
     "ogDescription": "1 つのセッションに 2 つのフロントエンド。シェルの中のベンダー自身の TUI と、スマートフォンの Happier。切り替えの両側で、同じセッション ID、同じトランスクリプト、同じキュー。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"

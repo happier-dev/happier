@@ -25,16 +25,8 @@
  * over: it hides OpenCode and Pi, and it implies pools are an agent feature.
  *
  * Verification anchors (happier-dev/happier @ v0.2, the shipped tree):
- *   pool policy defaults   packages/protocol/src/connect/connectedServiceSchemas.ts:499-534
- *                            ConnectedServiceAuthGroupPolicyV1Schema —
- *                            `strategy: …default('least_limited')`,
- *                            `softSwitchRemainingPercent: …default(15)`,
- *                            `maxSwitchesPerTurn: …default(1)`,
- *                            `maxSwitchesPerSessionHour: …default(3)`,
- *                            `cooldownMs: …default(30_000)`,
- *                            `honorProviderResetsAt: …default(true)`
- *   autoSwitch at create   apps/server/sources/app/api/routes/connect/
- *                            connectedServicesV3/registerConnectedServiceAuthGroupRoutesV3.ts:264-268
+ *   pool policy defaults   packages/protocol/src/connect/connectedServiceSchemas.ts
+ *   autoSwitch at create   packages/protocol/src/connect/qualifiedConnectedAccountProjectionsV4.ts
  *   credential enum        packages/protocol/src/connect/connectedServiceBindings.ts:3
  *   which agent runs on which credential
  *                          packages/agents/src/manifest.ts `connectedServices.supportedServiceIds`
@@ -79,23 +71,13 @@ export const USAGE_LIMITS_SCOPE: ReadonlyArray<string> = [
     'We’re not lawyers, we give no guarantee, and provider terms change. Read them. If your organisation has an agreement with a provider, check it before you connect a work account.',
 ];
 
-/**
- * How switching actually behaves.
- *
- * The first sentence used to read "automatic switching is off by default",
- * which is what the zod schema says and NOT what the product does: the app
- * creates a pool with no `policy` field, and the create route then fills in
- * `autoSwitch: fallbackEnabled() && runtimeFallbackSupportedForService(serviceId)`
- * — true on a default server for any service Claude Code or Codex can switch
- * inside a running session. There is a server integration test named
- * "defaults autoSwitch to true at create when the account-fallback feature is
- * enabled". Saying otherwise on a marketing page would be a lie a user
- * discovers on their first pool.
- */
+// The app creates a pool without supplying a policy. See the qualified V4
+// create schema for its strategy and cooldown defaults, and the create route
+// for service-specific automatic fallback.
 export const USAGE_LIMITS_SWITCHING: ReadonlyArray<string> = [
     'Nothing switches until you build a pool, and a pool is something you make on purpose: Settings → Connected services, open the service those accounts belong to, then Pools → Create pool, name it, and add the accounts you want in it. Until that exists, every session uses the one account you picked and stops when that account stops.',
     'Once the pool exists it starts with automatic fallback on, for the services that can change account inside a running session. There is a toggle on the pool — "Automatic fallback" — and turning it off leaves you a pool you switch by hand, which is a reasonable way to run it if you would rather decide each time.',
-    'The defaults are deliberately unambitious. Happier falls back to another member, preferring whichever has the most quota left, at most once per turn and three times per session hour, with a thirty-second cooldown in between. When a provider says a limit resets at a particular time, Happier takes it at its word and does not treat that account as a candidate until then. A pool is a way to not lose twenty minutes to a re-login; it is not a rotation service, and the per-hour ceiling is there so it cannot quietly become one.',
+    'By default, Happier falls back to the usable account whose long quota window resets first or whose non-renewing subscription ends first. There is a thirty-second cooldown between switches. If the provider gives a reset time, the account is unavailable until then.',
     // The disambiguation, not the claim. "Load balancing" is what people search
     // for and it is NOT what this does — nothing moves while the active account
     // is healthy (selectConnectedServiceAuthGroupCandidate.ts:593). Saying so
@@ -129,18 +111,13 @@ export type PoolDefault = {
 
 /**
  * The defaults a new pool starts with.
- *
- * A reader evaluating this feature wants to know how aggressive it is before
- * they turn it on, and "three switches per session hour" answers that better
- * than any adjective could. Every value is a zod default from the protocol
- * schema, and every one of them is editable per pool.
  */
 export const POOL_DEFAULTS: ReadonlyArray<PoolDefault> = [
     {
         id: 'strategy',
         setting: 'Which account it picks',
-        value: 'Most quota left',
-        note: 'Read from the last usage snapshot. A fixed priority order and fully manual are the alternatives.',
+        value: 'Expiring first',
+        note: 'Prefers the usable account whose long quota window resets first or whose non-renewing subscription ends first. Other choices are most quota left, fixed priority, and manual selection.',
     },
     {
         id: 'switchOn',
@@ -153,18 +130,6 @@ export const POOL_DEFAULTS: ReadonlyArray<PoolDefault> = [
         setting: 'Preventive switch',
         value: 'Below 15% remaining',
         note: 'Only when another member has fresher usable quota. Set it to 0 and Happier waits for the real limit.',
-    },
-    {
-        id: 'perTurn',
-        setting: 'Switches per turn',
-        value: '1',
-        note: 'One turn cannot walk your whole pool. If the next account is also out, the session stops and says so.',
-    },
-    {
-        id: 'perHour',
-        setting: 'Switches per session hour',
-        value: '3',
-        note: 'A ceiling, not a target.',
     },
     {
         id: 'cooldown',

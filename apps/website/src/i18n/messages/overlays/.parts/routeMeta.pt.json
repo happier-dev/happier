@@ -120,7 +120,7 @@
   },
   "/features/terminal": {
     "title": "Claude Code e Codex no seu terminal, e na aplicação",
-    "description": "Corra o Claude Code, o Codex ou o OpenCode na TUI deles e siga a mesma sessão do telemóvel. Faça attach por tmux, ou devolva o controlo à aplicação.",
+    "description": "Use Claude Code, Codex ou OpenCode no terminal e acompanhe a mesma sessão no telemóvel. Veja como se ligar a cada agente.",
     "ogTitle": "Mantenha os seus terminais do Claude Code, do Codex e do OpenCode, ou trabalhe a partir da aplicação",
     "ogDescription": "Uma sessão, duas frentes: a TUI do próprio fornecedor na sua shell e o Happier no telemóvel. O mesmo id de sessão, a mesma transcrição, a mesma fila dos dois lados da mudança.",
     "ogImageAlt": "A marca nominativa do Happier sobre as palavras: Um cliente para todos os agentes de programação com IA."

@@ -35,7 +35,7 @@ export function FeaturesHubPage() {
                             <h1>Every capability in Happier, on the machines you control.</h1>
                             <p className="ed-hero__lede">
                                 From {NAMED_AGENTS.length} coding agents and autonomous Bots to Kanban &amp; freeform boards, custom
-                                widgets, isolated sandboxes, remote workspaces over SSH, and MIT self-hosting.
+                                widgets, isolated sandboxes, remote workspaces over SSH, and one-command server self-hosting under the Functional Source License.
                                 Explore all {FEATURE_COUNT} feature pages below.
                             </p>
                             <div className="ed-acts">
@@ -108,8 +108,8 @@ export function FeaturesHubPage() {
                 ))}
 
                 <R11PageClose
-                    title="One workspace, your machines, MIT open source."
-                    text="Every feature above runs on your own subscriptions and hardware, with end-to-end encryption by default and zero token resale."
+                    title="MIT apps. A server you can host."
+                    text="The apps, CLI and daemon are MIT. You can self-host the server for free under the Functional Source License."
                     waitlist="features-close"
                     secondary={{ href: '/plans', label: 'See plans & self-hosting' }}
                 />
