@@ -2326,7 +2326,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {...(newFrame && !playing ? { onNewFrame: newFrame } : {})}
           {...(addViewport && !playing ? { onAddViewport: addViewport } : {})}
           insert={canvasInsert && !playing ? (
-            <DesignQuickInsert key="insert" onShape={canvasInsert.shape} onOpen={() => {
+            <DesignQuickInsert key="insert" panelOpen={Boolean(inserting && !inserting.replace)} onShape={canvasInsert.shape} onOpen={() => {
               putToolDown();
               if (!inserting || inserting.replace) setInsertPanel({ fromQuickMenu: true });
             }} />

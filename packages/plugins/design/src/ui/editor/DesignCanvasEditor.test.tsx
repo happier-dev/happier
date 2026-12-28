@@ -3532,6 +3532,23 @@ describe('Inspector v2: arrange, vectors, image framing and layer shortcuts', ()
     } finally { await view.unmount(); }
   });
 
+  it('dismisses the quick shapes menu when the Insert panel closes from the keyboard', async () => {
+    const view = await studio();
+    try {
+      const trigger = view.element.querySelector<HTMLButtonElement>('button[aria-label="Insert"]')!;
+      await act(async () => trigger.click());
+      expect(view.element.querySelector('[role=menu][aria-label=Insert]')).not.toBeNull();
+      const close = view.element.querySelector<HTMLButtonElement>('button[aria-label="Close insert"]')!;
+      // Keyboard activation clicks without an outside pointerdown.
+      await act(async () => { close.focus(); close.click(); });
+      expect(view.element.querySelector('.dci')).toBeNull();
+      expect(view.element.querySelector('[role=menu][aria-label=Insert]')).toBeNull();
+      await act(async () => trigger.click());
+      expect(view.element.querySelector('.dci')).not.toBeNull();
+      expect(view.element.querySelector('[role=menu][aria-label=Insert]')).not.toBeNull();
+    } finally { await view.unmount(); }
+  });
+
   it('inserts Line, Arrow, Star and Badge from Insert and edits a dashed stroke on the vector', async () => {
     const view = await studio();
     try {

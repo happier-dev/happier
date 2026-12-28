@@ -28,6 +28,7 @@ export function DesignMenu({
   role = 'menu',
   disabled,
   openOnMount = false,
+  canStayOpen = true,
   onOpen,
   onClose,
   children,
@@ -46,11 +47,14 @@ export function DesignMenu({
   disabled?: boolean;
   /** The press that mounted the trigger was already the press on it, so the menu opens with its first row focused. */
   openOnMount?: boolean;
+  /** A surrounding panel can dismiss the menu while its trigger stays available. */
+  canStayOpen?: boolean;
   onOpen?(): void;
   onClose?(): void;
   children(close: () => void): ReactNode;
 }) {
   const [open, setOpen] = useState<CSSProperties | null>(null);
+  if (!canStayOpen && open) setOpen(null);
   const anchor = useRef<HTMLSpanElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
