@@ -1529,16 +1529,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
     if (explicitResumeIdentityFailure) throw explicitResumeIdentityFailure;
   }
 
-  async function handlePendingRuntimeConfigDeliveryBlockerBeforeDrain(): Promise<boolean> {
+  function handlePendingRuntimeConfigDeliveryBlockerBeforeDrain(): boolean {
     if (pendingRuntimeConfigDeliveryBlocker !== 'runtime_config_blocked') return false;
     if (rejectCurrentQueuedPromptBeforeProvider('runtime_config_blocked')) {
       return true;
     }
     if (!isCanonicalTurnActive()) return false;
-    steerCapabilityPublisher.publish({ available: false, reason: 'user_terminal_draft' });
-    await publishSessionEvent(createTerminalComposerDraftBlockedEvent('idle_draft_guard', steerCapabilityPublisher.readStateUpdatedAtMs()), {
-      failureWarnMessage: '[ClaudeUnifiedTerminal] runtime-config-blocked pending notice publish failed',
-    });
     ensureStaleTurnWake();
     return true;
   }
@@ -1555,7 +1551,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       // Its outcome settles the same blocker. A draft blocker still present here is unverified.
       setRuntimeConfigDeliveryBlocker('runtime_config_blocked');
     }
-    await handlePendingRuntimeConfigDeliveryBlockerBeforeDrain();
+    handlePendingRuntimeConfigDeliveryBlockerBeforeDrain();
     return pendingRuntimeConfigDeliveryBlocker === null;
   }
 
@@ -3975,7 +3971,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const deliveryTerminal = waitForPromptDeliveryTerminal(input);
     try {
       arbiter.enqueue(input);
-      if (!await handlePendingRuntimeConfigDeliveryBlockerBeforeDrain()) {
+      if (!handlePendingRuntimeConfigDeliveryBlockerBeforeDrain()) {
         await arbiter.drain();
         ensureReadinessWake();
       }
@@ -4087,7 +4083,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         userMessageSeqs: meta?.userMessageSeqs ?? [],
       });
       arbiter.enqueue(input);
-      if (await handlePendingRuntimeConfigDeliveryBlockerBeforeDrain()) {
+      if (handlePendingRuntimeConfigDeliveryBlockerBeforeDrain()) {
         return { kind: 'custody_observed' };
       }
       await arbiter.drain();

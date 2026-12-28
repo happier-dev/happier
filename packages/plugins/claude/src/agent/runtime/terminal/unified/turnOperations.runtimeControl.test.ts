@@ -523,12 +523,16 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
     }
   });
 
-  it('keeps active-turn runtime-config user-draft blockers transient', async () => {
+  it('keeps a follow-up queued while live configuration is blocked with an empty composer', async () => {
     const configDir = await makeConfigDir();
+    const captured = captureAgentState();
+    const publishSessionEvent = vi.fn(async (_event: { type: string }) => ({ status: 'custodied' as const }));
     const { envelope, runtime, terminalHost } = buildRuntime({
       featureEnabled: false,
       controlPortCaptures: [IDLE, ACCEPT_EDITS_IDLE],
       configDir,
+      publishSessionEvent,
+      sessionWriteAgentState: captured.writeAgentState,
     });
     const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
       observeTerminalLifecycle(observation: unknown): Promise<void>;
@@ -566,6 +570,10 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
 
       expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledTimes(1);
       expect(rejected).toEqual([]);
+      expect({
+        draftCapability: captured.capabilities().inFlightSteerUnavailableReason === 'user_terminal_draft',
+        draftNotice: publishSessionEvent.mock.calls.some(([event]) => event.type === 'terminal-composer-draft-blocked'),
+      }).toEqual({ draftCapability: false, draftNotice: false });
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
