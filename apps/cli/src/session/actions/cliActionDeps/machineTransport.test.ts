@@ -184,6 +184,29 @@ describe('retained own-Machine requester native phases', () => {
     return { result, calls };
   };
 
+  const query = (kind: string, effectActionId = 'code.format.apply') => ({
+    method: RPC_METHODS.DAEMON_LSP_QUERY,
+    request: { kind, rootPath: '/work', path: 'crewday.go', languageId: 'go', text: 'disk' },
+    effectActionId,
+  });
+
+  it('spends a signed Format preview on the requester’s own installation', async () => {
+    const { result, calls } = await call(root('code.format.apply'), query('formatting'));
+    expect(result).toMatchObject({ ok: true });
+    expect(calls.map(({ identity }) => identity)).toEqual([
+      expect.objectContaining({ kind: 'isolated', requester: expect.objectContaining({ accountId: 'requester' }) }),
+    ]);
+  });
+
+  it.each([
+    query('organizeImports'),
+    query('formatting', 'code.imports.organize'),
+  ])('refuses another Action’s query kind or effect id ($request.kind, $effectActionId)', async phase => {
+    const { result, calls } = await call(root('code.format.apply'), phase);
+    expect(result).toMatchObject({ code: 'machine_target_not_current', reason: 'child_not_derived' });
+    expect(calls).toHaveLength(0);
+  });
+
   it('spends the signed inventory root on its own installation under the requester identity', async () => {
     const { result, calls } = await call(root('agents.models.list'), inventory);
     expect(result).toMatchObject({ ok: true, result: { availableModels: [{ id: 'zen/model' }] } });

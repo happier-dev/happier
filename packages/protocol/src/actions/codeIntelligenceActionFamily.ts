@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
-export { CODE_INTELLIGENCE_ACTION_IDS } from './codeIntelligenceActionIdsV1.js';
+export { CODE_INTELLIGENCE_ACTION_IDS, CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID } from './codeIntelligenceActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { CodeIntelligenceFallbackResultSchema, isCodeIdentifier } from '../machines/codeIntelligenceFallback.js';
@@ -8,13 +8,6 @@ import { WorkspaceFileEditSetFileSchema } from '../machines/workspaceFiles.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from './actionSpecs.js';
 
-export const CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID = {
-  'code.hover.get': 'hover', 'code.definition.get': 'definition', 'code.references.list': 'references',
-  'code.symbols.list': 'documentSymbols', 'code.diagnostics.list': 'diagnostics',
-  'code.completion.list': 'completion', 'code.signature.get': 'signatureHelp',
-  'code.typeDefinition.get': 'typeDefinition', 'code.implementation.get': 'implementation',
-  'code.symbols.workspace': 'workspaceSymbol', 'code.callHierarchy.get': 'callHierarchy',
-} as const satisfies Readonly<Record<string, DaemonLspQueryRequest['kind']>>;
 const machineId = z.string().check(z.trim(), z.minLength(1));
 export const CodeIntelligenceFileActionInputSchema = lazyZodSchema(() => z.strictObject({
   machineId,

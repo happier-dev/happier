@@ -84,11 +84,11 @@ export function createCliFilesystemActionDeps(
       }));
       return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, invoke) : invoke());
     },
-    languageIntelligenceQuery: async ({ machineId, request }, context) => {
+    languageIntelligenceQuery: async ({ machineId, actionId, request }, context) => {
       if (!params.credentials && params.machineActionDirectTargetTransport?.machineId !== machineId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       try {
         const invoke = async () => DaemonLspQueryResponseSchema.safeParse(await callMachineAction({
-          machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_LSP_QUERY, request, timeoutMs: null, context,
+          machineId, serverId: context.serverId ?? undefined, method: RPC_METHODS.DAEMON_LSP_QUERY, request, timeoutMs: null, context, effectActionId: actionId,
           authority: context.authority,
           ...(context.signal ? { signal: context.signal } : {}),
         }));

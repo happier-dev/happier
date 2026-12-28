@@ -1,4 +1,5 @@
-import { CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID, CodeIntelligenceActionInputSchema, CodeIntelligenceFileActionInputSchema, CodeIntelligenceRenamePreviewInputSchema } from '../codeIntelligenceActionFamily.js';
+import { CodeIntelligenceActionInputSchema, CodeIntelligenceFileActionInputSchema, CodeIntelligenceRenamePreviewInputSchema } from '../codeIntelligenceActionFamily.js';
+import { CODE_INTELLIGENCE_PREVIEW_KINDS_BY_ACTION_ID, CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID } from '../codeIntelligenceActionIdsV1.js';
 import { DaemonLspQueryResponseSchema, DaemonLspRestartResponseSchema, DaemonLspApplyResponseSchema, type DaemonLspApplyRequest, type DaemonLspQueryRequest } from '../../machines/languageIntelligence.js';
 import { completeActionResult } from './resultProjection.js';
 import { getActionSpec, type AdmittedActionInputById } from '../actionSpecs.js';
@@ -17,11 +18,13 @@ export async function dispatchCode(inv: Pick<CoreInvocation, 'actionId' | 'parse
           const { machineId, operation, ...target } = input;
           if (operation.kind === 'preview') {
             if (!deps.languageIntelligenceQuery) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-            const request: DaemonLspQueryRequest = { ...target, text: 'disk',
-              kind: actionId === 'code.imports.organize' ? 'organizeImports' : 'range' in operation && operation.range ? 'rangeFormatting' : 'formatting',
+            const kind = actionId === 'code.format.apply' && 'range' in operation && operation.range
+              ? CODE_INTELLIGENCE_PREVIEW_KINDS_BY_ACTION_ID[actionId][1]
+              : CODE_INTELLIGENCE_PREVIEW_KINDS_BY_ACTION_ID[actionId][0];
+            const request: DaemonLspQueryRequest = { ...target, text: 'disk', kind,
               ...('range' in operation && operation.range ? { range: operation.range } : {}),
               ...('formattingOptions' in operation && operation.formattingOptions ? { formattingOptions: operation.formattingOptions } : {}) };
-            const response = await deps.languageIntelligenceQuery({ machineId, request }, ctx);
+            const response = await deps.languageIntelligenceQuery({ machineId, actionId, request }, ctx);
             if ('ok' in response && response.ok === false) return completeActionResult(response);
             const output = getActionSpec(actionId).outputSchema?.safeParse(response);
             return output?.success ? completeActionResult(output.data) : { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
@@ -57,7 +60,7 @@ export async function dispatchCode(inv: Pick<CoreInvocation, 'actionId' | 'parse
           if (actionId === 'code.file.rename.preview') {
             const { machineId: machine, ...target } = parsed.data as AdmittedActionInputById[typeof actionId];
             machineId = machine;
-            request = { ...target, kind: 'willRenameFiles', text: 'disk' };
+            request = { ...target, kind: CODE_INTELLIGENCE_PREVIEW_KINDS_BY_ACTION_ID[actionId][0], text: 'disk' };
           } else {
             const input = actionId === 'code.rename.preview'
               ? parsed.data as AdmittedActionInputById[typeof actionId]
@@ -68,10 +71,13 @@ export async function dispatchCode(inv: Pick<CoreInvocation, 'actionId' | 'parse
             machineId = input.machineId;
             const position = input.symbol !== undefined ? { line: input.line - 1, symbol: input.symbol, ...(input.occurrence ? { occurrence: input.occurrence } : {}) }
               : { line: input.line - 1, character: input.character! };
+            const kind = actionId === 'code.rename.preview' && newName !== undefined
+              ? CODE_INTELLIGENCE_PREVIEW_KINDS_BY_ACTION_ID[actionId][1]
+              : CODE_INTELLIGENCE_PREVIEW_KINDS_BY_ACTION_ID[actionId][0];
             request = { rootPath, path, ...(languageId ? { languageId } : {}), text: 'disk', position,
-              kind: actionId === 'code.codeActions.list' ? 'codeActions' : newName === undefined ? 'prepareRename' : 'rename', ...(newName ? { newName } : {}) };
+              kind, ...(newName ? { newName } : {}) };
           }
-          const response = await deps.languageIntelligenceQuery({ machineId, request }, ctx);
+          const response = await deps.languageIntelligenceQuery({ machineId, actionId, request }, ctx);
           if ('ok' in response && response.ok === false) return completeActionResult(response);
           const output = getActionSpec(actionId).outputSchema?.safeParse(response);
           return output?.success ? completeActionResult(output.data) : { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
@@ -85,7 +91,8 @@ export async function dispatchCode(inv: Pick<CoreInvocation, 'actionId' | 'parse
         }
         if (actionId in CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID) {
           if (!deps.languageIntelligenceQuery) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-          const kind = CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID[actionId as keyof typeof CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID];
+          const queryActionId = actionId as keyof typeof CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID;
+          const kind = CODE_INTELLIGENCE_QUERY_KIND_BY_ACTION_ID[queryActionId];
           const hierarchy = actionId === 'code.callHierarchy.get' ? parsed.data as AdmittedActionInputById[typeof actionId] : undefined;
           if (hierarchy?.hierarchy.itemId && !hierarchy.serverId)
             return completeActionResult({ status: 'error', errorCode: 'invalid_request' });
@@ -109,7 +116,7 @@ export async function dispatchCode(inv: Pick<CoreInvocation, 'actionId' | 'parse
               ? { line: operand.line - 1, symbol: operand.symbol, ...(operand.occurrence !== undefined ? { occurrence: operand.occurrence } : {}) }
               : { line: operand.line - 1, character: operand.character! };
           }
-          const rawResponse = await deps.languageIntelligenceQuery({ machineId, request: { rootPath, path, kind,
+          const rawResponse = await deps.languageIntelligenceQuery({ machineId, actionId: queryActionId, request: { rootPath, path, kind,
             text: 'disk', ...(position ? { position } : {}), ...(languageId ? { languageId } : {}),
             ...(actionId === 'code.diagnostics.list' ? { scope: (parsed.data as AdmittedActionInputById[typeof actionId]).scope } : {}),
             ...(actionId === 'code.symbols.workspace' ? { query: (parsed.data as AdmittedActionInputById[typeof actionId]).query } : {}),

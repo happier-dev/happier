@@ -5,7 +5,7 @@ import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthoriza
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1, isCodeIntelligenceQueryKindForAction } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isProjectWorkspaceSyncOpenActionV1, SESSION_CHECKOUT_REMOVAL_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { HandoffTargetReplacementPreflightV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -113,6 +113,9 @@ function isOwnMachineRootNativePhase(binding: ExternalActionExecutionAuthorizati
   request: unknown): boolean {
   const actionId = binding.actionId;
   const body = request !== null && typeof request === 'object' ? request as Record<string, unknown> : null;
+  if (method === RPC_METHODS.DAEMON_LSP_QUERY) {
+    return isCodeIntelligenceQueryKindForAction(actionId, body?.kind);
+  }
   if (actionId === 'session.open') {
     // A managing Session's headless Resume of its child.
     return method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE

@@ -3050,7 +3050,7 @@ export type ActionExecutorDeps = Readonly<{
   isReadOnlyWorkspaceShellCommand?: Parameters<typeof import('../decisionAuthority.js').isActionWorkspaceWriteV1>[2];
   workspaceFilesExec?: (args: PublicActionInputById['workspace.files.exec'], context: ActionExecutorContext) =>
     Promise<import('../../machines/workspaceFiles.js').DaemonWorkspaceFileExecResult | ActionExecuteFailure>;
-  languageIntelligenceQuery?: (args: Readonly<{ machineId: string; request: DaemonLspQueryRequest }>, context: ActionExecutorContext) => Promise<DaemonLspQueryResponse | ActionExecuteFailure>;
+  languageIntelligenceQuery?: (args: Readonly<{ machineId: string; actionId: import('../codeIntelligenceActionIdsV1.js').CodeIntelligenceQueryActionId; request: DaemonLspQueryRequest }>, context: ActionExecutorContext) => Promise<DaemonLspQueryResponse | ActionExecuteFailure>;
   languageIntelligenceRestart?: (args: Readonly<{ machineId: string; request: DaemonLspRestartRequest }>, context: ActionExecutorContext) => Promise<DaemonLspRestartResponse | ActionExecuteFailure>;
   languageIntelligenceApply?: (args: Readonly<{ machineId: string; request: DaemonLspApplyRequest; actionId: 'code.rename.apply' | 'code.file.rename.apply' | 'code.codeAction.apply' | 'code.format.apply' | 'code.imports.organize' }>, context: ActionExecutorContext) => Promise<DaemonLspApplyResponse | ActionApprovalRequestCreatedResult | ActionExecuteFailure>;
   workspaceFilesReplacePreview?: (args: WorkspaceFilesReplacePreviewActionInput, context: ActionExecutorContext) => Promise<DaemonWorkspaceFileReplacePreviewResponse | ActionExecuteFailure>;
