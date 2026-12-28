@@ -168,7 +168,7 @@ describe('Voice brief from the mounted Inbox', () => {
         const brief = (pending: boolean) => {
             const step = createSessionFixture({ id: 'step', serverId: 'home-a', active: true,
                 origin: { kind: 'run_step', runId: summary.id },
-                metadata: { summary: { text: 'Verify Release', updatedAt: 1 } },
+                metadata: { path: '/Users/tester/project', host: 'tester.local', summary: { text: 'Verify Release', updatedAt: 1 } },
                 agentState: { requests: pending ? { check: { tool: 'Bash', kind: 'permission', arguments: { command: 'verify-release' } } } : {} },
                 viewer: createSessionViewerFixture({ attention: pending
                     ? { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' }

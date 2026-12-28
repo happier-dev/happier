@@ -326,7 +326,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const download = vi.spyOn(transfers, 'downloadDaemonWorkspaceFileToDestination').mockImplementation(async ({ destination }) => {
             await destination.writeBytes(viewportPixels);
             await destination.close();
-            return { ok: true };
+            return { ok: true, name: 'viewport.png', sizeBytes: viewportPixels.byteLength };
         });
         const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:browser-picture');
         const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
@@ -446,14 +446,16 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         });
         // "Take the arrow away" is said over a newer picture.
         viewportPixels = pixels;
-        const cleared = await act(() => getPicture(true));
+        let cleared!: string;
+        await act(async () => { cleared = await getPicture(true); });
         expect(cleared).not.toBe(newest);
         expect(shownMarks()).toEqual(['button-on-left']);
         expect(await apply(cleared, { reset: true })).toMatchObject({ ok: true });
         expect(stage()).toBeNull();
         // The person leaves old marks while Voice is still answering about the newer picture.
         expect(await draw(cleared)).toMatchObject({ ok: true });
-        const answering = await act(getPicture);
+        let answering!: string;
+        await act(async () => { answering = await getPicture(); });
         await shared.pressByTestIdAsync('browser-annotator-close');
         expect(stage()).toBeNull();
         expect(await draw(answering)).toMatchObject({ ok: true });
@@ -476,7 +478,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const writeCapture = (bytes: Uint8Array) => async (request: Parameters<typeof transfers.downloadDaemonWorkspaceFileToDestination>[0]) => {
             await request.destination.writeBytes(bytes);
             await request.destination.close();
-            return { ok: true as const };
+            return { ok: true as const, name: 'viewport.png', sizeBytes: bytes.byteLength };
         };
         download.mockImplementationOnce(writeCapture(different));
         const showDraft = async (state: Awaited<ReturnType<typeof takeDraft>>) => {
@@ -520,7 +522,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const { document } = matchingDraft.annotationDraftByViewId[viewId]!;
         const coveredPicture = await getPicture();
         await showDraft(updateBrowserAnnotationDocument(matchingDraft, { viewId, document: { ...document,
-            marks: [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 } }] } }));
+            marks: [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 }, size: 's' }] } }));
         expect(await draw(coveredPicture)).toMatchObject({ ok: false, details: {
             explanation: expect.stringContaining('your marks'),
         } });

@@ -1392,7 +1392,7 @@ describe('voice tool handlers', () => {
     const input = { sessionId: 's1', message: 'Pick this back up', localId: 'stopped-send', reply: 'none' };
     const prefs = { shareFilePaths: false, shareSessionSummary: false, sharePermissionRequests: false };
     const barrier = createDefaultRealtimeToolBarrier({ resolveSessionId: () => 's1', currentServerId: homeA,
-      readRedactionPrefs: () => prefs, submitResults: async () => {}, continueResponse: async () => {} });
+      submitResults: async () => {}, continueResponse: async () => {} });
     try {
       const run = async (turnOrigin: 'person' | 'synthetic', requestId: string) => {
         if (route === 'Local') {

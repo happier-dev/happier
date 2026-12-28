@@ -907,7 +907,7 @@ describe('DaemonSpeechStreamProductionTunnelTransport real producers', () => {
     const stream = await sender();
     expect(stream.transportKind).toBe('binary_tunnel');
     await stream.start();
-    const relaySocket = physicalSockets.findLast(boundary => boundary.socket.emit.mock.calls.some(([event]) =>
+    const relaySocket = physicalSockets.slice().reverse().find(boundary => boundary.socket.emit.mock.calls.some(([event]) =>
       event === PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT));
     expect(relaySocket?.socket.connected).toBe(true);
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_SCOPED_RPC_SOCKET_IDLE_DISCONNECT_MS', '0');

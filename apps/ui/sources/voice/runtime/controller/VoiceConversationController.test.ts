@@ -2956,7 +2956,20 @@ describe('VoiceConversationController', () => {
     const { recordActiveVoiceSpokenRequestObserved, recordVoiceSpokenDecisionRequestsFromResult } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
     const eventMapper = createElevenLabsEventMapper();
     eventMapper.beginConversation();
-    const service = createElevenLabsProtocolAdapter({ eventMapper }).adapter;
+    const { createElevenLabsSessionPreparationService } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sessionPreparation');
+    const { createElevenLabsSessionLifecycle } = await import('../../../../../../packages/plugins/elevenlabs/src/ui/voice/runtime/sessionLifecycle');
+    const { ELEVENLABS_VOICE_PROVIDER_CONTRIBUTION_ID } = await import('../../../../../../packages/plugins/elevenlabs/src/constants');
+    const service = createElevenLabsProtocolAdapter({
+      eventMapper,
+      preparation: createElevenLabsSessionPreparationService({
+        providerId: ELEVENLABS_VOICE_PROVIDER_CONTRIBUTION_ID,
+        projectVoiceSettings: () => null,
+        alert() {},
+      }),
+      lifecycle: createElevenLabsSessionLifecycle({ takeHostedConversation: () => null }),
+      onDiagnosticError() {},
+      rememberHostedConversation() {},
+    }).adapter;
     const fixture = createConnectionFixture('sdk_handle');
     let ledger!: import('@/sync/ops/actions/voiceActionApprovalAuthority').VoiceSpokenDecisionLedger;
     const controller = createVoiceConversationController({

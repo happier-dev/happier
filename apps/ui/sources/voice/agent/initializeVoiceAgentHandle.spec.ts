@@ -5,7 +5,7 @@ import { getAgentModelConfig } from '@happier-dev/agents';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureResponseSchema, type ExecutionRunEnsureOrStartRequest} from '@happier-dev/protocol/execution/runs/index';
 import { ExternalActionRequesterInvocationBaseV1Schema, type ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
-import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunVoiceAgentIntentInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -19,6 +19,7 @@ import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest, s
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { ExecutionRunPublicStateSchema, type ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionExecutionRunGetResult, SessionExecutionRunListResult } from '@/sync/ops/sessionExecutionRuns';
+import { parseVoiceAgentRunMetadataV1 } from '@happier-dev/protocol/voice/voiceAgentRunMetadataV1';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/localVoiceSettings';
@@ -699,7 +700,7 @@ describe('initializeVoiceAgentHandle', () => {
         const local = readLocalConversationSettingsFromAccountSettings(current.settings);
         rememberLastUsedBackendSelection(scope, { lastUsedBackendTarget: null, lastUsedAgent: 'codex' });
         storage.setState({
-            settings: { ...current.settings, ...normalizeVoiceSettingsLocalDelta({ voice: { ...voice,
+            settings: settingsParse({ ...current.settings, ...normalizeVoiceSettingsLocalDelta({ voice: { ...voice,
                 ...(read === 'turn acquisition failure' ? { executionMachine: { mode: 'fixed', machineId: 'machine-1' } } : {}),
                 providers: {
                 ...voice.providers, local_conversation: { schemaVersion: 1, config: { ...local, agent: {
@@ -707,7 +708,7 @@ describe('initializeVoiceAgentHandle', () => {
                     providerResume: { fallbackToReplay: read !== 'provider state missing with replay disabled' },
                     transcript: { persistenceMode: read === 'read failure after ensure' || read === 'Forget with Remember off' ? 'ephemeral' : 'persistent' },
                 } } },
-            } } }, current.settings) },
+            } } }, current.settings) }),
             sessions: { ...current.sessions, [carrierId]: createSessionFixture({ id: carrierId, serverId: sessionServerId,
                 active: true, presence: 'online', encryptionMode: 'plain', metadata: {
                     host: 'tester.local', machineId: 'machine-1', path: '/voice', flavor: 'codex',
@@ -722,7 +723,9 @@ describe('initializeVoiceAgentHandle', () => {
             lifetime: 'runtime_attempt', transcriptMode: 'synthetic', updatedAt: 1 });
         const initialize = () => initializeVoiceAgentHandle({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
             getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope), setDeferredTargetSessionContext: () => {} });
-        const readBinding = () => readVoiceSessionOwnerMetadataFromState(storage.getState(), carrierId)?.voiceAgentRunV1;
+        const readBinding = () => parseVoiceAgentRunMetadataV1(
+            readVoiceSessionOwnerMetadataFromState(storage.getState(), carrierId)?.voiceAgentRunV1,
+        ) ?? undefined;
         const readFailure = { ok: false, errorCode: 'upstream_error', error: 'Read unavailable',
             failureCause: { phase: 'execution.run.rpc', errorClass: 'RpcError', errorCode: 'upstream_error', httpStatus: null } } as const;
         const missing = { ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' } as const;
@@ -741,7 +744,7 @@ describe('initializeVoiceAgentHandle', () => {
                 });
             const admitted = admittedStart();
             const run = ExecutionRunPublicStateSchema.parse({
-                ...admitted, backendTarget: convertBackendTargetRefV2ToV1(admitted.backendTarget),
+                ...admitted, backendTarget: convertBackendTargetRefV2ToV1(readBackendTargetRefV2(admitted.backendTarget)),
                 runId: initial.voiceAgentId, callId: 'call', sidechainId: 'sidechain',
                 status: 'running', startedAtMs: 1, voicePolicy: readyStartReceipt.voicePolicy,
             });

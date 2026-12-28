@@ -45,7 +45,7 @@ describe('LocalNeuralSttSettings (web)', () => {
         const setCfg = vi.fn();
         const { tree } = await renderScreen(<LocalNeuralSttSettings cfg={cfg} setCfg={setCfg} />);
         const picker = tree.root.findAllByType(DropdownMenu).find(node => node.props.selectedId === cfg.localNeural.assetId)!;
-        const items: { id: string; subtitle?: string }[] = picker.props.items;
+        const items = picker.props.items;
         const batch = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8';
         expect(items[0]?.id).toBe(getDefaultModelPackId('stt_sherpa'));
         expect(items.map(item => item.id)).toContain(batch);

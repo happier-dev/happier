@@ -806,20 +806,20 @@ describe('local voice engine local conversation binding', () => {
             emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript, confidence: 0.9 }] });
             return lifecycle.commitInput(VOICE_AGENT_GLOBAL_SESSION_ID);
         };
-        type RunRequest = Readonly<{ method: string; payload: Readonly<{ runId?: string; message?: string }> }>;
         let computer: 'serving' | 'away' | 'restarted' = 'serving';
         let lostRun: ReturnType<typeof localVoiceAgentRpc.readRetainedRun> = null;
         const accepted: string[] = [];
         // The computer's own answers: silence while it is away, then a process that knows the old Run only as ended.
-        sessionRpcWithServerScope.mockImplementation(async (request: RunRequest) => {
-            const { method, payload } = request;
+        sessionRpcWithServerScope.mockImplementation(async ({ method, payload }) => {
             if (computer === 'away') throw createRpcCallError({ error: 'socket has been disconnected', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN });
-            if (isRunStart(method) && !payload.runId) lostRun = null;
-            if (lostRun && payload.runId === lostRun.runId) {
+            const fields = payload && typeof payload === 'object' ? payload : {};
+            const runId = 'runId' in fields ? fields.runId : undefined;
+            if (isRunStart(method) && !runId) lostRun = null;
+            if (lostRun && runId === lostRun.runId) {
                 return method === SESSION_RPC_METHODS.EXECUTION_RUN_GET ? { run: lostRun }
                     : { ok: false, error: 'Not running', errorCode: 'execution_run_not_allowed' };
             }
-            if (payload.message) accepted.push(payload.message);
+            if ('message' in fields && typeof fields.message === 'string' && fields.message) accepted.push(fields.message);
             return await localVoiceAgentRpc.dispatch(method, payload);
         });
         try {

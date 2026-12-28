@@ -339,7 +339,7 @@ describe('hydrateVoiceReplayDialogFromTranscript (integration)', () => {
     const append = (v: unknown) => { rows.push({ seq: rows.length + 1, createdAt: (rows.length + 1) * 1000, content: { t: 'plain', v } }); };
     // The Home is the boundary: it stores the record the App sends as it is.
     vi.spyOn(sync, 'enqueuePendingMessage').mockImplementation(async (_sessionId, text, _displayText, metaOverrides, options) => {
-      append(buildOutgoingUserTextRecord({ text, agentId: 'claude', permissionMode: 'default', metaOverrides,
+      append(buildOutgoingUserTextRecord({ text, agentId: 'claude', permissionMode: 'default', settings: {}, session: null, metaOverrides,
         hostAdmissionOrigin: options?.hostAdmissionOrigin }));
       return { localId: options!.localId!, accepted: true, externalHandoffClaimed: true };
     });

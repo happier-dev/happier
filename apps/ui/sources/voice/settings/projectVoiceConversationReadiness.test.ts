@@ -55,7 +55,7 @@ describe('shared conversation readiness composition', () => {
             agentSelection: projectVoiceConversationAgentSelection({
                 voice: settings.voice, presentation: 'gallery',
                 localAdapter: resolveLocalVoiceAdapterSettingsFromVoice(settings.voice),
-                backendEnabledByTargetKey: settings.backendEnabledByTargetKey, rememberedAgent: {},
+                backendEnabledByTargetKey: settings.backendEnabledByTargetKey, rememberedAgent: { lastUsedAgent: null },
                 acpCatalogSnapshot: { status: 'ready', revision: 3, record: { v: 1, definitions: [sibling] } },
             }),
         };
