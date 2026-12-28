@@ -123,6 +123,34 @@ it('uses one catalog form for selected Sessions and binds the submitted choice p
   expect(execute).not.toHaveBeenCalled();
 });
 
+it('offers Review narration for the owner Home when selected Sessions have the same id', async () => {
+  const { Modal } = await import('@/modal');
+  vi.mocked(Modal.show).mockClear();
+  const targets = ['shared-home', 'owner-home'].map(serverId => createSessionActionTarget({
+    session: createSessionFixture({ id: 'same-id', serverId }),
+    serverId,
+  }));
+  const editor = { ...targets[0]!, isOwnedByCurrentUser: false };
+  const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
+  const params = { sessionsById: {}, isDev: false, activeSessionId: 'same-id', activeSessionServerId: 'shared-home',
+    features: { executionRunsEnabled: true, voiceEnabled: false },
+    nav: { push: () => {}, openNewSession: () => {}, navigateToSession: () => {} }, actions: { execute }, alert: () => {},
+  };
+  const findWalkthrough = (sessionActionTargets: typeof targets) => buildCommandPaletteCommands({ ...params, sessionActionTargets })
+    .find(command => command.id === 'action:review.walkthrough');
+  expect(findWalkthrough([editor])).toBeUndefined();
+  await findWalkthrough([editor, targets[1]!])!.action();
+  const shown = vi.mocked(Modal.show).mock.calls[0]![0] as unknown as {
+    props: { form: import('@/components/plugins/actions/actionInputForm').ActionInputForm };
+  };
+  shown.props.form.replaceInput({ ...shown.props.form.getInput(), runId: 'review-run', comparisonId: 'comparison' });
+  await shown.props.form.submit();
+  expect(execute.mock.calls).toEqual([
+    ['review.walkthrough', { sessionId: 'same-id', runId: 'review-run', comparisonId: 'comparison' },
+      { defaultSessionId: 'same-id', serverId: 'owner-home', surface: 'ui' }],
+  ]);
+});
+
 it('waits for the selected Session menu owner before offering its run launcher', () => {
   mockedState = { settings: {} };
   const target = createSessionActionTarget({ session: createSessionFixture({ id: 'selected', serverId: 'home' }), serverId: 'home' });

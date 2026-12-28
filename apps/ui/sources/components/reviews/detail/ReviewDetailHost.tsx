@@ -88,6 +88,7 @@ import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccount
 import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts } from './reviewFindingFacts';
 import { projectReviewActivity, projectReviewFindingActivity, type ReviewActivityEvent } from './reviewActivity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
 import { useReviewNewRound } from './useReviewNewRound';
 import { projectReviewGlance } from './reviewGlance';
 import { reviewSubjectFact, reviewSubjectIcon } from '../list/reviewSubjectLabel';
@@ -714,8 +715,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     reviewerEngineIds: round.reviewerEngineIds }, comments: comments.comments,
     roster, rounds: record.rounds } : undefined,
   [comments.comments, record, roster, round]);
+  const canControlDirectSessionRun = useSessionRunControlAccess(directRun?.sessionId ?? null, scope?.serverId);
   const directRunState = directRun ? questionRuns.runs.get(directRun.runId)?.run : undefined;
-  const stoppableDirectRun = directRun && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
+  const stoppableDirectRun = directRun && (directRun.sessionId == null || canControlDirectSessionRun)
+    && directRunState && isExecutionRunActive(directRunState) ? directRun : undefined;
   // Nothing works on this round any more: it never got a Run, or each of its Runs answered that it ended.
   const roundAbandoned = canEdit && round?.state === 'running' && round.ordinal === lastOrdinal && !runningWorkflowRunId
     && round.runs.every(run => {
@@ -1121,7 +1124,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     );
   }
   const hasQuestions = questionRuns.offers.length > 0 || findings.questions.length > 0;
-  const followUpDock = canEdit && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
+  const followUpDock = findings.dockMembers.length > 0 && findings.questions.length > 0 && openFinding === null ? <ReviewFollowUpDock
     sessionId={findings.dockMembers[0]?.sessionId ?? null} serverId={scope?.serverId ?? null} accountLifetime={binding}
     draftRunId={findings.dockMembers[0]?.runId ?? null} members={findings.dockMembers}
     recipient={findings.dockRecipient} followUp={findings.followUp} onSend={findings.askReviewers} /> : null;
@@ -1145,7 +1148,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
           {questionRuns.offers.length > 0 ? <ReviewRunQuestionOffers key={selectionKey}
             offers={questionRuns.offers} binding={binding} canAnswer={canEdit} /> : null}
           <ReviewQuestions questions={findings.questions} multiReviewer={(round?.reviewerIds.length ?? 0) > 1}
-            canAct={canEdit} onAnswer={findings.setReplyToQuestion} />
+            canAnswer={findings.canFollowUp} onAnswer={findings.setReplyToQuestion} />
           {/* Why a question can't be answered now stands with the question, not at the foot of the page. */}
           {followUpDock && !findings.followUp.available ? <BareSectionContent><View style={styles.questionNote}>{followUpDock}</View></BareSectionContent> : null}
         </ItemGroup> : null}

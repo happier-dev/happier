@@ -152,6 +152,23 @@ it.each(['running', 'settled'] as const)('promotes a %s side question once and c
       expect(promoted, JSON.stringify(promoted)).toMatchObject({ ok: true, result: { ok: true, result: { runId: started.runId, promoted: true } } });
       expect(await promote(person)).toMatchObject({ ok: true });
       expect(bridge.getPublic(started.runId)).toMatchObject({ promoted: true });
+      if (phase === 'settled') {
+        // Promotion keeps the asker restriction even though the Run appears in the shared transcript.
+        const cancelInput = { sessionId, runId: started.runId, occurrenceId: 'previous-occurrence', turnId: 'previous-turn' };
+        const editor = buildActionExecutorContextForRpc({ defaultSessionId: sessionId, serverId: requester.serverId,
+          rpcSessionAuthorization: { kind: 'session.write', sessionId } });
+        expect(await executor.execute('execution.run.cancel_turn', cancelInput, editor))
+          .toMatchObject({ ok: false, errorCode: 'execution_run_not_allowed' });
+        const cancelAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+          ...authorization,
+          binding: { ...authorization.binding, actionId: 'execution.run.cancel_turn',
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ ...envelope, input: cancelInput }) },
+        });
+        expect(await executor.execute('execution.run.cancel_turn', cancelInput, {
+          ...relayedPerson, callerInputAuthorization: cancelAuthorization,
+          externalActionExecutionAuthorization: cancelAuthorization,
+        })).toMatchObject({ ok: false, errorCode: 'execution_run_not_current' });
+      }
       expect(fixture.readHomeBoundary().filter(row => /^GET .*\/messages /.test(row.operation))).toEqual([]);
       if (phase === 'running') {
         expect(mainRows()).toHaveLength(1);

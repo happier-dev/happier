@@ -7,7 +7,8 @@ import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useOpenBotTemplate } from '@/components/sessions/bots/templates/openBotTemplate';
 import { useDeleteBotTemplate } from '@/components/sessions/bots/templates/useDeleteBotTemplate';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { SessionActionId } from './sessionActionTypes';
 import { useSessionActionNavigation } from '@/hooks/session/useSessionActionNavigation';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
@@ -797,6 +798,7 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     if (!actionsPresented) return NO_MENU_ROWS;
     const actionItems: DropdownMenuItem[] = listUiActionSpecsForPlacement('session_action_menu')
       .filter((spec) => isActionEnabledInState({ settings } as any, spec.id, { surface: 'ui', placement: 'session_action_menu' } as any))
+      .filter((spec) => !isReviewNarrationActionIdV1(spec.id) || isSessionAccessOwner(session.access, session.accessLevel))
       .filter((spec) => spec.id !== 'session.fork' || canForkConversation({
         session,
         byRecap: forkByRecap,

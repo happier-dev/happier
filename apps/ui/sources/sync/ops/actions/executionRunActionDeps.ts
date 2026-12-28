@@ -14,6 +14,7 @@ import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { machineCapabilitiesDescribe } from '@/sync/ops/capabilities';
 import { projectExecutionRunMachineAdmissionFailure, readExecutionRunProtocolV2Support } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import {
     isSessionRunHostAbsentFailure,
     sessionExecutionRunAction,
@@ -32,6 +33,7 @@ import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAc
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { createUiAccountActionTransport } from './accountActionTransport';
 import { isUiAccountActionForeignMachine } from './accountActionDeps';
+import { readForeignMachineRole } from '@/sync/domains/machines/canManageMachine';
 import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 import { storage } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -72,6 +74,7 @@ function executionRunFailure(code: string, error = code): Readonly<{
 function resolveExactExecutionRunMachineId(
     sessionId: string | null,
     opts: ExecutionRunOptions,
+    state?: ReturnType<typeof storage.getState>,
 ): string | null {
     const exactMachineId = normalizeId(opts?.exactMachineId);
     if (exactMachineId) return exactMachineId;
@@ -81,13 +84,24 @@ function resolveExactExecutionRunMachineId(
 
     const contextualSessionId = normalizeId(opts?.originSessionId) ?? sessionId;
     const serverId = normalizeId(opts?.serverId);
-    return contextualSessionId
-        ? normalizeId(readMachineControlTargetForSession(
-            serverId
-                ? { serverId, sessionId: contextualSessionId }
-                : contextualSessionId,
-        )?.machineId)
-        : null;
+    if (!contextualSessionId) return null;
+    const target = serverId ? { serverId, sessionId: contextualSessionId } : contextualSessionId;
+    return normalizeId((state
+        ? resolveMachineControlTargetForSessionFromState(state, target)
+        : readMachineControlTargetForSession(target))?.machineId);
+}
+
+/** The requester can carry their Review key only across the signed foreign-Machine transport. */
+export function targetsForeignReviewMachine(
+    account: ServerAccountScope,
+    sessionId: string | null,
+    opts: Pick<NonNullable<ExecutionRunOptions>, 'serverId' | 'exactMachineId' | 'targetMachineId' | 'originSessionId'>,
+    state?: ReturnType<typeof storage.getState>,
+): boolean {
+    const machineId = resolveExactExecutionRunMachineId(sessionId, opts, state);
+    return machineId !== null && (state
+        ? readForeignMachineRole(resolveMachineForActiveServerFromState(state, machineId, account), account.accountId) !== undefined
+        : isUiAccountActionForeignMachine(account, machineId));
 }
 
 async function callDetachedExecutionRunRpc(
@@ -173,8 +187,7 @@ export function createUiExecutionRunActionDeps(
     }) : null;
     /** Only this road can carry the Discussion's key to somebody else's computer, whose Session holds no Account key. */
     const bringsReviewKey = async (sessionId: string | null, opts: NonNullable<ExecutionRunOptions>) => {
-        const machineId = account && resolveExactExecutionRunMachineId(sessionId, opts);
-        return Boolean(account && machineId && isUiAccountActionForeignMachine(account, machineId)
+        return Boolean(account && targetsForeignReviewMachine(account, sessionId, opts)
             && await account.resolveAccountMode(opts.signal) === 'e2ee');
     };
     /** Nor can it open this person's accounts. Where one may not go along, the Session answers what to choose. */

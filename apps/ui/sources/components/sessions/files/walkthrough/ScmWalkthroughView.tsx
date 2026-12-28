@@ -20,6 +20,7 @@ import { CURRENT_SESSION_DRAFT_ROUTING_PATCH, getSessionComposerDraftSnapshot, w
 import { LlmTaskRunnerPicker } from '@/components/settings/llmTasks/LlmTaskRunnerPicker';
 import { ScmDiffSummaryStartOptions, scmDiffSummaryPrerequisiteOf, scmDiffSummaryStartOptionsOf, useOpenExplainChangesSetting, useSummaryModelChoice } from '@/components/sessions/files/comparison/ScmDiffSummaryStartOptions';
 import { applySavedScmDiffSummaryResult } from '@/sync/ops/scmDiffSummary/generate';
+import { useSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
 import { useStorage } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
@@ -215,7 +216,9 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
     });
     const savedForExplain = viewModel?.savedResult ?? null;
     const explainTargets = review?.overlay.stops.size ? [...review.overlay.stops.values()].flatMap((stop) => stop.cards) : [];
-    const onExplain = React.useMemo(() => (review && savedForExplain && cwd && canSend && explainTargets.length > 0 && reading?.phase === 'complete'
+    const ownsExplainSession = useSessionRunActionOwner(bound.host.sessionId ?? null, scope?.serverId ?? props.serverId);
+    const onExplain = React.useMemo(() => (review && savedForExplain && cwd && canSend
+        && (!bound.host.sessionId || ownsExplainSession) && explainTargets.length > 0 && reading?.phase === 'complete'
         ? async () => {
             if (!bound.isCurrent()) return;
             setExplaining(true);
@@ -235,7 +238,7 @@ export const ScmWalkthroughView = React.memo(function ScmWalkthroughView(props: 
                     context: readSafeFailureDetails(failure?.details) });
             }
         }
-        : null), [bound.isCurrent, bound.host.sessionId, bound.host.machineId, canSend, cwd, explainTargets, props.serverId, scope, reading?.phase, review, savedForExplain]);
+        : null), [bound.isCurrent, bound.host.sessionId, bound.host.machineId, canSend, cwd, explainTargets, ownsExplainSession, props.serverId, scope, reading?.phase, review, savedForExplain]);
     // A walkthrough the review wrote already reads with its findings (lab WT5-R6): Explain is offered only over a
     // walkthrough written before or apart from the review (WT5-R2).
     const explainOffered = onExplain && viewModel?.producer?.kind !== 'review';

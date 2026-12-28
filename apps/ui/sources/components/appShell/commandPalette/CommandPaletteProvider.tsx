@@ -53,6 +53,8 @@ import {
     useAppShellPluginUiProjection,
 } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getChangelogEntries } from '@/changelog';
@@ -511,15 +513,17 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     });
     // The requested Session's Home and metadata determine its commands. Search owns visible recents.
     const openPaletteSessionFacts = React.useRef<readonly unknown[] | null>(null);
-    const readOpenPaletteSessionFacts = (activeSessionId: string | null): readonly unknown[] => {
-        const sessions = storage.getState().sessions as Record<string, (Partial<Pick<Session, 'serverId' | 'metadata' | 'ownerMetadataView'>> & { accountId?: string }) | undefined>;
+    const readOpenPaletteSessionFacts = (activeSessionId: string | null, serverId?: string | null): readonly unknown[] => {
+        const state = storage.getState();
+        const sessions = state.sessions as Record<string, (Partial<Pick<Session, 'serverId' | 'metadata' | 'ownerMetadataView'>> & { accountId?: string }) | undefined>;
         const active = activeSessionId ? sessions[activeSessionId] : undefined;
-        return [active?.serverId ?? null, active?.accountId ?? null, active?.metadata ?? null, active?.ownerMetadataView ?? null];
+        return [active?.serverId ?? null, active?.accountId ?? null, active?.metadata ?? null, active?.ownerMetadataView ?? null,
+            Boolean(activeSessionId && selectSessionRunActionOwner(state, activeSessionId, serverId))];
     };
     const refreshOpenPaletteCommands = React.useCallback(() => {
         const openModal = openUniversalSearchModalRef.current;
         if (!openModal) return;
-        openPaletteSessionFacts.current = readOpenPaletteSessionFacts(openModal.activeSessionId);
+        openPaletteSessionFacts.current = readOpenPaletteSessionFacts(openModal.activeSessionId, openModal.scope.serverId);
         Modal.update<UniversalSearchModalProps>(openModal.id, {
             commands: buildCommands(openModal.activeSessionId, openModal.scope, openModal.symbols),
             openWorkspaceFile,
@@ -538,11 +542,11 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                 const openModal = openUniversalSearchModalRef.current;
                 const previous = openPaletteSessionFacts.current;
                 if (openModal && previous) {
-                    const next = readOpenPaletteSessionFacts(openModal.activeSessionId);
+                    const next = readOpenPaletteSessionFacts(openModal.activeSessionId, openModal.scope.serverId);
                     if (next.length === previous.length && next.every((fact, index) => fact === previous[index])) return;
                 }
                 refreshOpenPaletteCommands();
-            }, { sessions: [openSessionId] })
+            }, { sessions: [openSessionId], sessionListRowsByServerId: resolveSessionListHomeSubscriptionKeys(openModal.scope.serverId) })
             : undefined;
         refreshOpenPaletteCommands();
         return () => {
@@ -648,7 +652,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
                     if (sessionCommandDemandRelease.current === releaseSessionCommands) sessionCommandDemandRelease.current = null;
                 }
             };
-            openPaletteSessionFacts.current = readOpenPaletteSessionFacts(invocationScope.sessionId);
+            openPaletteSessionFacts.current = readOpenPaletteSessionFacts(invocationScope.sessionId, invocationScope.serverId);
             modalId = Modal.show({
                 component: UniversalSearchModal,
                 focusReturnRef,

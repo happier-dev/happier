@@ -17,6 +17,7 @@ import {
     resolveSessionListHomeSubscriptionKeys,
 } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 
 type ShellVisibleAgentStateRequestSignature = ReadonlyArray<readonly [
@@ -385,6 +386,33 @@ const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
  * does not own is someone else's (`foreign_session_html`). Missing or unknown ownership reads as not owned.
  */
 export function useSessionOwnedByViewer(sessionId: string | null, serverId: string | null | undefined): boolean {
+    return useSessionAccessSelection(sessionId, serverId, session => session?.access?.role === 'owner');
+}
+
+export function selectSessionRunActionOwner(
+    state: Parameters<typeof selectSessionViewShellSessionForRouteState>[0],
+    sessionId: string,
+    serverId: string | null | undefined,
+): boolean {
+    const session = selectSessionViewShellSessionForRouteState(state, sessionId, serverId)
+        ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
+    return session !== null && isSessionAccessOwner(session.access, session.accessLevel);
+}
+
+export function useSessionRunActionOwner(sessionId: string | null, serverId: string | null | undefined): boolean {
+    return useSessionAccessSelection(sessionId, serverId, session =>
+        session !== null && isSessionAccessOwner(session.access, session.accessLevel));
+}
+
+export function useSessionRunControlAccess(sessionId: string | null, serverId: string | null | undefined): boolean {
+    return useSessionAccessSelection(sessionId, serverId, session => session !== null && hasSessionAgentInputAccess(session));
+}
+
+function useSessionAccessSelection(
+    sessionId: string | null,
+    serverId: string | null | undefined,
+    select: (session: Session | ReturnType<typeof readSessionListRowForServerId>) => boolean,
+): boolean {
     const scope = React.useMemo(() => {
         if (sessionId === null) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };
         const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
@@ -394,5 +422,6 @@ export function useSessionOwnedByViewer(sessionId: string | null, serverId: stri
         };
     }, [sessionId, serverId]);
     return useStorage(state => sessionId !== null
-        && selectSessionViewShellSessionForRouteState(state, sessionId, serverId)?.access?.role === 'owner', scope);
+        && select(selectSessionViewShellSessionForRouteState(state, sessionId, serverId)
+            ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId)), scope);
 }

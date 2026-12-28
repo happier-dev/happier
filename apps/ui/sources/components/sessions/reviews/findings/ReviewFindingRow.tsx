@@ -200,7 +200,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
         );
     }
 
-    const threadToggle = props.followUp !== null ? (
+    const threadToggle = replyCount > 0 || props.followUp !== null ? (
         <Pressable
             testID={replyCount > 0 ? `review-finding-replies:${rowId}` : `review-finding-ask:${rowId}`}
             accessibilityRole="button"

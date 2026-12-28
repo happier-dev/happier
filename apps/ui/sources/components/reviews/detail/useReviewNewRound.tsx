@@ -1,4 +1,9 @@
 import * as React from 'react';
+import { useSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
+import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { useStorage } from '@/sync/domains/state/storage';
+import { targetsForeignReviewMachine } from '@/sync/ops/actions/executionRunActionDeps';
 import { isPersonOnlyReviewRoundV1, type ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewNewRoundScopeV1';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -85,7 +90,25 @@ export function useReviewNewRound(input: Readonly<{
     const runs = personOnly || !input.canEdit ? undefined : input.record?.rounds.filter(round => round.runs.length > 0).at(-1)?.runs;
     const native = runs?.find((run): run is NativeRef => run.kind === 'execution');
     const workflow = runs?.find(run => run.kind === 'workflow');
-    const available = input.canEdit && execution.ready && previous?.state !== 'running' && (personOnly || Boolean(native || workflow));
+    const sessionId = native?.sessionId ?? null;
+    const ownsNativeSession = useSessionRunActionOwner(sessionId, input.scope?.serverId);
+    const signedRoundScope = input.canEdit && execution.ready && sessionId && !ownsNativeSession ? input.scope : null;
+    const signedRoundServerId = signedRoundScope?.serverId;
+    const machineId = native?.machineId;
+    const signedRoundStorageScope = React.useMemo(() => {
+        const homeKeys = resolveSessionListHomeSubscriptionKeys(signedRoundServerId);
+        return {
+            sessions: signedRoundServerId && sessionId ? [sessionId] : [],
+            machines: signedRoundServerId && machineId ? [machineId] : [],
+            machineListByServerId: homeKeys,
+            sessionListRowsByServerId: homeKeys,
+        };
+    }, [sessionId, machineId, signedRoundServerId]);
+    const foreignReviewMachine = useStorage(state => signedRoundScope !== null
+        && targetsForeignReviewMachine(signedRoundScope, sessionId, { serverId: signedRoundScope.serverId }, state), signedRoundStorageScope);
+    const mode = useAccountEncryptionMode({ enabled: foreignReviewMachine, binding: foreignReviewMachine ? execution.binding : null });
+    const available = input.canEdit && execution.ready && previous?.state !== 'running' && (personOnly || Boolean(workflow)
+        || Boolean(native && (sessionId === null || ownsNativeSession || (foreignReviewMachine && mode === 'e2ee'))));
     // A started round appears only once it is prepared: until then its Run is followed here, so the page can say it is
     // starting or why it could not start.
     const [startAttempt, setStartAttempt] = React.useState<Readonly<{

@@ -15,6 +15,7 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { storage as machineStorage } from '@/sync/domains/state/storageStore';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
 import { describe, expect, it } from 'vitest';
@@ -63,7 +64,8 @@ it('keeps catalog Actions and default keyboard commands discoverable in the real
     await context.unmount();
     const host = vi.spyOn(desktopHost, 'desktopHostKind').mockReturnValue('tauri');
     const commands = buildCommandPaletteCommands({
-        sessionsById: {}, isDev: true, activeSessionId: 'session-a', activeSessionServerId: 'server-a',
+        sessionsById: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a' }) },
+        isDev: true, activeSessionId: 'session-a', activeSessionServerId: 'server-a',
         projectScripts: { open: () => {}, runLast: () => {} },
         sessionModelPicker: { open: () => {} },
         themeCommands: async () => [],

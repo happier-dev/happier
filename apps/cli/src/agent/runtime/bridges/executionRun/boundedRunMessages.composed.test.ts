@@ -16,6 +16,11 @@ import { ExecutionRunGetResponseSchema, isExecutionRunActive, resolveExecutionRu
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { configuration } from '@/configuration';
+import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { registerExecutionRunActionRpcHandlers } from '@/rpc/handlers/executionRuns/actionRpcRegistration';
+import { createExecutionRunRpcActionExecutor } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
@@ -314,6 +319,53 @@ it.each([
         await vi.waitFor(() => expect(replyRows).toHaveBeenCalled(), { timeout: 10_000 });
         expect(replyRows.mock.calls).toHaveLength(1);
         expect(task.sent('Anything else?').at(-1)).toContain(`"localId":"${replyRows.mock.calls[0]![0]}"`);
+    });
+});
+
+it('applies editor controls to the admitted Session Run only', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Inspect the notes.', intentInput: {} } }, async task => {
+        await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+        const { fixture, runId } = task;
+        const { sessionId } = fixture.session;
+        const bridge = fixture.bridge!;
+        const active = bridge.get(runId)!;
+        const { occurrenceId, current } = task.readRun()!.inputTurns!;
+        const turn = { occurrenceId: occurrenceId!, turnId: current!.turnId };
+        const { serverId, accountId: runtimeAccountId } = fixture.requesterWorkAttributionV1;
+        const rpc = createRpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId, encryptionMode: 'plain' });
+        registerExecutionRunActionRpcHandlers(rpc, {
+            executor: createExecutionRunRpcActionExecutor({
+                manager: bridge, policy: resolveExecutionRunPolicy(), isExecutionRunsEnabled: () => true,
+                context: { sessionId, cwd: fixture.directory, serverId, runtimeAccountId },
+            }),
+            defaultSessionId: sessionId, serverId, runtimeAccountId,
+        });
+        const call = (method: string, params: Record<string, unknown>) => rpc.handleRequest({
+            method: `${sessionId}:${method}`, params, callerAuthority: 'present_user',
+            // This is the owner-less Session write context forwarded by Home for a different Account with edit access.
+            authorization: { kind: 'session.write', sessionId },
+        }, undefined, 'authenticated_home_socket');
+        for (const foreign of [
+            { runId: 'other-session-run', sessionId: 'other-session' },
+            { runId: 'detached-owner-run', sessionId: null },
+            { runId: 'workflow-owner-run', sessionId: null, originWorkflowRunId: 'owner-workflow' },
+        ]) {
+            await retainExecutionRunState({ ...active, ...foreign, callId: foreign.runId, sidechainId: foreign.runId,
+                status: 'succeeded', finishedAtMs: active.startedAtMs + 1,
+                requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
+            expect(await bridge.getForRequest(foreign.runId, foreign.sessionId, fixture.requesterWorkAttributionV1), foreign.runId).not.toBeNull();
+            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId: foreign.runId })).toMatchObject({
+                ok: false, errorCode: 'execution_run_not_found',
+            });
+            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, { runId: foreign.runId, ...turn })).toMatchObject({
+                ok: false, errorCode: 'execution_run_not_found',
+            });
+        }
+        const cancelled = await call(SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1, { runId, ...turn });
+        expect(cancelled, JSON.stringify(cancelled)).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', inputTurns: { last: { state: 'cancelled' } } }));
+        expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId })).toMatchObject({ ok: true, status: 'cancelled' });
+        expect(task.readRun()?.status).toBe('cancelled');
     });
 });
 

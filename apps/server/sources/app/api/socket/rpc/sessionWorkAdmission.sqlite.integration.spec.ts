@@ -1,8 +1,9 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Server, type Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64,
-    buildAccountStoredContentCompatibilitySocketAuthV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+    buildAccountStoredContentCompatibilityHttpHeadersV1, buildAccountStoredContentCompatibilitySocketAuthV1,
+    createPlainSessionOwnerMetadataEnvelopeV1, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -11,6 +12,8 @@ import { evaluateAccountStoredContentSocketCompatibility } from '@/app/clientCom
 import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { getAccountSessionSocketRoom } from '@/app/api/socketRooms';
+import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createAuthenticatedFakeSocket, triggerSocketHandler } from '@/app/api/testkit/socketHarness';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
@@ -166,6 +169,24 @@ describe('Session work admission after Machine grant withdrawal', () => {
                 ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
             });
             expect(emitWithAck).not.toHaveBeenCalled();
+            const runControls = [SESSION_RPC_METHODS.EXECUTION_RUN_STOP, SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1];
+            for (const method of runControls) {
+                expect.soft(await call(method, editorSocket), method).toMatchObject({ ok: true, result: { delivered: true } });
+                expect.soft(emitWithAck.mock.calls[0]?.[1], method).toMatchObject({
+                    method: `${session.id}:${method}`, authorization: { kind: 'session.write', sessionId: session.id },
+                });
+                expect.soft(emitWithAck.mock.calls[0]?.[1], method).not.toHaveProperty('authorization.authority');
+            }
+            expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, editorSocket)).toMatchObject({
+                ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
+            });
+            expect(emitWithAck).not.toHaveBeenCalled();
+            for (const method of runControls) {
+                expect(await call(method), method).toMatchObject({ ok: true, result: { delivered: true } });
+                expect.soft(emitWithAck.mock.calls[0]?.[1], method).toMatchObject({
+                    authorization: { kind: 'session.write', sessionId: session.id, authority: 'sessionOwner' },
+                });
+            }
             const cancelWait = SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL;
             expect(await call(cancelWait, editorSocket)).toEqual({ ok: true, result: { delivered: true } });
             expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({
@@ -233,6 +254,31 @@ describe('Session work admission after Machine grant withdrawal', () => {
             expect(emitWithAck).not.toHaveBeenCalled();
             expect(await call(childControl, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
             expect(emitWithAck).not.toHaveBeenCalled();
+            await db.sessionGrant.delete({ where: { id: editorGrant.id } });
+            for (const method of runControls) {
+                expect(await call(method, editorSocket), method).toMatchObject({ ok: false });
+                expect(emitWithAck).not.toHaveBeenCalled();
+            }
+            if (transferCarrier === 'raw' && ownerEncryptionMode === 'plain' && sessionKind === 'ordinary') {
+                await db.session.update({ where: { id: session.id }, data: {
+                    metadata: JSON.stringify({ v: 1 }), metadataLayoutVersion: 1,
+                    ownerMetadata: JSON.stringify(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, workspace: {} })),
+                } });
+                const linkToken = randomUUID();
+                await db.publicSessionShare.create({ data: { sessionId: session.id, createdByUserId: guest.id,
+                    tokenHash: createHash('sha256').update(linkToken).digest(), isConsentRequired: false } });
+                await withAuthenticatedTestApp(publicShareRoutes, async app => {
+                    const read = await app.inject({ url: `/v1/public-share/${linkToken}`, headers: {
+                        ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                        authorization: `Bearer ${editorToken}`,
+                    } });
+                    expect(read.statusCode, read.body).toBe(200);
+                }, { authentication: 'real' });
+                for (const method of runControls) {
+                    expect(await call(method, editorSocket), method).toMatchObject({ ok: false });
+                    expect(emitWithAck).not.toHaveBeenCalled();
+                }
+            }
             // Home admits a fresh Run start only for the Session's own Account and forwards that proof.
             expect(await call(SESSION_RPC_METHODS.EXECUTION_RUN_START)).toMatchObject({ ok: true, result: { delivered: true } });
             expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({

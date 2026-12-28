@@ -212,10 +212,14 @@ export function isReviewRecordWriteActionIdV1(actionId: string): actionId is typ
 export function isReviewRunStartActionIdV1(actionId: string): boolean {
   return actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 || actionId === 'review.follow_up';
 }
+/** Narration of retained Review Runs. Attached targets use the Session's raw Run Action. */
+export function isReviewNarrationActionIdV1(actionId: string): actionId is 'review.walkthrough' | 'review.explain_findings' {
+  return actionId === 'review.walkthrough' || actionId === 'review.explain_findings';
+}
 /** Review roots that admit or continue an Agent Run using the requester's preparation reads. */
 export function isReviewAgentRunActionIdV1(actionId: string): boolean {
   return actionId === REVIEW_START_ACTION_ID_V1 || actionId === REVIEW_IMPORT_ACTION_ID_V1 || isReviewRunStartActionIdV1(actionId)
-    || actionId === 'review.walkthrough' || actionId === 'review.explain_findings';
+    || isReviewNarrationActionIdV1(actionId);
 }
 /** Inventory roots that observe the selected Machine's Agent prerequisites. */
 export function isMachineAgentInventoryReadActionIdV1(actionId: string): boolean {

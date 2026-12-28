@@ -310,6 +310,11 @@ Use this when someone should be able to participate in the session itself.
 
 This is the collaborative mode for continuing the transcript together. It also applies to session-wide features such as the pending queue.
 
+In unreleased 0.3 development builds, people with **Can steer** or **Admin** can
+stop Runs attached to the shared session and cancel a response in progress.
+The session owner keeps access to custom Run actions, such as asking the agent
+that ran a review a follow-up question.
+
 Commands the agent runs in the session use what the owner is signed in to on that computer, such as Git or a code hosting tool, also when a collaborator asked for them. Give **Can steer** only to people you trust with that.
 
 In unreleased 0.3 development builds, when the agent works for a collaborator it can use only the computer this session runs on, not your other computers, cloud computers or deployments. A workflow you saved still runs its steps on the computers you chose, also when a collaborator starts it.

@@ -308,7 +308,7 @@ export function togetherHTML() {
           <ul class="ttg__rows">${rows}</ul>
           <dl class="ttg__key">
             <div><dt>Can view</dt><dd>Reads along live, nothing more</dd></div>
-            <div><dt>Can steer</dt><dd>Sends prompts and queues follow-ups</dd></div>
+            <div><dt>Can steer</dt><dd>Sends prompts, queues follow-ups, stops Runs, and cancels responses in the Session</dd></div>
             <div><dt>Admin</dt><dd>Also manages who has access</dd></div>
           </dl>
         </aside>

@@ -6,6 +6,8 @@ import type { ReviewFindingsV2 } from '@happier-dev/protocol/messages/structured
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 
+import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+
 import { changeTextTestInstance, createRootLayoutFeaturesResponse, createSessionFixture, flushHookEffects,
     renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -108,7 +110,7 @@ afterEach(async () => {
     invalidateAccountEncryptionModeCache();
 });
 
-async function mount(options: Readonly<{ disabled?: boolean; payload?: ReviewFindingsV2; groupId?: string }> = {}) {
+async function mount(options: Readonly<{ disabled?: boolean; payload?: ReviewFindingsV2; groupId?: string; accessLevel?: 'owner' | 'edit' }> = {}) {
     homes = await serveActionHomes({
         homes: [
             { key: 'review', serverUrl: 'https://follow-up-review.test', accountId: 'review-account', settings: {
@@ -131,12 +133,17 @@ async function mount(options: Readonly<{ disabled?: boolean; payload?: ReviewFin
         }).handle,
     });
     await restoreConnectionToActiveServer((await TokenStorage.getCredentialsForServerUrl(homes.homes.focused!.serverUrl))!);
-    storage.getState().applySessions([createSessionFixture({ id: 'review-session', serverId: homes.homes.review!.id, active: true })]);
+    const level = options.accessLevel ?? 'owner';
+    storage.getState().applySessions([createSessionFixture({ id: 'review-session', serverId: homes.homes.review!.id, active: true,
+        access: { role: level === 'owner' ? 'owner' : 'recipient', level,
+            capabilities: projectLegacySessionAccessCapabilitiesV1({ level, canApprovePermissions: level === 'owner' }) },
+    })]);
     const screen = await renderScreen(<ReviewFindingsMessageCard serverId={homes.homes.review!.id}
         sessionId="review-session" payload={options.payload ?? payload} canSendMessages presentation="page" groupId={options.groupId} />);
     await vi.waitFor(async () => {
         await flushHookEffects();
-        expect(screen.findByTestId('review-findings-follow-up')).not.toBeNull();
+        expect(screen.findByTestId('review-findings')).not.toBeNull();
+        if (level === 'owner') expect(screen.findByTestId('review-findings-follow-up')).not.toBeNull();
         if (options.groupId) expect(screen.findByTestId('review-reviewer:review-sibling')).not.toBeNull();
     });
     return screen;
@@ -158,6 +165,14 @@ function composerText(screen: Screen, container = 'review-findings-follow-up') {
 }
 
 describe('review follow-up Action ingress', () => {
+    it('shows findings without offering the attached reviewer Run actions to a Session editor', async () => {
+        const screen = await mount({ accessLevel: 'edit' });
+        expect(screen.findByTestId('review-finding:finding-1')).not.toBeNull();
+        expect(screen.findByTestId('review-findings-follow-up')).toBeNull();
+        expect(screen.findByTestId('review-finding-ask:finding-1')).toBeNull();
+        expect(actionRequests()).toEqual([]);
+    });
+
     it('refuses disabled Action policy before Socket RPC and retains the unsent question', async () => {
         const screen = await mount({ disabled: true });
         await send(screen, 'review-findings-follow-up', 'Explain the scope');

@@ -538,6 +538,24 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
     return readRunInvocation(context)?.projectLaunchContext ?? params.context.projectLaunchContext;
   }
 
+  function canControlSideQuestion(
+    run: ExecutionRunState,
+    sessionId: string | null,
+    caller: RpcActionExecutorContext | undefined,
+  ): boolean {
+    const askerAccountId = run.requesterWorkAttributionV1?.accountId;
+    const attribution = projectRpcRequesterWorkAttribution(caller, params.context.serverId);
+    const { rpcSessionAuthorization: ownerReceipt, ...callerWithoutReceipt } = caller ?? {};
+    // The generic Session controls authenticate the Session's own Account
+    // without the signed Side Question Action's requester context.
+    const genericOwnerControl = ownerReceipt?.kind === 'session.write' && ownerReceipt.authority === 'sessionOwner'
+      && ownerReceipt.sessionId === sessionId && params.context.sessionId === sessionId
+      && caller?.surface === 'rpc' && (!caller.actionCaller || caller.actionCaller.kind === 'host')
+      && !caller.machineAdmission && !carriesNonLocalRequesterAuthority(callerWithoutReceipt);
+    const callerAccountId = attribution?.accountId ?? (genericOwnerControl ? params.context.runtimeAccountId : undefined);
+    return run.intent === 'side_question' && Boolean(askerAccountId) && callerAccountId === askerAccountId;
+  }
+
   function readSessionObservationAccountId(sessionId: string, caller: RpcActionExecutorContext | undefined): string | undefined {
     const receipt = caller?.rpcSessionAuthorization;
     const sessionOwner = receipt?.kind === 'session.write' && receipt.authority === 'sessionOwner'
@@ -1379,7 +1397,11 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       if (disabled) return disabled;
       if (!isAuthoritativeScope(sessionId)) return executionRunScopeMismatch();
       const parsed = ExecutionRunCancelTurnRequestSchema.parse(request);
-      if (!await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true })) return executionRunNotFound();
+      const run = await params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true });
+      if (!run) return executionRunNotFound();
+      if (run.intent === 'side_question' && !canControlSideQuestion(run, sessionId, actionOptions?.runtimeAccountContext)) {
+        return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can cancel this side question response' };
+      }
       return await params.manager.cancelCurrentTurn(parsed.runId, parsed);
     },
     executionRunStop: async (sessionId, request, actionOptions) => {
@@ -1391,21 +1413,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? readObservedRun(parsed.runId, sessionId, actionOptions)
         : params.manager.getForRequest(parsed.runId, sessionId, actionOptions?.requesterWorkAttributionV1, { refreshRetained: true }));
       if (!run) return executionRunNotFound();
-      if (run.intent === 'side_question' || request.sideQuestion === true) {
-        const caller: RpcActionExecutorContext | undefined = actionOptions?.runtimeAccountContext;
-        const askerAccountId = run.requesterWorkAttributionV1?.accountId;
-        const attribution = projectRpcRequesterWorkAttribution(caller, params.context.serverId);
-        const { rpcSessionAuthorization: ownerReceipt, ...callerWithoutReceipt } = caller ?? {};
-        // The generic Session Stop RPC authenticates the Session's own Account
-        // without the signed Side Question Action's requester context.
-        const genericOwnerStop = ownerReceipt?.kind === 'session.write' && ownerReceipt.authority === 'sessionOwner'
-          && ownerReceipt.sessionId === sessionId && params.context.sessionId === sessionId
-          && caller?.surface === 'rpc' && (!caller.actionCaller || caller.actionCaller.kind === 'host')
-          && !caller.machineAdmission && !carriesNonLocalRequesterAuthority(callerWithoutReceipt);
-        const callerAccountId = attribution?.accountId ?? (genericOwnerStop ? params.context.runtimeAccountId : undefined);
-        if (run.intent !== 'side_question' || !askerAccountId || callerAccountId !== askerAccountId) {
-          return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can stop this side question' };
-        }
+      if ((run.intent === 'side_question' || request.sideQuestion === true)
+        && !canControlSideQuestion(run, sessionId, actionOptions?.runtimeAccountContext)) {
+        return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Only the person who asked can stop this side question' };
       }
       const stopped = await params.manager.stop(parsed.runId, run);
       if (!stopped.ok) {
@@ -1654,7 +1664,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       return params.context.serverUrl ? runWithServerHttpBaseUrl(params.context.serverUrl, read) : read();
     },
 
-    isActionEnabled: (id, ctx) => isProtectedRunObservation(params.context, id) || isActionEnabledByActionsSettings(
+    isActionEnabled: (id, ctx) => isProtectedRunObservation(params.context, id)
+      || isProtectedRunStopOrCancel(params.context, id) || isActionEnabledByActionsSettings(
       id,
       readRunInvocation(ctx)?.protectedSettings?.actionsSettingsV1 ?? actionsSettingsProvider.getActionsSettings(),
       {
@@ -1702,6 +1713,12 @@ async function prepareRoleStartContext(
 function isProtectedRunObservation(context: ExecutionRunRpcActionContext, actionId: string): boolean {
   return context.sessionId !== null && hasProtectedObservationScope(context)
     && isExecutionRunObservationActionIdV1(actionId);
+}
+
+function isProtectedRunStopOrCancel(context: ExecutionRunRpcActionContext, actionId: string): boolean {
+  if (context.sessionId === null || !hasProtectedObservationScope(context)) return false;
+  const method = findActionSpec(actionId)?.bindings?.rpcMethod;
+  return method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP || method === SESSION_RPC_METHODS.EXECUTION_RUN_CANCEL_TURN_V1;
 }
 
 function isBoundAgentRunCaller(sessionId: string | null, caller: RpcActionExecutorContext | undefined): boolean {
@@ -1762,6 +1779,8 @@ export function createExecutionRunRpcActionExecutor(
       const request = readRecord(input);
       const observesProtectedRun = isProtectedRunObservation(params.context, actionId)
         || (actionId === EXECUTION_RUN_ENSURE_ACTION_ID_V1 && request.resume !== true && hasProtectedObservationScope(params.context));
+      // A protected Session's Stop and Cancel operate on the admitted Run record.
+      const skipsRunSettings = observesProtectedRun || isProtectedRunStopOrCancel(params.context, actionId);
       const boundAgentCaller = isBoundAgentRunCaller(sessionId, callerContext);
       const stopsProtectedRun = boundAgentCaller && !observesProtectedRun && hasProtectedObservationScope(params.context)
         && findActionSpec(actionId)?.bindings?.rpcMethod === SESSION_RPC_METHODS.EXECUTION_RUN_STOP;
@@ -1809,7 +1828,7 @@ export function createExecutionRunRpcActionExecutor(
         && resumesKeptRun && (heldStartEnvironment !== undefined
           || admittedLocalStart && hasProtectedObservationScope(params.context)
           && localStarter && localStarter.sessionId === sessionId && localStarter.accountId === params.context.runtimeAccountId);
-      const readsProtectedSettings = !observesProtectedRun && !continuesWithKeptChoices && readProtectedRunSettings !== undefined
+      const readsProtectedSettings = !skipsRunSettings && !continuesWithKeptChoices && readProtectedRunSettings !== undefined
         && (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId);
       if (readsProtectedSettings || encryptedGuestRun) {
         try {
@@ -1857,7 +1876,7 @@ export function createExecutionRunRpcActionExecutor(
       // Account governance precedes Project custody/preparation. A disabled
       // Action must still report its own policy result without a launch context.
       try {
-        if (!observesProtectedRun && !continuesWithKeptChoices && !protectedSettings) {
+        if (!skipsRunSettings && !continuesWithKeptChoices && !protectedSettings) {
           await params.context.resolveAccountSettings?.(actionId, { allowCacheFallback });
         }
       } catch (error) {
@@ -1873,7 +1892,7 @@ export function createExecutionRunRpcActionExecutor(
         };
       }
       // The settings just read, or the protected snapshot, supply Action governance and native launch.
-      let context: RpcActionExecutorContext & RunInvocationContext = observesProtectedRun
+      let context: RpcActionExecutorContext & RunInvocationContext = skipsRunSettings
         ? callerContext ?? {}
         : withHostActionsSettings(actionsSettingsProvider, callerContext ?? {}, { protectedSettings, requesterQualification, heldReviewRunKey, heldStartEnvironment });
       const executor = context.actionAutomationPort

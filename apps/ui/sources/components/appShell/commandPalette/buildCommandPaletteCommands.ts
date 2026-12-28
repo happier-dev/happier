@@ -3,7 +3,7 @@ import { readPageCreateAction } from '@/components/navigation/mobile/chrome/page
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { detachedReviewStartSeed, type ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
-import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
@@ -33,7 +33,10 @@ import {
   isCompactAppDestinationInvokable,
   type CompactAppDestination,
 } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
 import { storage } from '@/sync/domains/state/storage';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -769,10 +772,25 @@ export function buildCommandPaletteCommands(
         return { kind: 'session' as const, id: target.sessionId, serverId: target.serverId ?? '',
           label: getSessionName(target.session, target.serverId), machineId: metadata?.machineId, rootPath: metadata?.path };
       }) ?? [];
+  const narrationTargets = new Map<ActionId, ReturnType<typeof resolveSelectedActionTargets>[number]>();
+  const activeSession = activeSessionId ? sessionsById[activeSessionId] : null;
+  const ownsActiveSession = activeSessionId && activeSession
+    && (!activeSessionServerId || areServerProfileIdentifiersEquivalent(activeSession.serverId, activeSessionServerId))
+    ? isSessionAccessOwner(activeSession.access, activeSession.accessLevel)
+    : Boolean(activeSessionId && state.sessions && selectSessionRunActionOwner(state, activeSessionId, activeSessionServerId));
   for (const spec of commandPaletteActionSpecs) {
     if (handled.has(spec.id)) continue;
     const sessionScoped = isSessionScopedActionSpec(spec);
-    const selected = resolveSelectedActionTargets(spec, selection);
+    const contextualTargets = resolveSelectedActionTargets(spec, selection);
+    const needsOwner = isReviewNarrationActionIdV1(spec.id);
+    const selected = needsOwner ? contextualTargets.filter(({ target }) => {
+      const sessionTarget = params.sessionActionTargets?.find(candidate =>
+        candidate.sessionId === target.id && (candidate.serverId ?? '') === target.serverId);
+      return sessionTarget?.isOwnedByCurrentUser
+        ?? Boolean(state.sessions && selectSessionRunActionOwner(state, target.id, target.serverId));
+    }) : contextualTargets;
+    if (needsOwner && (contextualTargets.length ? selected.length === 0 : activeSessionId && !ownsActiveSession)) continue;
+    if (needsOwner && selected[0]) narrationTargets.set(spec.id, selected[0]);
     const command: Command = {
       id: `action:${spec.id}`, actionSpecId: spec.id,
       // A spec's description is written for agents; the person reads and searches the title.
@@ -794,7 +812,8 @@ export function buildCommandPaletteCommands(
         }
         await openCatalogAction({ spec, context,
         pickerContext: { sessionId: activeSessionId, machineId: metadata?.machineId, serverId: activeSessionServerId },
-        execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui' }) as ActionExecuteResult,
+        execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui',
+          ...(activeSessionServerId ? { serverId: activeSessionServerId } : {}) }) as ActionExecuteResult,
         });
       },
     };
@@ -832,12 +851,17 @@ export function buildCommandPaletteCommands(
     }
     if (!command.actionSpecId) continue;
     const spec = byId.get(command.actionSpecId as ActionId);
-    if (spec) addCatalogActionTargetChoice({ command, spec, context,
-      pickerContext: { sessionId: activeSessionId, machineId: metadata?.machineId, serverId: activeSessionServerId },
-      targetLabel,
-      execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui',
-        ...(activeSessionServerId ? { serverId: activeSessionServerId } : {}) }) as ActionExecuteResult,
-    });
+    if (spec) {
+      const selected = narrationTargets.get(spec.id);
+      const targetContext = selected?.context ?? context;
+      const serverId = selected?.target.serverId || activeSessionServerId;
+      addCatalogActionTargetChoice({ command, spec, context: targetContext,
+        pickerContext: { sessionId: targetContext.defaultSessionId, machineId: targetContext.defaultSessionMachineId, serverId },
+        targetLabel: selected?.target.label ?? targetLabel,
+        execute: async input => await actions.execute(spec.id, input, { defaultSessionId: targetContext.defaultSessionId ?? null,
+          surface: 'ui', ...(serverId ? { serverId } : {}) }) as ActionExecuteResult,
+      });
+    }
     if (contextCategory && spec && isSessionScopedActionSpec(spec)) command.contextCategory = contextCategory;
     // Derived dispatch chooses the first bespoke variant when an Action has several controls.
     if (!shortcutActions.has(command.actionSpecId)) {

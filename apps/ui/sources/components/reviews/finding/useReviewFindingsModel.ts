@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -15,6 +16,9 @@ import { ReviewFindingsApplyResultV1Schema } from '@happier-dev/protocol/reviews
 import { isReviewFindingFoundAgainReplyV1, projectReviewFindingRoundStatusV1, readReviewFindingRevisedBodyV1, reviewFindingFoundAgainReasonV1,
     type ReviewFindingRoundContextV1 } from '@happier-dev/protocol/reviews/comments/findingIdentity';
 
+import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
+import { useStorage } from '@/sync/domains/state/storage';
+import { resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { readReviewFindingDecision } from '@/components/sessions/reviews/findings/reviewFindingComment';
@@ -183,6 +187,18 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         canActRef.current = canAct;
         pendingRef.current = pending;
     }, [canAct, pending]);
+    const openedMembers = openedReviewers?.members;
+    const reviewerSessionIds = React.useMemo(() => [...new Set(
+        [...members, ...(openedMembers ?? [])].flatMap(member => member.sessionId === null ? [] : [member.sessionId]),
+    )], [members, openedMembers]);
+    const reviewerSessionScope = React.useMemo(() => ({
+        sessions: reviewerSessionIds,
+        sessionListRowsByServerId: reviewerSessionIds.length ? resolveSessionListHomeSubscriptionKeys(serverId) : [],
+    }), [reviewerSessionIds, serverId]);
+    const ownedReviewerSessions = useStorage(useShallow(state => reviewerSessionIds.filter(id =>
+        selectSessionRunActionOwner(state, id, serverId))), reviewerSessionScope);
+    const canFollowUp = React.useCallback((target: { sessionId: string | null }) =>
+        canAct && (target.sessionId === null || ownedReviewerSessions.includes(target.sessionId)), [canAct, ownedReviewerSessions]);
     const memberByRunId = React.useMemo(() => new Map(members.map((member) => [member.runId, member] as const)), [members]);
     const rows = React.useMemo(() => record ? [] : sortReviewFindingRows(mergeReviewFindings(members)), [members, Boolean(record)]);
     const rowById = React.useMemo(() => new Map(rows.map((row) => [row.rowId, row] as const)), [rows]);
@@ -418,12 +434,13 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
 
     /** Sends to each target; accepted when at least one reviewer took it (the others say why not), with the Runs that answer. */
     const sendToEach = React.useCallback(async (targets: readonly Parameters<typeof sendFollowUp>[0][]) => {
-        if (!canActRef.current || targets.length === 0) return null;
+        const availableTargets = targets.filter(canFollowUp);
+        if (availableTargets.length === 0) return null;
         setError(null);
-        const sent = await Promise.all(targets.map((target) => sendFollowUp(target)));
+        const sent = await Promise.all(availableTargets.map((target) => sendFollowUp(target)));
         const taken = sent.flatMap(answer => answer ? [answer] : []);
         return taken.length > 0 ? taken.flatMap(({ run }) => run ? [run] : []) : null;
-    }, [sendFollowUp]);
+    }, [canFollowUp, sendFollowUp]);
 
     const askAboutRow = React.useCallback(async (rowId: string, messageMarkdown: string) => {
         const row = rowById.get(rowId);
@@ -565,7 +582,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         .filter(question => question.status !== 'superseded').map(question => ({ member, question }))), [members]);
     const assumptions = React.useMemo(() => members.flatMap(member => member.assumptions
         .map(assumption => ({ member, assumption }))), [members]);
-    const dockMembers = React.useMemo(() => replyToQuestion ? [replyToQuestion.member] : members, [members, replyToQuestion]);
+    const dockMembers = React.useMemo(() => (replyToQuestion ? [replyToQuestion.member] : members).filter(canFollowUp), [canFollowUp, members, replyToQuestion]);
     const followUp = React.useMemo(() => followUpOf(dockMembers), [dockMembers]);
     const dockRecipient = React.useMemo(() => recipientOf(dockMembers), [dockMembers]);
     const askContextOf = React.useCallback((asked: readonly Member[], rowId: string, runId?: string | null): ReviewFindingAskContext | null => asked.length > 0 ? {
@@ -577,11 +594,13 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     /** What the opened finding's own row adds: its reviewer's field, or why it can't be asked. */
     const openedConversation = React.useMemo(() => {
         if (settledFindingId === null) return null;
-        const asked = openedSourcesByRowId.get(settledFindingId)?.map(source => source.member) ?? [];
-        return { rowId: settledFindingId, askContext: canAct ? askContextOf(asked, settledFindingId) : null, followUp: asked.length > 0 ? followUpOf(asked)
+        const sources = openedSourcesByRowId.get(settledFindingId);
+        const asked = sources?.map(source => source.member).filter(canFollowUp) ?? [];
+        if (sources?.length && asked.length === 0) return null;
+        return { rowId: settledFindingId, askContext: askContextOf(asked, settledFindingId), followUp: asked.length > 0 ? followUpOf(asked)
             : reviewerSessionId !== null ? { available: false as const, reason: t('runs.openSession'), session: { sessionId: reviewerSessionId, serverId } }
             : { available: false as const, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
-    }, [askContextOf, canAct, openedSourcesByRowId, reviewerSessionId, serverId, settledFindingId]);
+    }, [askContextOf, canFollowUp, openedSourcesByRowId, reviewerSessionId, serverId, settledFindingId]);
     const scopeServerId = scope?.serverId;
     const baseRowViews = React.useMemo(() => {
         const reviewContextFor = (comment: ReviewCommentV1 | null | undefined) =>
@@ -593,7 +612,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         const noAppearance: ReturnType<typeof projectReviewFindingRoundStatusV1> = null;
         const noCurrentBodyMarkdown: ReturnType<typeof readReviewFindingRevisedBodyV1> = undefined;
         return record ? sealedRows.map(row => {
-        const rowMembers = nativeSourcesByRowId.get(row.rowId)?.map(source => source.member) ?? [];
+        const rowMembers = nativeSourcesByRowId.get(row.rowId)?.map(source => source.member).filter(canFollowUp) ?? [];
         // Who found it in the opened round; when nobody did, who reported it last before it.
         const upToRound = row.comment.appearances?.filter(appearance => appearance.roundOrdinal <= record.round.roundOrdinal) ?? [];
         const lastRound = Math.max(...upToRound.map(appearance => appearance.roundOrdinal));
@@ -616,7 +635,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             attribution: findingAttribution(reviewerCount, reviewers),
             original: noOriginal, followUp: rowMembers.length > 0 ? followUpOf(rowMembers) : null,
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
-            askContext: canAct ? askContextOf(rowMembers, row.rowId) : null,
+            askContext: askContextOf(rowMembers, row.rowId),
             appearance: projectReviewFindingRoundStatusV1(row.comment, record.round, record.rounds),
             reworded: (threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD).some(entry => entry.kind === 'comment'
                 && isReviewFindingFoundAgainReplyV1(entry.comment, record.round.roundOrdinal)),
@@ -626,7 +645,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         };
     }) : rows.map(row => {
         const rowMembers = row.sources.map(source => memberByRunId.get(source.member.runId)!);
-        const rowSessionId = rowMembers[0]?.sessionId ?? null;
+        const asked = rowMembers.filter(canFollowUp);
         const displayedSource = row.sources.find(source => source.finding === row.finding);
         return {
             rowId: row.rowId,
@@ -642,15 +661,15 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
             reviewers: rowMembers.map(member => ({ label: member.reviewerLabel, backendId: member.backendId })),
             attribution: findingAttribution(reviewerCount, rowMembers.map(member => ({ label: member.reviewerLabel, backendId: member.backendId }))),
             original: displayedSource?.member.originalByFindingId[row.finding.id] ?? null,
-            followUp: followUpOf(rowMembers),
+            followUp: asked.length ? followUpOf(asked) : null,
             threadEntries: threadEntriesByRowId.get(row.rowId) ?? EMPTY_THREAD,
-            askContext: rowSessionId ? askContextOf(rowMembers, row.rowId, draftRunId) : null,
+            askContext: askContextOf(asked, row.rowId, draftRunId),
             appearance: noAppearance,
             reworded: false,
             reopened: false,
         };
     });
-    }, [accountLifetime, askContextOf, canAct, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, scopeServerId, sealedRows, serverId, threadEntriesByRowId]);
+    }, [accountLifetime, askContextOf, canAct, canFollowUp, draftRunId, memberByRunId, nativeSourcesByRowId, record, reviewerCount, rows, scopeServerId, sealedRows, serverId, threadEntriesByRowId]);
 
     const previousRows = React.useRef<readonly (Omit<(typeof baseRowViews)[number], 'fixCommit'> & Readonly<{ fixCommit: ReturnType<typeof readReviewFindingFixCommitV1> }>)[]>([]);
     const rowViews = React.useMemo(() => {
@@ -706,6 +725,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         onAsk: askAboutRow,
         createTask,
         onCreateTask: createTaskForRow,
+        canFollowUp,
         dockMembers,
         dockRecipient,
         askReviewers,

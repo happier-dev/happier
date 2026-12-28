@@ -2283,7 +2283,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
                         ...(sessionAuthorization.authority === "sessionOwner"
                             || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_START
                                 && sessionWriteTargetUserId === actorAccountId
-                            || (sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND
+                            || (sessionAuthorization.forwardSessionOwner
+                                || sessionAuthorization.method === SESSION_RPC_METHODS.EXECUTION_RUN_SEND
                                 || sessionAuthorization.method === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
                                 || isAttachedRunObservationSessionRpc(sessionAuthorization.method))
                                 && decision.access.level === 'owner'

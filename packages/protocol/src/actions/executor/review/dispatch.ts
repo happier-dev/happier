@@ -27,7 +27,7 @@ import { tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions } fr
 import { ReviewEngineInventorySchema, refreshReviewNewRoundCostConsentV1, resolveReviewNarratorPolicy, reviewScopeForInput } from '../../../reviews/reviewEngines.js';
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails } from '../../../execution/runs/responseSchemas.js';
-import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '../../actionIds.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
@@ -386,7 +386,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, parsed, ctx, executeHostChild, data, deps, startExecutionRunWithSelection, workflowSessionScope } = inv;
 
-      if (actionId === 'review.walkthrough' || actionId === 'review.explain_findings') {
+      if (isReviewNarrationActionIdV1(actionId)) {
         const input = parsed.data as AdmittedActionInputById[typeof actionId];
         const detached = input.target?.kind === 'detached';
         const sessionId = detached ? null : resolveSessionIdFromInput(input, ctx);
