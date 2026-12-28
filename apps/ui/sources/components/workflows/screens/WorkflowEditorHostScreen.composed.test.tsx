@@ -38,6 +38,8 @@ import { createSessionMessagesFixture, createToolCallMessageFixture } from '@/de
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { buildWorkflowReviewedRunSeed, storeWorkflowReviewedRunSeed } from '@/sync/domains/workflows/workflowReviewedRunSeed';
 import { readWorkflowAgentRevision, storeWorkflowAgentRevision } from '@/sync/domains/workflows/workflowAgentRevision';
@@ -8603,6 +8605,32 @@ describe('WorkflowEditorHostScreen trigger save persistence (FIN-1209)', () => {
         expect(screen.findAll(node => typeof node.type === 'string'
             && node.props.accessibilityLabel === 'workflows.triggers.popover.expression')).not.toHaveLength(0);
     });
+    it('refuses to schedule an already saved alert with a missing Data View', async () => {
+        const boundary = await serveMountedDraftActionHome(createWorkflowDefinitionFixture({ blocks: [{
+            kind: 'action', id: 'series', actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1),
+            input: { range: { kind: 'metric_series_range', granularity: 'day', seasonality: 'none', previewDays: 30 } },
+        }] }));
+        const project = { machineId: 'machine-a', directory: '/owned/fixture-fa29' };
+        setEditorMachines([createMachineFixture({ id: project.machineId, activeAt: Date.now() })]);
+        const screen = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+        const node = readBodyProps()!.triggersSection;
+        if (!React.isValidElement<React.ComponentProps<typeof WorkflowTriggerSection>>(node)) {
+            throw new Error('Expected WorkflowTriggerSection');
+        }
+        await act(async () => readBodyProps()!.onChangeProjectTarget!(project));
+        await act(async () => node.props.onChangeDraft(editWorkflowTriggerDraft(node.props.draft, {
+            kind: 'add', clientId: 'series-schedule',
+            trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } },
+        })));
+        await act(async () => {
+            const result = await readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {});
+            expect(result).toMatchObject({ status: 'refused', reason: 'invalid_workflow' });
+        });
+        expect(boundary.automationCreates).toHaveLength(0);
+        await screen.unmount();
+    });
+
     it('saves a retained past one-time schedule off and asks for a future time before enabling it', async () => {
         const boundary = await serveMountedDraftActionHome();
         const project = { machineId: 'machine-a', directory: '/owned/fixture-fa29' };

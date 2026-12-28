@@ -1727,12 +1727,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     preparedDraft = next;
                     eventProjection = projectWorkflowTriggerEvents(triggers.set, preparedDraft);
                 }
-                const validation = validateWorkflowEditorDraft(draft, { triggerEvents: eventProjection.triggerEvents });
-                if (definitionChanged && (!validation.valid || validation.normalizedDefinition === undefined)) {
-                    setSaveFailure(t('workflows.save.failedBody'));
-                    return { status: 'refused', reason: 'invalid_workflow' };
-                }
                 const triggerDraft = preparedDraft ?? triggers.draft;
+                const validation = validateWorkflowEditorDraft(draft, { triggerEvents: eventProjection.triggerEvents });
+                if (!validation.valid || validation.normalizedDefinition === undefined) {
+                    const enablingTrigger = triggerDraft.adds.some(row => row.trigger.enabled)
+                        || triggers.set?.triggers.some(row => !row.enabled && triggerDraft.updates[row.id]?.enabled === true);
+                    if (definitionChanged || enablingTrigger) {
+                        setSaveFailure(t('workflows.save.failedBody'));
+                        return { status: 'refused', reason: 'invalid_workflow' };
+                    }
+                }
                 const authoredDefinition = definitionChanged ? validation.normalizedDefinition : saved?.definition;
                 if (!copying && authoredDefinition && projectWorkflowTriggerRows(triggers.set, triggerDraft).some(row =>
                     row.enabled && row.trigger.kind === 'pluginEvent' && isSuccessfulDeploymentReceiptEventV1(row.trigger))

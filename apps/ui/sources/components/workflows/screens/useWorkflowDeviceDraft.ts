@@ -1,5 +1,9 @@
 import * as React from 'react';
 import { z } from 'zod/mini';
+import { AnalyticsViewSeriesInputV1Schema } from '@happier-dev/database-protocol/v1';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { WorkflowDraftRoleV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { WorkflowInputDefinitionSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowDraftSettingsV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
@@ -62,6 +66,9 @@ type StoredDraft = WorkflowDeviceDraft & Readonly<{ omittedPrivateValues: boolea
 
 export const WORKFLOW_DEVICE_DRAFT_PREFIX = 'workflow-device-draft:';
 
+const seriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
+const seriesViewRefSchema = AnalyticsViewSeriesInputV1Schema.jsonSchema.properties?.viewRef;
+
 function decode(raw: string | undefined): StoredDraft | null {
     if (raw === undefined) return null;
     const value: unknown = JSON.parse(raw);
@@ -96,9 +103,12 @@ function encode(draft: WorkflowDeviceDraft): string {
             const spec = findActionSpec(block.actionId);
             const confidential = spec ? readActionSecretInputPaths(spec, {}, { includeInactive: true }).map(path => path.split('.')) : [];
             const input = Object.fromEntries(Object.entries(block.input).filter(([field, binding]) => {
-                // Plugin discovery does not expose every declared confidential path. Preserve
-                // reference bindings, and require raw values to be supplied again.
+                // Plugin discovery does not expose every confidential path. The bundled series
+                // contract declares this closed, pinned resource reference.
                 const keep = isWorkflowActionReferenceBinding(binding)
+                    || (block.actionId === seriesActionId && field === 'viewRef' && binding.kind === 'literal'
+                        && seriesViewRefSchema !== undefined
+                        && validateExecutionRunProfileResult(binding.value, { kind: 'json', schema: seriesViewRefSchema }).ok)
                     || (spec !== undefined && spec.approvalInputCustody !== 'live_only'
                         && !confidential.some(path => matchesConfidentialInputPath(path.slice(0, 1), [field])));
                 if (!keep) omittedPrivateValues = true;

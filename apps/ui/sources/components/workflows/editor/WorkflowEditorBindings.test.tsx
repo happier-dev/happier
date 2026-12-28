@@ -3,7 +3,7 @@ import { readIndexedBundledDeclarationManifest } from '../../../../../cli/src/pl
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
@@ -17,6 +17,9 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import { WorkflowDefinitionArtifactBodyV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { useWorkflowDeviceDraft } from '../screens/useWorkflowDeviceDraft';
 import { resolveWorkflowActionFieldBinding } from '../../../../../cli/src/daemon/workflows/input';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -24,7 +27,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture, createWorkflowRunRecentSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
-import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
+import { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
 import { useWorkflowEditorHistory } from './useWorkflowEditorHistory';
 import { createWorkflowEditorReadable, useControlledWorkflowEditorDraftStore } from './workflowEditorDraftStore';
@@ -864,6 +867,39 @@ describe('workflow editor declared bindings', () => {
         }));
         expect(screen.getTextContent()).not.toContain('workflows.bi.seriesViewNoPeriod');
         await screen.unmount();
+
+        const validateRunInput = async (block: WorkflowActionLeafV1) => {
+            const unexpectedReference = async (): Promise<never> => { throw new Error('Unexpected reference'); };
+            const input = Object.fromEntries(await Promise.all(Object.entries(block.input).map(async ([name, binding]) => [
+                name, await resolveWorkflowActionFieldBinding(binding, { inputs: {}, metricSeriesAnchorMs: Date.UTC(2026, 11, 28),
+                    resolveResult: unexpectedReference, resolveWorkspace: unexpectedReference }),
+            ])));
+            return validateExecutionRunProfileResult(input, { kind: 'json', schema: action.inputSchema! });
+        };
+        expect(await validateRunInput(saved)).toMatchObject({ ok: true });
+        const legacyDraft = { ...draft, blocks: [{ ...saved, input: { range: saved.input.range! } }] };
+        expect(await validateRunInput(legacyDraft.blocks[0]!)).toMatchObject({ ok: false, issues: [{ pointer: '/viewRef' }] });
+        expect.soft(validateWorkflowEditorDraft(legacyDraft).issues).toContainEqual(
+            expect.objectContaining({ code: 'missing_required_input', blockId: saved.id, path: '/input/viewRef', severity: 'error' }),
+        );
+
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        expect(lifetime).not.toBeNull();
+        const openDraft = () => renderHook(() => useWorkflowDeviceDraft(lifetime, 'new:series'));
+        const device = await openDraft();
+        device.getCurrent().write({ baseRevision: null, snapshot: {
+            draft: { ...draft, blocks: [saved] }, description: '', projectTarget: null, executionTarget: 'session',
+            triggers: { rows: [], project: null, inputs: {} }, incompleteTriggers: { pending: [], edits: {} },
+        } });
+        await device.unmount();
+        const recovery = await openDraft();
+        const stored = recovery.getCurrent().recovered;
+        recovery.getCurrent().write(null);
+        await recovery.unmount();
+        const block = stored?.snapshot.draft.blocks[0];
+        if (block?.kind !== 'action') throw new Error('The saved step did not recover');
+        expect(await validateRunInput(block)).toMatchObject({ ok: true });
+        saved = block;
 
         // Reopened, the step names the View from the Account's opened documents; a View bound to an earlier result keeps its own fields.
         await act(async () => getStorage().getState().applyArtifacts([{ id: 'view-revenue', title: 'Revenue per day',

@@ -1,3 +1,6 @@
+import { AnalyticsViewSeriesInputV1Schema } from '@happier-dev/database-protocol/v1';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1, workflowSelectionChoosesEngineV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import {
@@ -101,11 +104,25 @@ function takesWorkflowApprovalProfile(block: WorkflowBlock): boolean {
   return spec === undefined || isActionHeldByExternalRestrictedV1(spec);
 }
 
+const seriesActionId = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
+const seriesRequiredInputs = AnalyticsViewSeriesInputV1Schema.jsonSchema.required ?? [];
+
 export function validateWorkflowEditorDraft(
   draft: WorkflowEditorDraft,
   options?: Parameters<typeof validateWorkflowDefinition>[1],
 ): WorkflowDraftValidation {
-  return validateWorkflowDefinition(buildWorkflowDefinitionCandidate(draft), options);
+  const targetIssues = [...(options?.targetIssues ?? [])];
+  for (const block of getWorkflowDraftBlockIndex(draft).blocksById.values()) {
+    if (block.kind !== 'action' || block.actionId !== seriesActionId) continue;
+    // The series contract is bundled with the editor. Its required bindings can
+    // be checked before the daemon materializes their values.
+    for (const field of seriesRequiredInputs) {
+      if (Object.hasOwn(block.input, field)) continue;
+      targetIssues.push({ code: 'missing_required_input', blockId: block.id, path: `/input/${field}`,
+        message: `Input "${field}" needs a value.`, severity: 'error' });
+    }
+  }
+  return validateWorkflowDefinition(buildWorkflowDefinitionCandidate(draft), { ...options, targetIssues });
 }
 
 /** The first blocking issue, which is what the page-level action reason names. */

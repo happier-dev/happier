@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -80,11 +82,17 @@ it('keeps public JSON intact while omitting typed Workflow secrets', async () =>
         secret: { kind: 'literal', value: privateValue },
         public: { kind: 'input', name: 'payload' },
     } } as const;
+    const series = { kind: 'action', id: 'series',
+        actionId: formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1),
+        input: { viewRef: { kind: 'literal', value: { artifactId: 'view', revision: {
+            headerVersion: 1, bodyVersion: 1,
+        }, token: privateValue } } },
+    } as const;
     const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'new'));
     editor.getCurrent().write({ ...draft, snapshot: {
         ...draft.snapshot,
         draft: { ...draft.snapshot.draft, inputs: [{ name: 'payload', valueType: 'json', required: false, default: value }],
-            onRunFailure: [{ ...action, execution: { environmentVariables: { API_KEY: privateValue } } }] },
+            blocks: [series], onRunFailure: [{ ...action, execution: { environmentVariables: { API_KEY: privateValue } } }] },
         triggers: { ...draft.snapshot.triggers, rows: [{ identity: { clientId: 'existing' }, trigger, enabled: true }] },
         incompleteTriggers: { edits: {}, pending: [{ clientId: 'unfinished',
             when: { kind: 'pluginEvent', value: null, eventRef }, eventSeed: { eventRef, setupInput: { token: privateValue } },
@@ -99,6 +107,7 @@ it('keeps public JSON intact while omitting typed Workflow secrets', async () =>
     const recovered = reopened.getCurrent().recovered;
     expect(recovered?.omittedPrivateValues).toBe(true);
     expect(recovered?.snapshot.draft.inputs[0]?.default).toEqual(value);
+    expect(recovered?.snapshot.draft.blocks[0]).toEqual({ ...series, input: {} });
     expect(recovered?.snapshot.draft.onRunFailure?.[0]).toEqual({ ...action, execution: {}, input: { public: { ...action.input.public, path: [] } } });
     expect(recovered?.snapshot.triggers.rows[0]?.trigger).toBeNull();
     expect(recovered?.snapshot.incompleteTriggers.pending[0]?.eventSeed?.setupInput).toEqual({});
