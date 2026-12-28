@@ -1862,7 +1862,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     const picker = hook.tree.root.findByType(ReviewExecutionRunLaunchSelectionModal);
     expect(picker.props.draft).toMatchObject({ cwd: checkout, instructions: draft });
     const instructions = 'Review the cancellation path';
-    const reviewers = [{ kind: 'engine', engineId: 'clawpatch' }];
+    const reviewers = [{ kind: 'engine' as const, engineId: 'clawpatch' }];
     await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input: { cwd: directory, instructions, reviewers } }));
     await vi.waitFor(() => expect(host('workflow-run-inputs-run').props.accessibilityState.disabled).toBe(false));
     await pressTestInstanceAsync(host('workflow-run-inputs-run'));

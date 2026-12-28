@@ -67,7 +67,7 @@ describe('Project-bound GitHub Home Screen widgets', () => {
     });
 });
 
-it.each([[1, true, true], [2, true, false], [1, false, false], [0, true, false], [1, true, true, 'renamed'], [1, true, false, 'unrelated']] as const)(
+it.each([[1, true, true, undefined], [2, true, false, undefined], [1, false, false, undefined], [0, true, false, undefined], [1, true, true, 'renamed'], [1, true, false, 'unrelated']] as const)(
     'only offers CI Retry for a complete head with one failed run (%s failures, complete %s)',
     async (count, complete, offered, address) => {
         const canonicalRepository = address ? { ...repository, repository: 'acme/renamed' } : repository;

@@ -2892,7 +2892,7 @@ describe('WorkflowRunScreen', () => {
                 platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
             }] });
         };
-        if (signedOut) onTestFinished(() => { machineAgentInventoryStore.publish(inventoryKey, { status: 'idle', descriptors: [], items: [] }); });
+        if (signedOut) onTestFinished(() => { machineAgentInventoryStore.publish(inventoryKey, { status: 'idle', descriptors: [], items: [], lastCheckedAt: null }); });
         publishAgentReadiness();
         const admitted = await materializeWorkflowAcceptedSnapshotV1({ definition, admission: { kind: 'user' },
             ingressContext: { agentTarget: originalAgent }, effects: { resolveTargetAvailability: async () => true,
