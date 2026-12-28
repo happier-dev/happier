@@ -551,6 +551,10 @@ function resolveWorkflowProblemCopy(
             return { ...describeWorkflowOperationProblem(code), message: describeMachinePoolUnavailable({ reason: pool.reason, code: pool.code }) };
         }
     }
+    if (error instanceof WorkflowActionError && error.rawCode === 'access_denied'
+        && error.failureCause?.phase === 'machine.access') {
+        return present(code, { ...workflowProblemShape('access_denied'), messageKey: 'session.machineNoLongerAvailable' });
+    }
     if ((code === 'access_denied' || code === 'admission_unavailable') && error instanceof WorkflowActionError) {
         const reason = resolveRequesterAccountMaterialCauseCopy(code, error.failureCause);
         if (reason) return { ...describeWorkflowOperationProblem(code), message: reason };

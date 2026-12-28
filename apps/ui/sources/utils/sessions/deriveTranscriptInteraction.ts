@@ -21,7 +21,13 @@ export function isTranscriptPendingRequestAnswerable(
  * Why this presentation cannot answer a prompt. `openSession` is the embedded read-only view: the
  * prompt is answerable, but in the full Session rather than here.
  */
-export type TranscriptPermissionDisabledReason = 'public' | 'readOnly' | 'notGranted' | 'inactive' | 'openSession';
+export type TranscriptPermissionDisabledReason = 'public' | 'readOnly' | 'historicalReadOnly' | 'notGranted' | 'inactive' | 'openSession';
+
+export function isReadOnlyTranscriptPermissionReason(
+    reason: TranscriptPermissionDisabledReason | undefined,
+): reason is 'readOnly' | 'historicalReadOnly' {
+    return reason === 'readOnly' || reason === 'historicalReadOnly';
+}
 
 export type TranscriptInteraction = Readonly<{
     canSendMessages: boolean;
@@ -84,7 +90,7 @@ export function deriveTranscriptInteractionFromSession(
         canApprovePermissions: false,
         canApproveActions: false,
         canFork: false,
-        permissionDisabledReason: 'readOnly',
+        permissionDisabledReason: 'historicalReadOnly',
     };
 }
 

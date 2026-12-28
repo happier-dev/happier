@@ -17240,6 +17240,7 @@ const sessionAccessTranslations = { "de": {
         preparedForEveryone: "Bereit für alle mit Zugriff",
         recipientRepairRequired: "Diese Person muss die Verschlüsselungseinrichtung ihres Kontos reparieren.",
         historicalSessionCannotShare: "Diese Session wurde verschlüsselt, bevor du die Verschlüsselung deaktiviert hast. Deshalb kann sie nicht geteilt werden. Setze sie in einer neuen Session fort, um sie zu teilen.",
+        historicalSessionReadOnly: "Diese Session wurde bei eingeschalteter Verschlüsselung erstellt und kann jetzt nur noch gelesen werden.",
         encryptedSessionReadOnly: "Diese Session bleibt verschlüsselt und ist schreibgeschützt. Du kannst sie in einer neuen Session fortsetzen.",
         recipientChanged: "Der Zugriff oder die Verschlüsselungsschlüssel dieser Person haben sich während des Teilens geändert. Prüfe, wer Zugriff hat, und versuche es erneut.",
         pending: "Verschlüsselter Zugriff ausstehend",

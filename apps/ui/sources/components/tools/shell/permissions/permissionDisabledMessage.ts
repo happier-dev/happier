@@ -9,6 +9,8 @@ export function resolvePermissionDisabledMessage(reason: TranscriptPermissionDis
     switch (reason) {
         case 'public':
             return t('session.sharing.permissionApprovalsDisabledPublic');
+        case 'historicalReadOnly':
+            return t('session.access.historicalSessionReadOnly');
         case 'readOnly':
             return t('session.sharing.permissionApprovalsDisabledReadOnly');
         case 'openSession':

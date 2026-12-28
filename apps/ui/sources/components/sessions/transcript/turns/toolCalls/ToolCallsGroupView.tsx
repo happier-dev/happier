@@ -11,7 +11,7 @@ import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/ap
 
 import { TranscriptEnterWrapper } from '@/components/sessions/transcript/motion/TranscriptEnterWrapper';
 import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
-import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isReadOnlyTranscriptPermissionReason, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
 import { resolveTranscriptToolCallsCollapsedPreviewCount } from '@/sync/domains/settings/transcriptToolCallsCollapsedPreviewCount';
 import { useToolMessagesInFlight } from '@/components/tools/shell/presentation/useToolCallsInFlight';
@@ -174,7 +174,7 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
             transcriptBlockIndex: message.transcriptBlockIndex ?? null,
             routeMessageId: nestedMessageId ?? null,
             pins: props.messagePins,
-            readOnlyContext: props.interaction.permissionDisabledReason === 'readOnly',
+            readOnlyContext: isReadOnlyTranscriptPermissionReason(props.interaction.permissionDisabledReason),
             onTogglePin: props.onToggleToolPin,
             testID: `transcript-tool-call-pin:${message.id}`,
         })

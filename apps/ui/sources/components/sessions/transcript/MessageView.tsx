@@ -123,7 +123,7 @@ import {
   resolveTranscriptToolRouteMessageId,
   useTranscriptSessionCommon,
 } from '@/components/sessions/transcript/transcriptSessionCommon';
-import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isReadOnlyTranscriptPermissionReason, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 import { useStorage, useIsFollowedByUserTextMessage, useSessionDisplayNameSource, useSessionSelector } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
@@ -2145,7 +2145,7 @@ function ToolCallBlock(props: {
     routeMessageId: toolRouteMessageId ?? null,
     pins: props.messagePins,
     pinActionEnabled: props.messageDisplayCommon.transcriptMessagePinActionEnabled,
-    readOnlyContext: props.interaction.permissionDisabledReason === 'readOnly',
+    readOnlyContext: isReadOnlyTranscriptPermissionReason(props.interaction.permissionDisabledReason),
     onTogglePin: props.onToggleToolPin,
     testID: `transcript-tool-call-pin:${props.message.id}`,
   });

@@ -30,7 +30,13 @@ type RequesterSessionSpawnRefusal = Readonly<{ kind: 'refused' }> & (
 );
 
 export function projectRequesterSessionSpawnRefusal(disposition: RequesterSessionSpawnRefusal): ActionExecuteFailure {
-    return 'failure' in disposition ? disposition.failure : projectSessionSpawnNewRefusalFailureV1(disposition.result);
+    if ('failure' in disposition) return disposition.failure;
+    if (disposition.accessRefusal?.code === 'access_denied') {
+        const { code } = disposition.accessRefusal;
+        return { ok: false, errorCode: code, error: code, effectAttempted: false,
+            failureCause: { phase: 'machine.access', errorClass: 'RpcError', errorCode: code, httpStatus: null } };
+    }
+    return projectSessionSpawnNewRefusalFailureV1(disposition.result);
 }
 
 /** The inventory owner already classifies a known own Machine; uncertain custody still needs access. */

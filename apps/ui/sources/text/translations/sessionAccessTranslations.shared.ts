@@ -57,6 +57,7 @@ export const sessionAccessTranslationsEnglish = { "en": {
         preparedForEveryone: "Ready for everyone with access",
         recipientRepairRequired: "This person needs to repair their Account’s encryption setup.",
         historicalSessionCannotShare: "This session was encrypted before you turned encryption off, so it can't be shared. Continue it in a new session to share it.",
+        historicalSessionReadOnly: "This session was created with encryption on and can only be read now.",
         encryptedSessionReadOnly: "This session stays encrypted and is read-only. You can continue it in a new session.",
         recipientChanged: "This person’s access or encryption keys changed while you were sharing. Check who has access, then try again.",
         pending: "Encrypted access pending",

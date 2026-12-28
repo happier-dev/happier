@@ -34,7 +34,7 @@ import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema, Workflo
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '../../account/settings/sessionAgentStartAllowListsV1.js';
-import { createWorkflowAccountRunActionOwner, prepareOwnedWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
+import { createWorkflowAccountRunActionOwner, prepareWorkflowReplaySourceV1, prepareWorkflowApprovedOperation, prepareWorkflowApprovedOperationSnapshot, type WorkflowAccountRunActionDeps, type WorkflowCombinedRunStartV1 } from './workflowRunActions.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowDefinitionActions } from './workflowDefinitions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
@@ -381,7 +381,7 @@ it.each(['Agent', 'personal Role', 'personal Role in a nested Workflow'] as cons
     ...key.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
     acceptedSnapshot: original.snapshot,
   }));
-  const sent = await prepareOwnedWorkflowReplaySourceV1({ accountId: census.ownerAccountId, runId, targetMachineId: 'machine-a',
+  const sent = await prepareWorkflowReplaySourceV1({ runId, targetMachineId: 'machine-a',
     request: { source: { kind: 'inline', definition, replay: { runId, agentOverride } } },
     storage: { execute: async () => stored }, encryption,
     openOwnerKey: async () => key.runCrypto.mode === 'e2ee' ? key.runCrypto.runDataKey : null,
@@ -517,13 +517,34 @@ describe('shared Account workflow run owner', () => {
     { mode: 'e2ee', computer: 'own' },
     { mode: 'e2ee', computer: 'shared', lendsSource: false },
     { mode: 'e2ee', computer: 'shared', lendsSource: true },
-  ] as const)('Run again anyway after a CI event on a $computer computer with a $mode Account (source key: $lendsSource)', async (variant) => {
+    { mode: 'e2ee', computer: 'shared', lendsSource: true, member: true },
+  ] as const)('Run again anyway after a CI event on a $computer computer with a $mode Account (source key: $lendsSource, member: $member)', async (variant) => {
     const { mode, computer } = variant;
     const lendsSource = 'lendsSource' in variant && variant.lendsSource;
     const { prepareWorkflowRunStartV1 } = await import('../../workflows/workflowStartPreparationV1.js');
     const { encryption, census } = await currentRunAccountFixture(mode);
     const originalKey = await prepareWorkflowRunDataKeyV1({ accountId: census.ownerAccountId, encryption, census, randomBytes });
     const originalKeyEnvelope = originalKey.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
+    const member = 'member' in variant ? 'team-editor' : undefined;
+    const accountId = member ?? census.ownerAccountId;
+    let requesterEncryption = encryption;
+    let requesterCensus = census;
+    let callerDataEncryptionKey = originalKeyEnvelope;
+    if (member) {
+      if (originalKey.runCrypto.mode !== 'e2ee') throw new Error('Expected an encrypted source Run');
+      const recoverySecret = randomBytes(32);
+      requesterEncryption = runFixtureEncryption({ type: 'legacy', secret: recoverySecret,
+        contentRoot: deriveAccountContentRootV2(recoverySecret) });
+      const { binding } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        homeId: runFixtureHomeId, accountId: member, recoverySecret, randomBytes,
+      });
+      const recipient = projectVerifiedOtherResourceRecipientV1(binding);
+      callerDataEncryptionKey = (await sealAccountRecipientDataKey({ purpose: 'workflow-run',
+        dataKey: originalKey.runCrypto.runDataKey, randomBytes, recipient: { kind: 'other', recipient } })).encryptedDataKey;
+      requesterCensus = { ...census, ownerAccountId: member, ownerAccountCurrentness: requesterEncryption.witness,
+        ownerWriteRecipient: { kind: 'other', publicKey: base64.encodeBase64(recipient.publicKey),
+          bindingFingerprint: recipient.bindingFingerprint } };
+    }
     const event = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
       definition: { version: 1, defaults: {}, blocks: [
@@ -542,7 +563,9 @@ describe('shared Account workflow run owner', () => {
     if (!accepted.ok) throw new Error(`trigger_fixture_failed:${accepted.error.code}`);
     const original = runSnapshot();
     original.run.state = 'skipped';
-    original.keyCensus = { ...census, dataEncryptionKey: originalKeyEnvelope, callerDataEncryptionKey: originalKeyEnvelope };
+    original.keyCensus = { ...census, dataEncryptionKey: originalKeyEnvelope, callerDataEncryptionKey,
+      ...(member ? { access: 'edit' as const, visibleTeamId: 'team-a' } : {}) };
+    if (member) original.run.visibleTeamId = 'team-a';
     original.acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       ...originalKey.runCrypto, randomBytes, binding: { v: 1, purpose: 'accepted_snapshot', accountId: census.ownerAccountId, runId },
       acceptedSnapshot: accepted.snapshot,
@@ -551,16 +574,19 @@ describe('shared Account workflow run owner', () => {
     const replayRunId = '22222222-2222-4222-8222-222222222222';
     let runEncryption: WorkflowRunAccountEncryptionV1 = encryption;
     if (computer === 'shared') {
-      const contentRoot = 'material' in encryption ? encryption.material.material.contentRoot : undefined;
-      if (!contentRoot || encryption.witness.mode !== 'e2ee') throw new Error('shared_run_fixture_has_no_encrypted_key');
+      const contentRoot = 'material' in requesterEncryption ? requesterEncryption.material.material.contentRoot : undefined;
+      if (!contentRoot || requesterEncryption.witness.mode !== 'e2ee') throw new Error('shared_run_fixture_has_no_encrypted_key');
       const runDataKey = randomBytes(32);
       const dataEncryptionKey = base64.encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
         purpose: 'workflow-run', contentRoot, dataKey: runDataKey, randomBytes,
       }));
       if (originalKey.runCrypto.mode !== 'e2ee') throw new Error('shared_run_source_key_unavailable');
-      const replaySourceKey = { runId, runDataKey: base64.encodeBase64(originalKey.runCrypto.runDataKey) };
-      const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: encryption.witness }, {
-        ...(lendsSource ? { replaySourceKey } : {}),
+      const replaySource = lendsSource ? await prepareWorkflowReplaySourceV1({
+        runId, targetMachineId: 'machine-a', encryption: requesterEncryption,
+        storage: { execute: async () => original },
+      }) : undefined;
+      const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry', witness: requesterEncryption.witness }, {
+        ...(replaySource ? { replaySourceKey: replaySource.key } : {}),
         runId: replayRunId, birth: { runDataKey: base64.encodeBase64(runDataKey), dataEncryptionKey,
           launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
             allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
@@ -574,18 +600,20 @@ describe('shared Account workflow run owner', () => {
         if (operation.operation === 'get') {
           if (operation.runId === runId) return original;
           if (replay && operation.runId === replayRunId) return replay;
-          if (operation.prepareAdmission) return { run: null, keyCensus: { ...census, runId: operation.runId } };
+          if (operation.prepareAdmission) return { run: null, keyCensus: { ...requesterCensus, runId: operation.runId } };
         }
-        if (operation.operation === 'run-key.census') return { ...census, runId: operation.runId };
+        if (operation.operation === 'run-key.census') return { ...requesterCensus, runId: operation.runId };
         if (operation.operation === 'admit') {
           const keyEnvelope = operation.recipientKeyEnvelopes?.[0]?.encryptedDataKey ?? null;
-          replay = { ...runSnapshot(), run: { ...runSnapshot().run, id: operation.runId },
-            acceptedEnvelope: String(operation.acceptedEnvelope), keyCensus: { ...census, runId: operation.runId,
+          if (member) expect(operation.recipientKeyEnvelopes?.map(envelope => envelope.recipientAccountId)).toEqual([member]);
+          replay = { ...runSnapshot(), run: { ...runSnapshot().run, id: operation.runId, ownerAccountId: accountId },
+            acceptedEnvelope: String(operation.acceptedEnvelope), keyCensus: { ...requesterCensus, runId: operation.runId,
               dataEncryptionKey: keyEnvelope, callerDataEncryptionKey: keyEnvelope } };
           return { kind: 'created', run: replay.run };
         }
         throw new Error(`unexpected_storage_operation:${operation.operation}`);
       } }),
+      resolveAccountId: async () => accountId,
       resolveEncryption: async () => runEncryption, randomBytes,
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
@@ -601,7 +629,7 @@ describe('shared Account workflow run owner', () => {
       expect(replay).toBeUndefined();
       return;
     }
-    await expect(start).resolves.toMatchObject({ admission: 'created' });
+    await expect(start).resolves.toMatchObject({ admission: 'created', run: { ownerAccountId: accountId } });
     const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get',
       input: { runId: replayRunId, includeUsage: false, includeTriggerEventValues: true }, context }));
     expect(detail.triggerEventValues).toEqual([

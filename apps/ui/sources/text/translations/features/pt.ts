@@ -17233,6 +17233,7 @@ const sessionAccessTranslations = { "pt": {
         preparedForEveryone: "Pronto para todas as pessoas com acesso",
         recipientRepairRequired: "Esta pessoa precisa de reparar a configuração de criptografia da sua conta.",
         historicalSessionCannotShare: "Esta sessão foi criptografada antes de desativar a criptografia, por isso não pode ser compartilhada. Continue em uma nova sessão para compartilhá-la.",
+        historicalSessionReadOnly: "Esta sessão foi criada com a criptografia ativada e agora só pode ser lida.",
         encryptedSessionReadOnly: "Esta sessão continua criptografada e é somente leitura. Você pode continuá-la em uma nova sessão.",
         recipientChanged: "O acesso ou as chaves de criptografia desta pessoa mudaram durante a partilha. Verifique quem tem acesso e tente novamente.",
         pending: "Acesso criptografado pendente",

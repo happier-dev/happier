@@ -423,9 +423,8 @@ function readWorkflowReplayInputsV1(
     .map(([name, value]) => [name, renameRunInReplayInput(value, replay.runId, newRunId)]));
 }
 
-/** The owner's device prepares replay material from the Run it opens for that computer. */
-export async function prepareOwnedWorkflowReplaySourceV1(params: Readonly<{
-  accountId: string;
+/** A requester prepares replay material from the source Run they can open. */
+export async function prepareWorkflowReplaySourceV1(params: Readonly<{
   runId: string;
   targetMachineId: string;
   request?: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
@@ -434,7 +433,7 @@ export async function prepareOwnedWorkflowReplaySourceV1(params: Readonly<{
   openOwnerKey?: WorkflowRunOwnerKeyOpenerV1;
   signal?: AbortSignal;
 }>) {
-  const { accountId, runId, targetMachineId, storage, encryption, openOwnerKey, signal } = params;
+  const { runId, targetMachineId, storage, encryption, openOwnerKey, signal } = params;
   let snapshot: ReturnType<typeof parseSnapshot>;
   try {
     snapshot = parseSnapshot(await storage.execute({ operation: 'get', runId }, signal ? { signal } : undefined));
@@ -444,7 +443,7 @@ export async function prepareOwnedWorkflowReplaySourceV1(params: Readonly<{
   }
   const { keyCensus: census } = snapshot;
   if (snapshot.run.id !== runId || census.runId !== runId) throw workflowError('content_unavailable');
-  if (census.access !== 'owner' || census.ownerAccountId !== accountId || census.encryptionMode !== 'e2ee') return undefined;
+  if (census.encryptionMode !== 'e2ee') return undefined;
   const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census, ...(openOwnerKey ? { openOwnerKey } : {}) });
   signal?.throwIfAborted();
   if (resolved.kind !== 'available') throw workflowError(resolved.reason);

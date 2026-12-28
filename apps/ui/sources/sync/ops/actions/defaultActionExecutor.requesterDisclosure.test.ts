@@ -485,7 +485,7 @@ describe('requester credential disclosure at the human Action front door', () =>
                     errorCode: accessClass === 'key_pending' ? 'session_data_key_unavailable'
                         : accessClass === 'unreachable' ? 'machine_access_request_failed'
                         : accessClass === 'machine-unavailable' ? 'target_unavailable'
-                        : accessClass === 'refused' && actionId === 'workflow.run.start' ? 'permission_denied' : 'access_denied' });
+                        : 'access_denied' });
                 if (accessClass === 'restricted') expect(result).toMatchObject({ failureCause: { nativeErrorReason: 'restricted_machine' } });
                 if (accessClass === 'refused' && actionId === 'workflow.trigger.add') {
                     expect(WorkflowActionFailureV1Schema.parse(result)).toMatchObject({ errorCode: 'access_denied', effectAttempted: false,
@@ -919,6 +919,28 @@ describe('requester credential disclosure at the human Action front door', () =>
             // No requester review is raised in this UI: the start is handed to the receiving daemon unconfirmed.
             expect(previews, JSON.stringify(result)).toEqual([]);
         } finally { controller.abort(); await pending; }
+    });
+
+    it('shows the fixed computer refusal for a replay before minting admission', async () => {
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Replay Home', serverUrl: 'https://workflow-replay.test',
+            serverIdentityId: 'srv_workflow_replay', accountId: 'bob', currentAccount: true, accountEncryptionMode: 'plain' });
+        answerMachineAccessClass(serverId, createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }));
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: { kind: 'refused', code: 'access_denied' } });
+        const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+        const { t } = await import('@/text');
+        const definition = getWorkflowStarterExamplesV1().find(example => example.key === 'ask-once')!.definition;
+        const error: unknown = await callWorkflowAction({ actionId: 'workflow.run.start', parseResult: value => value,
+            input: WorkflowRunStartRequestV1Schema.parse(projectNativeJsonValueForTransport({ runId: '77777777-7777-4777-8777-777777777779',
+                source: { kind: 'inline', definition, replay: { runId: '77777777-7777-4777-8777-777777777778' } },
+                metadata: { title: 'Ask once' }, inputs: { request: 'Say hello' } })),
+            context: { serverId, runtimeAccountId: 'bob', externalActionTarget: { kind: 'machine', machineId: 'alice-machine',
+                project: { machineId: 'alice-machine', directory: '~' } } },
+        }).then(() => null, (reason: unknown) => reason);
+        expect(error).toMatchObject({ rawCode: 'access_denied', failureCause: { phase: 'machine.access', errorCode: 'access_denied' } });
+        expect(resolveWorkflowProblemPresentation(error, 'start')).toMatchObject({
+            message: t('session.machineNoLongerAvailable'), repair: 'none',
+        });
+        expect(harness.requestsFor('/v1/actions/workflow.run.start/execution-authorization')).toEqual([]);
     });
 
     // The composer's own dispatch, Project and typed input through the real confirmation sheet: what Start sends live.

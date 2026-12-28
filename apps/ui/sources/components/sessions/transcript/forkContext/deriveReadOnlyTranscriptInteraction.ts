@@ -1,4 +1,4 @@
-import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isReadOnlyTranscriptPermissionReason, type TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
 
 export function deriveReadOnlyTranscriptInteraction(
     interaction: TranscriptInteraction,
@@ -11,6 +11,8 @@ export function deriveReadOnlyTranscriptInteraction(
         canApprovePermissions: false,
         canApproveActions: false,
         canFork: false,
-        permissionDisabledReason: 'readOnly',
+        permissionDisabledReason: isReadOnlyTranscriptPermissionReason(interaction.permissionDisabledReason)
+            ? interaction.permissionDisabledReason
+            : 'readOnly',
     };
 }

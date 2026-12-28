@@ -1534,9 +1534,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     const openReplay = async () => {
                         if (!replay || replay.runId === confirmedRun.data.runId) return undefined;
                         const { createWorkflowRunAccountStorage } = await import('./automations/apiWorkflowRunStorage');
-                        const { prepareOwnedWorkflowReplaySourceV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
-                        return await prepareOwnedWorkflowReplaySourceV1({
-                            accountId: account.accountId, runId: replay.runId, targetMachineId: root.machineId, request: confirmedRun.data,
+                        const { prepareWorkflowReplaySourceV1 } = await import('@happier-dev/protocol/actions/executor/workflowRunActions');
+                        return await prepareWorkflowReplaySourceV1({
+                            runId: replay.runId, targetMachineId: root.machineId, request: confirmedRun.data,
                             storage: createWorkflowRunAccountStorage(account),
                             encryption: { witness: { mode: 'e2ee' }, material: createAccountScopedCryptoMaterialSnapshotV1({
                                 accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot },

@@ -340,7 +340,8 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   if (!census.dataEncryptionKey && !census.callerDataEncryptionKey) return { kind: 'unavailable', reason: 'history_not_readable' };
   if ('heldRun' in params.encryption) {
     const { heldRun } = params.encryption;
-    const source = params.readReplaySource && census.access === 'owner' ? heldRun.replaySourceKey : undefined;
+    // The source is addressed to this start. Its authorized read must project the requester's own envelope.
+    const source = params.readReplaySource && census.callerDataEncryptionKey ? heldRun.replaySourceKey : undefined;
     const runDataKey = source?.runId === census.runId ? decodeBase64(source.runDataKey)
       : openHeldWorkflowRunKey(heldRun, census.runId);
     return runDataKey?.length === 32 ? { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'e2ee', runDataKey, ownerOnly: true } } }
