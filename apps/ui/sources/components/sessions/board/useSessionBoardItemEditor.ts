@@ -126,6 +126,8 @@ export type SessionBoardItemEditorInput<TInvalid extends string> = Readonly<{
     readText: (item: SessionSurfaceItemV1) => string | null;
 }>;
 
+export type SessionBoardItemConflictReview = Readonly<{ title: string; text: string }>;
+
 export type SessionBoardItemEditor<TInvalid extends string> = Readonly<{
     title: string;
     text: string;
@@ -135,6 +137,7 @@ export type SessionBoardItemEditor<TInvalid extends string> = Readonly<{
     dirtyRef: React.MutableRefObject<boolean>;
     status: SessionBoardItemEditorStatus<TInvalid>;
     canSave: boolean;
+    conflictReview: SessionBoardItemConflictReview | null;
     /** Expected revision the next Save submits. */
     expectedRevision: string | null;
     /**
@@ -216,7 +219,7 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
     });
     const {
         title, text, baseline, status, expectedRevision,
-        conflictRefreshReady, layoutOnlyConflict,
+        conflictRefreshReady, layoutOnlyConflict, reviewedBaseItem,
     } = React.useSyncExternalStore(draft.subscribe, draft.getSnapshot, draft.getSnapshot);
     const {
         inputRef, dirtyRef, recoveryRefreshObservedRef, recoveryRefreshRequestedRef,
@@ -546,6 +549,13 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
         // The shared Action approval host owns continuation; this editor never resubmits it.
         && status.kind !== 'approvalPending';
 
+    const reviewedText = status.kind === 'conflict' && status.reviewed && reviewedBaseItem
+        ? input.readText(reviewedBaseItem)
+        : null;
+    const conflictReview = reviewedBaseItem && reviewedText !== null
+        ? { title: reviewedBaseItem.title, text: reviewedText }
+        : null;
+
     return {
         title,
         text,
@@ -555,6 +565,7 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
         dirtyRef,
         status,
         canSave,
+        conflictReview,
         expectedRevision,
         save,
         flushToContinuity,

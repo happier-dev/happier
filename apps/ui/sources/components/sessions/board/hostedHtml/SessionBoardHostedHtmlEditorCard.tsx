@@ -125,9 +125,7 @@ export function SessionBoardHostedHtmlEditorCard(props: SessionBoardHostedHtmlEd
                 return null;
         }
     })();
-    const reviewHtml = editor.status.kind === 'conflict' && editor.status.reviewed
-        ? editor.latestHtml
-        : null;
+    const { conflictReview } = editor;
     return (
         <SurfaceCard testID={testID} padding="md">
             <Text style={styles.title}>{t('sessionBoard.add.interactiveView')}</Text>
@@ -153,14 +151,15 @@ export function SessionBoardHostedHtmlEditorCard(props: SessionBoardHostedHtmlEd
                     showLineNumbers
                 />
             </View>
-            {reviewHtml !== null ? (
+            {conflictReview ? (
                 <View style={styles.review} testID={`${testID}-review`}>
                     <Text style={styles.reviewHeading}>{t('sessionBoard.note.conflict.latestHeading')}</Text>
+                    <Text>{conflictReview.title}</Text>
                     <View style={styles.reviewEditor}>
                         <CodeEditor
                             testID={`${testID}-latest-source`}
                             resetKey={`session-board-hosted-html-latest:${props.itemId}:${editor.expectedRevision ?? 'missing'}`}
-                            value={reviewHtml}
+                            value={conflictReview.text}
                             language="html"
                             onChange={() => undefined}
                             readOnly

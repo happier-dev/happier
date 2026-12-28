@@ -1,4 +1,3 @@
-import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +8,7 @@ import { unavailableSessionBoardActions } from '@/sync/domains/session/board/ses
 import { SessionBoardMutationV1Schema } from '@happier-dev/protocol/sessions/board';
 import { realBoardActions } from '../sessionBoardActionsTestkit';
 
+import { buildSessionBoardHostedHtmlItem } from './useSessionBoardHostedHtmlEditor';
 import { SessionBoardHostedHtmlEditorCard } from './SessionBoardHostedHtmlEditorCard';
 
 const editorHarness = vi.hoisted(() => ({
@@ -125,28 +125,25 @@ describe('SessionBoardHostedHtmlEditorCard', () => {
         expect(decisionHarness.request).not.toHaveBeenCalled();
     });
 
-    it('shows the authoritative HTML only after review and then applies the retained local draft', async () => {
+    it('shows the renamed HTML item with the draft and conflicts again after a second rename', async () => {
         const upserts: Array<ReturnType<typeof SessionBoardMutationV1Schema.parse>> = [];
-        let attempt = 0;
+        const original = buildSessionBoardHostedHtmlItem({ title: 'Dashboard', html: '<main>mine</main>' })!;
+        const renamed = buildSessionBoardHostedHtmlItem({ title: 'Operations', html: '<main>theirs</main>' })!;
+        const renamedAgain = buildSessionBoardHostedHtmlItem({ title: 'Status', html: '<main>theirs</main>' })!;
+        let remote = { revision: revision2, item: original };
         const actions = realBoardActions(async (path, init) => {
             // The current visual review reads layout and item through separate addresses.
             if (init?.method !== 'PUT' && new URL(path, 'https://home-1.test').searchParams.get('kind') === 'layout.v1') return Response.json({ record: null });
             if (init?.method !== 'PUT') return Response.json({ record: {
                 id: 'html-row',
                 address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'interactive-1' },
-                content: { t: 'plain', v: {
-                    v: 1, title: 'Dashboard', frame: 'card', height: { mode: 'auto', fallback: 'regular' },
-                    source: { kind: 'hostedHtml', source: artifactHtmlBundleFromBodyV1(attempt ? '<main>theirs</main>' : '<main>mine</main>') },
-                } },
-                revision: attempt ? revision3 : revision2,
+                content: { t: 'plain', v: remote.item },
+                revision: remote.revision,
                 createdAt: '2026-09-05T00:00:00.000Z', updatedAt: '2026-09-05T00:00:00.000Z',
             } });
             upserts.push(SessionBoardMutationV1Schema.parse(JSON.parse(String(init.body))));
-            attempt += 1;
-            if (attempt === 1) {
-                return Response.json({ error: 'session_board_revision_conflict', currentItemRevision: revision3 }, { status: 409 });
-            }
-            return Response.json({ operation: 'upsert_item', itemId: 'interactive-1', outcome: 'updated', itemRevision: revision4 });
+            remote = { revision: revision3, item: renamed };
+            return Response.json({ error: 'session_board_revision_conflict', currentItemRevision: remote.revision }, { status: 409 });
         }, undefined, { serverId: 'home-1', sessionId: 'session-1' });
         const onCancel = vi.fn();
         const onSaved = vi.fn();
@@ -191,6 +188,7 @@ describe('SessionBoardHostedHtmlEditorCard', () => {
                 expectedItemRevision={revision2}
                 latestRevision={revision3}
                 latestHtml="<main>theirs</main>"
+                recoveryObservation={{ state: 'settled', revision: revision3, item: renamed }}
                 initialTitle="Dashboard"
                 initialHtml="<main>mine</main>"
                 reachable
@@ -206,6 +204,10 @@ describe('SessionBoardHostedHtmlEditorCard', () => {
             readOnly: true,
         });
         expect(editorHarness.renderedValues.get('session-board-hosted-html-editor-source')?.value).toBe('<main>mine final</main>');
+        expect(screen.findByTestId('session-board-hosted-html-editor-title')?.props.value).toBe('Dashboard');
+        expect(screen.getTextContent()).toContain('Operations');
+
+        remote = { revision: revision4, item: renamedAgain };
 
         await act(async () => {
             screen.findByTestId('session-board-hosted-html-editor-save')?.props.onPress();
@@ -213,11 +215,11 @@ describe('SessionBoardHostedHtmlEditorCard', () => {
             await Promise.resolve();
         });
 
-        await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
-        expect(upserts[1]).toMatchObject({
-            expectedItemRevision: revision3,
-            itemContent: { t: 'plain', v: { source: { kind: 'hostedHtml', source: artifactHtmlBundleFromBodyV1('<main>mine final</main>') } } },
-        });
+        await vi.waitFor(() => expect(requestRecoveryRefresh).toHaveBeenCalledTimes(2));
+        expect(onSaved).not.toHaveBeenCalled();
+        expect(upserts).toHaveLength(1);
+        expect(screen.findByTestId('session-board-hosted-html-editor-save')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('session-board-hosted-html-editor-latest-source')).toBeNull();
     });
 
     it('uses the incumbent unsaved-change decision before closing a changed draft', async () => {

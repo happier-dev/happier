@@ -17,6 +17,7 @@ import type { SessionBoardMutationApprovalRequest } from '../sessionBoardMutatio
 import {
     useSessionBoardItemEditor,
     type SessionBoardItemBuildResult,
+    type SessionBoardItemConflictReview,
     type SessionBoardItemEditorStatus,
     type SessionBoardItemRecoveryObservation,
 } from '../useSessionBoardItemEditor';
@@ -93,6 +94,7 @@ export type SessionBoardNoteEditor = Readonly<{
     dirtyRef: React.MutableRefObject<boolean>;
     status: SessionBoardNoteEditorStatus;
     canSave: boolean;
+    conflictReview: SessionBoardItemConflictReview | null;
     /** Expected revision the next Save submits. */
     expectedRevision: string | null;
     save: () => Promise<boolean>;
@@ -181,6 +183,7 @@ export function useSessionBoardNoteEditor(input: SessionBoardNoteEditorInput): S
         dirtyRef: editor.dirtyRef,
         status: editor.status,
         canSave: editor.canSave,
+        conflictReview: editor.conflictReview,
         expectedRevision: editor.expectedRevision,
         save: editor.save,
         flushToContinuity: editor.flushToContinuity,
