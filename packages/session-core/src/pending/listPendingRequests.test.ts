@@ -193,6 +193,24 @@ describe('public status pending request projection', () => {
         expect(choicesById({ first: both.first }, [row('first')])).toEqual({ first: 'first-choice' });
     });
 
+    it('keeps an answered offer closed when its transcript row still waits, and opens the next offer on the same tool call', () => {
+        const offer = (requirementId: string) => ({ requirementId, source: 'native', choices: [
+            { id: 'allow', label: 'Allow', decision: 'approved' as const, scope: 'once' as const, response: { approved: true as const } },
+        ] });
+        const answered = (nativeChoices?: ReturnType<typeof offer>) => createPendingFacts({ active: true, presentationCompletedRequests: {
+            tool: { tool: 'Bash', kind: 'permission', arguments: { command: 'ls' }, createdAt: 50, completedAt: 60, status: 'approved', nativeChoices },
+        } });
+        const row = (nativeChoices?: ReturnType<typeof offer>): Message => ({ id: 'message', kind: 'tool-call', localId: null, createdAt: 50,
+            tool: { id: 'tool', name: 'Bash', input: { command: 'ls' }, state: 'running', createdAt: 50, startedAt: null, completedAt: null,
+                description: null, permission: { id: 'tool', status: 'pending', nativeChoices } }, children: [] });
+        const open = (facts: PendingRequestFacts, message: Message) => listPendingRequests(facts, [message]).map(request => request.id);
+
+        expect(open(answered(offer('first')), row())).toEqual([]);
+        expect(open(answered(offer('first')), row(offer('first')))).toEqual([]);
+        expect(open(answered(), row(offer('first')))).toEqual([]);
+        expect(open(answered(offer('first')), row(offer('second')))).toEqual(['tool']);
+    });
+
     it('carries the authorized owner label with a disabled native choice through public status', () => {
         const nativeChoices = { requirementId: 'owner-label', source: 'native', choices: [
             { id: 'remember', label: 'Remember', decision: 'approved' as const, scope: 'localPersistent' as const,

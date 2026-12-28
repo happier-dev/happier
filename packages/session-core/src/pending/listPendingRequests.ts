@@ -306,6 +306,7 @@ export function collectTranscriptRequestStates(
                     kind: permission?.kind,
                     arguments: message.tool?.input,
                     createdAt,
+                    nativeChoices: permission?.nativeChoices,
                 }, requestCoverage)
             ) {
                 updateTranscriptRequestState(states, requestId, {

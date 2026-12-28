@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { TurnIdSchema } from './idsV1.js';
 import { FollowEventV1Schema } from './follow/sessionFollowPolicyV1.js';
+import { NativePermissionChoicesV1Schema } from './permissions/nativeChoicesV1.js';
 
 export const SessionUserActionRequiredRequestKindV1Schema = lazyZodSchema(() => z.enum([
   'permission',
@@ -23,6 +24,8 @@ export type SessionNewAgentRequestV1 = z.infer<typeof SessionNewAgentRequestV1Sc
 export const SessionUserActionRequiredOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
   ...SessionNewAgentRequestV1Schema.shape,
   occurredAt: z.number().check(z.int(), z.nonnegative()),
+  /** Opaque identity of this native offer when the Agent can reuse the request ID. */
+  permissionRequirementId: z.optional(NativePermissionChoicesV1Schema.shape.requirementId),
   /** Non-content operational intent projected by the request owner. */
   followEvent: z.optional(FollowEventV1Schema),
   /** The request asks to approve a plan; the plan itself stays in the Agent state. */

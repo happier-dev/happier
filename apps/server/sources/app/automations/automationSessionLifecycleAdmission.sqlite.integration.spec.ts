@@ -2295,6 +2295,49 @@ describe("Session lifecycle Automation admission on SQLite", () => {
         } finally { publication.mockRestore(); }
     });
 
+    it("admits a second approval on one tool call without spending its budget on replay", async () => {
+        const current = await source();
+        const attached = await trigger({
+            ...current,
+            events: ["userActionRequired"],
+            policy: { kind: "nextMatches", count: 2 },
+        });
+        const session = await db.session.findUniqueOrThrow({
+            where: { id: current.sessionId },
+            select: { agentStateVersion: true },
+        });
+        const occurredAt = Date.now();
+        const publish = (expectedVersion: number, permissionRequirementId: string) => updateSessionAgentState({
+            actorUserId: current.accountId,
+            sessionId: current.sessionId,
+            expectedVersion,
+            // An encrypted republish can have different bytes for the same occurrence.
+            agentStateCiphertext: JSON.stringify({ permissionRequirementId, publicationVersion: expectedVersion }),
+            userActionRequiredOccurrences: [{
+                requestId: "staged-tool-call",
+                sourceTurnId: current.turnId,
+                requestKind: "permission",
+                occurredAt,
+                permissionRequirementId,
+                followEvent: { kind: "needs_you", type: "approval" },
+            }],
+        });
+
+        const first = await publish(session.agentStateVersion, "first-offer");
+        if (!first.ok) throw new Error("Expected first approval write to succeed");
+        const replay = await publish(first.version, "first-offer");
+        if (!replay.ok) throw new Error("Expected replay write to succeed");
+        await expect(db.automationRun.count({ where: { triggerId: attached.id } })).resolves.toBe(1);
+        const second = await publish(replay.version, "second-offer");
+        if (!second.ok) throw new Error("Expected replacement approval write to succeed");
+        await expect(publish(second.version, "second-offer")).resolves.toMatchObject({ ok: true });
+        await expect(db.automationRun.count({ where: { triggerId: attached.id } })).resolves.toBe(2);
+        await expect(db.automationTrigger.findUniqueOrThrow({
+            where: { id: attached.id },
+            select: { remainingOccurrences: true },
+        })).resolves.toEqual({ remainingOccurrences: 0 });
+    });
+
     it("suppresses transitive userActionRequired cascades across different triggers (OD-D3-1)", async () => {
         const current = await source();
         const triggerA = await trigger({
@@ -2365,7 +2408,7 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             actorUserId: current.accountId,
             sessionId: current.sessionId,
             expectedVersion: firstWrite.version,
-            agentStateCiphertext: "{}",
+            agentStateCiphertext: '{"request":"req-cascade-2"}',
             userActionRequiredOccurrences: [{
                 requestId: "req-cascade-2",
                 sourceTurnId: childTurnId,

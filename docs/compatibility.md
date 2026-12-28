@@ -15671,6 +15671,13 @@ older-0.3 compatibility adapter is needed. The flag describes origin only and
 does not decide authorization. The App that starts such a Session moves the
 person's Session approval consents to it.
 
+Unreleased 0.3 Agent-state activity summaries carry an optional native
+permission requirement ID for each new offer. Home includes the ID in the
+existing Run occurrence key so successive approvals can share a tool call.
+Older publishers omit the ID and keep their original keys. An older strict
+Home refuses the whole Agent-state write that carries the field, so update
+and restart development Homes before the daemons that publish it. Stored Run causes retain their existing fields.
+
 The synced new-Session draft field `continuedSession` keeps that source context
 and the source Session's waiting messages the draft holds. On Send the App
 withdraws each of them before it starts anything and notes `takenOut`. The

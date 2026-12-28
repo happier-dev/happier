@@ -27,6 +27,8 @@ export function buildSessionUserActionRequiredLifecycleOccurrence(params: Readon
         v: 1, kind: 'sessionLifecycle', event: 'userActionRequired', sourceSessionId: params.sessionId,
         sourceTurnId: occurrence.sourceTurnId, requestId: occurrence.requestId,
         requestKind: occurrence.requestKind, occurredAt: occurrence.occurredAt,
+        ...(occurrence.permissionRequirementId !== undefined
+            ? { permissionRequirementId: occurrence.permissionRequirementId } : {}),
         facts: { attentionKind },
     };
 }

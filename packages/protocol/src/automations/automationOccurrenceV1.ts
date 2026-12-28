@@ -25,6 +25,7 @@ import {
 } from '../plugins/contributions/publicTypes.js';
 import { PluginMachineMaterializationMachineIdV1Schema } from '../plugins/availability/materializationRefV1.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
+import { NativePermissionChoicesV1Schema } from '../sessions/permissions/nativeChoicesV1.js';
 import {
   AutomationHostIdentifierV1Schema,
   AutomationIdV1Schema,
@@ -182,6 +183,7 @@ export const AutomationSessionLifecycleOccurrenceEvidenceV1Schema = lazyZodSchem
     sourceTurnId: boundedNfcString(256, 'Source turn identifiers'),
     requestId: boundedNfcString(256, 'User-action request identifiers'),
     requestKind: AutomationSessionLifecycleRequestKindSchema,
+    permissionRequirementId: z.optional(NativePermissionChoicesV1Schema.shape.requirementId),
   }),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.strictObject({
     ...SESSION_LIFECYCLE_OCCURRENCE_SHAPE,
@@ -395,6 +397,8 @@ function occurrenceKeyParts(input:
         input.evidence.event === 'userActionRequired' ? input.evidence.requestId ?? '' : '',
         ...(input.evidence.event === 'userActionRequired' && input.evidence.requestKind === 'user_action'
           ? [String(input.evidence.occurredAt)] : []),
+        ...(input.evidence.event === 'userActionRequired' && input.evidence.requestKind === 'permission'
+          && input.evidence.permissionRequirementId !== undefined ? [input.evidence.permissionRequirementId] : []),
       ];
     }
     if (input.evidence.kind === 'runLifecycle') {
