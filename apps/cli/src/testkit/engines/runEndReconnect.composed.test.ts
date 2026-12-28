@@ -265,7 +265,11 @@ it('relays the latest attached Run state when the link silently drops the termin
 
                     const oneOff = await start('Answer while disconnected', 'bounded');
                     await waitForPrompt(oneOff, 'Answer while disconnected');
-                    expect(delivered.at(-1)).toMatchObject({ runId: oneOff, status: 'running' });
+                    const activeBeforeDisconnect = [oneOff, kept, ongoing].sort();
+                    await vi.waitFor(() => {
+                        expect(delivered.at(-1)).toMatchObject({ runId: oneOff, status: 'running' });
+                        expect(roster().runs.map(run => run.runId).sort()).toEqual(activeBeforeDisconnect);
+                    }, { timeout: 5_000 });
 
                     const restored = Promise.withResolvers<void>();
                     link = restored.promise;
@@ -289,7 +293,7 @@ it('relays the latest attached Run state when the link silently drops the termin
                             expect.objectContaining({ runId: failed, status: 'failed' }),
                         ])), { timeout: 5_000 });
                         expect(delivered).toHaveLength(sentBeforeBreak);
-                        expect(roster().runs.map(run => run.runId)).toEqual(expect.arrayContaining([oneOff, kept, ongoing]));
+                        expect(roster().runs.map(run => run.runId).sort()).toEqual(activeBeforeDisconnect);
                         sockets.at(-1)!.disconnect();
                     } finally {
                         blackHole = false;
