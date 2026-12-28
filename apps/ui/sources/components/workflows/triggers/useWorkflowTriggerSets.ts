@@ -123,6 +123,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         unavailableAccount?: Readonly<{ retry?: () => void; failure?: unknown }>;
     }>): {
     sets: readonly WorkflowTriggerSetV1[];
+    focused: boolean;
     healthSources: readonly WorkflowTriggerHealthSourceV1[];
     attachedPage: AttachedTriggerPage | undefined;
     /** Session context from the same admitted lifetime page, never a second list read. */
@@ -495,7 +496,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         const cursor = attachedPage?.nextCursor;
         if (cursor) setAttempt(current => ({ revision: current.revision + 1, cursor, identity }));
     }, [attachedPage, identity]);
-    return { sets: currentSets, attachedPage,
+    return { sets: currentSets, focused, attachedPage,
         healthSources: healthSnapshot?.identity === identity && lifetime?.isCurrent() ? healthSnapshot.sources : EMPTY_HEALTH_SOURCES,
         failure: unavailableAccount ? unavailableAccount.failure : state.identity === identity && status === 'failed' ? state.failure : undefined,
         pullRequestLinks: sessionContext?.identity === identity && lifetime?.isCurrent() ? sessionContext.pullRequestLinks : undefined,
