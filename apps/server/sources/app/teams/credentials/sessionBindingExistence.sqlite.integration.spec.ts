@@ -124,13 +124,16 @@ describe('Session Team credential binding refuses unknown and foreign resources 
   it.each([
     { active: true, installation: 'restricted' }, { active: false, installation: 'restricted' },
     { active: true, installation: 'full', granted: 'restricted' },
-  ] as const)('keeps model A when replacing its borrowed Direct binding has published no grant ($active, $installation, $granted)', async ({ active, installation, ...place }) => {
+    // The person's own Restricted computer holds no sign-in of theirs either.
+    { active: true, installation: 'restricted', own: true },
+  ] as const)('keeps model A when replacing its Direct binding has published no grant ($active, $installation, $granted, $own)', async ({ active, installation, ...place }) => {
     const mine = await fixture('personal_allowed');
     const foreign = await fixture('personal_allowed');
     const { session, sharedMetadata, ownerMetadata } = await probeSession(mine.creator.id);
     const homeId = `srv_${'a'.repeat(32)}`;
     const installationId = crypto.randomUUID();
-    await db.machine.update({ where: { id: mine.broker.id }, data: { accessClass: installation, installationId } });
+    await db.machine.update({ where: { id: mine.broker.id }, data: { accessClass: installation, installationId,
+      ...('own' in place ? { accountId: mine.creator.id } : {}) } });
     if ('granted' in place) await db.machineGrant.create({ data: { principalKind: 'team', machineId: mine.broker.id, teamId: mine.team.id,
       accessLevel: 'view', accessClass: place.granted, createdByAccountId: mine.custodian.id } });
     const direct = (label: string, team = mine) => db.teamCredentialResource.create({ data: {
@@ -161,7 +164,7 @@ describe('Session Team credential binding refuses unknown and foreign resources 
             teamId: resource.teamId, expectedResourceRevision: resource.revision, deliveryMode: 'direct' }],
         },
       });
-      // Admit A before assigning the committed borrowed placement.
+      // Admit A before assigning the committed placement.
       const first = await patch(a, 0);
       expect(first.statusCode, first.body).toBe(200);
       await db.session.update({ where: { id: session.id }, data: { active, runtimeMachineTarget: {
@@ -194,12 +197,13 @@ describe('Session Team credential binding refuses unknown and foreign resources 
     });
   });
 
-  it('accepts another Direct model on a Full access computer, where the person’s own sign-in fetches it', async () => {
+  it.each(['borrowed', 'own'] as const)('accepts another Direct model on a %s Full access computer, where the person’s own sign-in fetches it', async computer => {
     const mine = await fixture('personal_allowed');
     const { session, sharedMetadata, ownerMetadata } = await probeSession(mine.creator.id);
     const installationId = crypto.randomUUID();
-    await db.machine.update({ where: { id: mine.broker.id }, data: { accessClass: 'full', installationId } });
-    await db.machineGrant.create({ data: { principalKind: 'team', machineId: mine.broker.id, teamId: mine.team.id,
+    await db.machine.update({ where: { id: mine.broker.id }, data: { accessClass: 'full', installationId,
+      ...(computer === 'own' ? { accountId: mine.creator.id } : {}) } });
+    if (computer === 'borrowed') await db.machineGrant.create({ data: { principalKind: 'team', machineId: mine.broker.id, teamId: mine.team.id,
       accessLevel: 'view', accessClass: 'full', createdByAccountId: mine.custodian.id } });
     const resource = await db.teamCredentialResource.create({ data: {
       teamId: mine.team.id, custodianAccountId: mine.custodian.id, displayName: 'Model B',

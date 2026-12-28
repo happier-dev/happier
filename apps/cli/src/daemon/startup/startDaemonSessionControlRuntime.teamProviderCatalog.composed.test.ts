@@ -511,7 +511,7 @@ it.each(['direct', 'brokered'] as const)('opens A, B and A again for the same re
   expect(opened).toEqual(['original-model', 'replacement-model', 'original-model']);
 });
 
-it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with Restricted access from the retained start", async deliveryMode => {
+it.each([['guest', 'direct'], ['guest', 'brokered'], ['owner', 'direct']] as const)("reopens the %s's %s Team model with Restricted access from the retained start", async (person, deliveryMode) => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
   const token = 'e30.' + Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url') + '.signature';
   const opened: Record<string, unknown>[] = [];
@@ -545,7 +545,9 @@ it.each(['direct', 'brokered'] as const)("reopens a guest's %s Team model with R
       }, environmentOverlay: [], additionalRedactionValues: [], cleanup: async () => {} };
     },
   });
-  const { attribution, homeServerIdentityId } = h.requester.bootstrap;
+  const { homeServerIdentityId } = h.requester.bootstrap;
+  // On their own Restricted computer the owner starts without their sign-in too.
+  const attribution = person === 'owner' ? { ...h.requester.bootstrap.attribution, accountId: 'custodian' } : h.requester.bootstrap.attribution;
   if (!homeServerIdentityId) throw new Error('Missing the Home of the guest');
   const installation = await readOrCreateInstallationIdentity();
   const { installationId } = installation;

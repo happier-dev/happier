@@ -5875,10 +5875,9 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             const machine = placement && await tx.machine.findUnique({
                 where: { id: placement.machineId }, select: { accountId: true, accessClass: true },
             });
-            // Without the person's sign-in there, a borrowed Machine receives Direct material only with the signed start.
+            // Without the person's sign-in there, also on their own Restricted Machine, Direct material arrives only with the signed start.
             // The credential it started with stays usable, also after its share was edited.
-            if (machine && machine.accountId !== access.sessionOwnerId
-                && readSessionStartOnMachine({ requesterAccountId: access.sessionOwnerId, custodianAccountId: machine.accountId,
+            if (machine && readSessionStartOnMachine({ requesterAccountId: access.sessionOwnerId, custodianAccountId: machine.accountId,
                     effectiveAccessClass: await resolveEffectiveMachineAccessClassInTx(tx,
                         { machineId: placement.machineId, actorAccountId: access.sessionOwnerId }),
                     installationAccessClass: machine.accessClass, madeForOneRun: false,
