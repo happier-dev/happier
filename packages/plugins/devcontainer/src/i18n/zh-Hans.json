@@ -15,6 +15,7 @@
   "plugins.devcontainer.actions.destroy": "删除指定的开发容器安装",
   "plugins.devcontainer.actions.rebuild": "重建指定的开发容器安装",
   "plugins.devcontainer.actions.reconcile": "监控开发容器替换进度",
+  "plugins.devcontainer.actions.observe-cleanup": "观察 Devcontainer 删除",
   "plugins.devcontainer.actions.exec": "执行子容器的私有初始化 I/O",
   "plugins.devcontainer.actions.stream": "打开子容器的私有通道",
   "plugins.devcontainer.actions.put-file": "写入子容器的私有初始化数据",

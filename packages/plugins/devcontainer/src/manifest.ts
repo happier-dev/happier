@@ -88,7 +88,7 @@ export const DEVCONTAINER_MACHINE_PROVISIONER = {
     diskBytes: { kind: 'unsupported', code: 'container_disk_resize_unsupported' } },
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', destroy: 'destroy', rebuild: 'rebuild', resize: 'resize' },
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file', stream: 'stream' },
-  reconciliation: { nativeOperationSchema: DevcontainerNativeOperationSchema.jsonSchema, action: 'reconcile' },
+  reconciliation: { nativeOperationSchema: DevcontainerNativeOperationSchema.jsonSchema, action: 'reconcile', cleanup: 'observe-cleanup' },
   preparation: { inputSchema: DevcontainerPreparationInputSchema.jsonSchema, artifactSchema: DevcontainerPreparedImageSchema.jsonSchema,
     nativeOperationSchema: DevcontainerPreparationOperationSchema.jsonSchema,
     artifactLaunchPath: 'launch',
@@ -289,6 +289,14 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
         const selection = 'launch' in operation ? operation.launch : operation;
         try { return await (await provider(context, { runtime: selection.runtime })).destroy(operation); }
         catch (error) { return { kind: 'unknown' as const, code: code(error) }; } } },
+    'observe-cleanup': { ...defaults, title: { key: 'plugins.devcontainer.actions.observe-cleanup', fallback: 'Observe Devcontainer deletion' }, dangerLevel: 'safe',
+      inputSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.cleanupInput, resultSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.cleanupResult,
+      async run(input, context) {
+        const operation = input.nativeOperation;
+        const selection = 'launch' in operation ? operation.launch : operation;
+        try { return await (await provider(context, { runtime: selection.runtime })).observeCleanup(operation); }
+        catch (error) { return { kind: 'unknown' as const, code: code(error) }; }
+      } },
     rebuild: { ...defaults, title: { key: 'plugins.devcontainer.actions.rebuild', fallback: 'Rebuild exact Devcontainer installation' }, dangerLevel: 'destructive',
       confirmation: { title: { key: 'plugins.devcontainer.text.rebuildDevcontainer', fallback: 'Rebuild Devcontainer' }, body: { key: 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed', fallback: 'Replaces this container and runs the reviewed host and child setup hooks.' }, confirmLabel: { key: 'plugins.devcontainer.text.rebuild', fallback: 'Rebuild' } },
       inputSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildInput, resultSchema: DEVCONTAINER_ROLE_SCHEMAS.rebuildResult,

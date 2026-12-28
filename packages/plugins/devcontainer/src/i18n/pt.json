@@ -15,6 +15,7 @@
   "plugins.devcontainer.actions.destroy": "Excluir instalação específica do Devcontainer",
   "plugins.devcontainer.actions.rebuild": "Reconstruir instalação específica do Devcontainer",
   "plugins.devcontainer.actions.reconcile": "Acompanhar substituição do Devcontainer",
+  "plugins.devcontainer.actions.observe-cleanup": "Observar a exclusão do Devcontainer",
   "plugins.devcontainer.actions.exec": "Executar I/O de inicialização privada da instância filha",
   "plugins.devcontainer.actions.stream": "Abrir canal privado da instância filha",
   "plugins.devcontainer.actions.put-file": "Gravar dados de inicialização privada da instância filha",

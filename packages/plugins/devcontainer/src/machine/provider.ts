@@ -613,6 +613,18 @@ export function createDevcontainerProvider(input: Readonly<{
           ...(error instanceof DevcontainerConfigUnreadable ? { nativeCause: error.nativeCause } : {}) };
       }
     },
+    async observeCleanup(operation: DevcontainerNativeOperation) {
+      try {
+        const resource = await resolveDestroyResource(operation);
+        if (resource === null) return { kind: 'confirmed' as const };
+        // A fresh read qualifies a retry only for the same retained Docker id.
+        if ('containerId' in operation || operation.nativeResourceId) return { kind: 'retryable' as const };
+        return { kind: 'unknown' as const, code: 'native_cleanup_unconfirmed' };
+      } catch (error) {
+        if (code(error) === 'native_resource_absent') return { kind: 'confirmed' as const };
+        return { kind: 'unknown' as const, code: code(error) };
+      }
+    },
     async destroy(raw: DevcontainerNativeOperation) {
       try {
         const resource = await resolveDestroyResource(DevcontainerNativeOperationSchema.parse(raw));

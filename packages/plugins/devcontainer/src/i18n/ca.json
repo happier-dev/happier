@@ -15,6 +15,7 @@
   "plugins.devcontainer.actions.destroy": "Suprimeix la instal·lació concreta del contenidor de desenvolupament",
   "plugins.devcontainer.actions.rebuild": "Reconstrueix la instal·lació concreta del contenidor de desenvolupament",
   "plugins.devcontainer.actions.reconcile": "Segueix la substitució del contenidor de desenvolupament",
+  "plugins.devcontainer.actions.observe-cleanup": "Observa la supressió del Devcontainer",
   "plugins.devcontainer.actions.exec": "Executa l'E/S privada d'arrencada de la instància secundària",
   "plugins.devcontainer.actions.stream": "Obre un canal privat amb la instància secundària",
   "plugins.devcontainer.actions.put-file": "Escriu les dades d'arrencada privades de la instància secundària",

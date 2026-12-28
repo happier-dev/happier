@@ -457,7 +457,7 @@ describe('Devcontainer public passive effect review', () => {
     boundary.nativeConfiguration.mergedConfiguration.postCreateCommands = ['echo unidentified-base-secret', 'echo inherited-build-secret'];
     await expect(boundary.handlers.get('options')!(query, boundary.context)).rejects.toMatchObject({ code: 'native_observation_unavailable' });
     const acquired = await boundary.handlers.get('acquire')!({ launch: known.base?.launch, reviewedEffectDigest: known.base?.effectReview?.reviewedEffectDigest, managedId: 'unavailable-origin-review' }, boundary.context);
-    expect(acquired).toMatchObject({ kind: 'rejected', code: 'provider_unavailable' });
+    expect(acquired).toMatchObject({ kind: 'rejected', code: 'native_observation_unavailable' });
     expect(boundary.requests.some(request => request.args?.[0] === 'up')).toBe(false);
   });
 

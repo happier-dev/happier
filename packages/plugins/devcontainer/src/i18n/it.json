@@ -15,6 +15,7 @@
   "plugins.devcontainer.actions.destroy": "Elimina l’installazione Devcontainer specifica",
   "plugins.devcontainer.actions.rebuild": "Ricostruisci l’installazione Devcontainer specifica",
   "plugins.devcontainer.actions.reconcile": "Monitora la sostituzione del Devcontainer",
+  "plugins.devcontainer.actions.observe-cleanup": "Osserva l'eliminazione del Devcontainer",
   "plugins.devcontainer.actions.exec": "Esegui l’I/O di bootstrap privato dell’istanza figlia",
   "plugins.devcontainer.actions.stream": "Apri un canale privato verso l’istanza figlia",
   "plugins.devcontainer.actions.put-file": "Scrivi i dati di bootstrap privati dell’istanza figlia",

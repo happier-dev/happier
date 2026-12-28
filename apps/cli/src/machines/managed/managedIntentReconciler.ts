@@ -476,8 +476,9 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
                 }));
                 let result: ReturnType<typeof MachineProvisionerDestroyResultV1Schema.parse> = observed.kind === 'confirmed'
                     ? { kind: 'confirmed' } : { kind: 'unknown', code: observed.kind === 'unknown' ? observed.code : 'native_cleanup_unconfirmed' };
-                const continuesCleanup = observed.kind === 'retryable' && params.action === 'machines.managed.delete'
-                    && outstanding.intentRevision === machine.intentRevision && machine.desired === 'delete';
+                const continuesCleanup = observed.kind === 'retryable' && params.action === MANAGED_DELETE_ACTION_ID_V1
+                    && machine.desired === 'delete' && (outstanding.intentRevision === machine.intentRevision
+                        || (!options.policyPurpose && machine.desiredWhen === 'now'));
                 if (continuesCleanup) {
                     // The leaf qualified an exact idempotent continuation from
                     // fresh native facts. Reuse the original current submission;
