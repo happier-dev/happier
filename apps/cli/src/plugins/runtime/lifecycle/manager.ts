@@ -241,6 +241,9 @@ function resolveLocalDevelopmentDiagnosticSourceRoot(
     target: ActivationTarget,
     source: PluginActivationSource<PluginDaemonModuleNamespace>,
 ): string | undefined {
+    if (source.sourceAuthority?.kind === 'development') {
+        return source.sourceAuthority.canonicalRoot;
+    }
     if (
         source.kind !== 'file_backed'
         || source.useDevelopmentEntry !== true

@@ -163,6 +163,61 @@ it('publishes a daemon projection revision for a process-local development repla
   }
 }, 120_000);
 
+it.each(['reload', 'cold start'] as const)('reports the source line of a development activation failure on %s', async (mode) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-activation-')));
+  const entryPath = join(root, 'plugin.ts');
+  const pluginId = 'acme.development-activation';
+  const manifest = createPluginManifestV2Fixture({ id: pluginId, entrypoints: undefined,
+    contributes: { actions: [{ id: 'identity', title: 'Identity', scopes: ['global'], surfaces: ['cli'],
+      execution: { target: 'daemon' }, dangerLevel: 'safe' }] },
+  });
+  const writeVersion = (revision: number, crash = false) => writeFile(entryPath, [
+    `export const manifest = ${JSON.stringify(manifest)};`,
+    'export function activate(api) {',
+    `api.actions.register('identity', () => ({ revision: ${revision} }));`,
+    ...(crash ? ["throw new Error('development activation failed');"] : []),
+    '}',
+  ].join('\n'));
+  let runtime = createRuntime(root, pluginId);
+  const invoke = () => runtime.reloadController.getState().activeRegistry!.targetActionInvocations.invoke({
+    pluginId, localId: 'identity', input: {}, surface: 'cli',
+  });
+  try {
+    await writeVersion(1);
+    await runtime.owner.initialize();
+    await runtime.owner.changeService.controlPluginDevelopment!({ kind: 'registerExplicit', rootPath: entryPath });
+    const pending = (await runtime.owner.changeService.listPendingPluginChanges()).changes[0]!;
+    await expect(runtime.owner.changeService.decidePluginChange({
+      pendingChangeId: pending.pendingChangeId, decision: 'installAndTrust',
+    })).resolves.toMatchObject({ kind: 'committed', pluginId });
+    await expect(invoke()).resolves.toMatchObject({ status: 'executed', value: { revision: 1 } });
+
+    if (mode === 'cold start') await runtime.dispose();
+    await writeVersion(2, true);
+    if (mode === 'cold start') {
+      runtime = createRuntime(root, pluginId);
+      await runtime.owner.initialize();
+    }
+    const status = await runtime.owner.changeService.controlPluginDevelopment!(
+      mode === 'reload' ? { kind: 'reload', rootPath: entryPath } : { kind: 'status' },
+    );
+    const plugin = status.status.plugins.find(candidate => candidate.sourceRootPath === entryPath);
+    if (mode === 'reload') {
+      await expect(invoke()).resolves.toMatchObject({ status: 'executed', value: { revision: 1 } });
+    }
+    expect(plugin).toMatchObject({
+      phase: mode === 'reload' ? 'retained_incumbent' : 'unavailable',
+      diagnostic: {
+        code: 'plugin_activation_failed',
+        message: expect.stringMatching(/^plugin\.ts:4:\d+: .*development activation failed/),
+      },
+    });
+  } finally {
+    await runtime.dispose();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 120_000);
+
 it('keeps serving an author package through an invalid main edit and adopts the corrected save', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-development-package-main-')));
   const source = join(root, 'plugin');
