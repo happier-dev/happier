@@ -44,10 +44,11 @@ const pullRequest = ScmPullRequestSummarySchema.parse({
     headBranch: 'topic', baseBranch: 'main', state: 'open',
 });
 let snapshot: ScmWorkingSnapshot;
+let reusePullRequest: boolean;
 const runtime = installSessionPaneRuntimeTestHarness({ credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) }, rpc: async (method) => {
     if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot };
     if (method === RPC_METHODS.SCM_LOG_LIST) return { success: true, entries: [] };
-    if (method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE) return { success: true, reused: false, pullRequest, nextAction: { kind: 'none' } };
+    if (method === RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE) return { success: true, reused: reusePullRequest, pullRequest, nextAction: { kind: 'none' } };
     return { success: false, errorCode: 'FEATURE_UNSUPPORTED' };
 } });
 let unpublish: (() => void) | undefined;
@@ -55,6 +56,7 @@ const externalOpen = vi.fn();
 beforeEach(() => {
     vi.stubGlobal('open', externalOpen);
     externalOpen.mockClear();
+    reusePullRequest = false;
     snapshot = {
         fetchedAt: Date.now(), projectKey: 'm1:/repo',
         repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git', remotes: [], worktrees: [] },
@@ -148,6 +150,27 @@ async function renderEntry(entry: 'header' | 'card' | 'created', available = tru
 }
 
 describe('Session Git opens resources through the host decision', () => {
+    it('keeps unpublished title and body when the provider finds an existing PR', async () => {
+        const { SessionScmPullRequestDetailsView } = await import('./pullRequest/SessionScmPullRequestDetailsView');
+        reusePullRequest = true;
+        snapshot = { ...snapshot, pullRequestStatus: { ...snapshot.pullRequestStatus!, openPullRequest: null } };
+        storage.getState().updateSessionProjectScmSnapshot('s1', snapshot, runtime.serverId);
+        const view = <runtime.Wrapper><SessionScmPullRequestDetailsView sessionId="s1"
+            serverId={runtime.serverId} onCloseTab={() => {}} /></runtime.Wrapper>;
+        const screen = await renderScreen(view);
+        await act(async () => screen.changeTextByTestId('git-pull-request-form-title', 'Unpublished title'));
+        await act(async () => screen.changeTextByTestId('git-pull-request-form-body', 'Unpublished body'));
+        expect(screen.findByTestId('git-pull-request-form-body')?.props.value).toBe('Unpublished body');
+        await screen.pressByTestIdAsync('git-pull-request-form-create');
+        await vi.waitFor(() => expect(screen.findByTestId('git-pull-request-form-open-existing')).not.toBeNull());
+        expect(screen.findByTestId('git-pull-request-form-title')?.props.value).toBe('Unpublished title');
+        await screen.pressByTestIdAsync('git-pull-request-form-close');
+        await screen.unmount();
+        const reopened = await renderScreen(view);
+        expect(reopened.findByTestId('git-pull-request-form-title')?.props.value).toBe('Unpublished title');
+        expect(reopened.findByTestId('git-pull-request-form-body')?.props.value).toBe('Unpublished body');
+    });
+
     it('keeps the PR section out of unrelated pane publications and still opens Details', async () => {
         const { GitPullRequestSection } = await import('./pullRequest/GitPullRequestSection');
         const { closeGitPullRequestForm, moveGitPullRequestForm } = await import('./pullRequest/gitPullRequestFormState');

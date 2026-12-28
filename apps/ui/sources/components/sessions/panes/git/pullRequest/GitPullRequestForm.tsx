@@ -23,6 +23,7 @@ import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { sessionScmBranchList, sessionScmPullRequestOpenCompose } from '@/sync/ops/sessionScm';
 import type { SessionScmPullRequestDraftV1 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
+import { useOpenResource } from '@/utils/url/openResource';
 import { t } from '@/text';
 import { isScmActionNotRun } from '@/sync/ops/scm/scmActionInvocation';
 
@@ -60,6 +61,7 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
     onCreated: (created: GitPullRequestCreated) => void;
 }>) {
     const { theme } = useUnistyles();
+    const { openResource } = useOpenResource({ sessionId: props.sessionId, serverId: props.serverId });
     const scmDraft = useSessionScmDraft({ sessionId: props.sessionId, serverId: props.serverId });
     const draft = scmDraft.draft.pullRequest ?? EMPTY_DRAFT;
     const model = resolveSourceControlPullRequestViewModel({ snapshot: props.snapshot, baseBranch: draft.base });
@@ -74,7 +76,7 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
     const latestDraftRef = React.useRef(draft);
     latestDraftRef.current = draft;
     const update = React.useCallback((patch: Partial<SessionScmPullRequestDraftV1>) => {
-        setResult(null);
+        setResult((previous) => previous?.reused ? previous : null);
         scmDraft.setPullRequest(current => ({ ...EMPTY_DRAFT, ...current, ...patch }));
     }, [scmDraft]);
 
@@ -131,10 +133,8 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
                 });
                 const next = resolveGitPullRequestFormAfterCreate(outcome);
                 if (next.openedProviderPage) await openExternalUrl(next.openedProviderPage);
-                if (next.created) {
-                    props.onCreated(next.created);
-                }
                 if (next.clearDraft) scmDraft.setPullRequest(null);
+                if (next.closeForm && next.created) props.onCreated(next.created);
                 setResult(next);
             } finally {
                 setBusy(false);
@@ -142,6 +142,8 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
         })();
     }, [base, busy, draftSupported, head, inAppCreate, props, scmDraft]);
 
+    const existingUrl = result?.reused?.headBranch === props.snapshot.branch.head ? result?.reused?.url
+        : model.primaryAction?.kind === 'open-url' && !model.primaryAction.disabled ? model.primaryAction.followup.url : undefined;
     const failureText = result?.failure ? describeFailure(result.failure, provider.displayName) : null;
     const canCreate = Boolean(head && base) && !busy && (inAppCreate ? true : model.primaryAction?.kind === 'open-compose');
     const createLabel = busy
@@ -299,14 +301,19 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
                         <Text style={styles.draftLabel}>{t('sessionGitPullRequest.form.draft')}</Text>
                     </View>
                 ) : <View />}
-                <ToolbarButton
+                {existingUrl ? <ToolbarButton
+                    testID="git-pull-request-form-open-existing"
+                    label={t('common.open')}
+                    tone="primary"
+                    onPress={() => { void openResource({ kind: 'pullRequest', url: existingUrl }); }}
+                /> : <ToolbarButton
                     testID="git-pull-request-form-create"
                     label={createLabel}
                     tone="primary"
                     busy={busy}
                     disabled={!canCreate}
                     onPress={create}
-                />
+                />}
             </View>
         </View>
     );
