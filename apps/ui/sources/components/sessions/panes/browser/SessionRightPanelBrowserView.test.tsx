@@ -2,6 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
@@ -84,8 +85,8 @@ describe('Session right-panel Browser source lifetime', () => {
         }
         function Harness(props: Readonly<{ presentation: 'pane' | 'parked' | 'phone' }>): React.ReactElement {
             const runtime = useSessionBrowserContextRuntime({ enabled: true, sessionId: session.id, scopeKey: session.id, accountScope: accountLifetime?.scope });
-            return <AppPaneProvider><BrowserPresentationRetentionProvider><SessionViewerSourceAccountScopeProvider accountLifetime={accountLifetime}>
-                <DestinationInstanceHost tabId="viewer-destination" ref={{ kind: 'session', params: { id: session.id } }} pathname={`/session/${session.id}`} focused visible navigation={navigation}>
+            return <InjectedAuthProvider credentials={connection?.credentials ?? null}><AppPaneProvider><BrowserPresentationRetentionProvider><SessionViewerSourceAccountScopeProvider accountLifetime={accountLifetime}>
+                <DestinationInstanceHost tabId="viewer-destination" ref={{ kind: 'session', params: { id: session.id, serverId } }} pathname={`/session/${session.id}`} focused visible navigation={navigation}>
                     <SessionBrowserContextRuntimeProvider runtime={runtime}>
                     {React.createElement('ComposerBrowserContextProbe', {
                         attachments: runtime ? selectBrowserContextComposerAttachments(runtime.composerContext.state) : [],
@@ -94,7 +95,7 @@ describe('Session right-panel Browser source lifetime', () => {
                     {props.presentation !== 'parked' && <SessionRightPanelBrowserView key={props.presentation} sessionId={session.id} pluginProjection={projection} />}
                     </SessionBrowserContextRuntimeProvider>
                 </DestinationInstanceHost>
-            </SessionViewerSourceAccountScopeProvider></BrowserPresentationRetentionProvider></AppPaneProvider>;
+            </SessionViewerSourceAccountScopeProvider></BrowserPresentationRetentionProvider></AppPaneProvider></InjectedAuthProvider>;
         }
         const screen = await renderScreen(<Harness presentation="pane" />);
         const execute = createDefaultRuntimeActionExecutor();
