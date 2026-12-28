@@ -1,3 +1,4 @@
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/plugin-sdk';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 
 export type SliceFindingEvidence = Readonly<{
@@ -98,15 +99,20 @@ export function readSliceFinding(value: unknown, expectedId: string, runId: stri
   const locations = array(native.evidence).map(value => {
     const location = record(value); const startLine = line(location.startLine); const endLine = line(location.endLine);
     return { path: text(location.path), startLine: startLine && endLine ? startLine : null,
-      endLine: startLine && endLine ? endLine : null, symbol: nullableText(location.symbol), quote: nullableText(location.quote) };
+      endLine: startLine && endLine ? endLine : null, symbol: nullableText(location.symbol),
+      quote: typeof location.quote === 'string' && !location.quote.trim() ? null : nullableText(location.quote) };
   });
+  const featureId = text(native.featureId);
+  const evidenceText = locations.flatMap(location => location.quote === null ? [] : [location.quote.trim()]).sort();
   const primary = locations[0];
   const suggestion = nullableText(native.recommendation);
   const finding: ReviewFinding = { id: `clawpatch-${index + 1}`, title: text(native.title), summary: text(native.reasoning), category, severity,
     ...(primary ? { filePath: primary.path, ...(primary.startLine ? { startLine: primary.startLine, endLine: primary.endLine! } : {}) } : {}),
     ...(suggestion ? { suggestion } : {}),
+    ...(evidenceText.length ? { toolFindingKey: computeCanonicalDomainSeparatedDigest(
+      'review-clawpatch.tool-finding.v1', [featureId, categoryKey, ...evidenceText]) } : {}),
     ...(locations.length ? { evidence: locations.map(item => [item.path, item.symbol, item.quote].filter(Boolean).join(': ')).join('\n') } : {}) };
-  return { finding, evidence: { findingId: finding.id, nativeFindingId: expectedId, runId, featureId: text(native.featureId), confidence, locations,
+  return { finding, evidence: { findingId: finding.id, nativeFindingId: expectedId, runId, featureId, confidence, locations,
     reproduction: nullableText(native.reproduction), whyTestsDoNotAlreadyCoverThis: nullableText(native.whyTestsDoNotAlreadyCoverThis),
     suggestedRegressionTest: nullableText(native.suggestedRegressionTest), minimumFixScope: nullableText(native.minimumFixScope) } };
 }

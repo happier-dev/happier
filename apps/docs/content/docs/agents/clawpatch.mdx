@@ -68,7 +68,12 @@ finishes, with the slice's position and total supplied by the engine.
 Each finding retains its full native record, including slice identity,
 categorical confidence, reproduction and test-gap evidence. Native confidence
 is not converted to a numeric estimate. A failed review can still return useful
-findings and is shown as failed or incomplete.
+findings and is shown as failed or incomplete. Across rounds, Happier can
+keep a finding's existing discussion when its wording changes and its slice,
+category and quoted evidence still match. If two findings share that evidence
+in one round, each stays visible. A new problem with the same slice,
+category and evidence as one earlier finding can continue its discussion and
+appears with the new wording.
 
 Stop cancels the local run. Native state remains in the plugin's durable data
 directory outside the repository. Hunts reuse state for the same repository,

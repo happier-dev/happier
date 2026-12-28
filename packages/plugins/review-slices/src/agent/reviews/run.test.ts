@@ -260,6 +260,56 @@ describe('native clawpatch review', () => {
     expect((await run('explicit-default', codex!.agentTarget, 'model-one', 'default')).findings).toHaveLength(0);
     expect(await readFile(legacyFeature)).toEqual(legacyBytes);
   });
+  it('keeps a native finding key across rewording and changes it when the evidence or native category changes', async () => {
+    const f = await fixture();
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    onTestFinished(() => kit.dispose());
+    const factory = kit.registration('agents', 'clawpatch')?.factory;
+    const agent = await factory?.({ plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+      agent: { id: 'clawpatch' }, signal: f.controller.signal });
+    const readFinding = async (runId: string) => {
+      const runtime = await agent?.executionRuns?.open({ kind: 'create', runId, cwd: f.directory,
+        profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
+        input: { text: 'Review', structuredInput: { scope: 'repository', engines: { clawpatch: { featureIds: ['slice-a'] } },
+          scmReviewScope: { scope: 'repository', status: 'supported', worktreeRoot: f.directory } } },
+      }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
+      if (!runtime) throw new Error('Expected the registered clawpatch runtime');
+      let output = '';
+      try {
+        await new Promise<void>(resolve => { runtime.watch(event => {
+          if (event.kind === 'output-delta' && event.channel === 'assistant') output += event.text;
+          if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve();
+        }); });
+        const { findings } = ReviewFindingsV2Schema.parse(JSON.parse(output));
+        expect(findings).toHaveLength(1);
+        return findings[0]!;
+      } finally { await runtime.dispose(); }
+    };
+    const original = await readFinding('round-one');
+    expect(original.toolFindingKey).toEqual(expect.any(String));
+    const nativePath = join(f.state, 'findings', 'one.json');
+    const native = JSON.parse(await readFile(nativePath, 'utf8'));
+    const updated = { ...native, title: 'The transaction can skip the write', reasoning: 'The commit path bypasses the update.' };
+    const save = async (record: unknown) => writeFile(nativePath, JSON.stringify(record));
+    await save(updated);
+    expect(await readFinding('round-two')).toMatchObject({
+      title: updated.title, summary: updated.reasoning, toolFindingKey: original.toolFindingKey,
+    });
+    const evidence = [{ ...native.evidence[0], quote: 'another write' }];
+    await save({ ...updated, evidence });
+    const differentEvidence = await readFinding('round-three');
+    expect(differentEvidence.toolFindingKey).toEqual(expect.any(String));
+    expect(differentEvidence.toolFindingKey).not.toEqual(original.toolFindingKey);
+    await save({ ...updated, category: 'api-contract' });
+    const differentCategory = await readFinding('round-four');
+    expect(differentCategory.category).toBe(original.category);
+    expect(differentCategory.toolFindingKey).toEqual(expect.any(String));
+    expect(differentCategory.toolFindingKey).not.toEqual(original.toolFindingKey);
+    await save({ ...updated, evidence: [{ ...native.evidence[0], quote: '   ' }] });
+    const unquoted = await readFinding('round-five');
+    expect(unquoted.title).toBe(updated.title);
+    expect(unquoted).not.toHaveProperty('toolFindingKey');
+  });
   it('stops Count with its caller and removes the interrupted native state', async () => {
     const f = await fixture();
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
