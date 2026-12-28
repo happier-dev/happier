@@ -399,11 +399,11 @@ export function observeMachineAgentInstallJobCancellation(target: MachineAgentIn
 }
 
 /** Queue and update adapters await the daemon job's terminal outcome. */
-export function waitForAgentInstallJob(target: AgentInstallJobTarget): Promise<NonNullable<MachineAgentJob['outcome']>> {
+export function waitForAgentInstallJob(target: AgentInstallJobTarget, jobId?: string): Promise<NonNullable<MachineAgentJob['outcome']>> {
     return new Promise((resolve, reject) => {
         const inspect = () => {
             const job = readAgentInstallJob(target);
-            if (!job) {
+            if (!job || (jobId !== undefined && job.jobId !== jobId)) {
                 unsubscribe();
                 reject(new AgentInstallJobRpcError('job_not_found'));
             } else if (job.outcome) {

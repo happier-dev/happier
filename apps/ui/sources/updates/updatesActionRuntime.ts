@@ -4,6 +4,8 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } f
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
+import type { DaemonAgentInstallStartResponse } from '@happier-dev/protocol/daemon/agent-install-jobs';
+import { waitForAgentInstallJob } from '@/agents/machineAgents/installJobs/installJobStore';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_CLI_UPDATE_REMOTE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -121,6 +123,8 @@ export function createUpdatesAction(
                     context,
                 );
                 requireActionSuccess(started, 'machines.agents.install');
+                const { jobId } = started.result as Extract<DaemonAgentInstallStartResponse, { ok: true }>;
+                await waitForAgentInstallJob({ ...scope, machineId: item.machineId, agentId: item.subject.agentId }, jobId);
                 return;
             } else if (item.subject.kind === 'installable' && item.machineId) {
                 const key = item.subject.key;

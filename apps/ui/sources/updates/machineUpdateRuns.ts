@@ -398,7 +398,7 @@ export async function startMachineAgentItemUpdate(item: UpdateItem, scope: Serve
         fireAndForget((async () => {
             let completed: 'finished' | 'alreadyCurrent' | null = null;
             try {
-                const outcome = await waitForAgentInstallJob(target);
+                const outcome = await waitForAgentInstallJob(target, job.jobId);
                 if (outcome.kind === 'failed') {
                     setRecord(scope, item.id, { status: 'failed', message: presentAgentInstallJobFailure(outcome).body });
                 } else {
@@ -440,8 +440,8 @@ export async function runMachineItemUpdate(
     if (readMachineUpdateRuns(scope).get(item.id)?.status === 'running') return;
     if (item.subject.kind === 'agent-cli') {
         try {
-            await startMachineAgentItemUpdate(item, scope, { consent: { vendorRecipe: true } });
-            await waitForAgentInstallJob({ ...scope, machineId, agentId: item.subject.agentId });
+            const { jobId } = await startMachineAgentItemUpdate(item, scope, { consent: { vendorRecipe: true } });
+            await waitForAgentInstallJob({ ...scope, machineId, agentId: item.subject.agentId }, jobId);
         } catch { /* The shared projection already retains the admitted job's failure. */ }
         return;
     }
