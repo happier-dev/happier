@@ -349,6 +349,11 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
           && preEffectRefusal.data.effectAttempted === false) {
           return { activity: 'not_active', canReattach: false, canContinueConversation: false };
         }
+        // The Action answered with its owner's own refusal, so nothing of this attempt still works.
+        const refusal = readWorkflowActionOutputRefusalV1(execution.actionId, params.progress.result, execution.input);
+        if (refusal && refusal.lifecycle === undefined && refusal.code === reason.code) {
+          return { activity: 'not_active', canReattach: false, canContinueConversation: false };
+        }
       }
       const refusal = params.progress.result;
       if (parseQualifiedPluginActionId(execution.actionId) && isPluginErrorData(refusal)

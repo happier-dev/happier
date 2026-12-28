@@ -16,6 +16,9 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { createProductionWorkflowConversationOwner } from './sessionStepExecutor';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
 import { freezeActionCompletionContractV1, getActionSpec, projectCommandActionCompletionV1 } from '@happier-dev/protocol/actions';
 import { SessionCreationCorrespondenceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -52,6 +55,29 @@ vi.mock('@/api/session/sockets', async (importOriginal) => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('exact Workflow recovery observation', () => {
+  const missingTable = { ok: false, status: 'failed', operation: 'statement.run', code: 'database_engine_error',
+    cause: { source: 'engine', code: '42P01', message: 'relation "missing_table" does not exist' } };
+  const runSql = (input: { mode: 'read' | 'write' }) => ({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+    input: { action: parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!, input } });
+  it.each([
+    { name: 'a SQL statement the database refused', call: runSql({ mode: 'read' }), code: 'database_engine_error',
+      result: missingTable, activity: 'not_active' },
+    { name: 'a push the remote refused', call: { actionId: 'scm.remote.push', input: {} }, code: 'REMOTE_REJECTED',
+      result: { success: false, errorCode: 'REMOTE_REJECTED', error: 'The push was refused.' }, activity: 'not_active' },
+    { name: 'a SQL write whose answer was lost', call: runSql({ mode: 'write' }), code: 'outcome_unknown',
+      result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' }, activity: 'unknown' },
+    { name: 'a step that failed for another reason', call: runSql({ mode: 'read' }), code: 'action_failed',
+      result: missingTable, activity: 'unknown' },
+  ])('reads $name as $activity', async ({ call, code, result, activity }) => {
+    const observed = await observeWorkflowInvocationRecoveryEvidence({
+      runId: 'workflow-run', credentials: { token: 'token', encryption: null }, machineId: 'machine',
+      progress: { ...progress, blockKind: 'action', result, reason: { code },
+        execution: { kind: 'action', actionRequestId: 'invocation', localInputId: 'input', ...call } },
+      getRun: async () => { throw new Error('This Action has no Agent Run'); },
+    });
+    expect(observed).toEqual({ activity, canReattach: false, canContinueConversation: false });
+  });
+
   it.each([7, -1])('distinguishes a retained shell exit from a transport refusal without progress timing (%s)', async exitCode => {
     const observed = await observeWorkflowInvocationRecoveryEvidence({
       runId: 'workflow-run', credentials: { token: 'token', encryption: null }, machineId: 'machine',
