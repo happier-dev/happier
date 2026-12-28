@@ -20,16 +20,16 @@ const brokenJson = '{ "deliverables": ["' + 'unfinished JSON '.repeat(600);
 
 describe('the reason a bounded Copilot Run failed', () => {
   it.each([
-    { title: 'redacts and shows a provider refusal', reply: `${refusal} ${secret}`, reason: `${refusal} ${TRANSCRIPT_SECRET_REDACTED}`,
+    { title: 'redacts and shows a model answer quoting a provider refusal', reply: `${refusal} ${secret}`, reason: `${refusal} ${TRANSCRIPT_SECRET_REDACTED}`,
       code: 'invalid_output', promptCount: 2 },
     { title: 'uses the unreadable-output message for long broken JSON', reply: brokenJson, reason: unreadable,
       code: 'invalid_output', promptCount: 2 },
     { title: 'shows the native failure for an empty answer', reply: '', reason: 'The agent finished without returning an answer.',
       code: 'acp_empty_provider_response', promptCount: 1 },
   ])('$title', async ({ reply, reason, code, promptCount }) => {
-    // The local peer emits only the recorded answer and its successful ACP stop reason.
+    // Replay tagged model text and its successful ACP stop reason.
     await withRecordedCopilotEngine(() => [
-      ...(reply ? [{ update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply } } }] : []),
+      ...(reply ? [{ update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: reply }, messageId: 'native-model-answer' } }] : []),
       { stopReason: 'end_turn' },
     ])(async engine => {
       vi.stubEnv('HAPPIER_HOME_DIR', engine.cwd);
@@ -83,6 +83,17 @@ describe('Copilot terminal provider notices', () => {
   const authentication = 'Error: Authentication failed with provider at http://127.0.0.1:43507/v1 (HTTP 401).\n'
     + '  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN.';
   const throttled = 'Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 56.98 seconds) Last error: 429 Too many requests per minute.';
+  // Copilot loopback ACP recordings: copilot-refused-{402,500,529}-session.wire.jsonl.
+  // The upstream overload is delivered as HTTP 503. Each notice is a single untagged chunk.
+  const modelAnswer = 'Error: this is an ordinary model answer.';
+  const failures = [
+    { title: 'HTTP 402', text: 'Error: 402 Your credit balance is too low to access the API.', code: 'acp_turn_failed',
+      preceding: [] },
+    { title: 'HTTP 500', text: 'Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 16.29 seconds) Last error: 500 Internal server error', code: 'acp_turn_failed',
+      preceding: [retry, retry, retry, retry, retry] },
+    { title: 'HTTP 503', text: 'Error: Failed to get response from the AI model; retried 5 times (total retry wait time: 14.45 seconds) Last error: 503 Overloaded', code: 'acp_turn_failed',
+      preceding: [retry, retry, retry, retry, retry] },
+  ];
   const chunk = (text: string, messageId?: string) => ({
     update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
       ...(messageId === undefined ? {} : { messageId }) },
@@ -93,7 +104,11 @@ describe('Copilot terminal provider notices', () => {
     { title: 'exhausted rate limit', chunks: [chunk(retry), chunk(throttled)], kind: 'failed' },
     { title: 'recovered retry', chunks: [chunk(retry), chunk('SAYBACK.', 'native-model-answer')], kind: 'completed' },
     { title: 'model quoting the refusal', chunks: [chunk(authentication, 'native-model-answer')], kind: 'completed', answer: authentication },
-    { title: 'ordinary text without a message id', chunks: [chunk('Error: a typo in the example.')], kind: 'completed' },
+    // Copilot 1.0.129 loopback probe. The successful model reply had a native message ID.
+    { title: 'model answer starting with Error:', chunks: [chunk(modelAnswer, 'native-model-answer')], kind: 'completed', answer: modelAnswer },
+    ...failures.map(({ title, text, preceding }) => ({
+      title, chunks: [...preceding, text].map(line => chunk(line)), kind: 'failed',
+    })),
   ])('reports a $title to the Workflow reader', ({ chunks, kind, answer }) =>
     withRecordedCopilotEngine(() => [...chunks, { stopReason: 'end_turn' }])(async engine => {
       const run = await startRun(engine, 'Report what happened.', { workflowRunId: 'workflow-copilot-refusal' });
@@ -117,10 +132,11 @@ describe('Copilot terminal provider notices', () => {
       startRun(engine, text, { bounded: true }) },
   ])('$surface transcript', ({ open }) => {
     it.each([
-      { title: 'HTTP 401', text: authentication, code: 'provider_endpoint_auth_required' },
-      { title: 'exhausted HTTP 429', text: throttled, code: 'provider_endpoint_rate_limited' },
-    ])('stores $title as a single failure outside the answer', ({ text, code }) =>
-      withRecordedCopilotEngine(() => [chunk(retry), chunk(retry), chunk(text), { stopReason: 'end_turn' }])(async engine => {
+      { title: 'HTTP 401', text: authentication, preceding: [retry, retry], code: 'provider_endpoint_auth_required' },
+      { title: 'exhausted HTTP 429', text: throttled, preceding: [], code: 'provider_endpoint_rate_limited' },
+      ...failures,
+    ])('stores $title as a single failure outside the answer', ({ text, preceding, code }) =>
+      withRecordedCopilotEngine(() => [...[...preceding, text].map(line => chunk(line)), { stopReason: 'end_turn' }])(async engine => {
         const conversation = await open(engine, 'Report what happened.');
         try {
           expect(await conversation.outcome()).toMatchObject({ status: 'failed' });
@@ -137,6 +153,11 @@ describe('Copilot terminal provider notices', () => {
           } else {
             const notices = textRows.flatMap(row => readRuntimeIssueMessageMeta(row.meta) ?? []);
             expect(notices).toEqual([expect.objectContaining({ code })]);
+            if (code === 'acp_turn_failed') {
+              const diagnosticTexts = textRows.flatMap(row =>
+                row.role === 'agent' ? row.content.flatMap(item => item.type === 'text' ? [item.text] : []) : []);
+              expect(diagnosticTexts.filter(line => line.includes(text))).toHaveLength(1);
+            }
           }
         } finally { await conversation.dispose(); }
       }));

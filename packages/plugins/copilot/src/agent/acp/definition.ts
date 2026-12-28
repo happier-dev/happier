@@ -1,4 +1,3 @@
-import { STATUS_CODES } from 'node:http';
 import { isRecord, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 
@@ -31,12 +30,13 @@ export function projectCopilotOutputDiagnostic(
   hasNativeMessageId?: boolean,
   providerBinding?: AgentSessionProviderBinding,
 ): PluginDiagnosticData | null {
-  // Copilot tags model answers, including answers that quote its exact error text.
+  // Copilot tags model answers. Native errors arrive as standalone untagged chunks.
   if (hasNativeMessageId) return null;
-  const nativeText = text.trim().replace(/^(?:Info: Request failed due to a transient API error\. Retrying\.\.\.[ \t\r\n]*)+/, '');
+  const nativeText = text.trim();
+  if (!nativeText.startsWith('Error: ')) return null;
+  const message = redactBugReportSensitiveText(nativeText).slice(0, 1_000);
   const authentication = /^Error: Authentication failed with provider at https?:\/\/[^ \t\r\n]+ \(HTTP 401\)\.\r?\n  Check your COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_API_KEY_COMMAND, or COPILOT_PROVIDER_BEARER_TOKEN\.$/;
   if (authentication.test(nativeText)) {
-    const message = redactBugReportSensitiveText(nativeText).slice(0, 1_000);
     if (!providerBinding) return buildAgentProviderAuthDiagnostic(message);
     return {
       code: 'provider_endpoint_unauthorized',
@@ -59,7 +59,7 @@ export function projectCopilotOutputDiagnostic(
   if (spentAllowance || limit?.category === 'usage_limit') {
     const quotaScope = spentAllowance ? 'account' : limit?.quotaScope ?? 'unknown';
     return buildAgentProviderLimitDiagnostic({
-      message: redactBugReportSensitiveText(nativeText).slice(0, 1_000),
+      message,
       limitCategory: 'usage_limit',
       quotaScope: quotaScope === 'project' ? 'workspace' : quotaScope,
       ...(quotaScope === 'unknown' ? { usageLimitEvidence: 'terminal_text' as const } : {}),
@@ -68,20 +68,25 @@ export function projectCopilotOutputDiagnostic(
   }
   if (retriesExhausted) {
     return buildAgentProviderLimitDiagnostic({
-      message: redactBugReportSensitiveText(nativeText).slice(0, 1_000),
+      message,
       limitCategory: 'rate_limit',
       ...(connectedServiceId ? { connectedServiceId } : {}),
     });
   }
-  // Match a complete native diagnostic, never quoted examples or prose.
-  const match = /^Error: ([45]\d{2}) ([A-Za-z][A-Za-z ]+)$/.exec(nativeText);
-  if (!match) return null;
-  const status = Number(match[1]);
-  if (STATUS_CODES[status] !== match[2]) return null;
-  return { code: 'acp_turn_failed', severity: 'error' as const, message: nativeText, details: {
-    failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
-      providerErrorCode: status, providerErrorMessage: `${match[1]} ${match[2]}` },
-  } };
+  const status = /(?:^Error: | Last error: )([45]\d{2})\b/.exec(nativeText);
+  return {
+    code: 'acp_turn_failed',
+    severity: 'error',
+    message,
+    details: {
+      failureCause: {
+        phase: 'turn',
+        failureReason: 'unclassified_provider_error',
+        ...(status ? { providerErrorCode: Number(status[1]) } : {}),
+        providerErrorMessage: message,
+      },
+    },
+  };
 }
 
 export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
