@@ -501,8 +501,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const topInset = props.showPeakValue ? 32 * text.drawn.scale : scaleInset;
   // A second unit's scale takes the trailing gutter; the primary scale then reads from a leading gutter of the same
   // width, so its numbers stand beside the plot rather than under the series they measure.
-  const leadingGutter = props.showScaleValues && !props.pending && props.series.some((entry) => entry.axis === 'right')
-    ? scaleGutter : 0;
+  const hasRightAxis = props.series.some(entry => entry.axis === 'right');
+  const rightOnly = hasRightAxis && props.series.every(entry => entry.axis === 'right');
+  const leadingGutter = props.showScaleValues && !props.pending && hasRightAxis && !rightOnly ? scaleGutter : 0;
   const plotWidth = Math.max(0, width - scaleGutter - leadingGutter);
   const geometry = useMemo(() => resolveHappierSeriesGeometry(props.series, {
     width: plotWidth, height: Math.max(1, height - inset * 2 - markHeadroom), variant: props.variant,
@@ -609,10 +610,12 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const automaticTicks = props.mirrored ? [geometry.max, 0, geometry.min]
     : roundStep !== null ? [0, roundStep, Math.min(geometry.max, 2 * roundStep)]
       : [geometry.min, geometry.min / 2 + geometry.max / 2, geometry.max];
+  const rightScale = showScaleValues ? geometry.rightScale : undefined;
+  const rightTicks = rightScale ? [rightScale.min, rightScale.min / 2 + rightScale.max / 2, rightScale.max] : [];
   const gridTicks = props.scaleTicks?.map(tick => scaleTickY(tick.value)) ?? (showScaleValues
-    ? automaticTicks.map(value => scaleTickY(value))
+    ? rightOnly ? rightTicks.map(value => scaleTickY(value, 'right')) : automaticTicks.map(value => scaleTickY(value))
     : [0, 0.5, 1].map(fraction => fraction * (height - 1)));
-  const scaleLabels = showScaleValues ? automaticTicks.map(value => {
+  const scaleLabels = showScaleValues && !rightOnly ? automaticTicks.map(value => {
     const y = scaleTickY(value);
     return referenceLabelY !== null && Math.abs(y - (plotTop + referenceLabelY)) < scaleLabelClearance ? null : { y, label: format(value) };
   }) : [];
@@ -620,11 +623,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const scaleLabelTop = (y: number) => topInset + y - scaleLabelLine / 2;
   // A second unit reads on the trailing edge, in its own scale; the primary scale then reads from the leading edge so
   // each number stands beside the side it measures.
-  const rightScale = showScaleValues ? geometry.rightScale : undefined;
-  const rightScaleLabels = rightScale
-    ? [rightScale.min, rightScale.min / 2 + rightScale.max / 2, rightScale.max].map(value => ({ y: scaleTickY(value, 'right'), label: format(value) }))
-      .filter((tick, index, all) => index === 0 || tick.label !== all[0]!.label)
-    : [];
+  const rightScaleLabels = rightTicks.map(value => ({ y: scaleTickY(value, 'right'), label: format(value) }))
+    .filter((tick, index, all) => index === 0 || tick.label !== all[0]!.label);
   const pairedScaleEnds = props.mirrored && geometry.min < 0 && geometry.max > 0;
   const shading = new Map((props.bucketShading ?? []).map(entry => [entry.bucketId, entry]));
   const barRanges = props.variant === 'bar' ? (props.barRanges ?? []).filter(range => {
