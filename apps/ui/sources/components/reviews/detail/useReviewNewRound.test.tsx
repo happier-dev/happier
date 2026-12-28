@@ -11,6 +11,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
@@ -132,6 +133,69 @@ it('previews the current required person alongside the accepted executable revie
     expect(screen.getTextContent()).toContain('Bob');
     expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.required'));
     expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.optional'));
+  } finally { await screen.unmount(); }
+});
+
+it.each(['native', 'Workflow'] as const)('retains the Team resource when confirming the same Agent in a %s round', async source => {
+  const scope = await restoreRoundAccount();
+  const teamCredentialModel = { kind: 'team_credential_provider_model' as const, agentTargetKey: 'agent:happier.agent.opencode/opencode',
+    modelId: 'shared-model', teamId: 'team', resourceId: 'team-provider', expectedResourceRevision: 7, deliveryMode: 'brokered' as const };
+  account.home.answer(scope.serverId, ACP_CATALOG_ROWS_ROUTE_V1, { body: { status: 'present', revision: 1,
+    content: { t: 'plain', v: { v: 1, definitions: [] } } } });
+  // This personal model has the same ID as the Team resource the reviewer already uses.
+  modelReads.set(`selected-machine:${RPC_METHODS.CAPABILITIES_INVOKE}`, {
+    ok: true, result: { source: 'dynamic', supportsFreeform: false,
+      availableModels: [{ id: teamCredentialModel.modelId, name: teamCredentialModel.modelId }] },
+  });
+  const workflow = source === 'Workflow';
+  const record = workflow ? await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode', teamCredentialModel }]) : review;
+  if (!workflow) run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
+    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+    resolvedSelection: { source: 'explicit', modelId: teamCredentialModel.modelId, teamCredentialModel },
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 });
+  const launches: unknown[] = [];
+  if (workflow) {
+    await answerExternalActionAccountForHome(account.home, scope.serverId, {
+      machineId: 'selected-machine', actionId: 'workflow.run.start', tokenEpoch: 0,
+      execute(input) {
+        launches.push(input);
+        return { run: createWorkflowRunSummaryFixture({ id: (input as { runId: string }).runId, ownerAccountId: scope.accountId,
+          origin: { kind: 'direct' }, machineId: 'selected-machine' }), admission: 'created' };
+      },
+    });
+  } else {
+    await answerExternalActionAccountForHome(account.home, scope.serverId, {
+      machineId: 'selected-machine', actionId: 'review.new_round', tokenEpoch: 0,
+      execute(input) {
+        launches.push(getActionSpec('review.new_round').inputSchema.parse(input));
+        return { ok: true, result: { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
+          reviewRound: { reviewId: review.reviewId, roundOrdinal: 2 } } };
+      },
+    });
+  }
+  const { AgentInputChipPickerPopover } = await import('@/components/sessions/agentInput/components/AgentInputChipPickerPopover');
+  const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+  const screen = await renderScreen(
+    <InjectedAuthProvider credentials={account.credentials}><Harness scope={scope} record={record} /></InjectedAuthProvider>,
+  );
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    const reviewerId = workflow ? 'step-1-reviewer-1' : 'retained-run';
+    const pickerId = `review-new-round:reviewer:${reviewerId}:engine`;
+    await vi.waitFor(() => expect(screen.findHostByTestId(pickerId)).not.toBeNull());
+    await screen.pressByTestIdAsync(pickerId);
+    const picker = await vi.waitFor(() => {
+      const field = screen.findByType(AgentInputChipPickerPopover);
+      expect(field.props.options).toContainEqual(expect.objectContaining({ id: teamCredentialModel.agentTargetKey }));
+      return field;
+    });
+    await act(async () => picker.props.onSelect(teamCredentialModel.agentTargetKey));
+    await screen.pressByTestIdAsync('review-new-round:start');
+    await vi.waitFor(() => expect(launches, screen.getTextContent()).toHaveLength(1));
+    expect(launches[0]).toMatchObject(workflow
+      ? { source: { replay: { intent: 'another_round', reviewers: { 'step-1-reviewer-1': { kind: 'engine', teamCredentialModel } } } } }
+      : { reviewer: { kind: 'engine', teamCredentialModel } });
   } finally { await screen.unmount(); }
 });
 

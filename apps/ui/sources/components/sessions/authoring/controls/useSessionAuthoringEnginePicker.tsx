@@ -176,7 +176,8 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                     latest.current.onChangeFields({
                         agentTarget: option.target,
                         ...authoredFields,
-                        ...(matches && sourceFields?.teamCredentialBindings === undefined
+                        // Only a split Team binding stores the source outside modelSelection.
+                        ...(matches && values.modelSelection?.v !== 2 && sourceFields?.teamCredentialBindings === undefined
                             && readTeamCredentialProviderModelSelection(values) ? { modelSelection: null } : {}),
                         ...(!matches && values.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')
                             ? { teamCredentialBindings: replaceProviderModelCredentialBinding(values.teamCredentialBindings,

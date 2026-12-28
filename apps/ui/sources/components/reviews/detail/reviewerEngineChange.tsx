@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { buildBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
+import { createPersonalSessionModelSelection, projectSessionModelRefToExecutionModelSelection, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ReviewReviewerChangeV1Schema, type ReviewEngineReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { roleEngineModelFieldsV1, roleEngineToSessionSelectionV1, sessionSelectionToRoleEngineV1, type RoleEngineSessionSelectionV1, type RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
@@ -22,6 +22,15 @@ export function readReviewerRoleEngine(target: unknown, model?: Parameters<typeo
     const key = typeof target === 'string'
         ? readBackendTargetKeyV2(target) ?? readBackendTargetKeyV2({ kind: 'backend', backendId: target }) : readBackendTargetKeyV2(target);
     return key ? { agentTargetKey: key, ...(typeof model === 'string' ? { modelId: model } : roleEngineModelFieldsV1(model)), ...(effort ? { effort } : {}) } : undefined;
+}
+
+/** Keep a retained model's source when opening its next-round picker. */
+export function readReviewerSessionModelSelection(selection: Pick<ReviewEngineReviewerSelectionV1, 'modelSelection' | 'teamCredentialModel'> | undefined): SessionModelSelection | undefined {
+    if (selection?.teamCredentialModel) {
+        const { kind: _kind, ...resource } = selection.teamCredentialModel;
+        return { v: 2, updatedAt: 0, ref: { source: 'team_resource', ...resource } };
+    }
+    return selection?.modelSelection ? createPersonalSessionModelSelection(selection.modelSelection, 0) : undefined;
 }
 
 /** The picker's choice as the reviewer the next round starts, through the start form's own model and account rules. */
@@ -68,7 +77,8 @@ export function useReviewerEngineChanges(input: Readonly<{ serverId: string; mac
         return reviewer ? [[id, reviewer] as const] : [];
     })), [selections]);
     /** The reviewer's row with its Agent and model on it: as recorded, or as chosen here. */
-    const present = (row: ReviewNewRoundReviewer, current: RoleEngineV1 | undefined): ReviewNewRoundReviewer => {
+    const present = (row: ReviewNewRoundReviewer, current: RoleEngineV1 | undefined,
+        modelSelection?: SessionModelSelection | null): ReviewNewRoundReviewer => {
         const selection = changed.has(row.id) ? selections.get(row.id) : undefined;
         const engine = selection ? sessionSelectionToRoleEngineV1(selection) : current;
         const target = selection?.agentTarget;
@@ -78,7 +88,7 @@ export function useReviewerEngineChanges(input: Readonly<{ serverId: string; mac
             ...(target ? { continuity: 'fresh' as const, costConsent: undefined,
                 mark: agentId ? <ExecutionRunAgentMark size={18} agentId={agentId} /> : null } : {}),
             engine: <ReviewerEngineChip reviewerId={row.id} reviewerLabel={label} engine={engine} changed={selection !== undefined}
-                selection={selection ?? roleEngineToSessionSelectionV1(engine)}
+                selection={selection ?? { ...roleEngineToSessionSelectionV1(engine), ...(modelSelection ? { modelSelection } : {}) }}
                 serverId={serverId} machineId={machineId} directory={directory}
                 onChangeSelection={next => setSelections(previous => new Map(previous).set(row.id, next))} /> };
     };

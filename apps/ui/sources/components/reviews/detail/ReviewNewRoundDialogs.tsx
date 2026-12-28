@@ -41,7 +41,7 @@ type RoundScopeChoice = Readonly<{
     onRangeRefusal?: (refusal: ReviewNewRoundRefusalV1) => void;
 }>;
 import { reviewRoundReviewerIdentity, type reviewRosterOf } from '../reviewRoundReviewers';
-import { readReviewerRoleEngine, useReviewerEngineChanges } from './reviewerEngineChange';
+import { readReviewerRoleEngine, readReviewerSessionModelSelection, useReviewerEngineChanges } from './reviewerEngineChange';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 type PreviewFailure = Readonly<{ message: string; code?: string }>;
 type WorkflowPreview = Readonly<{ kind: 'loading' } | { kind: 'failed'; failure: PreviewFailure }
@@ -184,7 +184,9 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                 agentId={resolveBundledAgentIdFromContributionIdentity(reviewer.launch.agentTarget.identity)} />
                 : recorded.agentId ? <ExecutionRunAgentMark size={18} agentId={recorded.agentId} /> : null,
             continuity: row.continuity, costConsent: row.costConsent };
-        return [engines.present(presented, readWorkflowReviewerEngine(reviewer, recorded.agentId))];
+        const model = reviewer.kind === 'engine' ? readReviewerSessionModelSelection(reviewer)
+            : reviewer.kind === 'model' ? readAuthoredSessionModelSelection(reviewer.launch) : undefined;
+        return [engines.present(presented, readWorkflowReviewerEngine(reviewer, recorded.agentId), model)];
     });
     // Nothing could run as it was; a reviewer given another Agent or model can.
     const refusal = preview.kind === 'failed' ? preview.failure
@@ -257,7 +259,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         continuity: !continuity?.ok ? 'unavailable' : continuity.savedWork ? 'continues_saved_work' : continuity.continuity,
         ...(costs.costConsent ? { costConsent: costs.costConsent } : {}) }, readReviewerRoleEngine(run.backendTarget,
         run.resolvedSelection?.modelSelection ?? run.resolvedSelection?.teamCredentialModel?.modelId ?? run.resolvedSelection?.modelId,
-        run.requestedConfiguration?.reasoningEffort)) : null;
+        run.requestedConfiguration?.reasoningEffort), readReviewerSessionModelSelection(run.resolvedSelection)) : null;
     // Another Agent or model never asks what the one it replaces costs, or whether that one can run.
     const costFailure = changed ? undefined : costs.failure;
     const onStart: ReviewNewRoundStart = async costConsent => {
