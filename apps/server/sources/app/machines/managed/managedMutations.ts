@@ -21,7 +21,7 @@ import { type ManagedControllerStoppedObservationV1, type ManagedPolicyAdmission
 import { type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { isMachineRetentionPolicySupportedV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isMachineRetentionPolicySupportedV1, isManagedMachineActiveBoundV1, isManagedMachineDeleteUnstartedV1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { readHomeMadePresetRetentionInTx, validateManagedLaunchInTx, validateManagedPresetSnapshotRecipientsInTx } from "./machinePresetService";
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -284,8 +284,7 @@ export function hasActiveBoundManagedLifecycle(
     row: Pick<StoredManagedMachine, 'creationState' | 'presetId' | 'launch' | 'allocation' | 'resource'>,
     cleanup?: Readonly<{ canceled: boolean; pending: boolean }>,
 ): boolean {
-    return (row.creationState === 'active' || cleanup?.canceled === true)
-        && (hasBoundManagedLifecycle(row) || cleanup?.pending === true);
+    return isManagedMachineActiveBoundV1(row, hasBoundManagedLifecycle(row), cleanup);
 }
 
 /** Same-row admission owns immediate CAS, fire-time idle intent, policy and future controller custody. */

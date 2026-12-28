@@ -10,7 +10,7 @@ import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
 import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1, type ManagedGuestDiagnosticsV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
-import { isMachineRetainedWakeEligibleV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { isMachineRetainedWakeEligibleV1, isManagedMachineActiveBoundV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -606,10 +606,11 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const hoursHeld = useCloudComputerHoldsHours(props.serverId, props.binding?.accountId, includedHours?.kind === 'home' && machine.archivedAt === undefined ? includedHours : null);
     const movable = !includedHours && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
     const resourceConfirmedAbsent = isManagedMachineDefinitelyAbsent(machine);
-    const canMove = canMutate && movable && !resourceConfirmedAbsent
+    const activeBound = isManagedMachineActiveBoundV1(machine, bound);
+    const canMove = canMutate && movable && activeBound && !resourceConfirmedAbsent
         && !(machine.controller && !requiredController && controllerName === null);
     const controllerReinstalled = controllerGone && Boolean(controller?.installationId);
-    const controllerReason = controllerReinstalled && controllerName
+    const controllerReason = controllerReinstalled && controllerName && activeBound
         ? t(movable ? 'managedMachines.controller.reinstalledMovable' : 'managedMachines.controller.reinstalledLocal', { controller: controllerName })
         : othersController ? t('managedMachines.controller.othersMachineDetail') : controllerRequired(controllerName);
     const reviewMove = () => {

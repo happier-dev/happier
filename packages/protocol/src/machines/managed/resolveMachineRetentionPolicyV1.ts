@@ -31,6 +31,12 @@ export function isManagedMachineStartedOnlyByOwnDevicesV1(runtime: Readonly<{ ne
   return wake?.kind === 'unavailable' && wake.reason === 'no_controller';
 }
 
+/** Ordinary control needs a live, bound setup. Only Delete can admit a cleanup exception. */
+export function isManagedMachineActiveBoundV1(machine: Readonly<{ creationState: string }>, bound: boolean,
+  cleanup?: Readonly<{ canceled: boolean; pending: boolean }>): boolean {
+  return (machine.creationState === 'active' || cleanup?.canceled === true) && (bound || cleanup?.pending === true);
+}
+
 /** An immediate Delete is recorded, but nobody has begun to ask the provider for it. A refused one is `unavailable` instead. */
 export function isManagedMachineDeleteUnstartedV1(machine: Pick<ManagedMachineV1,
   'creationState' | 'desired' | 'desiredWhen' | 'archivedAt' | 'allocation' | 'cleanup' | 'submittedNativeEffect'>): boolean {
