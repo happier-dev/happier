@@ -11,6 +11,42 @@ import { createWindowsServiceLauncherPeFixture } from '../../../../scripts/testi
 import { writePersonalHomeServerArtifactCapability } from './personalHome/artifactContract.js';
 
 describe('installOrUpdateRelayRuntimeLocal', () => {
+  it('keeps the existing Home server and database when the rolling candidate is older', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-home-retain-server-'));
+    try {
+      const currentUrl = 'http://127.0.0.1:43123';
+      const opts = {
+        channel: 'stable', mode: 'user', platform: 'linux', arch: 'arm64', homeDir,
+        purpose: { kind: 'personal-home', canonicalServerUrl: currentUrl },
+        assertPersonalHomeStopped: async () => undefined,
+        env: { PORT: '43123' }, runServiceCommands: false, skipHealthCheck: true,
+      } as const;
+      const defaults = resolveRelayRuntimeDefaults(opts);
+      const makePayload = async (version: string) => {
+        const payloadRoot = join(homeDir, version);
+        await mkdir(join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init'), { recursive: true });
+        await writeFile(join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init', 'migration.sql'), '-- init\n');
+        const serverBinaryPath = join(payloadRoot, 'happier-server');
+        await writeFile(serverBinaryPath, `#!/bin/sh\necho ${version}\n`);
+        await writePersonalHomeServerArtifactCapability(payloadRoot);
+        return serverBinaryPath;
+      };
+      await installOrUpdateRelayRuntimeLocal({ ...opts, version: '0.3.8', serverBinaryPath: await makePayload('0.3.8') });
+      const config = await readFileText(join(defaults.configDir, 'server.env'));
+      const database = join(defaults.dataDir, 'pglite', 'fixture');
+      await writeFile(database, 'existing database');
+      const installed = await installOrUpdateRelayRuntimeLocal({
+        ...opts, version: '0.2.9', serverBinaryPath: await makePayload('0.2.9'),
+      });
+      expect(installed).toEqual({ baseUrl: currentUrl, version: '0.3.8', keptInstalledVersion: '0.3.8' });
+      expect(await readFileText(join(defaults.installRoot, 'bin', 'happier-server'))).toContain('0.3.8');
+      expect(await readFileText(join(defaults.configDir, 'server.env'))).toEqual(config);
+      expect(await readFileText(database)).toEqual('existing database');
+    } finally {
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects a capability-less Personal Home artifact before any durable runtime mutation', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-personal-home-artifact-admission-'));
     try {

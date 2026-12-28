@@ -67,13 +67,17 @@ export type MachineAddHomeTarget = Readonly<{
 
 /** Resolve the carrier and the installer for the selected operating system. */
 export function resolveWebDesktopSetupHandoffTarget(params: MachineAddHomeTarget & Readonly<{ os: MachineAddCommandOs }>): WebDesktopSetupHandoffTarget {
-    const delivery = readMachineProvisionerHostAvailability({ host: 'browser', guestCli: params.guestCli,
-        ...MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES });
-    if (!delivery.available && delivery.code === 'guest_cli_identity_unavailable') return {
-        kind: 'unavailable', code: delivery.code, reason: params.homeFeatures === 'loading' ? 'home_reading'
-            : params.homeFeatures === 'unreadable' ? 'home_unreadable' : 'cli_undeclared',
-    };
-    if (!delivery.available) return { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_shared' };
+    const isAlpha = resolvePreferredPublicReleaseRingIdForCurrentApp() === 'alpha';
+    const guestCli = params.guestCli;
+    if (!isAlpha) {
+        const delivery = readMachineProvisionerHostAvailability({ host: 'browser', guestCli,
+            ...MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES });
+        if (!delivery.available && delivery.code === 'guest_cli_identity_unavailable') return {
+            kind: 'unavailable', code: delivery.code, reason: params.homeFeatures === 'loading' ? 'home_reading'
+                : params.homeFeatures === 'unreadable' ? 'home_unreadable' : 'cli_undeclared',
+        };
+        if (!delivery.available) return { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_shared' };
+    }
     let target: AvailableSetupHandoffTarget;
     if (params.remote) {
         const remote = resolveRemoteHomeApplicationCarrier(params.descriptor ?? {
@@ -88,14 +92,14 @@ export function resolveWebDesktopSetupHandoffTarget(params: MachineAddHomeTarget
         const url = String(params.fallbackHomeUrl ?? '').trim();
         target = url ? { kind: 'https', homeUrl: url } : { kind: 'account_service' };
     }
-    if (params.guestCli?.source !== 'home-payload') return target;
-    if (target.kind !== 'https') return { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_needs_https' };
+    if (guestCli?.source !== 'home-payload' || (isAlpha && guestCli.channel !== 'alpha')) return target;
+    if (target.kind !== 'https') return isAlpha ? target : { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_needs_https' };
     // The managed archive contract supports Linux/macOS.
     const renderPayloadCommand = params.os === 'windows' ? null : prepareManagedGuestCliPayloadInstallAndRunCommand({
-        homeUrl: target.homeUrl, guestCli: params.guestCli, os: params.os === 'macos' ? 'darwin' : 'linux',
+        homeUrl: target.homeUrl, guestCli, os: params.os === 'macos' ? 'darwin' : 'linux',
     });
-    return renderPayloadCommand ? { ...target, renderPayloadCommand }
-        : { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_for_target' };
+    if (renderPayloadCommand) return { ...target, renderPayloadCommand };
+    return isAlpha ? target : { kind: 'unavailable', code: 'guest_payload_missing', reason: 'payload_not_for_target' };
 }
 
 export function detectClientCommandOs(userAgent: string | null = typeof navigator === 'undefined' ? null : navigator.userAgent): MachineAddCommandOs | null {

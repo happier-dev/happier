@@ -79,7 +79,7 @@ export function createOpenSshHappierJsonExecutor(params: Readonly<{
         ssh: params.ssh,
         auth: params.auth,
         knownHostsMode: params.knownHostsMode,
-        remoteCommand: dedicated ? buildDedicatedDaemonInvocationCommand(remoteCommand) : remoteCommand,
+        remoteCommand: dedicated ? buildDedicatedDaemonInvocationCommand(remoteCommand, channel) : remoteCommand,
         label: `happier ${args.slice(0, 2).join(' ') || '…'}`,
         signal: opts?.signal,
         timeoutMs: opts?.timeoutMs,

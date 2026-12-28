@@ -188,7 +188,7 @@ export async function prepareDedicatedDaemonBootstrap(input: DedicatedDaemonBoot
   }
   if (applied.status !== 'applied') throw new SystemTaskExecutionError(`bootstrap_effect_${applied.status}`, 'Bootstrap preparation did not complete.');
   if (identity.adminAccessAtCreation === 'preauthorized') {
-    const grant = await input.exec({ command: buildDedicatedDaemonInvocationCommand('sudo -n -u root -- true'), signal: input.signal });
+    const grant = await input.exec({ command: buildDedicatedDaemonInvocationCommand('sudo -n -u root -- true', input.channel), signal: input.signal });
     if (grant.status !== 0) throw new SystemTaskExecutionError('administrator_grant_unconfirmed', 'The reviewed administrator grant could not be confirmed.');
   }
   return policy;

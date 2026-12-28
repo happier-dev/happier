@@ -34,6 +34,7 @@ import {
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
   pruneRemoteFirstPartyVersions,
+  readNewerRemoteFirstPartyVersion,
   readRemoteFirstPartyPromotionMetadata,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
@@ -291,13 +292,13 @@ export async function installRemoteFirstPartyComponentPayload(
     ...deps,
   } satisfies RemoteFirstPartyPayloadInstallDeps;
   const channel = normalizeBootstrapReleaseChannel(params.channel);
-  let localCliPayloadRoot = params.componentId === 'happier-cli'
+  let localCliPayloadRoot = params.componentId === 'happier-cli' && (params.requireHomePayload || channel !== 'alpha')
     ? readManagedGuestCliLocalPayloadRoot()
     : '';
   if (params.requireHomePayload && !params.homeUrl) {
     throw new SystemTaskExecutionError('guest_cli_identity_unavailable', 'Managed installation requires its selected Home URL.');
   }
-  const remoteHomeDir = normalizeRemoteFirstPartyHomeDir(params.remoteHomeDir);
+  const remoteHomeDir = normalizeRemoteFirstPartyHomeDir(params.remoteHomeDir, channel);
   const pruneRemoteVersions = async (): Promise<Readonly<{ retainedVersionCount: number }>> => {
     const layout = resolveRemoteFirstPartyInstallLayout({ componentId: params.componentId, channel, versionId: 'current', remoteHomeDir });
     return await pruneRemoteFirstPartyVersions({
@@ -384,6 +385,7 @@ export async function installRemoteFirstPartyComponentPayload(
     params.onPhase?.('transfer');
     const installResult = await executeRemoteSelfDownloadFirstPartyInstallPlan({
       componentId: params.componentId, channel, remoteHomeDir, plan,
+      keepNewer: !params.requireHomePayload && versionId === undefined,
       runRemoteText: (remoteCommand) => resolvedDeps.runRemoteText({ remoteCommand, ...(params.signal ? { signal: params.signal } : {}) }),
     });
     if (installResult.status !== 0) {
@@ -391,8 +393,8 @@ export async function installRemoteFirstPartyComponentPayload(
     }
     return {
       binaryPath: plan.binaryPath,
-      versionId: plan.versionId,
-      source: plan.source,
+      versionId: installResult.keptVersion ?? plan.versionId,
+      source: installResult.keptVersion ? null : plan.source,
     };
   }
 
@@ -424,6 +426,17 @@ export async function installRemoteFirstPartyComponentPayload(
   try {
     if (params.componentId === 'happier-cli' || params.componentId === 'happier-daemon') {
       assertValidFirstPartyVersionId(prepared.versionId);
+    }
+    if (!params.requireHomePayload && versionId === undefined) {
+      const layout = resolveRemoteFirstPartyInstallLayout({ componentId: params.componentId, channel, versionId: prepared.versionId, remoteHomeDir });
+      const candidateVersion = localCliPayloadRoot ? await readLocalCliPayloadVersion(prepared.payloadRoot) : prepared.versionId;
+      if (candidateVersion) {
+        const keptVersion = await readNewerRemoteFirstPartyVersion({
+          layout, candidateVersion,
+          runRemoteText: remoteCommand => resolvedDeps.runRemoteText({ remoteCommand, signal: params.signal }),
+        });
+        if (keptVersion) return { binaryPath: layout.binaryPath, versionId: keptVersion, source: null };
+      }
     }
     params.signal?.throwIfAborted();
     params.onPhase?.('archive');

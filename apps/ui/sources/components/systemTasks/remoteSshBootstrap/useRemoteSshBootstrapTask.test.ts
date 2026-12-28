@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
+import { startRemoteSshBootstrapTask } from './remoteSshBootstrapTask';
 import { useRemoteSshBootstrapTask } from './useRemoteSshBootstrapTask';
 
 // The native navigation SDK is not exercised by this OS-task boundary test. The
@@ -10,7 +11,8 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 // package router stub does not resolve this SDK subpath imported by the app shell.
 vi.mock('expo-router/build/link/href', () => ({ resolveHref: vi.fn() }));
 // App/build environment is a boundary; task construction and release-ring selection remain real.
-vi.mock('@/config', () => ({ config: { variant: 'production', identityVariant: 'stable' } }));
+const appConfig = vi.hoisted(() => ({ variant: 'production', identityVariant: 'stable' }));
+vi.mock('@/config', () => ({ config: appConfig }));
 // Canonical UI presentation boundaries; internal task/feed/arrival decisions remain real.
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -21,7 +23,37 @@ vi.mock('@/modal', async () => {
     return createModalModuleMock().module;
 });
 
-afterEach(() => standardCleanup());
+afterEach(() => {
+    appConfig.identityVariant = 'stable';
+    standardCleanup();
+});
+
+describe('alpha SSH task admission', () => {
+    it.each(['native', 'tauri'] as const)('builds the machine and Personal Home specs for %s', async mode => {
+        appConfig.identityVariant = 'alpha';
+        const { runner, bridge } = createManualSystemTaskRunner(mode);
+        const form = {
+            sshUsername: 'ops', sshHost: 'build-box', sshPort: '', sshAuth: 'agent' as const,
+            sshPassword: '', identityFilePath: '', identityPrivateKey: '', installRelayRuntime: false,
+        };
+        const target = { runner, relayUrl: 'https://home.example.test' };
+
+        await startRemoteSshBootstrapTask(target, form);
+        await startRemoteSshBootstrapTask({ ...target, intent: 'personalHome.create' }, form);
+
+        expect(bridge.start).toHaveBeenNthCalledWith(1, expect.objectContaining({
+            kind: 'remote.ssh.bootstrapMachine.v1',
+            params: expect.objectContaining({ channel: 'alpha' }),
+        }));
+        expect(bridge.start).toHaveBeenNthCalledWith(2, expect.objectContaining({
+            kind: 'remote.ssh.manageHost.v1',
+            params: expect.objectContaining({
+                action: 'personalHome.create', channel: 'alpha', relayRuntime: { channel: 'alpha', mode: 'user' },
+            }),
+        }));
+    });
+});
+
 describe('retained SSH task', () => {
     it('hands admitted credentials to the task without reusing them for a later UI password prompt', async () => {
         const manual = createManualSystemTaskRunner('native');

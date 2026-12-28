@@ -170,7 +170,7 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
       channel,
       mode,
       installRoot,
-      binDir: `${systemRoot}\\bin`,
+      binDir: channel === 'alpha' ? `${installRoot}\\shims` : `${systemRoot}\\bin`,
       configDir: `${installRoot}\\config`,
       dataDir: `${installRoot}\\data`,
       logDir: `${installRoot}\\logs`,
@@ -182,11 +182,12 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
   }
 
   if (mode === 'system') {
+    const installRoot = appendChannelSuffix('/opt/happier', channel);
     return {
       channel,
       mode,
-      installRoot: appendChannelSuffix('/opt/happier', channel),
-      binDir: '/usr/local/bin',
+      installRoot,
+      binDir: channel === 'alpha' ? `${installRoot}/shims` : '/usr/local/bin',
       configDir: appendChannelSuffix('/etc/happier', channel),
       dataDir: appendChannelSuffix('/var/lib/happier', channel),
       logDir: appendChannelSuffix('/var/log/happier', channel),
@@ -197,9 +198,10 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
     };
   }
 
+  const homeDirName = getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier';
   const happierHome = platform === 'win32'
-    ? `${homeDir || 'C:\\Users\\Default'}\\.happier`
-    : `${homeDir || '/tmp'}/.happier`;
+    ? `${homeDir || 'C:\\Users\\Default'}\\${homeDirName}`
+    : `${homeDir || '/tmp'}/${homeDirName}`;
   const installRoot = appendChannelSuffix(
     platform === 'win32' ? `${happierHome}\\self-host` : `${happierHome}/self-host`,
     channel,

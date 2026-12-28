@@ -81,7 +81,7 @@ export function createOpenSshRemoteCliTransport(input: Readonly<{
         return { os: normalizeRemoteReleaseOs(facts?.platform), arch: normalizeRemoteReleaseArch(facts?.arch) };
       },
       runRemoteText: ({ remoteCommand, signal }) => exec({
-        command: placement.daemonUsername ? buildDedicatedDaemonInvocationCommand(remoteCommand) : remoteCommand,
+        command: placement.daemonUsername ? buildDedicatedDaemonInvocationCommand(remoteCommand, input.channel) : remoteCommand,
         signal,
         // Archive promotion can outlast the generic SSH command timeout. The install task owns cancellation.
         timeoutMs: signal ? null : undefined,

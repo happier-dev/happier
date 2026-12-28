@@ -58,6 +58,23 @@ describe('resolveLocalRelayRuntimeDefaults', () => {
 });
 
 describe('resolveRelayRuntimeDefaults', () => {
+  it.each([
+    { platform: 'linux', homeDir: '/home/alex', alphaHome: '/home/alex/.happier-alpha', pathSep: '/' },
+    { platform: 'darwin', homeDir: '/Users/alex', alphaHome: '/Users/alex/.happier-alpha', pathSep: '/' },
+    { platform: 'win32', homeDir: 'C:\\Users\\alex', alphaHome: 'C:\\Users\\alex\\.happier-alpha', pathSep: '\\' },
+  ] as const)('isolates alpha Home files and the server shim with $platform', ({ platform, homeDir, alphaHome, pathSep }) => {
+    const stable = resolveRelayRuntimeDefaults({ platform, mode: 'user', channel: 'stable', homeDir });
+    const alpha = resolveRelayRuntimeDefaults({ platform, mode: 'user', channel: 'alpha', homeDir });
+    expect(alpha).toMatchObject({
+      installRoot: `${alphaHome}${pathSep}self-host-alpha`,
+      binDir: `${alphaHome}${pathSep}bin`,
+      serviceName: 'happier-server-alpha',
+    });
+    expect(alpha.dataDir).not.toBe(stable.dataDir);
+    expect(resolveRelayRuntimeDefaults({ platform, mode: 'system', channel: 'alpha' }).binDir)
+      .not.toBe(resolveRelayRuntimeDefaults({ platform, mode: 'system', channel: 'stable' }).binDir);
+  });
+
   it('returns cross-platform install roots and service labels for user mode', () => {
     expect(resolveRelayRuntimeDefaults({
       platform: 'darwin',

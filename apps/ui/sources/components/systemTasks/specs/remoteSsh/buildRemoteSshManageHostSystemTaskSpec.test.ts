@@ -1,15 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { resolvePreferredPublicReleaseRingLabelForCurrentApp } from '@/sync/runtime/resolvePublicReleaseRing';
+
+vi.mock('@/config', () => ({ config: { variant: 'production', identityVariant: 'alpha' } }));
 
 import { buildRemoteSshManageHostSystemTaskSpec } from './buildRemoteSshManageHostSystemTaskSpec';
 
 describe('buildRemoteSshManageHostSystemTaskSpec', () => {
-    it('builds a relocation task with only the exact runtime and opaque destination facts', () => {
+    it('builds an alpha App relocation task with the alpha runtime and opaque destination facts', () => {
+        const channel = resolvePreferredPublicReleaseRingLabelForCurrentApp();
         const spec = buildRemoteSshManageHostSystemTaskSpec({
             action: 'personalHome.relocate',
-            channel: 'preview',
+            channel,
             sshTarget: 'ops@destination.test',
             sshAuth: 'agent',
-            relayRuntime: { channel: 'preview', mode: 'user' },
+            relayRuntime: { channel, mode: 'user' },
             personalHomeRelocation: {
                 operationId: 'relocation-1',
                 destinationMachineId: 'managed-host-1',
@@ -21,8 +25,8 @@ describe('buildRemoteSshManageHostSystemTaskSpec', () => {
             kind: 'remote.ssh.manageHost.v1',
             params: {
                 action: 'personalHome.relocate',
-                channel: 'preview',
-                relayRuntime: { channel: 'preview', mode: 'user' },
+                channel: 'alpha',
+                relayRuntime: { channel: 'alpha', mode: 'user' },
                 personalHomeRelocation: {
                     operationId: 'relocation-1',
                     destinationMachineId: 'managed-host-1',
@@ -33,7 +37,7 @@ describe('buildRemoteSshManageHostSystemTaskSpec', () => {
         expect(spec.params).not.toHaveProperty('destinationDataDir');
     });
 
-    it('sends an alpha Relay channel to the task contract, which refuses it, instead of substituting stable', () => {
+    it('preserves the alpha channel in a relay status request', () => {
         const spec = buildRemoteSshManageHostSystemTaskSpec({
             action: 'relayRuntime.status',
             channel: 'alpha',

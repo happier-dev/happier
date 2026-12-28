@@ -1,4 +1,5 @@
 import type { SystemTaskResult } from '@happier-dev/protocol';
+import { normalizePublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type { RelayRuntimeTaskChannel } from '../systemTasks/kinds/relayRuntimeKinds.js';
 
@@ -97,7 +98,7 @@ export function readRelayRuntimeStatusData(
     }
 
     return {
-        channel: data?.channel === 'preview' || data?.channel === 'dev' ? data.channel : 'stable',
+        channel: normalizePublicReleaseRingLabel(data?.channel) || 'stable',
         mode: data?.mode === 'system' ? 'system' : 'user',
         installed: data?.installed === true,
         dataPresent: data.dataPresent,

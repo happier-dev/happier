@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { MachineDaemonPublicReleaseChannelLabelSchema } from '../../machines/ownership/daemonOwnership.js';
 import { RelayAccessConfigV1Schema } from '../../system/tasks/relayAccessConfigV1.js';
 import { SystemTaskResultSchema } from '../../system/tasks/spec.js';
 import { ServerReleaseCapabilitiesSchema } from '../../features/payload/capabilities/serverReleaseCapabilities.js';
@@ -10,7 +11,7 @@ export { HOME_RUNTIME_ACTION_IDS_V1, isHomeRuntimeActionIdV1, type HomeRuntimeAc
 const Id = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1)));
 const Empty = lazyZodSchema(() => z.strictObject({}));
 const RuntimeTarget = lazyZodSchema(() => z.strictObject({
-  channel: z.enum(['stable', 'preview', 'dev']), mode: z.enum(['user', 'system']),
+  channel: MachineDaemonPublicReleaseChannelLabelSchema, mode: z.enum(['user', 'system']),
 }));
 const PersonalHomePurpose = lazyZodSchema(() => z.strictObject({
   kind: z.literal('personal-home'), canonicalServerUrl: z.string().check(z.trim(), z.url()),
@@ -36,7 +37,7 @@ const Completed = lazyZodSchema(() => z.union([
 ]));
 const Picked = lazyZodSchema(() => z.union([z.strictObject({ path: z.nullable(Id) }), Unavailable]));
 export const HomeRuntimeRestartInputV1Schema = lazyZodSchema(() => z.strictObject({
-  machineId: Id, channel: z.optional(z.enum(['stable', 'preview', 'dev'])), mode: z.optional(z.enum(['user', 'system'])),
+  machineId: Id, channel: z.optional(MachineDaemonPublicReleaseChannelLabelSchema), mode: z.optional(z.enum(['user', 'system'])),
 }));
 export const HomeRuntimeRestartOutputV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ status: z.literal('completed'), taskId: Id, result: SystemTaskResultSchema }),

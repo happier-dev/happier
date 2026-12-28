@@ -6,6 +6,7 @@ import { homeGuestCliVersionIdV1 } from '@happier-dev/protocol/machines/managed/
 import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
 import { assertManagedGuestCliVersion, ManagedGuestCliReleaseError, resolveManagedGuestCliRelease } from '../../firstPartyRuntime/resolveManagedGuestCliRelease.js';
+import { doesVersionMatchReleaseRing } from '../../update/releaseRingVersion.js';
 import { resolveDescriptorApplicationOrigin } from '../../homeEnrollment/homeCarrierPolicy.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartyStagingCleanup.js';
@@ -79,6 +80,9 @@ export async function resolveManagedGuestCliSource(input: ManagedGuestCliSourceR
   if (identity.source === 'home-payload' && !input.localPayloadAvailable) {
     throw new SystemTaskExecutionError('guest_payload_missing', 'This Home requires its guest CLI payload. Choose a connected controller that has the payload, then retry.');
   }
+  if (identity.source === 'home-payload' && (identity.channel === 'alpha' || normalizePublicReleaseRingId(input.channel) === 'alpha')) {
+    assertAlphaLocalPayloadVersion(identity, input.localPayloadVersion);
+  }
   // An unreadable existing executable is not evidence that no CLI is installed.
   const binary = quoteRemotePathWithHomeExpansion(input.binaryPath);
   const installed = await input.runRemoteText(`if [ -e ${binary} ]; then ${binary} --version; elif [ -L ${binary} ]; then exit 1; else printf '%s\\n' managed_guest_cli_absent; fi`);
@@ -88,6 +92,20 @@ export async function resolveManagedGuestCliSource(input: ManagedGuestCliSourceR
   }
   const installedVersion = installed.stdout.trim() === 'managed_guest_cli_absent' ? undefined : installed.stdout.trim();
   return await selectManagedGuestCliSource(identity, input, installedVersion);
+}
+
+function assertAlphaLocalPayloadVersion(identity: GuestCliIdentityV1, candidateVersion: string | undefined): void {
+  if (identity.channel !== 'alpha' || (candidateVersion && !doesVersionMatchReleaseRing(candidateVersion, 'alpha'))) {
+    throw new SystemTaskExecutionError('managed_guest_cli_release_line_mismatch', 'The controller CLI payload does not belong to this alpha Home release.');
+  }
+  try {
+    assertManagedGuestCliVersion({ line: identity.line, candidateVersion: candidateVersion ?? '' });
+  } catch (error) {
+    if (error instanceof ManagedGuestCliReleaseError) {
+      throw new SystemTaskExecutionError(error.code, error.message, { cause: error });
+    }
+    throw error;
+  }
 }
 
 async function selectManagedGuestCliSource(identity: GuestCliIdentityV1,
@@ -165,6 +183,7 @@ async function resolveManagedGuestCliBuildSelection<Local extends ManagedGuestCl
   if (!local || local.target.os !== target.os || local.target.arch !== target.arch) {
     throw new SystemTaskExecutionError('guest_payload_missing', 'The Home CLI payload for this image target is unavailable.');
   }
+  if (channel === 'alpha') assertAlphaLocalPayloadVersion(identity, local.versionId);
   return { kind: 'home-payload' as const, local, channel, target,
     identity: `home-payload:${local.identity}`, versionId: local.versionId };
 }

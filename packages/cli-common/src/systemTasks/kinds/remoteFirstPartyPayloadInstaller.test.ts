@@ -307,6 +307,42 @@ describe('installRemoteFirstPartyComponent', () => {
     } finally { await fixture.cleanup(); }
   });
 
+  it.skipIf(process.platform === 'win32')('returns the installed CLI instead of uploading an older setup payload', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-ssh-retain-'));
+    const fixture = await createPayloadRootFixture();
+    try {
+      const current = join(home, '.happier', 'cli', 'current');
+      await mkdir(current, { recursive: true });
+      await writeFile(join(current, 'happier'), '#!/bin/sh\nprintf "0.3.8\\n"\n', { mode: 0o755 });
+      const runRemoteText = async ({ remoteCommand }: { remoteCommand: string }) => {
+        const { stdout, stderr } = await execFileAsync('/bin/sh', ['-c', remoteCommand], {
+          env: { ...process.env, HOME: home, HAPPIER_HOME_DIR: join(home, '.happier') },
+        });
+        return { status: 0, stdout, stderr };
+      };
+      const install = () => installRemoteFirstPartyComponentPayload({
+        componentId: 'happier-cli', channel: 'stable', strategy: 'scp-upload',
+      }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        preparePayload: async () => ({
+          componentId: 'happier-cli', channel: 'stable', versionId: '0.2.9',
+          payloadRoot: fixture.payloadRoot, source: null, cleanup: async () => {},
+        }),
+        runRemoteText,
+        copyLocalDirectoryToRemote: async () => { throw new Error('Older payload was sent to the guest'); },
+      });
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', '');
+      const expected = { binaryPath: '$HOME/.happier/cli/current/happier', versionId: '0.3.8', source: null };
+      await expect(install()).resolves.toEqual(expected);
+      await writeFile(join(fixture.payloadRoot, 'package.json'), JSON.stringify({ version: '0.2.9' }));
+      vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', fixture.payloadRoot);
+      await expect(install()).resolves.toEqual(expected);
+    } finally {
+      await fixture.cleanup();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('refuses to replace a newer managed guest CLI with an older Home payload', async () => {
     const fixture = await createPayloadRootFixture();
     let delivered = false;

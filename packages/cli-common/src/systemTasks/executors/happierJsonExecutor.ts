@@ -270,7 +270,8 @@ export function resolveExplicitOrInstalledLocalFirstPartyCommand(params: Readonl
   // copy still on disk. A kept CLI that disappeared is still this computer's answer (R13 b): using a
   // leftover managed copy, or acquiring one, would switch CLIs behind the person's back, so the
   // question setup asks first decides what happens next.
-  const choice = params.componentId === 'happier-cli' ? readHappierCliChoiceSync({ processEnv: params.processEnv }) : null;
+  const usesSharedTerminalCli = params.componentId === 'happier-cli' && params.releaseRing !== 'alpha';
+  const choice = usesSharedTerminalCli ? readHappierCliChoiceSync({ processEnv: params.processEnv }) : null;
   if (choice?.mode === 'own') {
     if (existsSync(choice.command)) {
       return { command: choice.command, provenance: 'override' };
@@ -292,7 +293,7 @@ export function resolveExplicitOrInstalledLocalFirstPartyCommand(params: Readonl
   // runs first is the CLI here: acquiring a managed one beside it — which any read would otherwise
   // do — is exactly the second CLI the question exists to prevent. "Let Happier manage it" is what
   // lets acquisition run.
-  if (params.componentId === 'happier-cli' && choice?.mode !== 'managed') {
+  if (usesSharedTerminalCli && choice?.mode !== 'managed') {
     const terminal = resolveTerminalHappierCli({
       binDir: resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv: params.processEnv }).shimDir,
       processEnv: params.processEnv,

@@ -363,7 +363,7 @@ export async function startDaemonRuntimeBootstrap(
     startedAt: Date.now(),
     runtimeId: params.runtimeId,
     cliVersion: params.cliVersion,
-    ...(params.publicReleaseChannel === 'alpha' ? {} : { publicReleaseChannel: params.publicReleaseChannel }),
+    publicReleaseChannel: params.publicReleaseChannel,
     startupSource: params.startupSource,
     serviceManaged: isDaemonStartupSourceServiceManaged(params.startupSource),
     serviceLabel: params.serviceLabel,

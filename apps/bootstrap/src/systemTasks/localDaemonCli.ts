@@ -147,7 +147,7 @@ export async function readDaemonStatus(options: LocalDaemonCliOptions = {}, inst
     });
     selectedService = (await (options.readServices ?? readCurrentHappierServices)()).find((service) =>
       service.targetMode === 'default-following' && isInstalledDaemonServiceOfHappierHomeAndRing(service, {
-        happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env), releaseRing: options.releaseRing,
+        happierHomeDir: resolveHappyHomeDirFromEnvironment(process.env, options.releaseRing), releaseRing: options.releaseRing,
       })) ?? null;
   }
   return parseDaemonStatus(parsed, selectedService, await readCliUpdate());

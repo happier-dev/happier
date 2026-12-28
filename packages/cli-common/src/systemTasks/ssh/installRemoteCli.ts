@@ -72,7 +72,7 @@ export async function installRemoteCli(input: Readonly<{
         exec: transport.exec, emit: context.emit, prompt: context.prompt, signal: input.signal,
         createPromptId: bootstrap.createPromptId });
     }
-    const account = await transport.exec({ command: buildDedicatedDaemonAccountCommand(), signal: input.signal });
+    const account = await transport.exec({ command: buildDedicatedDaemonAccountCommand(input.channel), signal: input.signal });
     if (account.status !== 0 && account.stdout.trim() === 'dedicated_identity_unsupported') {
       throw new SystemTaskExecutionError('dedicated_identity_unsupported', 'The dedicated daemon identity requires systemd, loginctl and runuser in a running Linux user-service environment.');
     }
@@ -81,7 +81,8 @@ export async function installRemoteCli(input: Readonly<{
   // A Home that this setup creates on the host does not run yet, so it cannot name its CLI.
   const homeUrl = homeTarget?.applicationUrl
     ?? (bootstrap?.parsed.relayRuntime?.enabled ? undefined : bootstrap?.parsed.relay.relayUrl);
-  const sourcePlacement: RemoteCliInstallation = homeUrl
+  // Standalone alpha setup follows the App's release even when joining an older Home.
+  const sourcePlacement: RemoteCliInstallation = homeUrl && (managedEnrollment || input.channel !== 'alpha')
     ? { requireHomePayload: true, homeUrl,
       ...(managedEnrollment && bootstrap?.parsed.guestCli ? { guestCli: bootstrap.parsed.guestCli } : {}) } : {};
   const preparedCliPath = bootstrap?.preparedCliPath;
@@ -90,7 +91,7 @@ export async function installRemoteCli(input: Readonly<{
     const path = quoteRemotePathWithHomeExpansion(preparedCliPath);
     const probe = `test -f ${path} && test -x ${path}`;
     const result = await transport.exec({
-      command: identity?.kind === 'dedicatedDaemonUser' ? buildDedicatedDaemonInvocationCommand(probe) : probe,
+      command: identity?.kind === 'dedicatedDaemonUser' ? buildDedicatedDaemonInvocationCommand(probe, input.channel) : probe,
       signal: input.signal,
     });
     input.signal?.throwIfAborted();

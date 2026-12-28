@@ -29,6 +29,7 @@ let preparedCleanupFailure: Error | undefined;
 let mockedRelayUrl = 'http://127.0.0.1:3005';
 let mockedCandidates: readonly ReachableCandidate[] = [];
 let mockedInteractive = false;
+let keptInstalledVersion: string | undefined;
 
 let collectCandidatesCalls = 0;
 let promptAnswers: string[] = [];
@@ -61,7 +62,7 @@ vi.mock('@happier-dev/cli-common/relayHost', async (importOriginal) => {
                 baseUrl: mockedRelayUrl,
                 healthy: true,
             }),
-            installOrUpdate: async () => ({ relayUrl: mockedRelayUrl, mode: 'user' }),
+            installOrUpdate: async () => ({ relayUrl: mockedRelayUrl, mode: 'user', ...(keptInstalledVersion ? { keptInstalledVersion } : {}) }),
             control: async () => undefined,
         }),
     };
@@ -132,6 +133,7 @@ describe('happier relay host install reachable relay URL selection', () => {
 
     beforeEach(async () => {
         preparedCleanupFailure = undefined;
+        keptInstalledVersion = undefined;
         mockedRelayUrl = 'http://127.0.0.1:3005';
         mockedCandidates = [];
         mockedInteractive = false;
@@ -170,6 +172,16 @@ describe('happier relay host install reachable relay URL selection', () => {
         // The download and install are steps, so a long install never looks like a hang.
         expect(logs.join('\n')).toContain('- [✓] Downloading relay');
         expect(logs.join('\n')).toContain('- [✓] Home installed');
+    });
+
+    it('says that a newer installed Home was kept', { timeout: 120_000 }, async () => {
+        mockedCandidates = [LAN_CANDIDATE];
+        keptInstalledVersion = '0.3.8';
+
+        const output = (await runInstall()).join('\n');
+
+        expect(output).toContain('A newer version (0.3.8) is already installed here. Nothing was changed.');
+        expect(output).not.toContain('Home installed');
     });
 
     it('saves the installed Home when prepared payload cleanup fails', async () => {

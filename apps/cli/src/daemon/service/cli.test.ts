@@ -4612,6 +4612,35 @@ describe('runDaemonServiceCliCommand', () => {
     }
   });
 
+  it('plans removal of only the alpha service when stable and alpha are installed', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'service-alpha-uninstall-', env: {
+      HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
+      HAPPIER_DAEMON_SERVICE_CHANNEL: 'alpha',
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha',
+    } }, async ({ homeDir }) => {
+      vi.resetModules();
+      const cli = await loadCliModule();
+      const alpha = cli.resolveDaemonServicePaths(cli.resolveDaemonServiceCliRuntimeFromEnv({ targetMode: 'default-following' }));
+      envScope.patch({ HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable', HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable' });
+      const stable = cli.resolveDaemonServicePaths(cli.resolveDaemonServiceCliRuntimeFromEnv({ targetMode: 'default-following' }));
+      envScope.patch({ HAPPIER_DAEMON_SERVICE_CHANNEL: 'alpha', HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha' });
+      expect(alpha.installedPath).not.toBe(stable.installedPath);
+      mkdirSync(dirname(alpha.installedPath), { recursive: true });
+      writeValidInstalledDaemonServiceFile(alpha.installedPath, homeDir, { releaseChannel: 'alpha', targetMode: 'default-following' });
+      writeValidInstalledDaemonServiceFile(stable.installedPath, homeDir, { releaseChannel: 'stable', targetMode: 'default-following' });
+
+      const output = captureStdoutJsonOutput<{ removed: number; plans: Array<{ filesToRemove: string[] }> }>();
+      try {
+        await cli.runDaemonServiceCliCommand({ argv: ['uninstall', '--all', '--dry-run', '--json'] });
+        expect(output.json().removed).toBe(1);
+        expect(output.json().plans.flatMap((plan) => plan.filesToRemove)).toContain(alpha.installedPath);
+        expect(output.json().plans.flatMap((plan) => plan.filesToRemove)).not.toContain(stable.installedPath);
+      } finally {
+        output.restore();
+      }
+    });
+  });
+
   it('passes the discovered installed path into uninstall --all execution', async () => {
     envScope.patch({
       HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',

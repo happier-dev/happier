@@ -1,3 +1,4 @@
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { systemTasks } from '@happier-dev/cli-common';
 import {
   ensureHappierCliPathExposure,
@@ -9,8 +10,8 @@ type CliPathExposureDeps = Readonly<{
   processEnv: NodeJS.ProcessEnv;
 }>;
 
-export function resolveManagedCliBinDir(processEnv: NodeJS.ProcessEnv): string {
-  return resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv }).shimDir;
+export function resolveManagedCliBinDir(processEnv: NodeJS.ProcessEnv, releaseRing?: PublicReleaseRingId): string {
+  return resolveFirstPartyInstallLayout({ componentId: 'happier-cli', processEnv, releaseRing }).shimDir;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 import { SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import {
     buildRemoteBootstrapCommand,
     buildDedicatedDaemonInvocationCommand,
@@ -130,11 +130,7 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
     const target = readRecord(JSON.parse(preflight.stdout.trim() || '{}'));
     const os = normalizeRemoteReleaseOs(target.platform);
     const arch = normalizeRemoteReleaseArch(target.arch);
-    const channel = params.channel === 'dev'
-        ? 'publicdev'
-        : params.channel === 'stable' || params.channel === 'preview' || params.channel === 'publicdev'
-            ? params.channel
-            : 'stable';
+    const channel = normalizePublicReleaseRingId(params.channel) || 'stable';
     if (params.requireHomePayload) {
         return await withHomeCertificateFetch(params.homeUrl, params.signal, homeFetchImpl => installManagedGuestCliViaRemoteDownload({
             homeUrl: params.homeUrl, channel, os, arch, remoteHomeDir: params.remoteHomeDir,
@@ -142,7 +138,7 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
             signal: params.signal, ...(homeFetchImpl ? { homeFetchImpl } : {}), fetchImpl: runtimeFetch,
             transferArchive: ({ path, chunks }) => {
                 const exec: DedicatedDaemonBootstrapExec = request => params.runTextCommand(params.daemonUsername
-                    ? buildDedicatedDaemonInvocationCommand(request.command) : request.command,
+                    ? buildDedicatedDaemonInvocationCommand(request.command, channel) : request.command,
                     { input: request.input });
                 return deliverManagedNativeArchive({ chunks, guestPath: path, resource: {}, signal: params.signal }, {
                     exec,
@@ -154,7 +150,7 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
                 });
             },
             runRemoteText: command => params.runTextCommand(params.daemonUsername
-                ? buildDedicatedDaemonInvocationCommand(command) : command),
+                ? buildDedicatedDaemonInvocationCommand(command, channel) : command),
         }));
     }
     const plan = params.resolveInstallPlan
@@ -168,10 +164,10 @@ async function installRemoteCliViaNativeSelfDownload(params: Readonly<{
             ...(params.remoteHomeDir ? { remoteHomeDir: params.remoteHomeDir } : {}),
         });
     const installResult = await executeRemoteSelfDownloadFirstPartyInstallPlan({
-        componentId: 'happier-cli', channel, plan,
+        componentId: 'happier-cli', channel, plan, keepNewer: true,
         ...(params.remoteHomeDir ? { remoteHomeDir: params.remoteHomeDir } : {}),
         runRemoteText: (command) => params.runTextCommand(
-            params.daemonUsername ? buildDedicatedDaemonInvocationCommand(command) : command,
+            params.daemonUsername ? buildDedicatedDaemonInvocationCommand(command, channel) : command,
             { execTimeoutMs: 600_000 },
         ),
     });

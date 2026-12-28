@@ -829,12 +829,12 @@ async function waitForResult(
 }
 
 describe('createRemoteSshBootstrapMachineTaskKind', () => {
-  it('rejects an alpha SSH bootstrap request before contacting the host', () => {
-    expect(() => parseRemoteBootstrapMachineParams({
+  it.each(['stable', 'dev', 'alpha'] as const)('preserves %s for the SSH bootstrap installer', channel => {
+    expect(parseRemoteBootstrapMachineParams({
       ssh: { target: 'dev@example.test', auth: 'agent' },
       relay: { relayUrl: 'https://home.example.test' },
-      channel: 'alpha',
-    })).toThrow(expect.objectContaining({ code: 'unsupported' }));
+      channel,
+    }).channel).toBe(channel);
   });
 
   it.each([

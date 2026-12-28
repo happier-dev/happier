@@ -136,6 +136,7 @@ describe('readCliUpdateFacts (K5)', () => {
   });
 
   it.each<[PublicReleaseRingId, string, string]>([
+    ['alpha', '0.3.12-alpha.1', 'alpha'],
     ['publicdev', '0.3.12-dev.1', 'dev'],
     ['preview', '0.3.12-preview.1', 'next'],
     ['stable', '0.3.12', 'latest'],

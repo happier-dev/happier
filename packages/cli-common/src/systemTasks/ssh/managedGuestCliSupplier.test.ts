@@ -596,6 +596,30 @@ describe('managed guest CLI source supplier', () => {
     expect(guestCommands).toBe(0);
     expect(urls).toEqual(['https://home.example/v1/features']);
   });
+  it.skipIf(process.platform === 'win32').each([
+    ['0.3.8-alpha.1', undefined],
+    ['0.3.8-dev.1', 'managed_guest_cli_release_line_mismatch'],
+    ['0.2.9-alpha.1', 'managed_guest_cli_release_line_mismatch'],
+  ])('admits only a local alpha payload of the Home line (%s)', async (localPayloadVersion, code) => {
+    const root = await mkdtemp(join(tmpdir(), 'managed-guest-alpha-payload-'));
+    try {
+      const binaryPath = join(root, 'happier');
+      const select = () => resolveManagedGuestCliSource({
+        homeUrl: 'https://home.example', channel: 'alpha', binaryPath,
+        fetchImpl: homeFetch('home-payload', [], 'alpha').boundary,
+        localPayloadAvailable: true, localPayloadVersion,
+        runRemoteText: async command => { const result = await exec('/bin/sh', ['-c', command]); return { status: 0, ...result }; },
+      });
+      if (code) {
+        await expect(select()).rejects.toMatchObject({ code });
+        return;
+      }
+      await expect(select()).resolves.toEqual({ kind: 'home-payload' });
+      await writeFile(binaryPath, `#!/bin/sh\nprintf '%s\n' '${localPayloadVersion}'`, { mode: 0o755 });
+      await expect(select()).resolves.toEqual({ kind: 'home-payload' });
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it('refuses a lower local payload than the installed CLI through the real version command', async () => {
     const root = await mkdtemp(join(tmpdir(), 'managed-guest-version-'));
     try {

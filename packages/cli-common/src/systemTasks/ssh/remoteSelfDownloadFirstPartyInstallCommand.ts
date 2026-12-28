@@ -21,8 +21,8 @@ import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartySt
 import {
   buildRemoteFirstPartyPromotionCommand,
   buildRemoteManagedGuestCliStagingCommand,
-  normalizeRemoteFirstPartyHomeDir,
   pruneRemoteFirstPartyVersions,
+  readNewerRemoteFirstPartyVersion,
   readRemoteFirstPartyPromotionMetadata,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
@@ -47,12 +47,19 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   channel?: string;
   remoteHomeDir?: string;
   plan: RemoteSelfDownloadFirstPartyInstallPlan;
+  keepNewer?: boolean;
   runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
   onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
   /** Caller already verified in the staging command that versionsDir is absent and not a symlink. */
   versionsDirKnownAbsent?: boolean;
-}>): Promise<Readonly<{ status: number; stdout: string; stderr: string }>> {
+}>): Promise<Readonly<{ status: number; stdout: string; stderr: string; keptVersion?: string }>> {
   const layout = resolveRemoteFirstPartyInstallLayout({ ...params, versionId: params.plan.versionId });
+  if (params.keepNewer && !params.versionsDirKnownAbsent) {
+    const keptVersion = await readNewerRemoteFirstPartyVersion({
+      layout, candidateVersion: params.plan.versionId, runRemoteText: params.runRemoteText,
+    });
+    if (keptVersion) return { status: 0, stdout: '', stderr: '', keptVersion };
+  }
   const prune = () => pruneRemoteFirstPartyVersions({ layout, runRemoteText: params.runRemoteText });
   const preRetainedVersionCount = params.versionsDirKnownAbsent ? 0 : (await prune()).retainedVersionCount;
   const result = await params.runRemoteText(params.plan.command);

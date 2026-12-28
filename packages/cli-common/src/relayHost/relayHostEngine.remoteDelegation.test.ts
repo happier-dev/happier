@@ -81,14 +81,14 @@ describe('RelayHostEngine remote installation ownership', () => {
           stdout: `${JSON.stringify({
             ok: true,
             kind: 'relay_host_install',
-            data: { relayUrl: 'http://127.0.0.1:3005', mode: 'system' },
+            data: { relayUrl: 'http://127.0.0.1:3005', mode: 'system', keptInstalledVersion: '0.3.8' },
           })}\n`,
           stderr: '',
         };
       },
     });
 
-    await engine.installOrUpdate({
+    const installed = await engine.installOrUpdate({
       target: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
       channel: 'preview',
       mode: 'system',
@@ -102,6 +102,7 @@ describe('RelayHostEngine remote installation ownership', () => {
     expect(installCommand).toContain('--server-binary');
     expect(installCommand).toContain('/home/remote/.happier/happier-server/preview/current/bin/happier-server');
     expect(installCommand).toContain('--mode system');
+    expect(installed.keptInstalledVersion).toBe('0.3.8');
     expect(installCommand).toMatch(/^sudo -n /u);
   });
 

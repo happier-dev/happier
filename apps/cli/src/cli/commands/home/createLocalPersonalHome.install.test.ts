@@ -22,7 +22,6 @@ const { parseEnvText, prepareFirstPartyComponentPayloadFromGitHubRelease, writeP
 const { createLocalPersonalHome } = await import('./createLocalPersonalHome');
 
 const serverIdentityId = 'srv_personal_home_install_test';
-const versionId = 'server-v0.3.0-dev';
 const migrationName = '20260903000000_test';
 const migrationSql = 'CREATE TABLE TestFixture (id TEXT);';
 const featureDefaults = FeaturesResponseSchema.parse({ features: {} }).capabilities;
@@ -37,11 +36,12 @@ afterEach(() => {
   vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease).mockReset();
 });
 
-it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstalled'] as const)(
+it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstalled', 'alpha beside stable'] as const)(
   'signs in and closes signup through the installer (%s Home)',
   async (scenario) => {
     await withTempDir('happier-home-create-install-', async (root) => {
       vi.stubEnv('HOME', root);
+      vi.stubEnv('XDG_CONFIG_HOME', join(root, '.config'));
       vi.stubEnv('HAPPIER_HOME_DIR', join(root, 'cli'));
       vi.stubEnv('HAPPIER_ACTIVE_SERVER_ID', undefined);
       vi.stubEnv('HAPPIER_SERVER_URL', undefined);
@@ -52,9 +52,14 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
       vi.stubEnv('PATH', [commandsDir, process.env.PATH].join(delimiter));
       (await import('@/configuration')).reloadConfiguration();
 
-      const installRoot = join(root, '.happier', 'self-host-dev');
+      const alpha = scenario === 'alpha beside stable';
+      const suffix = alpha ? 'alpha' : 'dev';
+      const versionId = `0.3.0-${suffix}.1`;
+      const serviceName = `happier-server-${suffix}.service`;
+      const lineHome = join(root, alpha ? '.happier-alpha' : '.happier');
+      const installRoot = join(lineHome, `self-host-${suffix}`);
       const statePath = join(installRoot, 'self-host-state.json');
-      const serviceEnvPath = join(root, '.config', 'systemd', 'user', 'happier-server-dev.env');
+      const serviceEnvPath = join(root, '.config', 'systemd', 'user', `happier-server-${suffix}.env`);
       const dataDir = join(installRoot, 'data');
       const databasePath = join(dataDir, 'happier-server-light.sqlite');
       const restorePointsDir = join(dataDir, 'backups', 'restore-points');
@@ -67,7 +72,7 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
       await writePersonalHomeServerArtifactCapability(payloadRoot);
       const prepare = vi.mocked(prepareFirstPartyComponentPayloadFromGitHubRelease);
       prepare.mockResolvedValue({
-        componentId: 'happier-server', channel: 'publicdev',
+        componentId: 'happier-server', channel: alpha ? 'alpha' : 'publicdev',
         payloadRoot, versionId, source: null, cleanup: async () => undefined,
       });
 
@@ -128,7 +133,7 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
       vi.mocked(spawnSync).mockImplementation((command, args, options) => {
         if (command !== 'systemctl') return realSpawnSync(command, args, options);
         const unit = args?.find((arg) => arg.endsWith('.service'));
-        if (unit === 'happier-server-dev.service') {
+        if (unit === serviceName) {
           if ((args?.includes('stop') || (args?.includes('disable') && args.includes('--now'))) && serviceRunning) {
             server.close();
             server.closeAllConnections();
@@ -152,7 +157,7 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
             }
           }
         }
-        const stdout = unit === 'happier-server-dev.service' && existsSync(serviceEnvPath)
+        const stdout = unit === serviceName && existsSync(serviceEnvPath)
           ? `LoadState=loaded\nActiveState=${serviceRunning ? 'active' : 'inactive'}\nSubState=${serviceRunning ? 'running' : 'dead'}\nUnitFileState=enabled\n`
           : 'LoadState=not-found\n';
         return { status: 0, stdout, stderr: '', pid: 0, output: [], signal: null };
@@ -186,11 +191,32 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
         return child;
       });
 
-      const runtime = { channel: 'dev', mode: 'user' } as const;
+      const runtime = { channel: alpha ? 'alpha' : 'dev', mode: 'user' } as const;
+      const stableRoot = join(root, '.happier', 'self-host');
+      const stableStatePath = join(stableRoot, 'self-host-state.json');
+      const stableEnvPath = join(stableRoot, 'config', 'server.env');
+      const stablePort = 3005;
+      const stableEnv = `PORT=${stablePort}\n`;
+      const stableDatabasePath = join(stableRoot, 'data', 'happier-server-light.sqlite');
+      const stableShimPath = join(root, '.happier', 'bin', 'happier-server');
+      const stableUnitPath = join(root, '.config', 'systemd', 'user', 'happier-server.service');
+      const stableState = JSON.stringify({ channel: 'stable', mode: 'user', version: '0.2.9',
+        baseUrl: `http://127.0.0.1:${stablePort}` });
+      if (alpha) {
+        await mkdir(join(stableRoot, 'data'), { recursive: true });
+        await mkdir(dirname(stableUnitPath), { recursive: true });
+        await mkdir(dirname(stableEnvPath), { recursive: true });
+        await writeFile(stableEnvPath, stableEnv);
+        await mkdir(dirname(stableShimPath), { recursive: true });
+        await writeFile(stableShimPath, 'stable server shim');
+        await writeFile(stableStatePath, stableState);
+        await writeFile(stableDatabasePath, 'stable database fixture');
+        await writeFile(stableUnitPath, '[Service]\nExecStart=/fixture/stable/happier-server\n');
+      }
       try {
-        if (scenario !== 'fresh') {
+        if (!alpha && scenario !== 'fresh') {
           prepare.mockResolvedValueOnce({
-            componentId: 'happier-server', channel: 'publicdev', payloadRoot,
+            componentId: 'happier-server', channel: alpha ? 'alpha' : 'publicdev', payloadRoot,
             versionId: '', source: null, cleanup: async () => undefined,
           });
           await expect(createLocalPersonalHome(runtime)).rejects.toThrow('restore-point version is unavailable');
@@ -209,7 +235,7 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
           preparedRestorePoints.length = 0;
         }
         const complete = await createLocalPersonalHome(runtime);
-        expect(complete).toMatchObject({ homeServerIdentityId: serverIdentityId, accountCreated: scenario === 'fresh' });
+        expect(complete).toMatchObject({ homeServerIdentityId: serverIdentityId, accountCreated: alpha || scenario === 'fresh' });
         const { getServerProfile } = await import('@/server/serverProfiles');
         await expect(getServerProfile(complete.profileId)).resolves.toMatchObject({
           homeConnectionDescriptor: { homeServerIdentityId: serverIdentityId, canonicalServerUrl: origin },
@@ -223,6 +249,17 @@ it.skipIf(process.platform !== 'linux').each(['fresh', 'interrupted', 'uninstall
         expect(publicSignupReadbacks.at(-1)).toBe(false);
         expect(JSON.parse(await readFile(statePath, 'utf8')).version).toBe(versionId);
         expect(preparedRestorePoints.length).toBeGreaterThan(0);
+        if (alpha) {
+          expect(new URL(origin).port).not.toBe(String(stablePort));
+          expect(await readFile(stableEnvPath, 'utf8')).toBe(stableEnv);
+          expect(await readFile(stableShimPath, 'utf8')).toBe('stable server shim');
+          expect(await readFile(join(lineHome, 'bin', 'happier-server'), 'utf8')).toBe('server process fixture');
+          expect(await readFile(stableStatePath, 'utf8')).toBe(stableState);
+          expect(await readFile(stableDatabasePath, 'utf8')).toBe('stable database fixture');
+          expect(await readFile(stableUnitPath, 'utf8')).toContain('ExecStart=/fixture/stable/happier-server');
+          expect(await readFile(join(root, '.config', 'systemd', 'user', serviceName), 'utf8'))
+            .toContain(join(installRoot, 'bin', 'happier-server'));
+        }
       } finally {
         if (server.listening) {
           server.closeAllConnections();

@@ -54,18 +54,11 @@ type RemoteCommandResult = Readonly<{
   data: Record<string, unknown>;
 }>;
 
-// The SSH install path still supports the three pre-alpha lanes.
-export type RemoteSshTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
-type ParsedRemoteSshBootstrapMachineParams = Omit<RemoteBootstrapMachineParams, 'channel'> & Readonly<{
-  channel: RemoteSshTaskChannel;
-}>;
+export type RemoteSshTaskChannel = PublicReleaseRingLabel;
+type ParsedRemoteSshBootstrapMachineParams = RemoteBootstrapMachineParams;
 
-export function readRemoteSshTaskChannel(raw: unknown): RemoteSshTaskChannel {
-  const channel = normalizePublicReleaseRingLabel(raw);
-  if (channel === 'alpha') {
-    throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable for remote SSH setup and management.');
-  }
-  return channel || 'stable';
+export function readRemoteSshTaskChannel(raw: unknown): PublicReleaseRingLabel {
+  return normalizePublicReleaseRingLabel(raw) || 'stable';
 }
 
 export type RemoteBootstrapExistingDaemonServiceSummary = Readonly<{

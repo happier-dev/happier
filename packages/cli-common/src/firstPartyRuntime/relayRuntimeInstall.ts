@@ -36,6 +36,7 @@ import {
 import { copyDirectoryTreePreservingSymlinks } from './copyDirectoryTreePreservingSymlinks.js';
 import { resolveNonCollidingRelayPort } from './resolveNonCollidingRelayPort.js';
 import { compareSemVer } from '@happier-dev/protocol/updates/semverComparison';
+import { compareVersions } from '../update/compareVersions.js';
 import { computeUiDeploymentDigest, resolveUiDeploymentIdentity } from './uiDeploymentIdentity.js';
 import { isPidPresent } from '../process/processLiveness.js';
 import {
@@ -1297,7 +1298,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
     personalHomeRestoreHooks?: PersonalHomeRestoreHooks;
     onDatabaseUpgradeLine?: (line: string) => void;
     runMigrationCommand?: (params: Readonly<{ command: string; args: readonly string[]; cwd: string; env: Record<string, string> }>) => Promise<void>;
-}>): Promise<Readonly<{ baseUrl: string; version: string | null }>> {
+}>): Promise<Readonly<{ baseUrl: string; version: string | null; keptInstalledVersion?: string }>> {
     const references = resolvePersonalHomeUpdateRecoveryReferences({ layout: params.layout, record: params.record });
     const cleanup = async () => {
         await rm(references.runtimeBackupRoot, { recursive: true, force: true });
@@ -1554,7 +1555,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     cleanupLegacyServiceBeforeInstall?: () => Promise<void>;
 }>, rootMigrationSource: RelayRuntimeInstallRootMigrationSource | null,
     defaults: ReturnType<typeof resolveRelayRuntimeDefaults>,
-): Promise<Readonly<{ baseUrl: string; version: string | null }>> {
+): Promise<Readonly<{ baseUrl: string; version: string | null; keptInstalledVersion?: string }>> {
     const platform = (String(params.platform ?? '').trim() || process.platform) as NodeJS.Platform;
     const homeDir = String(params.homeDir ?? '').trim() || homedir();
     const mode = params.mode === 'system' ? 'system' : 'user';
@@ -1683,6 +1684,20 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             onDatabaseUpgradeLine: params.onDatabaseUpgradeLine,
             runMigrationCommand: params.runMigrationCommand,
         });
+    }
+
+    if (params.version && existsSync(join(incumbentInstallRoot, 'bin', serverBinaryName))) {
+        const incumbent = tryParseJsonObject(await readFile(incumbentStatePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return '';
+            throw error;
+        }));
+        const installedVersion = typeof incumbent?.version === 'string' ? incumbent.version : null;
+        if (installedVersion
+            && typeof incumbent?.baseUrl === 'string' && incumbent.baseUrl
+            && compareSemVer(installedVersion, params.version) !== null
+            && compareVersions(installedVersion, params.version) > 0) {
+            return { baseUrl: incumbent.baseUrl, version: installedVersion, keptInstalledVersion: installedVersion };
+        }
     }
 
     if (!existsSync(params.serverBinaryPath)) {

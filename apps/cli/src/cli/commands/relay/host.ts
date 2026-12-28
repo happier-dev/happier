@@ -28,8 +28,15 @@ type RelayHostStatusJson = Readonly<{
 type RelayHostInstallJson = Readonly<{
   relayUrl: string;
   mode: 'user' | 'system';
+  /** The newer version already installed, when this install changed nothing. */
+  keptInstalledVersion?: string;
 }>;
 
+function describeInstalledHome(installed: RelayHostInstallJson): string {
+  return installed.keptInstalledVersion
+    ? `A newer version (${installed.keptInstalledVersion}) is already installed here. Nothing was changed.`
+    : 'Home installed';
+}
 
 function normalizeRelayUrlForComparison(raw: string): string {
   const value = String(raw ?? '').trim();
@@ -778,7 +785,7 @@ export async function runRelayHostSubcommand(
           steps.info('- [..] Installing the Home over SSH');
           try {
             const installed = await engine.installOrUpdate(installParams);
-            steps.stop('✓', 'Home installed');
+            steps.stop('✓', describeInstalledHome(installed));
             return installed;
           } catch (error) {
             steps.stop('x', 'Installing the Home over SSH');
@@ -835,7 +842,7 @@ export async function runRelayHostSubcommand(
                 ...installParams,
                 selfHostRelayBinaryOverride: serverBinaryPath,
               }),
-              () => 'Home installed',
+              describeInstalledHome,
             );
           } finally {
             await prepared.cleanup().catch(reportTempDirCleanupFailure);

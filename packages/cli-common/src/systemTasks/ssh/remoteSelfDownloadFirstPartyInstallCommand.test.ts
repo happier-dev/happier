@@ -20,6 +20,25 @@ import {
 } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
 describe('remote self-download first-party installer command', () => {
+  it.each([
+    { channel: 'stable', tag: 'cli-stable', folder: '.happier' },
+    { channel: 'dev', tag: 'cli-dev', folder: '.happier' },
+    { channel: 'alpha', tag: 'cli-alpha', folder: '.happier-alpha' },
+  ] as const)('requests $tag and places the SSH install in $folder', async ({ channel, tag, folder }) => {
+    const requested: string[] = [];
+    await expect(resolveRemoteSelfDownloadFirstPartyInstallPlan({
+      componentId: 'happier-cli', channel, os: 'linux', arch: 'x64',
+      fetchImpl: async (url) => {
+        requested.push(new URL(String(url)).pathname);
+        return Response.json({ assets: [] });
+      },
+      runRemoteText: async () => { throw new Error('Missing assets must prevent guest downloads'); },
+    })).rejects.toThrow(/missing checksums/);
+    expect(requested).toEqual([`/repos/happier-dev/happier/releases/tags/${tag}`]);
+    expect(resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel, versionId: '0.3.0' }).remoteHomeDir)
+      .toBe(`$HOME/${folder}`);
+  });
+
   it('uses the same release source for version selection and exact-tag lookup', async () => {
     const requests: Array<{ path: string | undefined; authorized: boolean; agent: string | undefined }> = [];
     const server = createServer((request, response) => {
@@ -143,7 +162,7 @@ describe('remote self-download first-party installer command', () => {
       if (!address || typeof address === 'string') throw new Error('Expected an HTTP listener');
       const origin = `http://127.0.0.1:${address.port}`;
       if (request.url === '/release' && status !== null) {
-        response.writeHead(status, { location: `http://127.0.0.2:${address.port}/release-complete` }).end();
+        response.writeHead(status, { location: 'https://releases.example.test/release-complete' }).end();
         return;
       }
       response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ assets: [
@@ -161,8 +180,11 @@ describe('remote self-download first-party installer command', () => {
       const fetchImpl: typeof fetch = async (url, init) => {
         if (String(url).includes('/checksums.txt')) throw new TypeError('Asset download blocked by CORS');
         requestedMetadata.push(String(url));
-        return await fetch(String(url).startsWith('https://api.github.com/')
-          ? `http://127.0.0.1:${address.port}/release` : url, init);
+        const requestUrl = new URL(String(url));
+        // Preserve the logical HTTPS origins observed by the redirect policy.
+        if (requestUrl.hostname === 'api.github.com') return await fetch(`${origin}/release`, init);
+        if (requestUrl.hostname === 'releases.example.test') return await fetch(`${origin}${requestUrl.pathname}`, init);
+        return await fetch(url, init);
       };
       const plan = await resolveRemoteSelfDownloadFirstPartyInstallPlan({
         componentId: 'happier-cli', os: 'linux', arch: 'x64', githubToken: 'synthetic-test-credential', fetchImpl, minisignPublicKey,
@@ -306,13 +328,19 @@ describe('remote self-download first-party installer command', () => {
             ...process.env, HOME: home, HAPPIER_TEST_PAYLOAD_INSTALL_BOOTS: boots, PATH: options?.path ?? process.env.PATH,
           } });
         };
+        const installFolder = channel === 'alpha' ? '.happier-alpha' : '.happier';
         const guest = join(root, 'guest with spaces');
+        if (channel === 'alpha') {
+          await mkdir(join(guest, '.happier'), { recursive: true });
+          await writeFile(join(guest, '.happier', 'stable-data'), 'stable');
+        }
         const reference = join(root, 'reference');
         expect(readRemoteFirstPartyPromotionMetadata((await install(guest, '1.2.3', true)).stdout))
           .toEqual({ promotionBranch: 'shell' });
         expect(await readdir(root)).not.toContain('boots');
         await install(reference, '1.2.3', false);
-        expect(await contents(join(guest, '.happier'))).toEqual(await contents(join(reference, '.happier')));
+        expect(await contents(join(guest, installFolder))).toEqual(await contents(join(reference, installFolder)));
+        if (channel === 'alpha') expect(await readdir(join(guest, '.happier'))).toEqual(['stable-data']);
         expect(await readFile(boots, 'utf8')).toBe('self __install-payload\n');
 
         const layout = resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel, versionId: '1.2.4' });
@@ -477,5 +505,36 @@ describe('remote self-download first-party installer command', () => {
       runRemoteText: async command => ({ status: 0, stdout: command.includes('.minisig')
         ? 'invalid minisign payload' : `${'c'.repeat(64)}  happier-v1.2.3-linux-x64.tar.gz\n`, stderr: '' }),
     })).rejects.toThrow('[native-ssh-bootstrap] release checksums signature verification failed');
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    { keepNewer: true, expectedVersion: '0.3.8' },
+    { keepNewer: false, expectedVersion: '0.2.9' },
+  ])('uses $expectedVersion when rolling setup is $keepNewer', async ({ keepNewer, expectedVersion }) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-ssh-retain-version-'));
+    const layout = resolveRemoteFirstPartyInstallLayout({
+      componentId: 'happier-cli', channel: 'stable', remoteHomeDir: home, versionId: 'home-payload-digest',
+    });
+    try {
+      await mkdir(layout.versionDir, { recursive: true });
+      await symlink(layout.versionDir, layout.currentPath);
+      await writeFile(layout.binaryPath, '#!/bin/sh\nprintf "0.3.8\\n"\n', { mode: 0o755 });
+      const run = promisify(execFile);
+      const result = await executeRemoteSelfDownloadFirstPartyInstallPlan({
+        componentId: 'happier-cli', channel: 'stable', remoteHomeDir: home, keepNewer,
+        plan: {
+          binaryPath: layout.binaryPath, versionId: '0.2.9', source: 'cli-stable',
+          command: `printf '#!/bin/sh\\nprintf "0.2.9\\\\n"\\n' > '${layout.binaryPath}'`,
+        },
+        runRemoteText: async command => {
+          const output = await run('/bin/sh', ['-c', command]);
+          return { status: 0, ...output };
+        },
+      });
+      expect(result.status).toBe(0);
+      expect((await run(layout.binaryPath, ['--version'])).stdout.trim()).toBe(expectedVersion);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 });

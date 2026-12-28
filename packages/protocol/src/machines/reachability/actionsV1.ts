@@ -1,5 +1,6 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { MachineDaemonPublicReleaseChannelLabelSchema } from '../ownership/daemonOwnership.js';
 import { accessProviderRefsEqualV1, AccessProviderRefV1Schema, AccessProviderRouteV1Schema, AccessProviderSelectionV1Schema } from '../../plugins/contributions/accessProviders.js';
 import { RelayAccessTaskSnapshotV1Schema } from '../../system/tasks/relayAccessConfigV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -17,7 +18,7 @@ const revision = () => z.number().check(z.int(), z.nonnegative());
 const digest = () => z.string().check(z.regex(/^[a-f0-9]{64}$/u));
 const target = () => ({ serverId: z.optional(text()), machineId: text() });
 export const MachineHomeRelayTargetV1Schema = lazyZodSchema(() => z.strictObject({
-  channel: z.enum(['stable', 'preview', 'dev']), mode: z.enum(['user', 'system']),
+  channel: MachineDaemonPublicReleaseChannelLabelSchema, mode: z.enum(['user', 'system']),
 }));
 export type MachineHomeRelayTargetV1 = z.infer<typeof MachineHomeRelayTargetV1Schema>;
 export const MachineReachabilityChangeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

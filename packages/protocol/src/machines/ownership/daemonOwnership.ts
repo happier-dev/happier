@@ -7,7 +7,8 @@ import {
 
 export const MACHINE_OWNER_CONFLICT_ERROR = 'machine-owner-conflict' as const;
 
-export const MACHINE_DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS = ['stable', 'preview', 'dev'] as const;
+/** Wire copy of `listPublicReleaseRingLabels()`; the release-runtime catalog owns the list. */
+export const MACHINE_DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS = ['stable', 'preview', 'dev', 'alpha'] as const;
 export const MachineDaemonPublicReleaseChannelLabelSchema = lazyZodSchema(() => z.enum(MACHINE_DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS));
 
 export const MACHINE_DAEMON_STARTUP_SOURCE_VALUES = [

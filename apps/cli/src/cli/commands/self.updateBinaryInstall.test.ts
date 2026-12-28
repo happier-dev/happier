@@ -136,6 +136,7 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     'HAPPIER_RELEASE_RING',
     'HAPPIER_RELEASE_CHANNEL',
     'HAPPIER_CLI_UPDATE_CHECK',
+    'PATH',
   ]);
   let homeDir = '';
 
@@ -304,6 +305,29 @@ describe.skipIf(process.platform === 'win32')('happier self update for binary in
     const cache = JSON.parse(readFileSync(join(homeDir, 'cache', 'update.json'), 'utf8'));
     expect(cache.latest).toBeNull();
     expect(cache.updateAvailable).toBe(false);
+  });
+
+  it('looks up and offers the alpha npm dist-tag for an alpha npm install', async () => {
+    const npm = join(releaseState.scratchDir, 'npm');
+    writeFileSync(npm, '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\nprintf "%s\\n" "99.0.0-alpha.1"\n', 'utf8');
+    chmodSync(npm, 0o755);
+    envScope.patch({ PATH: `${releaseState.scratchDir}:${process.env.PATH ?? ''}` });
+    const invokedPath = '/usr/local/lib/node_modules/@happier-dev/cli/bin/happier.mjs';
+    await runSelf({ invokedPath, rawArgv: ['halpha', 'self', 'check', '--quiet'] });
+    expect(readFileSync(`${npm}.args`, 'utf8').trim().split('\n')).toEqual(['view', '@happier-dev/cli@alpha', 'version']);
+
+    const result = await runSelf({ invokedPath, rawArgv: ['halpha', 'self', 'update'] });
+    expect(result.logs).toContain('npm install -g @happier-dev/cli@alpha');
+    expect(releaseState.prepared).toEqual([]);
+  });
+
+  it('names the owning Homebrew formula of an alpha executable', async () => {
+    const result = await runSelf({
+      invokedPath: '/opt/homebrew/Cellar/happier@alpha/0.3.1-alpha.1/bin/halpha',
+      rawArgv: ['halpha', 'self', 'update'],
+    });
+    expect(result.logs).toMatch(/brew upgrade happier@alpha(?:\s|$)/u);
+    expect(releaseState.prepared).toEqual([]);
   });
 
   it('leaves a Homebrew install to Homebrew and names its update command', async () => {

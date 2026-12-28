@@ -4,7 +4,7 @@ import { ManagedSshHostKeyEvidenceV1Schema, type ManagedSshHostKeyEvidenceV1 } f
 import { HomeOwnerClaimAccountIdV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { SystemTaskJsonValueSchema } from '@happier-dev/protocol/system/tasks/spec';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonValue } from '@happier-dev/protocol';
-import { getReleaseRingPublicLabel, listPublicReleaseRingLabels, normalizePublicReleaseRingLabel, resolvePublicReleaseRingIdForLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, listPublicReleaseRingLabels, normalizePublicReleaseRingId, type PublicReleaseRingId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
@@ -38,18 +38,12 @@ export interface SystemTaskSshConnectionConfig {
   hostKeyEvidence?: ManagedSshHostKeyEvidenceV1;
 }
 
-export type RelayRuntimeTaskRing = Exclude<PublicReleaseRingId, 'alpha'>;
-export type RelayRuntimeTaskChannel = ReturnType<typeof getReleaseRingPublicLabel<RelayRuntimeTaskRing>>;
-/** Every channel a relay runtime can be installed on. */
-export const RELAY_RUNTIME_TASK_CHANNELS: readonly RelayRuntimeTaskChannel[] = listPublicReleaseRingLabels().filter(label => label !== 'alpha');
+export type RelayRuntimeTaskRing = PublicReleaseRingId;
+export type RelayRuntimeTaskChannel = PublicReleaseRingLabel;
+export const RELAY_RUNTIME_TASK_CHANNELS = listPublicReleaseRingLabels();
 
-export function readRelayRuntimeTaskRing(raw: unknown): RelayRuntimeTaskRing | '' {
-  const label = normalizePublicReleaseRingLabel(raw);
-  const ring = label && resolvePublicReleaseRingIdForLabel(label);
-  if (ring === 'alpha') {
-    throw new SystemTaskExecutionError('unsupported', 'Homes are not available on the alpha channel yet. Choose another channel: --channel stable for `relay host` and `home` commands, or `relay set --local-channel stable` to use a Home on this computer.');
-  }
-  return ring;
+export function readRelayRuntimeTaskRing(raw: unknown): PublicReleaseRingId | '' {
+  return normalizePublicReleaseRingId(raw);
 }
 
 export function readRelayRuntimeTaskChannel(raw: unknown): RelayRuntimeTaskChannel | '' {
@@ -111,7 +105,7 @@ type RelayRuntimeStatusResult = Readonly<{
 export type RelayRuntimeKindDeps = Readonly<{
   readStatus: (params: RelayRuntimeTaskParams) => Promise<RelayRuntimeStatusSnapshot>;
   checkHealth: (params: Readonly<{ baseUrl: string }>) => Promise<boolean>;
-  installOrUpdate: (params: RelayRuntimeTaskParams) => Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>>;
+  installOrUpdate: (params: RelayRuntimeTaskParams) => Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system'; keptInstalledVersion?: string }>>;
   control: (params: RelayRuntimeTaskParams & Readonly<{ action: 'start' | 'stop' | 'restart' | 'uninstall' }>) => Promise<void>;
   reconcilePersonalHomeRestore?: (
     params: RelayRuntimeTaskParams,

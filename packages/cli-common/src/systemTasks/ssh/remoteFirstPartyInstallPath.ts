@@ -1,4 +1,4 @@
-import { normalizePublicReleaseRingId, PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingCatalogEntry, normalizePublicReleaseRingId, PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { MACHINE_PROVISIONER_NATIVE_STDERR_MAX_LENGTH_V1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
@@ -35,9 +35,9 @@ function normalizeBootstrapReleaseChannel(raw: unknown): PublicReleaseRingId {
 
 const RETENTION_OBSERVATION_UNAVAILABLE = 'happier_retention_observation_unavailable';
 
-export function normalizeRemoteFirstPartyHomeDir(raw: unknown): string {
+export function normalizeRemoteFirstPartyHomeDir(raw: unknown, channel: PublicReleaseRingId = 'stable'): string {
   const trimmed = String(raw ?? '').trim();
-  const normalized = trimmed || '$HOME/.happier';
+  const normalized = trimmed || `$HOME/${getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier'}`;
   if (normalized === '~') {
     return '$HOME';
   }
@@ -110,7 +110,7 @@ export function resolveRemoteFirstPartyInstallLayout(params: Readonly<{
     componentId: params.componentId,
     channel,
   });
-  const remoteHomeDir = normalizeRemoteFirstPartyHomeDir(params.remoteHomeDir);
+  const remoteHomeDir = normalizeRemoteFirstPartyHomeDir(params.remoteHomeDir, channel);
   const installRoot = `${remoteHomeDir}/${variant.installRootName}`;
   const versionsDir = `${installRoot}/versions`;
   const currentPath = `${installRoot}/current`;
@@ -367,6 +367,23 @@ export async function pruneRemoteFirstPartyVersions(params: Readonly<{
     warnFirstPartyRetentionObservationUnavailable(params.onWarning);
   }
   return { retainedVersionCount: evaluation.retainedVersionCount };
+}
+
+/** The selected install path already identifies the component and release ring. */
+export async function readNewerRemoteFirstPartyVersion(params: Readonly<{
+  layout: RemoteFirstPartyInstallLayout;
+  candidateVersion: string;
+  runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string }>>;
+}>): Promise<string | undefined> {
+  const exactVersion = new RegExp(`^${MANAGED_GUEST_CLI_EXACT_VERSION_PATTERN}$`);
+  if (!exactVersion.test(params.candidateVersion)) return undefined;
+  const binary = quoteRemotePathWithHomeExpansion(params.layout.binaryPath);
+  // A Home-supplied CLI uses the archive digest as its install version ID.
+  const result = await params.runRemoteText(`if [ -x ${binary} ]; then ${binary} --version; fi`);
+  const installedVersion = result.stdout.trim();
+  if (result.status === 0 && exactVersion.test(installedVersion)
+    && compareVersions(installedVersion, params.candidateVersion) > 0) return installedVersion;
+  return undefined;
 }
 
 export function resolveRemoteInstalledFirstPartyBinaryPath(params: Readonly<{

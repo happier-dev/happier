@@ -5,14 +5,10 @@ import { type InteractiveSystemTaskContext, type InteractiveSystemTaskKind } fro
 import type { LocalCliUpdateFact } from '../executors/cliUpdateFact.js';
 import { waitForMachineOnline } from '../executors/enrollMachineFlowExecutor.js';
 
-/** Local desktop setup shares one Home folder and terminal command, which the isolated alpha install does not use. */
-export type DaemonServiceTaskChannel = Exclude<PublicReleaseRingLabel, 'alpha'>;
+export type DaemonServiceTaskChannel = PublicReleaseRingLabel;
 
 export function readDaemonServiceTaskChannel(raw: unknown): DaemonServiceTaskChannel {
   const channel = normalizePublicReleaseRingLabel(raw);
-  if (channel === 'alpha') {
-    throw new SystemTaskExecutionError('unsupported', 'Alpha is unavailable for local setup and background service tasks.');
-  }
   if (!channel) {
     throw new SystemTaskExecutionError('invalid_params', `Unsupported channel: ${String(raw)}`);
   }

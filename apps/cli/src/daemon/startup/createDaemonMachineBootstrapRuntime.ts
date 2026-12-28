@@ -613,7 +613,7 @@ export function createDaemonMachineBootstrapRuntime(
       const apiMachine = await params.api.machineSyncClient(registeredMachine, {
             runtimeId: params.runtimeId,
             cliVersion: packageJson.version,
-            ...(params.publicReleaseChannel === 'alpha' ? {} : { publicReleaseChannel: params.publicReleaseChannel }),
+            publicReleaseChannel: params.publicReleaseChannel,
             startupSource: params.startupSource,
             serviceManaged: params.startupSource === 'background-service',
             ...(params.serviceLabel ? { serviceLabel: params.serviceLabel } : null),

@@ -364,6 +364,7 @@ export type RelayHostEngine = Readonly<{
   installOrUpdate: (params: RelayRuntimeTaskParams) => Promise<Readonly<{
     relayUrl: string;
     mode: 'user' | 'system';
+    keptInstalledVersion?: string;
     purpose?: ManagedRelayPurpose;
     canonicalServerUrl?: string;
     layout?: PersonalHomeRuntimeLayout;
@@ -450,15 +451,11 @@ function normalizeMode(raw: unknown): 'user' | 'system' {
 }
 
 function listOtherRelayChannels(channel: RelayTaskRing): readonly RelayTaskRing[] {
-  return PUBLIC_RELEASE_RING_IDS.filter((candidate): candidate is RelayTaskRing => candidate !== 'alpha' && candidate !== channel);
+  return PUBLIC_RELEASE_RING_IDS.filter(candidate => candidate !== channel);
 }
 
 function resolveRemoteHomeDirForRuntime(): string {
   return '$HOME';
-}
-
-function resolveRemoteHomeDirForComponents(): string {
-  return '$HOME/.happier';
 }
 
 function buildRelayRuntimeServiceSpec(params: Readonly<{
@@ -1687,6 +1684,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
   async function installLocal(parsed: RelayRuntimeTaskParams): Promise<Readonly<{
     relayUrl: string;
     mode: 'user' | 'system';
+    keptInstalledVersion?: string;
     purpose?: ManagedRelayPurpose;
     canonicalServerUrl?: string;
     layout?: PersonalHomeRuntimeLayout;
@@ -2029,6 +2027,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     return {
       relayUrl: String(local.baseUrl ?? '').trim() || `http://127.0.0.1:${defaults.serverPort}`,
       mode,
+      ...(local.keptInstalledVersion ? { keptInstalledVersion: local.keptInstalledVersion } : {}),
       ...(purpose ? {
         purpose,
         ...(purpose.kind === 'personal-home' ? {
@@ -2258,17 +2257,16 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     };
   }
 
-  async function installRemote(params: Readonly<{ parsed: RelayRuntimeTaskParams; ssh: SystemTaskSshConnectionConfig }>): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
+  async function installRemote(params: Readonly<{ parsed: RelayRuntimeTaskParams; ssh: SystemTaskSshConnectionConfig }>): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system'; keptInstalledVersion?: string }>> {
     const knownHostsMode: 'app' | 'system' = params.ssh.knownHostsPath ? 'app' : 'system';
     const channel = normalizeChannel(params.parsed.channel);
     const mode = normalizeMode(params.parsed.mode);
 
-    await deps.installRemoteComponent({
+    const installedCli = await deps.installRemoteComponent({
       componentId: 'happier-cli',
       channel,
       ssh: params.ssh,
       knownHostsMode,
-      remoteHomeDir: resolveRemoteHomeDirForComponents(),
       ...(params.parsed.signal ? { signal: params.parsed.signal } : {}),
     });
 
@@ -2281,7 +2279,6 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           channel,
           ssh: params.ssh,
           knownHostsMode,
-          remoteHomeDir: resolveRemoteHomeDirForComponents(),
           localBinaryPath: localServerOverride,
           ...(params.parsed.signal ? { signal: params.parsed.signal } : {}),
         })
@@ -2308,6 +2305,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         label: 'relay.runtime.install',
         serverUrl: DEFAULT_HAPPIER_CLOUD_SERVER_URL,
         channel: getReleaseRingPublicLabel(channel),
+        installedBinaryPath: installedCli.binaryPath,
         data: {
           relayRuntimeMode: mode,
           relayRuntimeEnv: { ...params.parsed.env, ...purposeEnv },
@@ -2322,7 +2320,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const envelope = parseJsonLinesBestEffort<{
       ok?: unknown;
       kind?: unknown;
-      data?: { relayUrl?: unknown; mode?: unknown };
+      data?: { relayUrl?: unknown; mode?: unknown; keptInstalledVersion?: unknown };
       error?: { message?: unknown };
     }>(result.stdout);
     if (result.status !== 0 || envelope?.ok !== true || envelope.kind !== 'relay_host_install') {
@@ -2344,7 +2342,8 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       throw new Error('The remote computer’s Home installer returned an unsupported response');
     }
 
-    return { relayUrl, mode: installedMode };
+    const kept = envelope.data?.keptInstalledVersion;
+    return { relayUrl, mode: installedMode, ...(typeof kept === 'string' && kept ? { keptInstalledVersion: kept } : {}) };
   }
   async function assertRemoteRelayRuntimeHealthy(params: Readonly<{
     deps: RelayHostEngineDeps;
