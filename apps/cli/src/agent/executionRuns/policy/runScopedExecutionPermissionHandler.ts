@@ -91,7 +91,7 @@ export function createRunScopedExecutionPermissionHandler(params: Readonly<{
         causalPermissionAuthority: ownTurn,
         actionRequestAttributionV1: undefined,
         followsSessionPolicy: undefined,
-        readRunInteractionMode: () => 'deny_in_own_turn' as const,
+        readRunInteractionMode: params.readInteractionMode ?? (() => 'interaction_unavailable'),
       } : params.readInteractionMode && !(isHostOccurrenceQuestion(toolName, context) && params.parentSessionId !== null)
         ? { readRunInteractionMode: params.readInteractionMode }
         : {}),
