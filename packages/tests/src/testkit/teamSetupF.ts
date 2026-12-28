@@ -163,13 +163,14 @@ export async function startTeamSetupFFixture(params: Readonly<{
         options?: Readonly<{
           target?: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>['agentTarget'];
           permissionMode?: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>['permissionMode'];
+          connectedServices?: NonNullable<Parameters<typeof core.assertKnownGoodSessionControl>[2]>['connectedServices'];
           useApprovalProfileDefaults?: boolean;
           prompt?: string;
           assistantSubstring?: string;
         }>) {
         const control = await core.assertKnownGoodSessionControl(account, machine, {
           agentTarget: options?.target, permissionMode: options?.permissionMode,
-          useApprovalProfileDefaults: options?.useApprovalProfileDefaults,
+          connectedServices: options?.connectedServices, useApprovalProfileDefaults: options?.useApprovalProfileDefaults,
         });
         const execute = await core.resolveSessionControlExecute(account, machine);
         const sent = await execute('session.message.send', {

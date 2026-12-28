@@ -11,6 +11,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionPermissionMode } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
+import type { SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
   PROJECT_ACCOUNT_ROWS_ROUTE_V1,
@@ -25,6 +26,7 @@ import { decodeStoredCredentials, type StoredCredentials } from '../../../../../
 import { createCliActionExecutorFromCredentials } from '../../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { observeSessionSocketEvents } from '../../../../../apps/cli/src/session/transport/socket/sessionSocketAgentState';
 import { collectReviewedApproval } from '../sessionMcpAgent';
+import { joinSessionStart } from '../joinSessionStart';
 import { acquireRequesterAccountEncryptionCurrentness, sameRequesterAccountEncryptionCurrentness } from '../../../../../apps/cli/src/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '../../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { bootstrapAccountSettingsContext } from '../../../../../apps/cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -474,6 +476,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
       options: Readonly<{
         agentTarget?: AgentExecutionTargetV1;
         permissionMode?: SessionPermissionMode;
+        connectedServices?: SessionSpawnNewActionInputV2['connectedServices'];
         useApprovalProfileDefaults?: boolean;
         surface?: 'person';
       }> = {}) {
@@ -482,7 +485,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
       const execute: Awaited<ReturnType<typeof resolveSessionControlExecute>> = options.surface === 'person'
         ? (actionId, input, context) => account.withPersonActionClient(run => run(actionId, input, context), { surface: 'coreAction' })
         : await resolveSessionControlExecute(account, machine);
-      const result = await execute('session.spawn_new', {
+      const started = await execute('session.spawn_new', {
         executionTarget: machine.target,
         directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
@@ -490,8 +493,9 @@ export async function startProjectDaemonFixture(params: Readonly<{
         ...(options.useApprovalProfileDefaults ? {} : { approvalProfileId: null }),
         configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
           permissionIntent: { value: permissionMode, updatedAtMs }, options: {} },
-        connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+        connectedServices: options.connectedServices ?? { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
       });
+      const result = await joinSessionStart({ executeAsPerson: execute }, machine.target.serverId, started);
       if (!result.ok) {
         const failedRequests = requestProxy?.entries().filter(request => request.statusCode !== null && request.statusCode >= 400)
           .map(({ method, path, statusCode }) => ({ method, path: new URL(path, server.baseUrl).pathname, statusCode }));
