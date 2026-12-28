@@ -15,7 +15,7 @@ import { MemoryCollection } from '../../channels/src/testkit/memoryCollection.js
 import { createCurrentConversationConnectionFixture } from '../../channels/src/testkit/currentConnectionFixture.js';
 import { createConversationOutwardDeliveryCollectionStore, type ConversationOutwardDeliveryObligation } from '../../channels/src/outwardDelivery.js';
 import { deliverConversationOutwardDeliveryThroughProviderAction, reconcileConversationOutwardDeliveryAttemptThroughProviderAction } from '../../channels/src/outwardDeliveryProviderActions.js';
-import { EmailTransportsContributionProtocolV1 as protocol, EmailTransportFetchRawInputV1Schema,
+import { EmailTransportsContributionProtocolV1 as protocol, EmailTransportFetchRawInputV1Schema, EmailTransportListSinceInputV1Schema,
   EmailTransportSubmitRawInputV1Schema, EmailTransportFindSentInputV1Schema,
   type EmailTransportSubmitRawInputV1 } from '../src/transports.js';
 import { ConversationTransportFactReportInputV1Schema, type ConversationTransportFactReportInputV1,
@@ -35,6 +35,7 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
   const messages = new Map<string, Uint8Array>([['opaque-incoming', incoming], ['<incoming@example.com>', incoming]]);
   const facts: ConversationTransportFactReportInputV1[] = [];
   const connectionReadRequests: string[] = [];
+  const fetchRequests: string[] = [];
   let refs = ['opaque-incoming'];
   let forceNotFound = false;
   let retainedCatalog: ReturnType<PluginTestkit['readTargetedContributionFixture']> | undefined;
@@ -50,10 +51,16 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
       surfaces: role === 'fetchRaw' ? [...d.surfaces, 'cli' as const] : d.surfaces, dangerLevel: d.dangerLevel, run };
   }
   const transportPlugin = definePlugin({ id: 'acme.email.fixture', version: '0.0.0', actions: {
-    list: transportAction('listSince', async () => ({ kind: 'batch', refs, checkpointAfterBatch: { position: refs.length === 0 ? 0 : 1 } })),
+    list: transportAction('listSince', async input => {
+      const { checkpoint } = EmailTransportListSinceInputV1Schema.parse(input);
+      const consumed = checkpoint !== null && typeof checkpoint === 'object' && 'position' in checkpoint
+        && checkpoint.position === 1;
+      return { kind: 'batch', refs: consumed ? [] : refs, checkpointAfterBatch: { position: consumed || refs.length > 0 ? 1 : 0 } };
+    }),
     fetch: transportAction('fetchRaw', async (input): Promise<JsonValue> => {
       if (fetchFailure !== undefined) throw fetchFailure;
       const { ref } = EmailTransportFetchRawInputV1Schema.parse(input);
+      fetchRequests.push(ref);
       const raw = lookupOverride ?? messages.get(ref) ?? sent.get(ref);
       return raw ? { kind: 'raw', mimeBase64: Buffer.from(raw).toString('base64'), receivedAtMs } : { kind: 'notReady', reason: 'unsupported' };
     }),
@@ -203,7 +210,7 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
   } });
   channels = await createPluginTestkit({ manifest: channelsPlugin.manifest, module: channelsPlugin, actionTargets: [email],
     targetedContributionContributors: [email] });
-  return { sent, submissions, facts, connectionReadRequests, receivedAtMs, email, state, materializationRef, setInvocationTime(value: number) { invokedAtMs = value; },
+  return { sent, submissions, facts, connectionReadRequests, fetchRequests, receivedAtMs, email, state, materializationRef, setInvocationTime(value: number) { invokedAtMs = value; },
     setAmbiguous(value: boolean) { ambiguous = value; }, replaceFetched(raw: Uint8Array) { lookupOverride = raw; },
     setFetchFailure(error: unknown) { fetchFailure = error; },
     setSubmitFailure(error: unknown) { submitFailure = error; },

@@ -70,11 +70,13 @@ Failed Sent copies are not retained for later retry.
 If a received message can't be read because of a temporary problem on the
 machine, such as the mail parser failing to load during an update, the poll
 fails as a retryable error and keeps the previous checkpoint. The same message
-is read again on the next retry, and no Agent turn starts from it. Mail that is
-malformed, or that the parser rejects for exceeding its content limits, is
-refused for good. Replies and attachment reads follow the same rule: a
-temporary failure is retried, and no reply is sent until the original message
-can be read.
+is read again on the next retry, and no Agent turn starts from it. In current
+development source, malformed mail and mail that exceeds parser content or
+Channels identifier limits are treated as unsupported. Both IMAP and
+contributed transports continue processing the batch and advance the checkpoint. An
+unreadable mailbox copy received through Resend also settles as unsupported.
+Replies and attachment reads retry temporary failures. A reply is sent only
+after the original message can be read.
 
 Keep the existing connection when updating Happier or the Email plugin. In the
 current development source it follows the admitted Email provider on the same

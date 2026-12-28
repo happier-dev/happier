@@ -75,7 +75,20 @@ export function inboundEmailContentOptions(config: EmailConfig, bindings: Conver
   };
 }
 
-export async function parseProviderEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
+export async function parseInboundEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
+  context: PluginInvocationContext): Promise<ParsedEmail | PluginError> {
+  return runEmailParser(async () => {
+    try {
+      return await parseEmail(raw, options);
+    } catch (error) {
+      if (!isEmailMessageParseError(error)) throw error;
+      context.services.logger?.warn('[Email] skipping broken email message', { code: 'email_message_parse_failed' });
+      return emptyParsedEmail();
+    }
+  }, context);
+}
+
+async function parseProviderEmail(raw: Uint8Array, options: Parameters<typeof parseEmail>[1],
   context: PluginInvocationContext): Promise<ParsedEmail | PluginError> {
   return runEmailParser(() => parseEmail(raw, options), context);
 }
@@ -226,19 +239,8 @@ export async function pollEmailObservations(input: unknown, context: PluginInvoc
   const observations: Array<Extract<ConversationPollResultV1, { kind: 'batch' }>['observations'][number]> = [];
   const missingMarkerSenders: Array<{ endpoint: ConversationResolvedEndpointV1; principalId: string }> = [];
   const processRawMessage = async (ref: string, rawBytes: Buffer, receivedAtMs: number): Promise<void> => {
-    let mail: ParsedEmail;
-    try {
-      mail = await parseEmail(rawBytes, contentOptions);
-    } catch (error) {
-      if (isEmailMessageParseError(error)) {
-        context.services.logger?.warn('[Email] skipping broken email message in poll batch', { code: 'email_message_parse_failed' });
-        mail = emptyParsedEmail();
-      } else {
-        const parsedError = await runEmailParser(async () => { throw error; }, context);
-        if (isPluginError(parsedError)) throw parsedError;
-        throw error;
-      }
-    }
+    const mail = await parseInboundEmail(rawBytes, contentOptions, context);
+    if (isPluginError(mail)) throw mail;
     const trust = evaluateEmailTrust({ ...mail, strategy: config.trustStrategy });
     const { entry, actor, endpointId } = projectEmailObservation({ mail, mailbox: config.mailbox, trust,
       receivedAtMs, fallbackMessageId: ref, transport: { kind: 'poll' } });

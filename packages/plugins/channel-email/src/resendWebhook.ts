@@ -8,9 +8,10 @@ import {
   parseConversationConnectionWebhookSourceInstanceIdV1, type ConversationProviderFailureV1,
 } from '@happier-dev/channels-protocol/v1';
 
-import { fetchMail, inboundEmailContentOptions, parseProviderEmail, readEmailConnectionConfig } from './channelActions.js';
+import { fetchMail, inboundEmailContentOptions, parseInboundEmail, readEmailConnectionConfig } from './channelActions.js';
 import { EMAIL_CHANNEL_ACTION_IDS, EMAIL_CHANNEL_PLUGIN_ID, EMAIL_RESEND_WEBHOOK_ID } from './constants.js';
 import { normalizeEmailAddress } from './email/address.js';
+import { emptyParsedEmail } from './email/parse.js';
 import { projectEmailObservation } from './email/observation.js';
 import { evaluateEmailTrust } from './email/trust.js';
 import { readEmailTransport } from './transportInvocation.js';
@@ -75,11 +76,14 @@ export async function receiveResendEmail(
   // The receiving mailbox retains the same original that reply and attachment Actions address.
   const raw = await fetchMail(messageId, config, connection, transport, context);
   if (raw.kind !== 'raw') return providerFailure(raw);
-  const mail = await parseProviderEmail(Buffer.from(raw.mimeBase64, 'base64'), inboundEmailContentOptions(config, connection.bindings), context);
-  if (isPluginError(mail)) return { kind: mail.retryable ? 'retry' : 'deadLetter', code: mail.code };
-  if (mail.messageId !== messageId || mail.from === null || normalizeEmailAddress(mail.from) !== verified.from) {
+  const parsedMail = await parseInboundEmail(Buffer.from(raw.mimeBase64, 'base64'), inboundEmailContentOptions(config, connection.bindings), context);
+  if (isPluginError(parsedMail)) return { kind: parsedMail.retryable ? 'retry' : 'deadLetter', code: parsedMail.code };
+  if (parsedMail.messageId !== null
+    && (parsedMail.messageId !== messageId || parsedMail.from === null || normalizeEmailAddress(parsedMail.from) !== verified.from)) {
     return { kind: 'settled', disposition: 'ignored' };
   }
+  // With no Message-ID, mailbox headers cannot be correlated to the verified receipt.
+  const mail = parsedMail.messageId === null ? emptyParsedEmail() : parsedMail;
   // Resend attests its own copy. A matching Message-ID does not confer that trust on independently fetched mailbox bytes.
   const trust = evaluateEmailTrust({ ...mail, strategy: config.trustStrategy });
   const { entry, actor, endpointId } = projectEmailObservation({
