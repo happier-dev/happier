@@ -21,6 +21,7 @@ export type ClaudeUnifiedPromptAcceptance = Readonly<{
   acceptedAs: 'new_turn' | 'in_flight_steer';
   readinessAtInjection: TerminalInputReadinessV1;
   agentTurnId?: string;
+  acceptanceEvidenceId?: string;
 }>;
 
 export type ClaudeUnifiedProviderAcceptanceEvidence = Readonly<{
@@ -455,12 +456,16 @@ export function createClaudeUnifiedInputArbiter(
     };
   }
 
-  function withProviderTurnId(
+  function withProviderEvidence(
     acceptance: ClaudeUnifiedPromptAcceptance,
-    agentTurnId: string | null | undefined,
+    evidence: ClaudeUnifiedProviderAcceptanceEvidence | undefined,
   ): ClaudeUnifiedPromptAcceptance {
-    if (typeof agentTurnId !== 'string' || agentTurnId.trim().length === 0) return acceptance;
-    return { ...acceptance, agentTurnId: agentTurnId.trim() };
+    const agentTurnId = evidence?.agentTurnId?.trim();
+    return {
+      ...acceptance,
+      ...(agentTurnId ? { agentTurnId } : {}),
+      ...(evidence?.acceptanceEvidenceId ? { acceptanceEvidenceId: evidence.acceptanceEvidenceId } : {}),
+    };
   }
 
   function readProviderAcceptanceHolders(): readonly PendingProviderAcceptance[] {
@@ -504,7 +509,7 @@ export function createClaudeUnifiedInputArbiter(
       terminalCustodyAcceptances.shift();
       await acceptPrompt({
         ...terminalCustodyAcceptance,
-        acceptance: withProviderTurnId(terminalCustodyAcceptance.acceptance, evidence?.agentTurnId),
+        acceptance: withProviderEvidence(terminalCustodyAcceptance.acceptance, evidence),
       });
       return true;
     }
@@ -517,7 +522,7 @@ export function createClaudeUnifiedInputArbiter(
       submittedSteerAcceptances.shift();
       await acceptPrompt({
         ...submittedSteerAcceptance,
-        acceptance: withProviderTurnId(submittedSteerAcceptance.acceptance, evidence?.agentTurnId),
+        acceptance: withProviderEvidence(submittedSteerAcceptance.acceptance, evidence),
       });
       return true;
     }
@@ -531,7 +536,7 @@ export function createClaudeUnifiedInputArbiter(
       closeEvidence();
       providerAcceptanceObservedDuringInjection = {
         ...injecting,
-        acceptance: withProviderTurnId(injecting.acceptance, evidence?.agentTurnId),
+        acceptance: withProviderEvidence(injecting.acceptance, evidence),
       };
       // Native acceptance is authoritative even before the OS write returns.
       // Publish it now so subsequent native terminal evidence follows turn-start;
@@ -548,7 +553,7 @@ export function createClaudeUnifiedInputArbiter(
     queue.shift();
     await acceptPrompt({
       ...pending,
-      acceptance: withProviderTurnId(pending.acceptance, evidence?.agentTurnId),
+      acceptance: withProviderEvidence(pending.acceptance, evidence),
     });
     return true;
   }

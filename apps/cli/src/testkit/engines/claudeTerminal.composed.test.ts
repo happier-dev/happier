@@ -59,7 +59,12 @@ vi.mock('react-native-typography', async () => (
 ).createReactNativeTypographyMock());
 
 type TerminalVendor = SimulatedVendor & {
-  prompts: (VendorPrompt & { terminalMode: string })[];
+  prompts: (VendorPrompt & { terminalMode: string; promptId: string })[];
+  delayNextInterrupt(): void;
+  emitInterrupt(promptId: string): Promise<void>;
+  queueTerminalPrompt(text: string, busyPromptId: string): Promise<void>;
+  beforeNextPrompt(action: () => Promise<void>): void;
+  emitStop(promptId: string, lastAssistantMessage?: string): Promise<void>;
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
   readPermissionMode(): string;
   readModeCaptures(): number;
@@ -103,6 +108,8 @@ const withTerminal = (
   let resumed: string | null = null;
   let running = 0;
   let stops = 0;
+  let delayInterrupt = false;
+  let beforeNextPrompt: (() => Promise<void>) | undefined;
   let lastRowId: string | undefined;
   let draft = '';
   let draftCaptures = 0;
@@ -268,9 +275,13 @@ const withTerminal = (
     const text = payload.text;
     input = setImmediate().then(async () => {
       await startup;
-      await hook({ hook_event_name: 'UserPromptSubmit', prompt: text });
-      await row({ type: 'user', message: { role: 'user', content: text } });
-      prompts.push({ text, conversation: providerSessionId, resumed, model: null, effort: null, terminalMode });
+      const before = beforeNextPrompt;
+      beforeNextPrompt = undefined;
+      await before?.();
+      const promptId = randomUUID();
+      await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: promptId });
+      await row({ type: 'user', promptId, message: { role: 'user', content: text } });
+      prompts.push({ text, conversation: providerSessionId, resumed, model: null, effort: null, terminalMode, promptId });
     });
     void input.catch(() => undefined);
     return receipt;
@@ -281,6 +292,10 @@ const withTerminal = (
       return;
     }
     stops++;
+    if (delayInterrupt) {
+      delayInterrupt = false;
+      return;
+    }
     await row({ type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } });
   });
   vi.mocked(terminal.service.dispose).mockImplementation(async () => { running--; });
@@ -304,6 +319,21 @@ const withTerminal = (
     },
     vendor: {
       ...engine.vendor, prompts, get running() { return running; }, get stops() { return stops; },
+      delayNextInterrupt() { delayInterrupt = true; },
+      async emitInterrupt(promptId) {
+        await row({ type: 'user', promptId, message: { role: 'user', content: [
+          { type: 'text', text: '[Request interrupted by user]' },
+        ] } });
+      },
+      async queueTerminalPrompt(text, busyPromptId) {
+        await hook({ hook_event_name: 'UserPromptSubmit', prompt: text, prompt_id: busyPromptId });
+        await row({ type: 'queue-operation', operation: 'enqueue', content: text });
+      },
+      beforeNextPrompt(action) { beforeNextPrompt = action; },
+      async emitStop(promptId, lastAssistantMessage) {
+        await hook({ hook_event_name: 'Stop', stop_hook_active: false, prompt_id: promptId,
+          last_assistant_message: lastAssistantMessage });
+      },
       async replay(frames) {
         await input;
         for (const frame of frames) {
@@ -525,6 +555,90 @@ it.each([
         }), expect.anything()));
         expect(refreshRuntimeAuth).not.toHaveBeenCalled();
       }
+    } finally {
+      await session.dispose();
+    }
+  }));
+
+it.each(['interrupt row', 'Stop hook'] as const)('keeps the next Claude terminal turn when the earlier %s arrives late', ending =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'First prompt');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const firstPrompt = vendor.prompts[0]!;
+      vendor.delayNextInterrupt();
+
+      if (ending === 'Stop hook') {
+        vendor.beforeNextPrompt(() => vendor.emitStop(firstPrompt.promptId));
+        await session.sendWhileBusy('Second prompt', 'stop and send');
+      } else {
+        await session.stop();
+        expect(await session.outcome()).toMatchObject({ status: 'cancelled' });
+        await session.send('Second prompt');
+      }
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      const secondPrompt = vendor.prompts[1]!;
+      expect(secondPrompt.conversation).toBe(firstPrompt.conversation);
+      expect(vendor.stops).toBe(1);
+
+      if (ending === 'interrupt row') await vendor.emitInterrupt(firstPrompt.promptId);
+      else await vendor.emitStop(firstPrompt.promptId);
+      expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['cancelled']);
+      expect(session.working).toBe(true);
+
+      if (ending === 'interrupt row') {
+        await vendor.emitInterrupt(secondPrompt.promptId);
+        await vi.waitFor(() => expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['cancelled', 'cancelled']));
+      } else {
+        await vendor.say('The second answer.');
+        await vendor.emitStop(secondPrompt.promptId, 'The second answer.');
+        await vi.waitFor(() => expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['cancelled', 'completed']));
+      }
+      await session.send('Third prompt');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+      await vendor.say('Third answer.');
+      await vendor.emitStop(vendor.prompts[2]!.promptId, 'Third answer.');
+      await vi.waitFor(() => expect(session.readOutcomes().at(-1)?.status).toBe('completed'));
+      expect(session.shown()).toContain('Third answer.');
+    } finally {
+      await session.dispose();
+    }
+  }));
+
+it.each(['Stop hook', 'interrupt row'] as const)('settles the native follow-up after two terminal inputs are dequeued together by %s', ending =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, 'First prompt');
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      const firstPromptId = vendor.prompts[0]!.promptId;
+      await vendor.queueTerminalPrompt('First terminal follow-up', firstPromptId);
+      await vendor.queueTerminalPrompt('Second terminal follow-up', firstPromptId);
+      await vendor.say('The first answer.');
+      await vendor.emitStop(firstPromptId, 'The first answer.');
+      await vi.waitFor(() => expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed']));
+
+      const firstFollowUpId = randomUUID();
+      const lastFollowUpId = randomUUID();
+      await vendor.replay([
+        { type: 'queue-operation', operation: 'dequeue' },
+        { type: 'queue-operation', operation: 'dequeue' },
+        { type: 'user', promptId: firstFollowUpId, message: { role: 'user', content: 'First terminal follow-up' } },
+        { type: 'user', promptId: lastFollowUpId, message: { role: 'user', content: 'Second terminal follow-up' } },
+      ]);
+      await vi.waitFor(() => expect(session.working).toBe(true));
+      await vendor.emitInterrupt(firstPromptId);
+      expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed']);
+
+      if (ending === 'Stop hook') {
+        await vendor.say('The follow-up answer.');
+        await vendor.emitStop(lastFollowUpId, 'The follow-up answer.');
+      } else {
+        await vendor.emitInterrupt(lastFollowUpId);
+      }
+      const terminalOutcome = ending === 'Stop hook' ? 'completed' : 'cancelled';
+      await vi.waitFor(() => expect(session.readOutcomes().map(outcome => outcome.status)).toEqual(['completed', terminalOutcome]));
     } finally {
       await session.dispose();
     }

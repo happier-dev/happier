@@ -2,7 +2,7 @@ import { isClaudeInterruptionMark } from '../../transcripts/visibility.js';
 
 export type ClaudeTerminalLifecycleObservation =
     | Readonly<{ type: 'prompt_submitted'; agentId: string; turnId: string | null; source: 'hook' | 'transcript'; promptText?: string; acceptanceEvidenceId?: string; observedAtMs?: number; providerEvidence?: 'queued_command' }>
-    | Readonly<{ type: 'completion_candidate'; agentId: string; turnId: string | null; source: 'hook' | 'transcript' }>
+    | Readonly<{ type: 'completion_candidate'; agentId: string; turnId: string | null; source: 'hook' | 'transcript'; acceptanceEvidenceId?: string }>
     | Readonly<{ type: 'completion_candidate_invalidated'; agentId: string; turnId: string | null; reason: 'stop_hook_feedback' }>
     | Readonly<{ type: 'compaction_started'; agentId: string; turnId?: string | null; source: 'hook' | 'transcript' }>
     | Readonly<{ type: 'compaction_completed'; agentId: string; turnId?: string | null; source: 'hook' | 'transcript'; agentEventId?: string | null }>
@@ -10,7 +10,7 @@ export type ClaudeTerminalLifecycleObservation =
     | Readonly<{ type: 'sidechain_terminal'; agentId: string; source: 'hook'; sidechainAgentId: string }>
     | Readonly<{ type: 'turn_failed'; agentId: string; turnId: string | null; reason: 'stop_failure_hook'; detail?: string; evidence?: unknown; source: 'hook'; sidechainAgentId?: string | null }>
     | Readonly<{ type: 'turn_failed'; agentId: string; turnId: string | null; reason: 'transcript_api_error'; evidence?: unknown; source: 'transcript' }>
-    | Readonly<{ type: 'turn_aborted'; agentId: string; turnId: string | null; reason: 'user_interrupt'; detail: string; source: 'transcript' }>
+    | Readonly<{ type: 'turn_aborted'; agentId: string; turnId: string | null; reason: 'user_interrupt'; detail: string; source: 'transcript'; acceptanceEvidenceId?: string }>
     | Readonly<{ type: 'process_exited'; agentId: string; exitCode: number | null; signal: string | null; nativeExited?: true }>;
 
 export type ClaudeTerminalHookEvent = Readonly<{
@@ -112,6 +112,7 @@ export function mapClaudeHookEventToTerminalLifecycleObservation(
             agentId: event.agentId,
             turnId,
             source: 'hook',
+            ...(event.acceptanceEvidenceId?.startsWith('prompt:') ? { acceptanceEvidenceId: event.acceptanceEvidenceId } : {}),
         };
     }
 
@@ -218,6 +219,7 @@ export function mapClaudeTranscriptEventToTerminalLifecycleObservation(
             reason: 'user_interrupt',
             detail: event.text,
             source: 'transcript',
+            ...(event.acceptanceEvidenceId?.startsWith('prompt:') ? { acceptanceEvidenceId: event.acceptanceEvidenceId } : {}),
         };
     }
 
