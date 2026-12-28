@@ -186,7 +186,6 @@ describe('ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore', () => {
       groupId: 'main',
       capturedAtMs: 1_250,
     }).get('primary')).toEqual({
-      providerResetsAtMs: 5_000,
       subscription: undefined,
       quotaSnapshot: {
         staleAfterMs: 60_000,
@@ -263,7 +262,6 @@ describe('ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore', () => {
       groupId: 'main',
       capturedAtMs: 3_500,
     }).get('work')).toEqual({
-      providerResetsAtMs: 9_000,
       subscription: undefined,
       quotaSnapshot: {
         staleAfterMs: 60_000,
@@ -280,6 +278,8 @@ describe('ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore', () => {
             providerLimitId: null,
             reliable: true,
             windowDurationMs: null,
+            scope: 'daily',
+            limitScope: 'model',
           },
           {
             meterId: 'weekly',
@@ -290,6 +290,8 @@ describe('ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore', () => {
             providerLimitId: null,
             reliable: true,
             windowDurationMs: null,
+            scope: 'weekly',
+            limitScope: 'model',
           },
         ],
         exhausted: false,
@@ -425,7 +427,6 @@ describe('ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore', () => {
       groupId: 'main',
       capturedAtMs: 4_500,
     }).get('primary')).toEqual({
-      providerResetsAtMs: 10_000,
       subscription: undefined,
       quotaSnapshot: {
         staleAfterMs: 60_000,

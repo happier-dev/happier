@@ -60,14 +60,6 @@ export function normalizeConnectedServiceAuthGroupQuotaMeter(
   });
 }
 
-function readProviderResetsAtMs(snapshot: Readonly<{ meters: readonly ConnectedServiceQuotaMeterV1[] }>): number | null {
-  const resetValues = snapshot.meters
-    .map((meter) => meter.resetAtMs ?? meter.resetsAt)
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0);
-  return resetValues.length > 0 ? Math.min(...resetValues) : null;
-}
-
-
 export function projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(
   snapshot: ProviderAccountUsageSnapshotV1,
   serviceMetadata?: PluginConnectedAccountDescriptorContributionV2['metadata'],
@@ -120,7 +112,6 @@ export function buildConnectedServiceAuthGroupRuntimeStateFromMeters(input: Read
   };
   return {
     subscription: input.subscription,
-    providerResetsAtMs: effectiveMeter?.resetAtMs ?? readProviderResetsAtMs({ meters: allowanceMeters }),
     quotaSnapshot: {
       ...quotaSnapshot,
       exhausted: isConnectedServiceAuthGroupQuotaSnapshotExhausted(quotaSnapshot),

@@ -28,24 +28,10 @@ export function mergePersistedMemberRuntimeState(
     runtimeState: ConnectedServiceAuthGroupMemberRuntimeState | null,
     persistedState: ConnectedServiceAuthGroupMemberStateV1,
 ): ConnectedServiceAuthGroupMemberRuntimeState {
-    const persisted = memberStateFromApiState(persistedState);
-    const merged = {
-        ...persisted,
+    return {
+        ...memberStateFromApiState(persistedState),
         ...(runtimeState ?? {}),
     };
-    const persistedResetDescribesLimiterFailure = typeof persisted.providerResetsAtMs === 'number' && (
-        persisted.lastFailureKind === 'usage_limit'
-        || persisted.lastFailureKind === 'rate_limit'
-        || persisted.lastFailureKind === 'capacity'
-        || typeof persisted.exhaustedUntilMs === 'number'
-        || typeof persisted.quotaExhaustedUntilMs === 'number'
-        || typeof persisted.rateLimitedUntilMs === 'number'
-        || typeof persisted.capacityLimitedUntilMs === 'number'
-        || typeof persisted.cooldownUntilMs === 'number'
-    );
-    return persistedResetDescribesLimiterFailure
-        ? { ...merged, providerResetsAtMs: persisted.providerResetsAtMs }
-        : merged;
 }
 
 function memberStateFromApiState(

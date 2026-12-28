@@ -6,6 +6,8 @@ import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/
 import type { ConnectedServiceQuotaMeterV1, ProviderAccountSubscriptionV1 } from '@happier-dev/protocol';
 import { mapCodexRateLimitSnapshotToUsageMeters } from '../../../../../../../packages/plugins/codex/src/agent/auth/services/quota/rateLimitSnapshot';
 import { buildConnectedServiceAuthGroupRuntimeStateFromMeters } from '../quotas/projection';
+import { buildConnectedServiceAuthGroupObservedFailureMemberState } from '../runtimeState/buildConnectedServiceAuthGroupObservedFailureMemberState';
+import { mergePersistedMemberRuntimeState } from '../switching/buildConnectedServiceAuthGroupSwitchState';
 import { resolveRuntimeAuthRecoveryResultDisposition } from '../../runtimeAuth/resolveRuntimeAuthRecoveryResultDisposition';
 
 import {
@@ -58,6 +60,48 @@ describe('expiry-first selection', () => {
     expect(refusal.nextQuotaResetAtMs).toBe(120_000);
     const observation = selectConnectedServiceAuthGroupCandidate({ ...input, allowCurrentProfileRetry: true });
     expect(observation.nextQuotaResetAtMs).toBe(refusal.nextQuotaResetAtMs);
+  });
+
+  it('uses the exhausted window for a pool reset and keeps Retry-After undated while that window is unknown', () => {
+    const nowMs = 1_798_000_000_000;
+    const retryAfterMs = 15 * 60_000;
+    const shortResetAtMs = nowMs + 60 * 60_000;
+    const weeklyResetAtMs = nowMs + 4 * 24 * 60 * 60_000;
+    const failure = buildConnectedServiceAuthGroupObservedFailureMemberState({
+      existing: {}, reason: 'usage_limit', retryAfterMs, resetsAtMs: null,
+      cooldownMs: basePolicy.cooldownMs, planType: null, observedAtMs: nowMs,
+    });
+    const usage = (includeShortWindow: boolean) => buildConnectedServiceAuthGroupRuntimeStateFromMeters({
+      capturedAtMs: nowMs - 1, staleAfterMs: 60_000,
+      meters: mapCodexRateLimitSnapshotToUsageMeters({ rateLimits: {
+        primary: includeShortWindow
+          ? { usedPercent: 100, windowDurationMins: 300, resetsAt: shortResetAtMs / 1_000 } : null,
+        secondary: { usedPercent: 40, windowDurationMins: 10_080, resetsAt: weeklyResetAtMs / 1_000 },
+      } }),
+    });
+    const select = (includeShortWindow: boolean, allowCurrentProfileRetry: boolean) => {
+      const reading = usage(includeShortWindow);
+      return selectConnectedServiceAuthGroupCandidate({
+        nowMs, activeProfileId: 'primary', reason: 'usage_limit', allowCurrentProfileRetry, policy: basePolicy,
+        members: [member('primary', 1, 1)],
+        memberStatesByProfileId: new Map([['primary', mergePersistedMemberRuntimeState(reading, failure)]]),
+      });
+    };
+
+    expect(select(true, false).nextQuotaResetAtMs).toBe(shortResetAtMs);
+    expect(select(true, true)).toMatchObject({
+      nextQuotaResetAtMs: shortResetAtMs,
+      nextQuotaRetry: { profileId: 'primary', retryAtMs: shortResetAtMs },
+    });
+
+    const refusal = select(false, false);
+    const observation = select(false, true);
+    expect([refusal.nextQuotaResetAtMs, observation.nextQuotaResetAtMs]).toEqual([undefined, undefined]);
+    expect(resolveRuntimeAuthRecoveryResultDisposition({
+      nowMs, classificationResetsAtMs: null, classificationRetryAfterMs: retryAfterMs,
+      classificationObservedAtMs: nowMs,
+      result: { status: 'pool_used_up', resetsAtMs: refusal.nextQuotaResetAtMs, preservePoolWait: true },
+    })).toMatchObject({ kind: 'durable_wait', nextRetryAtMs: nowMs + retryAfterMs });
   });
 
   it('skips an observed exhausted account until its known reset even after the snapshot ages out', () => {
