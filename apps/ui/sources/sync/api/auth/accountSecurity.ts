@@ -3,7 +3,7 @@ import { createAccountEncryptionMigrateRequestBindingDigestV1, type AccountEncry
 import { buildE2eeAccountPasswordEnrollRequestV1, buildE2eeAccountPasswordChangeRequestV1, buildE2eeAccountPasswordRemoveRequestV1, createE2eePasswordMutationChallengeProofV1, readE2eePasswordPreparationV1 } from '@happier-dev/protocol/auth/accountSecurityCrypto';
 import { createPasswordCredentialTargetDigestV1 } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { PlainAccountPasswordCredentialV1Schema, type PlainAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
-import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
+import { classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import type { KeyChallengeV2Audience } from '@happier-dev/protocol/auth/keyChallenge';
 import type { z } from 'zod/mini';
 
@@ -67,13 +67,20 @@ async function call(
     const payload: unknown = await response.json().catch(() => null);
     if (!response.ok) {
         const parsed = AccountSecurityRouteErrorV1Schema.safeParse(payload);
-        if (mutationOutput && !parsed.success) {
+        const rollback = readHomeDomainConfirmedRollbackV1(response.status, payload);
+        const code = parsed.success ? parsed.data.error
+            : rollback?.code ?? (response.status === 429 ? 'rate_limited' : undefined);
+        if (mutationOutput && !code) {
             throw new HappyError('Account security mutation outcome is unknown', false, { code: 'outcome_unknown' });
         }
         throw new HappyError('Account security request failed', response.status >= 500 || response.status === 429, {
             kind: response.status >= 500 ? 'server' : 'auth',
             status: response.status,
-            ...(parsed.success ? { code: parsed.data.error } : {}),
+            ...(code ? { code, failureCause: {
+                phase: rollback ? 'home.database.transaction' : 'home.http',
+                errorClass: 'HttpStatusError', errorCode: code, httpStatus: response.status,
+            } } : {}),
+            ...(rollback ? { effectAttempted: false } : {}),
         });
     }
     if (mutationOutput && !mutationOutput.safeParse(payload).success) {

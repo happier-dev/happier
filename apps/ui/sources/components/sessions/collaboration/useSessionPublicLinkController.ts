@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SharingAuthoritySession } from '@/sync/domains/social/sessionSharingMutationAuthority';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { SessionAccessApiError, SessionAccessApprovalPendingError, createSessionAccessClient } from '@/sync/api/session/sessionAccessApi';
-import { migrateSessionForSharing } from '@/sync/ops/sessions/migrateSessionForSharing';
-import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import {
     mergeSessionPublicLinkWithCachedBearer,
     type SessionPublicLinkPublication,
@@ -194,18 +192,6 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
             isConsentRequired: options.isConsentRequired,
             ...(options.networkOff !== undefined ? { networkOff: options.networkOff } : {}),
         };
-        // A historical (layout-0) Session is migrated by its owner before any
-        // public projection exists, or the link would open to nothing (PA-L2/L4).
-        if (readSessionMetadataLayoutVersion(currentSession.current?.metadataLayoutVersion) === 0) {
-            try {
-                await migrateSessionForSharing({
-                    scope: { serverId: scope.serverId, accountId: scope.accountId }, sessionId, isCurrent,
-                });
-            } catch {
-                throw new HappyError(t('errors.operationFailed'), true);
-            }
-            assertCurrent();
-        }
         if (!options.networkOff) {
             const reviewed = visuals.epoch === epoch && !visuals.loading ? visuals.result : null;
             if (reviewed?.status !== 'ready') {
@@ -243,7 +229,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
         assertCurrent();
         applyAuthoritativePublication(created);
         return created;
-    }, [applyAuthoritativePublication, assertCurrent, client, epoch, holdForApproval, isCurrent, presentFailure, reload, scope.accountId, scope.serverId, sessionId, visuals]);
+    }, [applyAuthoritativePublication, assertCurrent, client, epoch, holdForApproval, isCurrent, presentFailure, reload, sessionId, visuals]);
 
     const remove = useCallback(async (): Promise<void> => {
         assertCurrent();

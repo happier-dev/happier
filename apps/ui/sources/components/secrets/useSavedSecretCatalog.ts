@@ -701,7 +701,7 @@ export function useSavedSecretCatalog(
       input: Omit<Parameters<typeof updateSavedSecretResource>[0], 'scope'>,
     ) => {
       const { expectedRevision } = input;
-      if (!scope || !scopeIsActive || expectedRevision === undefined)
+      if (!scope || expectedRevision === undefined)
         return { ok: false as const, reason: 'unavailable' as const };
       const resolution = resolveSavedSecretReference(scope, EMPTY_MATERIALIZED_SECRETS,
         formatSharedSavedSecretRefV1(input.resourceId), { includeMaterial: false });
@@ -725,7 +725,7 @@ export function useSavedSecretCatalog(
         ? { ok: true as const }
         : projectSavedSecretResourceUpdateFailure(result.failure);
     },
-    [scope, scopeIsActive],
+    [scope],
   );
   const resolveReference = React.useCallback(
     (ref: string) => {

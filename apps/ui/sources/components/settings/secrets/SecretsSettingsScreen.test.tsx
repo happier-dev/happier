@@ -104,6 +104,31 @@ beforeEach(async () => {
 });
 afterEach(async () => { await connection?.dispose(); connection = null; standardCleanup(); clearActiveUnsavedChangesGuard(); });
 
+function answerDeletionCensus(serverId: string): void {
+    harness.answer(serverId, machinePresetActionEndpointPathV1('machines.presets.list'), {
+        body: MachinePresetActionOutputSchemasV1['machines.presets.list'].parse({ kind: 'listed', presets: [] }),
+    });
+    harness.answer(serverId, '/v1/machines/managed/actions/list', { body: ManagedListOutputV1Schema.parse({ machines: [] }) });
+    harness.answer(serverId, PROFILE_ROWS_ROUTE_V1, { body: ProfileRowsListResponseV1Schema.parse({
+        status: 'listed', rows: [], nextCursor: null, complete: true, referenceGuardRevision: 'absent',
+        transferControl: { status: 'absent' }, diagnostics: [],
+    }) });
+    harness.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { body: { status: 'ready', revision: 'absent' } });
+    harness.answer(serverId, PROFILE_TRANSFER_ROUTE_V1, { body: { status: 'absent' } });
+    harness.answer(serverId, REMOTE_HOST_ROWS_ROUTE_V1, {
+        body: RemoteHostCatalogRowReadResponseV1Schema.parse({ status: 'absent' }),
+    });
+    for (const [route, body] of [
+        [NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema.parse({ status: 'absent' })],
+        [MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
+        [ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
+        [PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'absent' })],
+        [`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`, ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
+        [`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
+        [`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`, PromptLibraryRowReadResponseV1Schema.parse({ status: 'absent' })],
+    ] as const) harness.answer(serverId, route, { body });
+}
+
 async function mount(editAccess = true, initializeSync = false, beforeRender?: (scope: ServerAccountScope) => Promise<void>,
     additionalRequestOrigins?: readonly string[]) {
     const serverId = await harness.addHome({ name: 'Secrets Home', serverUrl: 'https://secret-editor.test',
@@ -133,29 +158,7 @@ async function mount(editAccess = true, initializeSync = false, beforeRender?: (
     storage.setState({ settings });
     harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
     harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }) });
-    // 263571943a8a includes native presets and retained managed Machines in the deletion census.
-    harness.answer(serverId, machinePresetActionEndpointPathV1('machines.presets.list'), {
-        body: MachinePresetActionOutputSchemasV1['machines.presets.list'].parse({ kind: 'listed', presets: [] }),
-    });
-    harness.answer(serverId, '/v1/machines/managed/actions/list', { body: ManagedListOutputV1Schema.parse({ machines: [] }) });
-    harness.answer(serverId, PROFILE_ROWS_ROUTE_V1, { body: ProfileRowsListResponseV1Schema.parse({
-        status: 'listed', rows: [], nextCursor: null, complete: true, referenceGuardRevision: 'absent',
-        transferControl: { status: 'absent' }, diagnostics: [],
-    }) });
-    harness.answer(serverId, PROFILE_REFERENCE_GUARD_ROUTE_V1, { body: { status: 'ready', revision: 'absent' } });
-    harness.answer(serverId, PROFILE_TRANSFER_ROUTE_V1, { body: { status: 'absent' } });
-    harness.answer(serverId, REMOTE_HOST_ROWS_ROUTE_V1, {
-        body: RemoteHostCatalogRowReadResponseV1Schema.parse({ status: 'absent' }),
-    });
-    for (const [route, body] of [
-        [NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema.parse({ status: 'absent' })],
-        [MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
-        [ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
-        [PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'absent' })],
-        [`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/configurations`, ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
-        [`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'absent' })],
-        [`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`, PromptLibraryRowReadResponseV1Schema.parse({ status: 'absent' })],
-    ] as const) harness.answer(serverId, route, { body });
+    answerDeletionCensus(serverId);
     // The Account's own catalog read lands after the rows applied below, so it answers the same rows.
     harness.answer(serverId, '/v1/account/saved-secrets/resources', { body: { resources: entries } });
     harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: entries.map(materialFor) } });
@@ -1135,35 +1138,45 @@ describe('Saved Secrets editor continuity through the settings screen', () => {
         await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${secret.ref}:edit-input`)).toBeNull());
     });
 
-    it('turns a Replace refused for backups into the re-key review, whose retry repeats the exact Replace', async () => {
+    it.each(['focused', 'addressed'] as const)('opens the re-key review at the %s Home and retries the exact Replace', async home => {
         const { Modal } = await import('@/modal');
-        const { screen, scope, entries } = await mount(false, true, scope => initializeRemovalSettings(scope, false, true));
-        const secret = entries[0]!;
+        const target = home === 'focused' ? await mount(false, true, scope => initializeRemovalSettings(scope, false, true)) : await mountAddressedSecret();
+        const { screen } = target;
+        const serverId = 'scope' in target ? target.scope.serverId : target.serverId;
+        const secret = 'entries' in target ? target.entries[0]! : target.secret;
+        if ('open' in target) {
+            await harness.setActionPolicy(serverId, 'secrets.shared.update', 'ui', 'allowed');
+            harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }) });
+        }
         const path = '/v1/account/saved-secrets/resources/update';
-        harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: [{
+        harness.answer(serverId, '/v1/account/saved-secrets/resources/materials', { body: { resources: [{
             resourceId: 'secret-a', encryptionMode: 'plain', entry: secret,
             storedContent: { t: 'plain', v: { v: 1, name: 'secret-a', kind: 'apiKey', value: 'original-secret' } },
             recipientEnvelope: null,
         }] } });
         const details = { error: 'backup_rekey_required', backups: [{ environmentId: 'environment-a', role: 'repositoryPassword' }],
             hasOtherBackups: false };
-        harness.answer(scope.serverId, path, { status: 409, body: details });
+        harness.answer(serverId, path, { status: 409, body: details });
         const shown = vi.mocked(Modal.show);
         shown.mockClear();
-        await openSecretPage(secret.ref);
+        if ('open' in target) await target.open();
+        else await openSecretPage(secret.ref);
         await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:rotate`);
         await act(async () => screen.changeTextByTestId(`saved-secret:${secret.ref}:edit-input`, 'next-value'));
         await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:edit-save`);
+        await vi.waitFor(() => expect(harness.requestsFor(path).map(request => request.serverUrl)).toHaveLength(1));
         await vi.waitFor(() => expect(shown.mock.calls.some(([config]) =>
             (config.props as { input?: { details?: unknown } } | undefined)?.input?.details !== undefined)).toBe(true));
         expect(alert).not.toHaveBeenCalled();
         const review = shown.mock.calls.map(([config]) => config.props as { input?: { value: string; details: unknown;
             retryReplace: () => Promise<{ ok: boolean }> } } | undefined).find(props => props?.input)!.input!;
         expect(review).toEqual(expect.objectContaining({ value: 'next-value', details }));
-        harness.answer(scope.serverId, path, { body: { resourceId: 'secret-a', revision: 4 } });
+        harness.answer(serverId, path, { body: { resourceId: 'secret-a', revision: 4 } });
         await act(async () => { expect(await review.retryReplace()).toMatchObject({ ok: true }); });
         const sent = harness.requestsFor(path);
-        expect(sent.at(-1)?.input).toEqual(sent.at(-2)?.input);
+        expect(sent).toHaveLength(2);
+        expect(sent[1]?.input).toEqual(sent[0]?.input);
+        if ('serverUrl' in target) expect(sent.map(request => request.serverUrl)).toEqual([target.serverUrl, target.serverUrl]);
     });
 
     it('settles an acknowledged rename while the Saved Secret material refresh is pending', async () => {
@@ -1451,6 +1464,41 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         expect(text).not.toContain('test-secret');
         if (error !== 'forbidden') expect(text).not.toContain(error);
     });
+});
+
+async function mountAddressedSecret() {
+    const serverUrl = 'https://other-secrets.test';
+    const { screen, scope: focusedHome } = await mount(false, true, undefined, [serverUrl]);
+    const serverId = await harness.addHome({ name: 'Other Secrets Home', serverUrl,
+        serverIdentityId: 'srv_other_secret_editor', accountId: 'account-other', teamsEnabled: true, currentAccount: true, active: false });
+    const secret = { ...entry('secret-a'), name: 'Other Home credential', ownerAccountId: 'account-other' };
+    const catalogPath = '/v1/account/saved-secrets/resources';
+    harness.answer(serverId, catalogPath, { body: { resources: [secret] } });
+    harness.answer(serverId, `${catalogPath}/materials`, { body: { resources: [materialFor(secret)] } });
+    const open = async () => {
+        const { router } = await import('expo-router');
+        await act(async () => router.setParams({ secret: secret.ref, serverId, sharedWithTeamId: 'team-a' }));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(secret.name));
+    };
+    return { open, screen, focusedHome, serverId, serverUrl, secret, catalogPath };
+}
+
+it('confirms and deletes the Saved Secret at its addressed Home while another Home has focus', async () => {
+    const { open, screen, focusedHome, serverId, serverUrl, secret, catalogPath } = await mountAddressedSecret();
+    await harness.setActionPolicy(serverId, 'secrets.shared.delete', 'ui', 'ask');
+    answerDeletionCensus(serverId);
+    const path = `${catalogPath}/delete`;
+    harness.answer(serverId, path, { select: () => {
+        harness.answer(serverId, catalogPath, { body: { resources: [] } });
+        return { body: { resourceId: 'secret-a' } };
+    } });
+    const { getActiveServerSnapshot, resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    await open();
+    confirm.mockResolvedValueOnce(true);
+    await screen.pressByTestIdAsync(`saved-secret:${secret.ref}:delete`);
+    await vi.waitFor(() => expect(harness.requestsFor(path).map(request => request.serverUrl)).toEqual([serverUrl]));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(resolveServerProfileScopeIdForIdentifier(getActiveServerSnapshot().serverId)).toBe(focusedHome.serverId);
 });
 
 it('opens an empty Add Secret draft on the displayed Home and cancels with or without history', async () => {

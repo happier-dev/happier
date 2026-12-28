@@ -3054,7 +3054,8 @@ function deferActionPort<T>(create: () => T): () => T {
                 // Only a HappyError message is user-facing; other failures keep the generic copy.
                 value: { ...(error instanceof HappyError ? { message: error.message } : {}),
                   ...(error instanceof AccountEncryptionModeChangedError ? { mode: error.mode } : {}),
-                  ...(error instanceof HappyError && error.status !== undefined ? { status: error.status } : {}) } };
+                  ...(error instanceof HappyError && error.status !== undefined ? { status: error.status } : {}),
+                  ...(error instanceof HappyError && error.details !== undefined ? { details: error.details } : {}) } };
             }
           },
         } : {}),

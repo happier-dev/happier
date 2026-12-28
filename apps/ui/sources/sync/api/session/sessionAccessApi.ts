@@ -213,6 +213,22 @@ export async function readPublicLinkPreparationSnapshot(params: Parameters<typeo
     return { session, failure };
 }
 
+/** Prepare the shared tuple only after the grant or publication has been admitted. */
+async function prepareSessionShareSnapshot(params: Parameters<typeof readSessionShareSnapshot>[0]) {
+    const snapshot = await readSessionShareSnapshot(params);
+    if (readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) !== 0) return snapshot;
+    await migrateSessionForSharing({
+        scope: params.authority.scope,
+        sessionId: params.sessionId,
+        isCurrent: () => { params.check(); return true; },
+    });
+    params.check();
+    return snapshot.session.encryptionMode === 'plain' ? snapshot : {
+        ...snapshot,
+        servedKeyRow: await readServedSessionKeyRow(params),
+    };
+}
+
 async function materializeSessionGrant(params: Readonly<{
     authority: ServerAccountRequestAuthority;
     check(): void;
@@ -234,24 +250,12 @@ async function materializeSessionGrant(params: Readonly<{
             throw new SessionAccessApiError('session_access_stale_scope');
         }
     };
-    const snapshot = await readSessionShareSnapshot({ ...params, check: checkEncryptionScope });
-    // Sharing a historical tuple first needs its owner/private split. This is
-    // preparation of the admitted grant, including generic approval replay;
-    // no mounted control may migrate before grant admission. The tuple owner
-    // rechecks ownership, currentness and CAS from the actual stored tuple.
-    const requiresLayoutMigration = readSessionMetadataLayoutVersion(snapshot.session.metadataLayoutVersion) === 0;
-    if (requiresLayoutMigration) {
-        await migrateSessionForSharing({ scope: params.authority.scope, sessionId: params.sessionId,
-            isCurrent: () => { checkEncryptionScope(); return true; } });
-        checkEncryptionScope();
-    }
+    const snapshot = await prepareSessionShareSnapshot({ ...params, check: checkEncryptionScope });
     if ((snapshot.session.encryptionMode ?? 'e2ee') === 'plain') {
         return { mutation: params.mutation, missingSessionKey: null, checkCurrentness: checkEncryptionScope };
     }
     const key = await readOwnTransferableSessionKey({ ...params, check: checkEncryptionScope,
-        session: requiresLayoutMigration
-            ? await readServedSessionKeyRow({ authority: params.authority, sessionId: params.sessionId, check: checkEncryptionScope })
-            : snapshot.servedKeyRow ?? null,
+        session: snapshot.servedKeyRow ?? null,
     });
     checkEncryptionScope();
     if (key) {
@@ -319,7 +323,7 @@ async function materializePublicLinkCreateMaterial(params: Readonly<{
             throw new SessionAccessApiError('session_access_stale_scope');
         }
     };
-    const snapshot = await readSessionShareSnapshot({ ...params, check: checkEncryptionScope });
+    const snapshot = await prepareSessionShareSnapshot({ ...params, check: checkEncryptionScope });
     // Authority stays with the Home transaction and with the mounted host's own
     // capability check; this leaf adds no second access decision.
     const material = generateStoredContentPublicShareMaterialV1(getRandomBytes);

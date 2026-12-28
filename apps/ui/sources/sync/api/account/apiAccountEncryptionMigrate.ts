@@ -1,3 +1,4 @@
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
@@ -147,6 +148,7 @@ export async function migrateAccountEncryptionMode(
         status: response.status,
         kind: 'server',
         code: err.error,
+        ...(err.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 ? { details: err } : {}),
       });
     }
 

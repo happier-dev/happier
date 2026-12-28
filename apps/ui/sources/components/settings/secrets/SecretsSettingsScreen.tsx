@@ -54,6 +54,11 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
     const activeScope = useAccountSettingsScope();
     const { binding } = useServerCredentialAccountScopeBinding(homeId);
     const scope = homeId ? binding?.scope ?? null : activeScope;
+    const captureMutationLifetime = React.useCallback(() => {
+        const lifetime = homeId ? binding : captureActiveServerAccountScopeLifetime();
+        return lifetime && scope && areServerAccountScopesEqual(lifetime.scope, scope) && lifetime.isCurrent()
+            ? lifetime : null;
+    }, [binding, homeId, scope]);
     const catalog = useSavedSecretCatalog({ scope });
     const scopeKey = scope ? `${scope.serverId}:${scope.accountId}` : null;
     const currentScopeKey = React.useRef(scopeKey);
@@ -147,7 +152,10 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         const parsed = parseSavedSecretCatalogReferenceV1(entry.ref);
         if (!scope || parsed?.kind !== 'shared_resource' || entry.revision === null) return;
         if (sharedMutationPending || approval.approvalPending) return;
+        const lifetime = captureMutationLifetime();
+        if (!lifetime) return;
         const requestedScopeKey = scopeKey;
+        const isCurrent = () => lifetime.isCurrent() && currentScopeKey.current === requestedScopeKey;
         setSharedMutationPending(true);
         try {
         let toMode = update.toMode;
@@ -173,7 +181,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             } finally {
                 account.dispose();
             }
-            if (currentScopeKey.current !== requestedScopeKey) return;
+            if (!isCurrent()) return;
         }
         // A recipient without a key can't use the changed secret: show the person who, where they can finish sharing.
         const showUpdateResult = (settled: Pick<Extract<SavedSecretResourceUpdateResult, { ok: true }>, 'preparation'>) => {
@@ -185,7 +193,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             }
         };
         const finish: NonNullable<Parameters<typeof catalog.updateResource>[0]['onApprovalSucceeded']> = async (value) => {
-            if (currentScopeKey.current !== requestedScopeKey) return;
+            if (!isCurrent()) return;
             setSharedMutationPending(false);
             showUpdateResult(value);
         };
@@ -198,14 +206,12 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             onApprovalFailed: (_code, result) => { void settleResult(result); },
         };
         const settleResult = async (result: SavedSecretResourceUpdateResult) => {
-            if (currentScopeKey.current !== requestedScopeKey) return;
+            if (!isCurrent()) return;
             setSharedMutationPending(false);
             // Replace refused because backups still use this value: the owner-approved re-key, inside this same Replace.
-            const lifetime = !result.ok && result.reason === 'backup_rekey_required' && update.nextValue !== undefined
-                ? captureActiveServerAccountScopeLifetime() : null;
-            if (!result.ok && result.reason === 'backup_rekey_required' && update.nextValue !== undefined
-                && lifetime && areServerAccountScopesEqual(lifetime.scope, scope)) {
+            if (!result.ok && result.reason === 'backup_rekey_required' && update.nextValue !== undefined) {
                 const { reviewSavedSecretBackupRekey } = await import('./SavedSecretBackupRekey');
+                if (!isCurrent()) return;
                 const replaced = await reviewSavedSecretBackupRekey({
                     lifetime, secretName: entry.name ?? t('secrets.catalog.unavailableName'), value: update.nextValue,
                     details: result.details, failure: result.failure?.actionFailure,
@@ -223,7 +229,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         };
         return await settleResult(await catalog.updateResource(request));
         } catch (cause) {
-            if (currentScopeKey.current !== requestedScopeKey) return;
+            if (!isCurrent()) return;
             if (isTeamActionApprovalPendingError(cause)) {
                 approval.requestApproval(cause.registration);
                 return true;
@@ -232,7 +238,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             const result = projectSavedSecretResourceOperationError(cause);
             alertSavedSecretOperationFailure(result.reason, result.failure);
         }
-    }, [approval, catalog, plaintextStorageEnabled, scope, scopeKey, sharedMutationPending]);
+    }, [approval, captureMutationLifetime, catalog, plaintextStorageEnabled, scope, scopeKey, sharedMutationPending]);
 
     const renameShared = React.useCallback(async (entry: SavedSecretCatalogEntryV1, nextName: string) => {
         const normalized = nextName.trim();
@@ -285,8 +291,8 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
     }>) => {
         if (!scope) return;
         if (sharedMutationPending || approval.approvalPending) return;
-        const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope) || !lifetime.isCurrent()) return;
+        const lifetime = captureMutationLifetime();
+        if (!lifetime) return;
         const requestedScopeKey = scopeKey;
         const isCurrent = () => lifetime.isCurrent() && currentScopeKey.current === requestedScopeKey;
         if (!isCurrent()) return;
@@ -354,7 +360,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
         } catch (cause) {
             handleFailure(cause);
         }
-    }, [approval, catalog, router, scope, scopeKey, sharedMutationPending]);
+    }, [approval, captureMutationLifetime, catalog, router, scope, scopeKey, sharedMutationPending]);
 
     const removeShared = React.useCallback(async (entry: SavedSecretCatalogEntryV1) => {
         const parsed = parseSavedSecretCatalogReferenceV1(entry.ref);

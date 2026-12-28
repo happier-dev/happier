@@ -1354,7 +1354,8 @@ describe('Session access exact Account transport', () => {
             if (path.includes('/account/encryption')) return new Response(JSON.stringify({ mode: 'plain', updatedAt: 1 }));
             if (path === '/v2/sessions/same') return new Response(JSON.stringify({ session: {
                 id: 'same', createdAt: 1, updatedAt: 2, seq: 0, active: true, activeAt: 2,
-                encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1, metadata: '{}',
+                encryptionMode: 'plain', dataEncryptionKey: null, metadataVersion: 1, metadataLayoutVersion: 1,
+                metadata: env.sharedMetadata, ownerMetadata: env.ownerMetadata,
                 agentStateVersion: 1, agentState: null, share: null,
             } }));
             if (path.endsWith('/turns')) return Response.json({ error: 'not_found' }, { status: 404 });
@@ -1434,7 +1435,7 @@ describe('Session access exact Account transport', () => {
                     encryptionMode: mode, metadataVersion: 1,
                     ...(mode === 'e2ee'
                         ? { dataEncryptionKey: callerEnvelope, metadataLayoutVersion: 1, metadata: env.sharedMetadata, ownerMetadata: env.ownerMetadata }
-                        : { dataEncryptionKey: null, metadata: '{}' }),
+                        : { dataEncryptionKey: null, metadataLayoutVersion: 1, metadata: env.sharedMetadata, ownerMetadata: env.ownerMetadata }),
                     agentStateVersion: 1, agentState: null, share: null,
                 } }));
             }

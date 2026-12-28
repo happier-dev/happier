@@ -5,6 +5,7 @@ import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync
 import { useAuth } from '@/auth/context/AuthContext';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { Item } from '@/components/ui/lists/Item';
+import { describeKeyHandoffRefusal } from '@/components/artifacts/teamArtifactCustodyCopy';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import { presentEncryptionOnNotice } from './presentSharedReadersEncryptionNotice';
@@ -303,7 +304,7 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
         try {
             if (!captured) return;
             const kept = await keepAccountE2eeMaterial({
-                credentials, captured, persistCredentials: auth.loginWithCredentials,
+                credentials: captured.credentials, captured, persistCredentials: auth.loginWithCredentials,
             });
             if (!kept) throw new Error('Account encryption key custody was not saved');
         } catch {
@@ -426,7 +427,8 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                                                 if (detail?.mode) {
                                                     publishAccountEncryptionPresentation(presentationScope, detail.mode);
                                                 }
-                                                const message = detail?.mode ? t('settings.writeContextChanged') : detail?.message ?? '';
+                                                const message = detail?.mode ? t('settings.writeContextChanged')
+                                                    : describeKeyHandoffRefusal(outcome.reason, detail?.details) ?? detail?.message ?? '';
                                                 throw new HappyError(message, false, {
                                                     code: outcome.reason,
                                                     details: value,

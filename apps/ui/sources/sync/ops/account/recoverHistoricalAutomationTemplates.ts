@@ -17,21 +17,22 @@ export async function recoverHistoricalAutomationTemplates(params: Readonly<{
     settingsScope: AccountSettingsScope;
     signal?: AbortSignal;
 }>): Promise<AccountEncryptionAutomationTemplatesRecoverResultV1 | ActionExecuteFailure> {
-    const credentials = getCurrentAuth()?.credentials;
-    if (!credentials?.token) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
-    if (isTokenOnlyAuthCredentials(credentials)) {
-        return { ok: false, errorCode: 'target_unavailable', error: 'Historical encryption material is unavailable on this client.' };
-    }
+    const renderedCredentials = getCurrentAuth()?.credentials;
+    if (!renderedCredentials?.token) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
     const scopeChanged = (): ActionExecuteFailure => ({ ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' });
-    const captured = await captureAccountSettingsRequest({ credentials, ...params });
+    const captured = await captureAccountSettingsRequest({ credentials: renderedCredentials, ...params });
     if (!captured) return scopeChanged();
+    const { credentials } = captured;
     try {
+        if (isTokenOnlyAuthCredentials(credentials)) {
+            return { ok: false, errorCode: 'target_unavailable', error: 'Historical encryption material is unavailable on this client.' };
+        }
         const currentness = await fetchAccountEncryptionCurrentness(credentials, { request: captured.request });
         if (!captured.isCurrent()) return scopeChanged();
         if (currentness.mode !== 'plain') {
             return { ok: false, errorCode: 'account_encryption_mode_mismatch', error: 'account_encryption_mode_mismatch' };
         }
-        const inventory = await readHistoricalEncryptionInventory(credentials, captured);
+        const inventory = await readHistoricalEncryptionInventory(captured);
         if (!captured.isCurrent()) return scopeChanged();
         const templates = await recoverAccountEncryptionMigrationAutomations({
             templates: inventory.automations.templates,

@@ -162,6 +162,7 @@ export const AccountEncryptionModeConversionFailureSchema = z.object({
     message: z.optional(z.string()),
     mode: z.optional(AccountEncryptionModeSchema),
     status: z.optional(z.number()),
+    details: z.optional(z.unknown()),
 });
 
 function readRetainedRecipient(request: ServerFetch, signal?: AbortSignal) {
