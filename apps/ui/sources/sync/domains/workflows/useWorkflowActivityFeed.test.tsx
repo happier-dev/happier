@@ -144,7 +144,7 @@ it('shares the source-bound frame across two presented hosts and withdraws the l
                     .filter(run => requestedRunIds.includes(run.id)), metadataByRunId: {} } };
             }
             reads++;
-            if (unavailable) throw new Error('fixture transport unavailable');
+            if (unavailable) return new Response(null, { status: 503 });
             return { ok: true, result: { runs: input.cursor ? [second] : [first],
                 metadataByRunId: {}, projection: input.projection, ...(input.cursor ? {} : { nextCursor: 'second-page' }) } };
         } });
@@ -211,15 +211,33 @@ it('shares the source-bound frame across two presented hosts and withdraws the l
         expect(column.getCurrent().status).toBe('offline');
         expect(column.getCurrent().retained?.runs).toHaveLength(2);
         await act(async () => { storage.getState().setSocketStatus('connected'); });
-        unavailable = true;
-        await act(async () => { await column.getCurrent().retry().catch(() => {}); });
-        await vi.waitFor(() => expect(companion.getCurrent().historyError).not.toBeNull());
-        expect(companion.getCurrent().status).toBe('live');
-        expect(companion.getCurrent().retained?.runs).toHaveLength(2);
-        unavailable = false;
-        await act(async () => { await companion.getCurrent().retry(); });
-        await vi.waitFor(() => expect(companion.getCurrent().status).toBe('live'));
-        expect(companion.getCurrent().historyError).toBeNull();
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            unavailable = true;
+            const beforeFailure = reads;
+            await act(async () => { await column.getCurrent().retry().catch(() => {}); });
+            expect(reads).toBe(beforeFailure + 1);
+            expect(companion.getCurrent().historyError).not.toBeNull();
+            expect(companion.getCurrent().status).toBe('live');
+            expect(companion.getCurrent().retained?.runs).toHaveLength(2);
+            unavailable = false;
+            let retried!: Promise<void>;
+            await act(async () => {
+                retried = companion.getCurrent().retry();
+                void retried.catch(() => {});
+                await vi.advanceTimersByTimeAsync(0);
+            });
+            expect(reads).toBe(beforeFailure + 2);
+            await act(async () => {
+                await retried;
+                await vi.runOnlyPendingTimersAsync();
+            });
+            expect(reads).toBe(beforeFailure + 2);
+            expect(column.getCurrent().historyError).toBeNull();
+            expect(companion.getCurrent().historyError).toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
         await act(async () => {
             const now = Date.now();
             storage.getState().applySessions([createSessionFixture({ id: 'arrived', seq: 2, createdAt: now, updatedAt: now })]);

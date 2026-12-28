@@ -365,7 +365,7 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
             const retained = await readPage({ cursor });
             if (!signal.aborted) mergePage(retained);
         },
-        retry: async () => { if (queue) await queue.read(); },
+        retry: async () => { if (queue) await queue.retryNow({ settleOnFirstAttempt: true }); },
     };
 }
 
