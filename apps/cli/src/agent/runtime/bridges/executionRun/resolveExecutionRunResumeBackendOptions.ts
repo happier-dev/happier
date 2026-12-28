@@ -1,7 +1,7 @@
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, RUN_CARRIED_PROVIDER_EFFORT_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 
 import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/registry/executionRunBackendTypes';
@@ -59,6 +59,8 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
   const launch = run.launch ?? null;
   const projectRef = launch?.projectRef;
   const sourceRef = launch?.projectSourceRef;
+  const configOptions = launch?.sessionConfigOptionOverrides;
+  const effort = configOptions?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID];
   return {
     ...(projectRef || sourceRef ? { projectContext: {
       ...(projectRef ? { projectRef } : {}), ...(sourceRef ? { sourceRef } : {}),
@@ -71,9 +73,11 @@ export function resolveExecutionRunResumeBackendOptions(args: Readonly<{
     ...(launch?.modelId ? { modelId: launch.modelId } : {}),
     ...(launch?.modelSelection ? { modelSelection: launch.modelSelection } : {}),
     ...readChosenTeamCredentialModel(launch),
-    ...(launch?.sessionConfigOptionOverrides
-      ? { sessionConfigOptionOverrides: launch.sessionConfigOptionOverrides }
-      : {}),
+    ...(configOptions ? { sessionConfigOptionOverrides: effort ? {
+      ...configOptions,
+      overrides: { ...configOptions.overrides,
+        [PROVIDER_REASONING_EFFORT_OPTION_ID]: { ...effort, updatedAt: RUN_CARRIED_PROVIDER_EFFORT_AT } },
+    } : configOptions } : {}),
     ...(launch && launch.connectedServicesSelection !== undefined
       ? { connectedServices: launch.connectedServicesSelection }
       : {}),

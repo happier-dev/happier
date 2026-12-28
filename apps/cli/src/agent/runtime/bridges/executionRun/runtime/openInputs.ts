@@ -340,8 +340,8 @@ export function buildExecutionRunConfiguration(input: Readonly<{
     modelSelection?: PersonalSessionModelRef | null;
     /** Matching attached Session metadata, absent when the selected runner differs. */
     sessionMetadata?: import('@/api/types').Metadata | null;
-    /** Exact prepared Provider descriptor options, absent when Provider applicability is unknown. */
-    providerModelOptions?: readonly Readonly<{ id: string }>[],
+    /** Exact prepared Provider options, null for a model with no options and absent when unknown. */
+    providerModelOptions?: Parameters<typeof projectAgentSessionConfigurationFromMetadataSnapshot>[0]['providerModelOptions'];
     /** Already-admitted Session projection; Run preserves it through every open. */
     configuration?: AgentSessionConfigurationSnapshot;
     sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;

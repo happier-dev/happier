@@ -316,7 +316,8 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
         generateBackgroundTaskText: bindBackgroundTaskGeneration({ route: taskRoute, modelId: binding.selection.model.id, request,
           imageInput: binding.selection.model.capabilities?.imageInput,
           thinkingControl: binding.selection.model.thinkingControl,
-          configOptions: input.sessionConfigOptionOverrides, modelSettings: binding.modelSettings }),
+          configOptions: input.sessionConfigOptionOverrides, modelOptions: binding.selection.model.modelOptions ?? null,
+          modelSettings: binding.modelSettings }),
         cleanupOnExit: scope.transfer() };
     }
     let revalidateManagedEndpoint: Awaited<ReturnType<DirectManagedProviderEndpointPreparer>>['revalidateBeforeCommit'] | null = null;
@@ -355,7 +356,8 @@ export async function prepareDirectProviderLaunch<PrerequisiteFailure extends Re
         }, generateBackgroundTaskText: bindBackgroundTaskGeneration({ route: taskRoute, modelId: binding.selection.model.id, request,
           imageInput: binding.selection.model.capabilities?.imageInput,
           thinkingControl: binding.selection.model.thinkingControl,
-          configOptions: input.sessionConfigOptionOverrides, modelSettings: binding.modelSettings, redaction }),
+          configOptions: input.sessionConfigOptionOverrides, modelOptions: binding.selection.model.modelOptions ?? null,
+          modelSettings: binding.modelSettings, redaction }),
         cleanupOnExit: scope.transfer() };
       }
       revalidateManagedEndpoint = endpoint.revalidateBeforeCommit;

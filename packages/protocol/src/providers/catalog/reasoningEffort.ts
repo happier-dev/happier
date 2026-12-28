@@ -28,6 +28,11 @@ export function presentTeamReasoningEffortRefusal(refusal: TeamReasoningEffortRe
 
 export const PROVIDER_REASONING_EFFORT_OPTION_ID = 'reasoning_effort' as const;
 
+// Runs have no model-selection clock. Fresh choices include presets stamped at zero;
+// only a carried effort sorts before the Run's model choice.
+export const RUN_PROVIDER_MODEL_CHOSEN_AT = 0;
+export const RUN_CARRIED_PROVIDER_EFFORT_AT = RUN_PROVIDER_MODEL_CHOSEN_AT - 1;
+
 /** The option an Agent declares as its effort: the host's own id, else the one it marks as such. */
 export function findReasoningEffortOption<Option extends Readonly<{ id?: unknown; category?: unknown; type?: unknown }>>(
   options: readonly Option[],

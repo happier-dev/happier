@@ -2,7 +2,7 @@ import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/home
 import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
 import { toManagedServiceResponse, type ManagedServiceRequest, type ManagedServiceResponse } from '@happier-dev/plugin-sdk/managed-services';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { buildProviderThinkingControlBody, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { buildProviderThinkingControlBody, isCarriedReasoningEffortUnavailable, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID, RUN_PROVIDER_MODEL_CHOSEN_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 
@@ -79,6 +79,7 @@ type BackgroundTaskGenerationBinding = Readonly<{
     thinkingControl?: ProviderModelDescriptorV1['thinkingControl'];
     request: BackgroundTaskBrokerRequest;
     configOptions?: AcpConfigOptionOverridesV1;
+    modelOptions?: ProviderModelDescriptorV1['modelOptions'] | null;
     modelSettings?: BackgroundTaskModelSettings;
 }>;
 
@@ -190,7 +191,10 @@ function bindGenerationRequest(input: BackgroundTaskGenerationBinding, stream: b
         : route.kind === 'openai_chat_completions' ? 'max_completion_tokens' : 'max_tokens';
     const common = { model, stream, ...(temperature == null ? {} : { temperature }),
         ...(maxTokens === undefined ? {} : { [tokenField]: maxTokens }) };
-    const effort = input.configOptions?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
+    const effortOption = input.configOptions?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID];
+    const effort = effortOption && input.modelOptions !== undefined
+        && isCarriedReasoningEffortUnavailable(effortOption, RUN_PROVIDER_MODEL_CHOSEN_AT, input.modelOptions)
+        ? undefined : effortOption?.value;
     const wireProtocol = isProviderThinkingSwitchValue(effort) ? readProviderBrokerGenerationWireProtocolV1(route.kind) : undefined;
     const headers = stream
         ? withProviderBrokerGenerationHeaderDefaultsV1({ method: 'POST', pathAndQuery: route.path },

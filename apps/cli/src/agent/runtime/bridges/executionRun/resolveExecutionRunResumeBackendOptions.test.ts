@@ -177,7 +177,11 @@ describe('resolveExecutionRunResumeBackendOptions', () => {
     });
     expect(options.modelId).toBe('gpt-5.5');
     expect(options.modelSelection).toEqual(MODEL_SELECTION);
-    expect(options.sessionConfigOptionOverrides).toEqual(OVERRIDES);
+    expect(options.sessionConfigOptionOverrides).toEqual({
+      ...OVERRIDES,
+      overrides: { reasoning_effort: { updatedAt: -1, value: 'high' } },
+    });
+    expect(OVERRIDES.overrides.reasoning_effort.updatedAt).toBe(1);
     // The persisted selection is authoritative on resume — the daemon re-materializes it verbatim.
     expect(options.connectedServices).toEqual(CONNECTED_SELECTION);
     expect(options.start).toMatchObject({

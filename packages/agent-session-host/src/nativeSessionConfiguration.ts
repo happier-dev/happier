@@ -16,7 +16,7 @@ import {
 import { readAcpConfigOptionIntentFromMetadata, readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readSessionModelSelectionIntentSourceV1, type ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
 import { isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
-import { findReasoningEffortOption, isCarriedReasoningEffortUnavailable, offersModelReasoningEffort, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { findReasoningEffortOption, isCarriedReasoningEffortUnavailable, offersModelReasoningEffort, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption, RUN_PROVIDER_MODEL_CHOSEN_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import {
@@ -157,15 +157,19 @@ function isEffortOfEarlierProviderModel(
   metadata: Readonly<Record<string, unknown>> | null | undefined,
   candidate: ConfigOptionOverrideCandidate,
   providerModelOptions: ProviderModelOptions | null | undefined,
+  runModelChosenAt?: number,
 ): boolean {
   if (candidate.configId !== PROVIDER_REASONING_EFFORT_OPTION_ID || candidate.valueId === null) return false;
+  const effort = { value: candidate.valueId, updatedAt: candidate.updatedAt };
+  if (runModelChosenAt !== undefined) {
+    return providerModelOptions !== undefined && isCarriedReasoningEffortUnavailable(effort, runModelChosenAt, providerModelOptions);
+  }
   const selected = readSessionModelSelectionV2FromMetadata(metadata);
   const source = readSessionModelSelectionIntentSourceV1({ canonical: metadata?.modelSelectionIntentV1, legacy: undefined });
   const earlier = source.status === 'canonical' ? source.intent : null;
   const chosenAt = selected?.updatedAt ?? earlier?.updatedAt;
   const ref = selected?.ref ?? earlier?.selection;
   if (!ref || chosenAt === undefined) return false;
-  const effort = { value: candidate.valueId, updatedAt: candidate.updatedAt };
   if (providerModelOptions !== undefined) return isCarriedReasoningEffortUnavailable(effort, chosenAt, providerModelOptions);
   const binding = metadata?.providerBindingV1 as SessionOwnerCompatibilityViewV1['providerBindingV1'] | undefined;
   const connectionId = 'source' in ref ? readSessionModelRefProviderConnectionId(ref) : ref.providerConnectionId;
@@ -295,6 +299,7 @@ function resolveApplicableSessionConfigOptionOverrides(
     modelSelection?: ConfigurationModelSelection | null;
     models?: AgentSessionModelsSnapshot;
     providerModelOptions?: ProviderModelOptions | null;
+    runModelChosenAt?: number;
   }>,
   candidates: readonly ConfigOptionOverrideCandidate[],
 ): ConfigOptionOverrideCandidate[] {
@@ -306,7 +311,7 @@ function resolveApplicableSessionConfigOptionOverrides(
     opts.providerModelOptions ?? undefined,
   );
   return candidates.filter(candidate => !unavailable.has(candidate.configId)
-    && !isEffortOfEarlierProviderModel(opts.metadata, candidate, opts.providerModelOptions));
+    && !isEffortOfEarlierProviderModel(opts.metadata, candidate, opts.providerModelOptions, opts.runModelChosenAt));
 }
 
 export function resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot(opts: Readonly<{
@@ -377,9 +382,11 @@ export function projectAgentSessionConfigurationFromMetadataSnapshot(opts: Reado
       ...(opts.modelSelection !== undefined ? { modelSelection: opts.modelSelection } : {}),
       ...(opts.models ? { models: opts.models } : {}),
       ...(opts.providerModelOptions !== undefined ? { providerModelOptions: opts.providerModelOptions } : {}),
+      ...(includeMetadataConfigurationOptions ? {} : { runModelChosenAt: RUN_PROVIDER_MODEL_CHOSEN_AT }),
     }, candidates).map(({ configId, valueId, updatedAt }) => [
       configId,
-      { value: valueId, updatedAtMs: updatedAt },
+      { value: valueId, updatedAtMs: !includeMetadataConfigurationOptions && configId === PROVIDER_REASONING_EFFORT_OPTION_ID
+        ? Math.max(0, updatedAt) : updatedAt },
     ]),
   );
   return AgentSessionConfigurationSnapshotV1Schema.parse({

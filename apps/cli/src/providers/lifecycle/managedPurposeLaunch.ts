@@ -564,7 +564,8 @@ function createManagedPurposeLaunchEffects(context: Readonly<{
       return await withSource<BackgroundManagedPurposeLaunch>(scope, (source, endpointUrl, resources) => {
         const request = bindManagedBackgroundTaskBrokerRequest({ endpointUrl, signal, request: request => requestSource(source, request) });
         const generateBackgroundTaskText = bindBackgroundTaskGeneration({ route, request, modelId: model.id,
-          imageInput: model.capabilities?.imageInput, thinkingControl: model.thinkingControl, configOptions });
+          imageInput: model.capabilities?.imageInput, thinkingControl: model.thinkingControl,
+          configOptions, modelOptions: model.modelOptions ?? null });
         return { ok: true, generateBackgroundTaskText, cleanup: resources.transfer() };
       });
     },

@@ -288,7 +288,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
             if (opts.modelSelection && !effectiveBackendTarget) {
                 throw new Error('Execution-run model selection requires an exact backend target');
             }
-            const buildBoundedOpenInputs = (providerModelOptions?: readonly Readonly<{ id: string }>[]) => effectiveBackendTarget
+            const buildBoundedOpenInputs = (providerModelOptions?: Parameters<typeof buildExecutionRunConfiguration>[0]['providerModelOptions']) => effectiveBackendTarget
                 ? buildExecutionRunConfiguration({
                     backendTarget: effectiveBackendTarget,
                     runnerAgentTarget: opts.runnerAgentTarget,
@@ -409,9 +409,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 }
                 return createBackgroundTaskRuntime(opts.runId, generate);
             }
-            const boundedOpenInputs = buildBoundedOpenInputs(
-                providerLaunch?.providerBinding?.model.modelOptions,
-            );
+            const providerModel = providerLaunch?.providerBinding?.model;
+            const boundedOpenInputs = buildBoundedOpenInputs(providerModel ? providerModel.modelOptions ?? null : undefined);
             if (opts.backgroundTaskDirect === true && typeof runtimeCore?.createExecutionRunBackend !== 'function') {
                 throw new Error(`Engine adapter for ${opts.backendId} does not expose runtimeCore.createExecutionRunBackend`);
             }

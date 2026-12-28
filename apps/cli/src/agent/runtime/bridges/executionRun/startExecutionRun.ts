@@ -34,7 +34,7 @@ import type { AcpConfigOptionOverridesV1, BackendTargetRefV1, ConnectedServiceBi
 import { logger } from '@/ui/logger';
 import { withExecutionRunStartFailureDetails, projectExecutionRunChildChoiceV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunRequestedConfiguration, projectExecutionRunResolvedSelection } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
-import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID, RUN_CARRIED_PROVIDER_EFFORT_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import { SECOND_OPINION_RESULT_SCHEMA_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -786,7 +786,11 @@ async function startAdmittedExecutionRunInWorkspace(
         && !chosenOptions?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID] ? {
         sessionConfigOptionOverrides: { v: 1, updatedAt: chosenOptions?.updatedAt ?? args.getNowMs(), overrides: {
           ...chosenOptions?.overrides,
-          [inheritedEffort.optionId]: { updatedAt: args.getNowMs(), value: inheritedEffort.value },
+          [inheritedEffort.optionId]: {
+            updatedAt: inheritedEffort.optionId === PROVIDER_REASONING_EFFORT_OPTION_ID
+              ? RUN_CARRIED_PROVIDER_EFFORT_AT : args.getNowMs(),
+            value: inheritedEffort.value,
+          },
         } },
       } : {}),
       modelId: childSelection.modelId,

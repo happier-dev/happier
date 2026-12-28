@@ -1,4 +1,5 @@
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
+import { RUN_PROVIDER_MODEL_CHOSEN_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { presentModelNotInProviderList } from '@happier-dev/protocol/providers/refusalTextV1';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -132,7 +133,7 @@ function createExecutionRunProviderPreparation(
 ): PrepareProviderLaunchInput {
     const operationContext = input.savedSecretOperationContext;
     return {
-        ...(input.selection ? { selection: createPersonalSessionModelSelection(input.selection, Date.now()) } : {}),
+        ...(input.selection ? { selection: createPersonalSessionModelSelection(input.selection, RUN_PROVIDER_MODEL_CHOSEN_AT) } : {}),
         backendTarget: input.backendTarget,
         machineId: input.machineId,
         agentId: input.agentId,
@@ -258,7 +259,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
                     modelId: teamBinding.providerBinding.model.id, redaction,
                     imageInput: teamBinding.providerBinding.model.capabilities?.imageInput,
                     thinkingControl: teamBinding.providerBinding.model.thinkingControl,
-                    configOptions: input.sessionConfigOptionOverrides });
+                    configOptions: input.sessionConfigOptionOverrides, modelOptions: teamBinding.providerBinding.model.modelOptions ?? null });
             }
             input.retainCleanup?.(cleanupOnExit);
             return Object.freeze({
