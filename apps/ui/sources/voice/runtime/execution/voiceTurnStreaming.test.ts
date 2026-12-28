@@ -582,6 +582,43 @@ describe('Voice streaming through retained initialization, execution transport a
         }
     });
 
+    it('answers rejected Voice calls by id and runs their valid siblings before the model corrects the request', async () => {
+        const f = await createSharedPictureFixture('unsupported', 'available');
+        const toolName = getVoiceActionFunctionTool().name;
+        const calls = (...entries: ReadonlyArray<{ id: string; name: string; args: unknown }>) => new Response(
+            `data: ${JSON.stringify({ type: 'response.completed', response: { output: entries.map(entry => ({
+                type: 'function_call', call_id: entry.id, name: entry.name, arguments: JSON.stringify(entry.args),
+            })) } })}\n\n`, { headers: { 'content-type': 'text/event-stream' } },
+        );
+        const invalid = { t: 'sendSessionMessage', args: {} };
+        try {
+            f.daemon.script.push(
+                async () => calls({ id: 'bad-input', name: toolName, args: invalid },
+                    { id: f.chooseTarget.callId, name: toolName, args: f.chooseTarget.action }),
+                async () => calls({ id: 'bad-name', name: 'unavailableTool', args: f.chooseTarget.action }),
+                // This was the provider's recorded find-and-open call in LIVE4.
+                async () => ({ callId: 'corrected', action: { t: 'listSessions', args: {} } }),
+            );
+            await f.say('Work with that Session and check which Sessions are available.');
+
+            const resultsIn = (index: number) => f.daemon.bodies[index]!.input.slice(f.daemon.bodies[index - 1]!.input.length)
+                .filter(item => item.type === 'function_call_output');
+            expect(f.daemon.bodies).toHaveLength(4);
+            expect(resultsIn(1)).toMatchObject([
+                { call_id: 'bad-input', output: expect.stringContaining('invalid_parameters') },
+                { call_id: f.chooseTarget.callId, output: expect.stringContaining('"ok":true') },
+            ]);
+            expect(JSON.parse(String(resultsIn(1)[0]!.output))).toMatchObject({
+                details: { issues: expect.arrayContaining([expect.objectContaining({ path: ['message'] })]) },
+            });
+            expect(resultsIn(2)).toMatchObject([{ call_id: 'bad-name', output: expect.stringContaining('unknown_action') }]);
+            expect(resultsIn(3)).toMatchObject([{ call_id: 'corrected', output: expect.stringContaining('"sessions"') }]);
+            expect(f.daemon.assistantHistory.map(entry => entry.text)).toContain('Answer from the provider.');
+        } finally {
+            await f.close();
+        }
+    });
+
     it('starts a clean turn after the answer to a tool call is cancelled, without a second effect', async () => {
         const f = await createSharedPictureFixture('unsupported', true);
         const turn = new AbortController();
