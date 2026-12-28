@@ -2515,13 +2515,14 @@ describe('default Action executor mode and catalog contracts', () => {
     const { getCurrentAuth, setCurrentAuth } = await import('@/auth/context/currentAuth');
     const http = await import('@/sync/http/client');
     const previousAuth = getCurrentAuth();
+    const endpointUrl = 'https://mode-actions.test';
     let outcome = SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: 'real-input' });
     const sentInputs: unknown[] = [];
     // The endpoint HTTP adapter is the genuine boundary. Scope lifetime,
     // bootstrap, public Action transport, output parsing and the source stay real.
     vi.spyOn(http, 'createServerFetchAtEndpoint').mockImplementation(({ endpointUrl }) => async (path: string, init?: RequestInit) => {
       const url = new URL(path, endpointUrl);
-      if (url.pathname === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+      if (url.pathname === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
       if (url.pathname === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
       if (url.pathname === '/v2/sessions/external-send') return Response.json({ session: read() });
       if (url.pathname === '/v1/sessions/external-send/turns') return Response.json({ v: 1, sessionId: 'external-send', updatedAt: 1, turns: [] });
@@ -2547,9 +2548,9 @@ describe('default Action executor mode and catalog contracts', () => {
       // app's profile-id-addressed row for the same Session identifier.
       storage.setState({ sessions: {} });
       await sync.create(connection.credentials, null, undefined, { scope: { kind: 'embedSession', sessionId: 'external-send' },
-        accountId: 'alice', endpointUrl: 'https://mode-actions.test', accountMode: 'plain', approvalGranted: false, isCurrent: () => true });
+        accountId: 'alice', endpointUrl, accountMode: 'plain', approvalGranted: false, isCurrent: () => true });
       const { createAppSessionTranscriptActions } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
-      const actions = createAppSessionTranscriptActions('external-send', serverId);
+      const actions = createAppSessionTranscriptActions('external-send', endpointUrl);
       for (const result of [
         { status: 'rejected', code: 'session_input_unauthorized' },
         { status: 'failed', localId: 'real-input', code: 'session_input_turn_failed' },
@@ -2569,8 +2570,10 @@ describe('default Action executor mode and catalog contracts', () => {
       const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
       const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
       let handedOff = false;
-      const composerOptions = { sessionId: 'external-send', serverId,
-        session: createSessionFixture({ id: 'external-send', serverId }), text: 'Composer message',
+      const session = storage.getState().sessions['external-send'];
+      if (!session) throw new Error('Missing embed Session projection');
+      const composerOptions = { sessionId: 'external-send', serverId: endpointUrl,
+        session, text: 'Composer message',
         configuredMode: 'agent_queue' as const, resumeCapabilityOptions: {}, metaOverrides: { permissionMode: 'read-only' },
         onOutboundHandoff: () => { handedOff = true; } };
       outcome = SessionMessageSendResultV1Schema.parse({ status: 'outcomeUnknown', localId: 'real-input', code: 'session_input_pending' });
