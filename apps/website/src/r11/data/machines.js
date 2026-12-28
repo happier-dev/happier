@@ -9,7 +9,7 @@ import { PROVIDERS, PROVIDER_COUNT, providerNames, listNames } from '../engines/
 import { row as auiRow, group as auiGroup, choices as auiChoices, event as auiEvent, digest as auiDigest } from '../engines/aui.js';
 import { facts } from '../scenes/markup.js';
 import * as parking from '../scenes/parking.js';
-import * as blinds from '../scenes/machines/blinds.js';
+import * as fence from '../scenes/machines/fence.js';
 import * as bubble from '../scenes/machines/bubble.js';
 import * as chutes from '../scenes/machines/chutes.js';
 import * as floor from '../scenes/machines/floor.js';
@@ -363,14 +363,14 @@ export default {
       id: 'security',
       title: 'See how exposed it is.<br>Fix it there.',
       lede: 'Each machine gets one security grade, built from what Happier actually read on it. Every check you close moves it.',
-      html: `${blinds.html}${facts([
+      html: `${fence.html}${facts([
         ['See the evidence', 'SSH sign-in, public routes, firewall, agent isolation and updates: every check says what Happier read on the machine.'],
         ['Not read is not passed', 'When a check could not be read, the grade says Incomplete and shows the range it could fall in, so a stale reading never looks safe.'],
         ['You confirm every fix', 'Review… opens the change that fixes a row, such as turning off SSH passwords, and nothing happens until you confirm.'],
         ['Watch the grade move', 'When the machine reports the new state, the row passes and the grade updates in place.'],
       ])}<p class="ed-more"><a href="/features/servers">Look after a whole server →</a><a href="/features/deployments">Serve apps from this machine →</a></p>`,
       bleed: true,
-      mount: blinds.mount,
+      mount: fence.mount,
     },
 
     {

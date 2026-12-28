@@ -16,11 +16,11 @@
 .ed--reviews .mk--coderabbit { color: var(--coderabbit); }
 .ed--reviews .mk--deepsec { color: var(--deepsec); }
 .ed--reviews .mk[hidden] { display: none; }
-.ed--reviews :is(.bs__k, .lm__k, .pf__k, .gl__k, .ry__k, .ry__f) { display: flex; gap: 4px; width: fit-content; margin: 0 auto; padding: 5px; border-radius: 16px; background: var(--fill); }
-.ed--reviews :is(.bs__k, .lm__k, .pf__k, .gl__k, .ry__k, .ry__f) button { height: 42px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--fg-3); transition: color .2s, background .2s; }
-.ed--reviews :is(.bs__k, .lm__k, .pf__k, .gl__k, .ry__k, .ry__f) button:hover { color: var(--fg); }
-.ed--reviews :is(.bs__k, .lm__k, .pf__k, .gl__k, .ry__k, .ry__f) button[aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
-.ed--reviews :is(.rc, .pf, .tb, .gl, .cg, .bs, .mu, .lm, .qt, .hu, .nt, .ry) button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed--reviews :is(.ck__k, .lm__k, .pf__k, .gl__k, .ry__k, .ry__f) { display: flex; gap: 4px; width: fit-content; margin: 0 auto; padding: 5px; border-radius: 16px; background: var(--fill); }
+.ed--reviews :is(.ck__k, .lm__k, .pf__k, .gl__k, .ry__k, .ry__f) button { height: 42px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--fg-3); transition: color .2s, background .2s; }
+.ed--reviews :is(.ck__k, .lm__k, .pf__k, .gl__k, .ry__k, .ry__f) button:hover { color: var(--fg); }
+.ed--reviews :is(.ck__k, .lm__k, .pf__k, .gl__k, .ry__k, .ry__f) button[aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
+.ed--reviews :is(.rc, .pf, .tb, .gl, .cg, .ck, .mu, .lm, .qt, .hu, .nt, .ry) button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
 
 /* The opening: one file as wide as the screen, read by four lights */
 .ed--reviews .rc { --lh: clamp(23px, 2.7svh, 27px); position: relative; width: 100vw; margin-left: calc(50% - 50vw); text-align: left; }
@@ -80,31 +80,44 @@
 .ed--reviews .rc__s b { font-weight: 500; color: var(--fg); }
 .ed--reviews .ed-hero + .ed-sec { padding-top: clamp(96px, 10vw, 150px); }
 
-/* A pull request as nine books on a long shelf; the other files stand on both sides */
-.ed--reviews .bs__s { --shelf: 380px; display: flex; align-items: flex-end; justify-content: center; height: var(--shelf); margin-top: 14px; overflow: clip; border-bottom: 3px solid var(--fg-2); }
-.ed--reviews .bs__m { position: relative; flex: none; width: min(954px, 100vw - 2 * var(--gutter)); height: 100%; margin: 0 16px; }
-.ed--reviews .bs__o { flex: none; display: flex; align-items: flex-end; gap: 3px; margin: 0; }
-.ed--reviews .bs__o i { width: calc(var(--w) * 1px); height: calc(var(--h) * 2.3px); border-radius: 4px 4px 0 0; background: color-mix(in oklab, var(--fg) calc(var(--i) * 100%), transparent); }
-.ed--reviews .bs__m svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.ed--reviews .bs__m path { fill: none; stroke: var(--fg-3); stroke-width: 2; stroke-dasharray: 1 8; stroke-linecap: round; }
-.ed--reviews .bs__m circle { fill: var(--fg); }
-.ed--reviews .bs__m ol { list-style: none; margin: 0; padding: 0; }
-.ed--reviews .bs__m li { --c: #b9b4a8; position: absolute; left: 0; bottom: 0; width: calc(100% / 9); height: calc(190px + var(--tall) * 42px); padding: 0 2px; transform: translateX(calc(var(--x) * 100%)); }
-.ed--reviews .bs__m li[data-k="A"] { --c: #e9b44c; }
-.ed--reviews .bs__m li[data-k="B"] { --c: #e2704a; }
-.ed--reviews .bs__m li[data-k="C"] { --c: #8c9df0; }
-.ed--reviews .bs__m li[data-k="D"] { --c: #64b88c; }
-.ed--reviews .bs__m button { display: flex; align-items: center; width: 100%; height: 100%; padding: 16px 0; border-radius: 0 0 8px 8px; background: var(--c); color: #1c140c; writing-mode: vertical-rl; transform: rotate(180deg); box-shadow: inset 0 14px 0 -11px rgba(28, 20, 12, .35), inset 0 -26px 0 -23px rgba(28, 20, 12, .35); transition: filter .35s; }
-.ed--reviews .bs__m button span { margin: auto; font-size: 16.5px; font-weight: 500; letter-spacing: -.02em; line-height: 1; white-space: nowrap; }
-.ed--reviews .bs__m li:not([data-on]) button { filter: brightness(.8) saturate(.86); }
-:root[data-theme="light"] .ed--reviews .bs__m li:not([data-on]) button { filter: opacity(.72); }
-.ed--reviews .bs__m li:not([data-on]) button:hover { filter: none; }
-.ed--reviews .bs__m button:focus-visible { outline-offset: -5px; outline-color: #1c140c; }
-.ed--reviews .bs__c { list-style: none; display: flex; width: min(954px, 100vw - 2 * var(--gutter)); margin: 12px auto 0; padding: 0; font-size: 14.5px; line-height: 1.3; color: var(--fg-2); transition: opacity .5s; }
-.ed--reviews .bs__c li { flex: var(--n, 1) 0 0; min-width: 0; text-align: center; }
-.ed--reviews .bs__c b { font-weight: 500; color: var(--fg-3); }
-.ed--reviews .bs[data-order="az"] .bs__c { opacity: 0; }
-.ed--reviews .bs__t { margin: 22px auto 0; padding: 0 var(--gutter); max-width: 820px; text-align: center; font-size: var(--t3); line-height: 1.35; letter-spacing: -.024em; text-wrap: balance; }
+/* Reading order: one cake, baked twice from the same nine cards on a kitchen table */
+.ed--reviews .ck { --cloth: #26343a; --check: rgba(255, 255, 255, .055); --top: #6d5139; --paper: #f4ecdc; --pen: #2a2119; --thing: #4a4b4e; --thing2: #5d5e61; --thing3: #37383b; --sage: #4f6b53; }
+:root[data-theme="light"] .ed--reviews .ck { --cloth: #dbe7e6; --check: rgba(46, 94, 98, .11); --top: #b98d5d; --paper: #fffdf7; --thing: #d3cfc6; --thing2: #e2dfd7; --thing3: #bcb7ac; --sage: #9dbb9c; }
+.ed--reviews .ck__s { position: relative; display: flex; align-items: flex-end; justify-content: center; height: 240px; margin-top: 4px; overflow: clip; }
+.ed--reviews .ck__p { flex: none; width: 380px; margin-bottom: -2px; overflow: visible; }
+.ed--reviews :is(.ck__l, .ck__r) { position: absolute; bottom: 0; width: 370px; } .ed--reviews .ck__l { right: calc(50% + 330px); } .ed--reviews .ck__r { left: calc(50% + 330px); }
+.ed--reviews .ck .b1 { fill: var(--thing); } .ed--reviews .ck .b2 { fill: var(--thing2); } .ed--reviews .ck .b3 { fill: var(--thing3); } .ed--reviews .ck .b4 { fill: var(--sage); }
+.ed--reviews .ck__a { position: absolute; left: calc(50% + 214px); top: 0; width: 100px; } .ed--reviews .ck__a .kn { fill: none; stroke: var(--fg-3); stroke-width: 3; stroke-linecap: round; } .ed--reviews .ck__a .a1 { fill: #6f93a8; } .ed--reviews .ck__a .a2 { fill: #557a90; }
+.ed--reviews .ck__a .ap { opacity: 0; transform: translateY(-26px); transform-origin: 50% 0; transition: opacity .25s, transform .5s cubic-bezier(.3, 1.5, .5, 1); } .ed--reviews .ck__s[data-look~="off"] .ap { opacity: 1; transform: none; }
+/* What stands on the plate: scene parts named by data-look */
+.ed--reviews .ck__p [data-p] { opacity: 0; transform: translateY(-20px); transition: opacity .18s, transform .32s cubic-bezier(.3, 1.4, .5, 1); }
+.ed--reviews :is(.ck__s[data-look~="lost"] [data-p="lost"], .ck__s[data-look~="wax"] [data-p="wax"], .ck__s[data-look~="yolks"] [data-p="yolks"], .ck__s[data-look~="cold"] [data-p="cold"], .ck__s[data-look~="tin"] [data-p="tin"], .ck__s[data-look~="stubs"] [data-p="stubs"], .ck__s[data-look~="heap"] [data-p="heap"], .ck__s[data-look~="goo"] [data-p="goo"], .ck__s[data-look~="stuck"] [data-p="stuck"], .ck__s[data-look~="bowl"] [data-p="bowl"], .ck__s[data-look~="flour"] [data-p="flour"], .ck__s[data-look~="eggs"] [data-p="eggs"], .ck__s[data-look~="batter"] [data-p="batter"], .ck__s[data-look~="whisk"] [data-p="whisk"], .ck__s[data-look~="raw"] [data-p="raw"], .ck__s[data-look~="risen"] [data-p="risen"], .ck__s[data-look~="steam"] [data-p="steam"], .ck__s[data-look~="cake"] [data-p="cake"], .ck__s[data-look~="ice"] [data-p="ice"], .ck__s[data-look~="candles"] [data-p="candles"]) { opacity: 1; transform: none; }
+.ed--reviews .ck__p .k0 { fill: var(--thing2); } .ed--reviews .ck__p .k1 { fill: var(--thing); } .ed--reviews .ck__p .k2 { fill: #fbf3e2; } .ed--reviews .ck__p .k3 { fill: #ffc83d; } .ed--reviews .ck__p .k4 { fill: #f08fa6; } .ed--reviews .ck__p .k5 { fill: #d99a4e; } .ed--reviews .ck__p .k6 { fill: #f3efe6; } .ed--reviews .ck__p .k8 { fill: #ecd2b0; }
+:root[data-theme="light"] .ed--reviews .ck__p .k2 { fill: #f6e8cb; } :root[data-theme="light"] .ed--reviews .ck__p .k6 { fill: #dfeaf0; }
+.ed--reviews .ck__p .k7 { stroke: #5aa0c8; stroke-width: 3; } .ed--reviews .ck__p .k9 { fill: none; stroke: #edbe7c; stroke-width: 6; stroke-linecap: round; }
+.ed--reviews .ck__p .kt { fill: #7f8990; } .ed--reviews .ck__p .kr { fill: #a3adb3; } .ed--reviews .ck__p .kb { fill: #5f8f94; } .ed--reviews .ck__p .kc { fill: none; stroke: #86b3b7; stroke-width: 5; stroke-linecap: round; } .ed--reviews .ck__p .kw { fill: none; stroke: #8f9aa1; stroke-width: 4; stroke-linecap: round; }
+.ed--reviews .ck__p .ks { fill: none; stroke: var(--fg-3); stroke-width: 4; stroke-linecap: round; opacity: .6; } .ed--reviews .ck__p .kf { stroke: #7cc0e8; stroke-width: 4; stroke-linecap: round; }
+.ed--reviews .ck__p .fl { fill: #ffb52e; transform-box: fill-box; transform-origin: 50% 100%; animation: ck-flame .7s ease-in-out infinite alternate; } .ed--reviews .ck__p .go { transform-origin: 180px 120px; animation: ck-stir .45s ease-in-out infinite alternate; }
+@keyframes ck-flame { from { transform: scale(1, .9) rotate(-3deg); } to { transform: scale(.92, 1.08) rotate(4deg); } }
+@keyframes ck-stir { from { transform: rotate(-9deg); } to { transform: rotate(9deg); } }
+/* The table, its cloth and the nine cards on it */
+.ed--reviews .ck__t { position: relative; border-top: 14px solid var(--top); padding: 24px 0 13px; background: repeating-linear-gradient(90deg, var(--check) 0 22px, transparent 22px 44px), repeating-linear-gradient(var(--check) 0 22px, transparent 22px 44px), var(--cloth); }
+.ed--reviews .ck__t :is(ol, ul) { position: relative; list-style: none; width: min(1260px, 100vw - 2 * var(--gutter)); margin: 0 auto; padding: 0; }
+.ed--reviews .ck__t ol { height: 146px; }
+.ed--reviews .ck__t ol li { position: absolute; left: 0; top: 0; width: calc(100% / 9); height: 146px; padding: 0 4px; box-sizing: border-box; transform: translateX(calc(var(--x) * 100%)); }
+.ed--reviews .ck__t button { display: grid; justify-items: center; align-content: start; gap: 3px; width: 100%; height: 100%; padding: 14px 4px 0; border-radius: 10px; background: var(--paper); color: var(--pen); text-align: center; box-shadow: 0 6px 14px -8px rgba(0, 0, 0, .55); transition: transform .28s cubic-bezier(.3, 1.4, .5, 1), box-shadow .28s, background .3s; }
+.ed--reviews .ck__t button svg { width: 46px; height: 46px; margin-bottom: 5px; }
+.ed--reviews .ck__t button b { font-size: 15px; font-weight: 500; line-height: 1.2; letter-spacing: -.02em; }
+.ed--reviews .ck__t button span { font-size: 13px; line-height: 1.25; letter-spacing: -.01em; color: #6c5f50; overflow-wrap: anywhere; }
+:root:not([data-theme="light"]) .ed--reviews .ck__t li:not([data-on]) button { background: #ddd3c1; }
+.ed--reviews .ck__t button:hover { transform: translateY(-5px); }
+.ed--reviews .ck__t li[data-on] { z-index: 1; } .ed--reviews .ck__t li[data-on] button { transform: translateY(-16px); box-shadow: 0 0 0 3px #ffc83d, 0 18px 22px -14px rgba(0, 0, 0, .6); }
+.ed--reviews .ck__t .i1 { fill: #ecd2b0; } .ed--reviews .ck__t .i2 { fill: #7fa7ab; } .ed--reviews .ck__t .i3 { fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; } .ed--reviews .ck__t .i4 { fill: #f9b62c; } .ed--reviews .ck__t .i5 { fill: none; stroke: #3f8fc0; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; } .ed--reviews .ck__t .i6 { fill: #f08fa6; }
+.ed--reviews .ck__t ul { display: flex; margin-top: 12px; font-size: 14.5px; line-height: 1.3; color: var(--fg-2); transition: opacity .4s; }
+.ed--reviews .ck__t ul li { flex: var(--n, 1) 0 0; display: flex; justify-content: center; gap: .3em; min-width: 0; white-space: nowrap; } .ed--reviews .ck__t ul b { font-weight: 500; color: var(--fg); }
+.ed--reviews .ck[data-order="az"] .ck__t ul { opacity: 0; }
+.ed--reviews .ck__w b { font-weight: 500; } .ed--reviews .ck__w i { font-style: normal; color: var(--fg-2); }
+.ed--reviews .ck__w { margin: 20px auto 0; padding: 0 var(--gutter); max-width: 860px; text-align: center; font-size: var(--t3); line-height: 1.35; letter-spacing: -.024em; text-wrap: balance; }
 
 /* Every problem is a lamp over its name. It goes out when nobody finds the problem any more. */
 .ed--reviews #after-the-fix { overflow: clip; }
@@ -205,14 +218,11 @@
   .ed--reviews .rc__c ul { display: grid; gap: 9px; margin-top: 18px; padding: 2px 14px 14px; }
   .ed--reviews .rc__c li { position: static; }
   .ed--reviews .rc__s { margin-top: 14px; }
-  .ed--reviews .bs__s { --shelf: 330px; }
-  .ed--reviews .bs__m { margin: 0 3px; }
-  .ed--reviews .bs__m li { padding: 0 1px; height: calc(168px + var(--tall) * 40px); }
-  .ed--reviews .bs__m button { padding: 10px 0; border-radius: 0 0 6px 6px; }
-  .ed--reviews .bs__m button span { font-size: 13.5px; letter-spacing: -.01em; }
-  .ed--reviews .bs__c { font-size: 12.5px; line-height: 1.25; }
-  .ed--reviews .bs__c li { padding: 0 2px; }
-  .ed--reviews .bs__c b { display: block; }
+  .ed--reviews .ck__s { height: 210px; } .ed--reviews .ck__p { width: 300px; } .ed--reviews :is(.ck__l, .ck__r) { display: none; } .ed--reviews .ck__a { left: auto; right: 8px; width: 62px; }
+  .ed--reviews .ck__t { padding: 18px 0 14px; } .ed--reviews .ck__t ol { height: 366px; } .ed--reviews .ck__t ol li { width: calc(100% / 3); height: 122px; padding: 0 3px 6px; transform: translate(calc(var(--c) * 100%), calc(var(--r) * 100%)); }
+  .ed--reviews .ck__t button { padding-top: 9px; gap: 1px; } .ed--reviews .ck__t button svg { width: 34px; height: 34px; margin-bottom: 3px; } .ed--reviews .ck__t button b { font-size: 14.5px; } .ed--reviews .ck__t button span { font-size: 12.5px; }
+  .ed--reviews .ck__t li[data-on] button { transform: translateY(-5px); }
+  .ed--reviews .ck__t ul { flex-wrap: wrap; justify-content: center; gap: 2px 14px; margin-top: 6px; font-size: 14px; } .ed--reviews .ck__t ul li { flex: none; }
   .ed--reviews .lm ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); height: auto; padding: 0 8px; }
   .ed--reviews .lm li { --cord: calc(var(--drop) * .5px + 14px); min-height: 178px; }
   .ed--reviews .lm li[data-s="none"] { transform: none; opacity: 0; }
@@ -702,3 +712,4 @@
   .ed--reviews .mu__f { height: 240px; font-size: 11px; line-height: 1.8; border-width: 9px; }
   .ed--reviews .mu__a { font-size: 17px; }
 }
+@media (prefers-reduced-motion: reduce) { .ed--reviews :is(.ck *) { transition: none !important; animation: none !important; } }

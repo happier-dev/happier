@@ -35,11 +35,11 @@ it('says who noticed what when a reviewer sits out', async () => {
 });
 
 /** A scene in its settled state, as somebody who asked for less motion sees it. */
-async function settled(scene: 'opinion' | 'notes' | 'cards' | 'table' | 'museum') {
+async function settled(scene: 'opinion' | 'notes' | 'cards' | 'table' | 'museum' | 'cake') {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener: () => {}, addListener: () => {} }));
     vi.stubGlobal('IntersectionObserver', class { observe() {} });
     vi.resetModules();
-    const { html, mount, commandHTML } = await { opinion: () => import('./opinion.js'), notes: () => import('./notes.js'), cards: () => import('./cards.js'), table: () => import('./table.js'), museum: () => import('./museum.js') }[scene]() as { html: string; mount: (el: HTMLElement) => void; commandHTML?: string };
+    const { html, mount, commandHTML } = await { opinion: () => import('./opinion.js'), notes: () => import('./notes.js'), cards: () => import('./cards.js'), table: () => import('./table.js'), museum: () => import('./museum.js'), cake: () => import('./cake.js') }[scene]() as { html: string; mount: (el: HTMLElement) => void; commandHTML?: string };
     document.body.innerHTML = html + (commandHTML || '');
     mount(document.body);
     return (name: string) => [...document.querySelectorAll('button')].find((b) => b.textContent!.includes(name))!;
@@ -90,4 +90,17 @@ it('sends the notes that are on the diff, all at once', async () => {
     expect(button('Send').textContent).toBe('Send 4 notes');
     button('Send').click();
     expect(document.querySelector('.nt__t span')!.textContent).toBe('Claude has all 4 notes, and starts on them.');
+});
+
+it('sorts the files by name or in reading order, and says what each one does', async () => {
+    const button = await settled('cake'), says = () => document.querySelector('.ck__w span')!.textContent;
+    const row = () => [...document.querySelectorAll<HTMLElement>('.ck__t ol li')].sort((a, b) => +a.style.getPropertyValue('--x') - +b.style.getPropertyValue('--x')).map((li) => li.querySelector('b')!.textContent);
+    expect(row().slice(0, 3)).toEqual(['Measure the flour', 'Break the eggs', 'Whisk']);
+    button('Whisk').click();
+    expect(says()).toBe('retryPolicy.ts After a clash, try again. Exactly once.');
+    button('A to Z').click();
+    expect(row()).toEqual([...row()].sort());
+    expect(says()).toContain('Sorted by name');
+    button('Add the candles').click();
+    expect(says()).toContain('ci.yml These tests run on the version production uses.');
 });

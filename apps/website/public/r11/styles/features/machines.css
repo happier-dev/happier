@@ -70,34 +70,46 @@
 .ed--machines .mf__t b { font-size: 14.5px; font-weight: 500; letter-spacing: -.012em; }
 .ed--machines .mf__t span { color: var(--fg-3); }
 
-/* Five places: five rooms side by side, each with its own colour. The open one has the words and what works there */
+/* Five places: a house cut open at night. All rooms stand on one calm ground, in the half dark; the open one has its light on. Colour is only where
+   something lives: a screen, a lamp, the thing itself */
 .ed--machines .rm { --shut: clamp(92px, 8.4vw, 150px); --open: calc(100vw - 4 * var(--shut)); display: flex; height: 520px; overflow: clip; }
-.ed--machines .rm__r { --ink: #fff; --ink2: rgba(255, 255, 255, .74); --rule: rgba(255, 255, 255, .16); position: relative; flex: 0 0 auto; width: var(--shut); overflow: clip; background: var(--w); color: var(--ink); transition: width .7s cubic-bezier(.3, .8, .25, 1); }
-.ed--machines .rm__r[data-on] { width: var(--open); }
-.ed--machines .rm__r::after { content: ""; position: absolute; inset: auto 0 0; height: 84px; background: var(--f); }
-.ed--machines .rm__r:nth-child(1) { --w: #4a3316; --f: #37250f; --o1: #f3d9ae; --o2: #b98d52; --o3: #7a5626; --lit: #ffcf7d; }
-.ed--machines .rm__r:nth-child(2) { --w: #532a20; --f: #3e1e16; --o1: #f6cdbd; --o2: #c47a62; --o3: #83432f; --lit: #ffb08f; }
-.ed--machines .rm__r:nth-child(3) { --w: #173250; --f: #0f253d; --o1: #cfe3fa; --o2: #6d9bcb; --o3: #2f5a88; --lit: #8fd0ff; }
-.ed--machines .rm__r:nth-child(4) { --w: #36386f; --f: #45488a; --o1: #e6e5ff; --o2: #9a9ce2; --o3: #5e61ad; --lit: #cfcbff; }
-.ed--machines .rm__r:nth-child(5) { --w: #1b4034; --f: #123026; --o1: #d3f0e2; --o2: #73b398; --o3: #35715a; --lit: #9ff0c9; }
-:root[data-theme="light"] .ed--machines .rm__r { --ink: #17181c; --ink2: rgba(20, 22, 30, .74); --rule: rgba(0, 0, 0, .13); }
-:root[data-theme="light"] .ed--machines .rm__r:nth-child(1) { --w: #fbe6bd; --f: #f1d29a; --o1: #fffaf0; --o2: #c9974f; --o3: #86602a; --lit: #ffb52e; }
-:root[data-theme="light"] .ed--machines .rm__r:nth-child(2) { --w: #f8d5c7; --f: #efbba7; --o1: #fff5f0; --o2: #cf7f64; --o3: #8f4a34; --lit: #f58a5e; }
-:root[data-theme="light"] .ed--machines .rm__r:nth-child(3) { --w: #cfe2f7; --f: #b2cfee; --o1: #f6fbff; --o2: #6a99cc; --o3: #33608f; --lit: #3f9be8; }
-:root[data-theme="light"] .ed--machines .rm__r:nth-child(4) { --w: #dddcfb; --f: #c9c8f6; --o1: #fff; --o2: #8f90dc; --o3: #5b5eb0; --lit: #7f7df0; }
-:root[data-theme="light"] .ed--machines .rm__r:nth-child(5) { --w: #cdeadb; --f: #b0dac5; --o1: #f5fffa; --o2: #62a98b; --o3: #2f6f57; --lit: #2fae7c; }
+.ed--machines .rm { --wall: #34322f; margin-block: 10px; box-shadow: 0 -10px 0 var(--wall), 0 10px 0 var(--wall); }
+.ed--machines .rm__r { --w: #131417; --f: #0e0f11; --ink: rgba(255, 255, 255, .78); --ink2: rgba(255, 255, 255, .56); --o1: #74757b; --o2: #4b4c52; --o3: #303137; position: relative; flex: 0 0 auto; width: var(--shut); overflow: clip; background: var(--w); color: var(--ink); transition: width .7s cubic-bezier(.3, .8, .25, 1), background .6s; }
+.ed--machines .rm__r + .rm__r { box-shadow: inset 8px 0 0 var(--wall); }
+.ed--machines .rm__r[data-on] { --w: #211d18; --f: #2c251d; --ink: #fff; --ink2: rgba(255, 255, 255, .74); --rule: rgba(255, 255, 255, .15); --o1: #f3e3c6; --o2: #a98255; --o3: #6a5138; width: var(--open); }
+.ed--machines .rm__r::after { content: ""; position: absolute; inset: auto 0 0; height: 84px; background: var(--f); transition: background .6s; }
+.ed--machines .rm__r:nth-child(1) { --lit: #ffcf7d; }
+.ed--machines .rm__r:nth-child(2) { --lit: #ff9d76; }
+.ed--machines .rm__r:nth-child(3) { --lit: #7cc4ff; }
+.ed--machines .rm__r:nth-child(4) { --lit: #b9b4ff; }
+.ed--machines .rm__r:nth-child(5) { --lit: #83e6b6; }
+.ed--machines .rm__r[data-on]:nth-child(3) { --o1: #e6e3dc; --o2: #6b87a6; --o3: #3b4c60; }
+.ed--machines .rm__r[data-on]:nth-child(4) { --o1: #e3e1ff; --o2: #8f8fd0; --o3: #55568a; }
+:root[data-theme="light"] .ed--machines .rm { --wall: #cbc5ba; }
+:root[data-theme="light"] .ed--machines .rm__r { --w: #e3dfd7; --f: #d8d3c9; --ink: rgba(20, 20, 24, .84); --ink2: rgba(20, 20, 24, .7); --o1: #c6c0b5; --o2: #aba498; --o3: #8f887c; }
+:root[data-theme="light"] .ed--machines .rm__r[data-on] { --w: #fcf8ef; --f: #eadfcb; --ink: #17181c; --ink2: rgba(20, 22, 30, .74); --rule: rgba(0, 0, 0, .13); --o1: #e2a24a; --o2: #c08c4b; --o3: #75542c; }
+:root[data-theme="light"] .ed--machines .rm__r:nth-child(1) { --lit: #f7b233; }
+:root[data-theme="light"] .ed--machines .rm__r:nth-child(2) { --lit: #f0814f; }
+:root[data-theme="light"] .ed--machines .rm__r:nth-child(3) { --lit: #3f9be8; }
+:root[data-theme="light"] .ed--machines .rm__r:nth-child(4) { --lit: #7f7df0; }
+:root[data-theme="light"] .ed--machines .rm__r:nth-child(5) { --lit: #2fae7c; }
+:root[data-theme="light"] .ed--machines .rm__r[data-on]:nth-child(3) { --o1: #c98a4a; --o2: #6e93bb; --o3: #3c5a7a; }
+:root[data-theme="light"] .ed--machines .rm__r[data-on]:nth-child(4) { --o1: #cfcdf8; --o2: #9494dc; --o3: #5c5eae; }
 .ed--machines .rm h3 { position: absolute; z-index: 3; inset: 0; margin: 0; font: inherit; }
 .ed--machines .rm__r[data-on] h3 { inset: 0 auto auto 0; }
 .ed--machines .rm h3 button { display: grid; align-content: start; width: 100%; height: 100%; padding: 40px 6px 0; text-align: center; font-size: 16px; font-weight: 500; line-height: 1.25; letter-spacing: -.012em; color: var(--ink); }
 .ed--machines .rm h3 button:focus-visible { outline: 3px solid var(--ink); outline-offset: -6px; border-radius: 12px; }
 .ed--machines .rm h3 small { justify-self: center; max-width: 118px; margin-top: 10px; font-size: 13.5px; font-weight: 400; line-height: 1.4; letter-spacing: 0; color: var(--ink2); }
-.ed--machines .rm__r:not([data-on]):hover { filter: brightness(1.1); }
-:root[data-theme="light"] .ed--machines .rm__r:not([data-on]):hover { filter: brightness(1.03); }
+.ed--machines .rm__r:not([data-on]):hover { --w: #1f1f22; --ink: #fff; }
+:root[data-theme="light"] .ed--machines .rm__r:not([data-on]):hover { --w: #edeae3; --ink: #17181c; }
 .ed--machines .rm__r[data-on] h3 button { width: calc(var(--copy) + var(--pad)); height: auto; min-height: 40px; padding: 52px 0 0 var(--pad); text-align: left; font-size: var(--t2); font-weight: 400; line-height: 1.1; letter-spacing: -.04em; cursor: default; }
 .ed--machines .rm__r[data-on] h3 small { justify-self: start; max-width: none; margin-top: 12px; font-size: 16.5px; }
 .ed--machines .rm { --pad: clamp(28px, 5vw, 96px); --copy: clamp(330px, 27vw, 440px); }
 .ed--machines .rm__p { position: absolute; z-index: 2; left: 0; top: 0; width: var(--open); height: 100%; opacity: 0; visibility: hidden; transition: opacity .3s, visibility 0s .3s; }
 .ed--machines .rm__r[data-on] .rm__p { opacity: 1; visibility: visible; transition: opacity .45s .3s, visibility 0s; }
+/* The light in the open room, round the thing that works there */
+.ed--machines .rm { --light: rgba(255, 201, 122, .25); --light2: rgba(255, 201, 122, .1); } :root[data-theme="light"] .ed--machines .rm { --light: rgba(255, 196, 92, .32); --light2: rgba(255, 196, 92, .11); }
+.ed--machines .rm__p::before { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: radial-gradient(620px 440px at calc(100% - var(--pad) - 250px) 330px, var(--light), var(--light2) 55%, transparent); }
 .ed--machines .rm__c { position: absolute; left: var(--pad); top: 148px; width: var(--copy); }
 .ed--machines .rm__c > p { margin: 0; font-size: 16.5px; line-height: 1.5; color: var(--ink2); }
 .ed--machines .rm__c ul { display: grid; gap: 8px; margin: 18px 0 0; padding: 0; list-style: none; font-size: 15.5px; line-height: 1.4; }
@@ -116,15 +128,17 @@
 .ed--machines .rm__s li span { color: var(--ink2); }
 .ed--machines .rm__s li b { font-weight: 500; letter-spacing: -.012em; }
 .ed--machines .rm__s li em { font-style: normal; font-size: 14px; color: var(--lit); }
-:root[data-theme="light"] .ed--machines .rm__s li em { color: var(--o3); }
+:root[data-theme="light"] .ed--machines .rm__s li em { color: color-mix(in oklab, var(--lit) 52%, #17181c); }
 .ed--machines .rm__b { margin: 12px 0 0; font-size: 14px; color: var(--ink2); }
 .ed--machines .rm__a { position: absolute; z-index: 1; bottom: 40px; left: 50%; width: 400px; height: 240px; translate: -50% 0; scale: .5; transform-origin: 50% 100%; transition: left .7s cubic-bezier(.3, .8, .25, 1), scale .7s cubic-bezier(.3, .8, .25, 1); }
 .ed--machines .rm__r[data-on] .rm__a { left: calc(var(--open) - var(--pad) - min(500px, var(--open) - var(--copy) - 2 * var(--pad) - 48px) / 2); scale: 1; }
+.ed--machines .rm__r[data-on]:nth-child(3) .rm__a { scale: .9; } .ed--machines .rm__r[data-on]:nth-child(4) .rm__a { scale: .8; }
 @media (min-width: 1500px) { .ed--machines .rm__a { scale: .66; } }
+@media (max-width: 1400px) { .ed--machines .rm__r[data-on]:nth-child(3) .rm__a { scale: .68; } .ed--machines .rm__r[data-on]:nth-child(4) .rm__a { scale: .56; } .ed--machines .rm__r[data-on] h3 button { white-space: nowrap; } }
 .ed--machines .rm__a svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .ed--machines .rm__a .x { opacity: 0; transition: opacity .4s; }
 .ed--machines .rm__r[data-on] .rm__a .x { opacity: 1; transition-delay: .35s; }
-.ed--machines .rm__a .a1 { fill: var(--o1); } .ed--machines .rm__a .a2 { fill: var(--o2); } .ed--machines .rm__a .a3 { fill: var(--o3); } .ed--machines .rm__a .al { fill: var(--lit); } .ed--machines .rm__a .ag { fill: var(--lit); opacity: .16; } .ed--machines .rm__a .as { fill: none; stroke: var(--o1); stroke-width: 2; }
+.ed--machines .rm__a .a1 { fill: var(--o1); } .ed--machines .rm__a .a2 { fill: var(--o2); } .ed--machines .rm__a .a3 { fill: var(--o3); } .ed--machines .rm__a .al { fill: var(--lit); } .ed--machines .rm__a .ag { fill: var(--lit); opacity: .16; } .ed--machines .rm__a .as { fill: none; stroke: var(--o1); stroke-width: 2; } .ed--machines .rm__a :is(.a1, .a2, .a3, .as) { transition: fill .6s, stroke .6s; }
 .ed--machines .rm__a .go1 { animation: ms-on 1.6s steps(1) infinite; } .ed--machines .rm__a .go2 { animation: ms-on 2.3s steps(1) -.7s infinite; } .ed--machines .rm__a .drift { animation: ms-drift 9s ease-in-out infinite alternate; }
 .ed--machines .rm:not([data-live]) .rm__a * { animation-play-state: paused; }
 @keyframes ms-on { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
@@ -327,44 +341,98 @@
 .ed--machines .vi__a { position: absolute; left: 20px; right: 20px; bottom: 18px; display: flex; align-items: center; gap: 8px; height: 56px; }
 .ed--machines .vi__a p { flex: 1; margin: 0; font-size: 14.5px; font-weight: 500; line-height: 1.35; }
 .ed--machines .vi__a button { flex: none; height: 42px; padding: 0 17px; border-radius: 12px; font-size: 14.5px; font-weight: 500; } .ed--machines .vi__a button:not(.go) { background: var(--fill-2); } .ed--machines .vi__a button[hidden] { display: none; } .ed--machines .vi__a button:disabled { opacity: .35; }
-/* The security grade: a blind as wide as the screen. Open slats let the day in */
-.ed--machines .bs :is(p, ul) { margin: 0; padding: 0; list-style: none; }
-.ed--machines .bs__g { display: flex; align-items: center; justify-content: center; gap: 18px; min-height: 76px; padding-inline: var(--gutter) !important; font-size: 18px; line-height: 1.45; color: var(--fg-2); }
-.ed--machines .bs__g b { --g: var(--attention); flex: none; display: grid; place-items: center; min-width: 76px; height: 76px; box-sizing: border-box; padding: 0 18px; border-radius: 38px; font-size: var(--t2); font-weight: 500; letter-spacing: -.03em; color: var(--g); background: color-mix(in oklab, var(--g) 15%, transparent); box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--g) 60%, transparent); transition: color .5s, background .5s, box-shadow .5s; }
-.ed--machines .bs__g b[data-g="A"] { --g: var(--live); }
-.ed--machines .bs__w { --slat: #2d2a27; --slat2: #3b3733; --day: #9fd3f5; position: relative; overflow: clip; margin-top: 34px; background: var(--day); }
-:root[data-theme="light"] .ed--machines .bs__w { --slat: #ece8e0; --slat2: #fbf9f5; --day: #86c5ee; }
-.ed--machines .bs__w::before { content: ""; position: absolute; left: 63%; top: 62px; width: 200px; height: 200px; border-radius: 50%; background: #fff3c4; }
-.ed--machines .bs__w ul { position: relative; }
-.ed--machines .bs__w ul::before, .ed--machines .bs__w ul::after { content: ""; position: absolute; z-index: 2; top: 0; bottom: 0; left: calc(50% - min(640px, 46vw)); width: 2px; background: rgba(0, 0, 0, .34); } .ed--machines .bs__w ul::after { left: calc(50% + min(640px, 46vw)); }
-.ed--machines .bs li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 16px; width: min(1040px, 100% - 2 * var(--gutter)); height: 56px; margin: 0 auto; }
-.ed--machines .bs li::before { content: ""; position: absolute; z-index: 0; left: 50%; top: 1px; width: 100vw; margin-left: -50vw; background: var(--slat); border-top: 5px solid var(--slat2); box-sizing: border-box; box-shadow: 0 3px 5px rgba(0, 0, 0, .28); transform-origin: 50% 0; transition: transform .55s cubic-bezier(.4, 0, .2, 1), background .4s; }
-/* A slat keeps the height it had while it was open, so nothing below moves. */
-.ed--machines .bs li[data-act] { height: 68px; } .ed--machines .bs li::before { height: calc(100% - 2px); }
-.ed--machines .bs li[data-k="fail"]::before { transform: scaleY(.13); }
-.ed--machines .bs li[data-k="unread"]::before { background: rgba(236, 244, 250, .74); border-top-color: rgba(255, 255, 255, .7); }
-.ed--machines .bs li > * { position: relative; z-index: 1; } .ed--machines .bs li p { font-size: 16.5px; font-weight: 500; letter-spacing: -.012em; line-height: 1.35; } .ed--machines .bs li em { font-style: normal; font-size: 14.5px; color: var(--fg-3); }
-.ed--machines .bs li[data-k="pass"] p { color: var(--fg-2); font-weight: 400; } .ed--machines .bs li:is([data-k="fail"], [data-k="unread"]) p { color: #0d2434; }
-.ed--machines .bs li div { display: flex; gap: 6px; } .ed--machines .bs li button { height: 42px; padding: 0 16px; border-radius: 12px; font-size: 15px; font-weight: 500; color: #fff; background: #0d2434; } .ed--machines .bs li button + button { color: #0d2434; background: rgba(13, 36, 52, .16); } .ed--machines .bs li button[hidden] { display: none; } .ed--machines .bs li button:disabled { opacity: .6; } .ed--machines .bs li button:focus-visible { outline: 3px solid #0d2434; outline-offset: 2px; }
-.ed--machines .bs__e { position: absolute; left: 47%; top: 96px; display: flex; gap: 9px; margin-top: 3px; translate: 0 -50%; transition: opacity .25s; } .ed--machines .bs__e[data-gone] { opacity: 0; }
-.ed--machines .bs__e u { position: relative; width: 34px; height: 30px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px #0d2434; text-decoration: none; animation: ms-blink 5s infinite; } .ed--machines .bs__e u::after { content: ""; position: absolute; left: 11px; top: 9px; width: 13px; height: 13px; border-radius: 50%; background: #0d2434; animation: ms-look 6s ease-in-out infinite; }
-@keyframes ms-blink { 0%, 95%, 100% { scale: 1 1; } 97.5% { scale: 1 .08; } }
-@keyframes ms-look { 0%, 30% { transform: translate(-7px, 2px); } 42%, 72% { transform: translate(7px, 3px); } 84%, 100% { transform: translate(-7px, 2px); } }
+/* The security grade: a garden fence from edge to edge. In front the hens, behind it the wood and the fox. A check that failed is a missing board */
+.ed--machines .fe { --wood: #0f1f1a; --far: #17302a; --sky: #1b2f36; --grass: #24452f; --board: #5e4635; --edge: #74583f; --rail: #46331f; --say: #f7ecdb; --bh: 336px; --fog: #aebec4; --bw: clamp(130px, 11vw, 168px); position: relative; overflow: clip; height: 550px; background: linear-gradient(transparent, var(--sky) 62%); }
+:root[data-theme="light"] .ed--machines .fe { --wood: #24463a; --far: #6f9c88; --sky: #d9ebee; --grass: #a9cf8d; --board: #e2c398; --edge: #f0d9b6; --rail: #b48d5c; --say: #37240f; --fog: #e8eef0; }
+.ed--machines .fe :is(p, ul) { margin: 0; padding: 0; list-style: none; }
+.ed--machines .fe__t { position: absolute; left: 0; bottom: 386px; width: 100%; height: 164px; } .ed--machines .fe__t #fe-far { fill: var(--far); } .ed--machines .fe__t #fe-near { fill: var(--wood); }
+.ed--machines .fe::before { content: ""; position: absolute; inset: auto 0 90px; height: 298px; background: var(--wood); }
+.ed--machines .fe::after { content: ""; position: absolute; z-index: 1; inset: auto 0 0; height: 92px; background: var(--grass); }
+.ed--machines .fe__r { position: absolute; z-index: 2; inset: auto 0 88px; display: flex; align-items: flex-end; gap: 4px; height: var(--bh); }
+.ed--machines .fe__r::before { content: ""; position: absolute; inset: 28px 0 14px; border: solid var(--rail); border-width: 15px 0; }
+.ed--machines .fe__o { flex: 1 1 0; position: relative; display: flex; align-items: flex-end; gap: 4px; min-width: 0; height: 100%; overflow: clip; order: 4; }
+.ed--machines .fe__o:first-child { order: 0; justify-content: flex-end; }
+.ed--machines .fe__o i, .ed--machines .fe li::before { border-radius: 9px 9px 0 0; background: var(--board); box-shadow: inset 4px 0 0 -1px var(--edge), inset -2px 0 0 rgba(0, 0, 0, .14); }
+.ed--machines .fe__o i { flex: none; width: var(--w); height: calc(100% - var(--t)); background: color-mix(in oklab, var(--board), var(--rail) calc(var(--d) + 16%)); }
+.ed--machines .fe ul { display: contents; }
+.ed--machines .fe li { position: relative; order: 1; flex: none; box-sizing: border-box; width: var(--bw); height: calc(100% - (var(--n) * 5px - 12px * round(down, var(--n) * .5, 1)) ); padding: 62px 12px 0 14px; }
+.ed--machines .fe li:nth-child(n + 4) { order: 3; }
+.ed--machines .fe li > * { position: relative; z-index: 1; }
+.ed--machines .fe li::before { content: ""; position: absolute; inset: 0; transition: transform .45s cubic-bezier(.3, .9, .3, 1.15), opacity .3s, background .4s; }
+/* The nails */
+.ed--machines .fe li::after { content: ""; position: absolute; left: 14px; right: 14px; top: 32px; height: 7px; background: radial-gradient(circle 3.5px at 4px 50%, var(--say), transparent), radial-gradient(circle 3.5px at calc(100% - 4px) 50%, var(--say), transparent); opacity: .5; transition: opacity .2s .35s; }
+.ed--machines .fe li p { font-size: 16px; font-weight: 500; line-height: 1.3; letter-spacing: -.012em; color: var(--say); text-wrap: balance; }
+.ed--machines .fe li[data-k="pass"] p { font-weight: 400; }
+.ed--machines .fe li em { display: block; margin-top: 10px; font-style: normal; font-size: 14px; color: color-mix(in oklab, var(--say) 74%, var(--board)); }
+.ed--machines .fe li em::before { content: ""; display: inline-block; width: 9px; height: 4.5px; margin: 0 7px 3px 1px; border: solid currentColor; border-width: 0 0 2px 2px; transform: rotate(-45deg); }
+.ed--machines .fe li div { display: grid; gap: 6px; margin-top: 12px; }
+.ed--machines .fe li button { height: 42px; padding: 0 10px; border-radius: 12px; font-size: 15px; font-weight: 500; color: #10221c; background: #fff; }
+.ed--machines .fe li button:hover { background: #e9f1ec; } .ed--machines .fe li button[hidden] { display: none; } .ed--machines .fe li button:disabled { opacity: .72; }
+.ed--machines .fe li button + button { color: #fff; background: rgba(255, 255, 255, .2); } .ed--machines .fe li button + button:hover { background: rgba(255, 255, 255, .3); }
+.ed--machines .fe li button:focus-visible { outline: 3px solid #ffd86b; outline-offset: 2px; }
+/* A board that is missing, and the same one held up to look at before it is nailed on */
+.ed--machines .fe li[data-k="fail"] p { color: #fff; }
+.ed--machines .fe li[data-k="fail"]::before { transform: translateY(105%) rotate(9deg); opacity: 0; } .ed--machines .fe li[data-k="fail"]::after { opacity: 0; }
+.ed--machines .fe li[data-ask]::before { transform: translateY(-14px) rotate(-3deg); opacity: 1; background: rgba(116, 84, 56, .8); box-shadow: none; outline: 2px dashed rgba(255, 236, 205, .75); outline-offset: -6px; }
+.ed--machines .fe li[data-ask][data-work]::before { transform: none; outline-color: transparent; }
+.ed--machines .fe li[data-done]::before { animation: fe-nail .4s; }
+@keyframes fe-nail { 0% { transform: scale(1.05); } 45% { transform: scale(.985); } 100% { transform: none; } }
+/* Fog, where Happier could not look */
+.ed--machines .fe li[data-k="unread"] { z-index: 2; } .ed--machines .fe li[data-k="unread"] p { color: #14232a; } .ed--machines .fe li[data-k="unread"]::after { opacity: 0; }
+.ed--machines .fe li[data-k="unread"] button { color: #fff; background: #14303a; }
+.ed--machines .fe li > .fe__m { position: absolute; z-index: 0; inset: -26px -18px -20px; pointer-events: none; transition: opacity .9s, scale .9s; }
+.ed--machines .fe__m u { position: absolute; border-radius: 50%; background: var(--fog); filter: blur(20px); } .ed--machines .fe__m u:nth-child(1) { left: 0; top: -2%; width: 100%; height: 66%; border-radius: 44%; } .ed--machines .fe__m u:nth-child(2) { left: -14%; bottom: 4%; width: 112%; height: 44%; } .ed--machines .fe__m u:nth-child(3) { left: 8%; bottom: -4%; width: 118%; height: 34%; }
+.ed--machines .fe[data-live] .fe__m u { animation: ms-drift 5s ease-in-out infinite alternate; } .ed--machines .fe[data-live] .fe__m u:nth-child(2) { animation-duration: 7s; animation-direction: alternate-reverse; }
+.ed--machines .fe li:not([data-k="unread"]) > .fe__m { opacity: 0; scale: 1.5 1.1; }
+/* The gate and its sign */
+.ed--machines .fe__g { position: relative; z-index: 1; order: 2; flex: none; box-sizing: border-box; width: clamp(196px, 15.5vw, 232px); height: calc(100% + 26px); padding: 0 16px; border: solid var(--rail); border-width: 0 13px; border-radius: 9px 9px 0 0; background: linear-gradient(var(--board), var(--board)) 0 100% / 100% calc(100% - 78px) no-repeat; }
+.ed--machines .fe__g::before { content: ""; position: absolute; inset: 78px 0 0; background: repeating-linear-gradient(90deg, transparent 0 38px, var(--rail) 38px 41px); opacity: .6; }
+.ed--machines .fe__g p { --g: #f6b73c; position: relative; display: grid; justify-items: center; align-content: center; gap: 8px; box-sizing: border-box; height: 216px; margin: 52px -4px 0; padding: 0 12px; border-radius: 16px; background: var(--g); color: #241803; text-align: center; font-size: 14.5px; line-height: 1.38; transition: background .6s; }
+.ed--machines .fe__g p::before { content: ""; position: absolute; left: 24px; right: 24px; bottom: 100%; height: 30px; border: solid var(--edge); border-width: 0 3px; }
+.ed--machines .fe[data-g="A"] .fe__g p { --g: #57c98d; }
+.ed--machines .fe__g b { font-size: var(--t1); font-weight: 500; line-height: 1.05; letter-spacing: -.05em; white-space: nowrap; }
+.ed--machines .fe__g span { text-wrap: balance; }
+/* The fox */
+.ed--machines .fe__f { position: absolute; z-index: 1; left: 0; bottom: 34px; width: 136px; margin-left: -68px; transform: translate(var(--x, 50vw), var(--y, 0px)); transition: transform 1.2s cubic-bezier(.45, 0, .3, 1); }
+.ed--machines .fe__f svg { display: block; width: 100%; overflow: visible; }
+.ed--machines .fe__f .f1 { fill: #ea7a32; } .ed--machines .fe__f .f2 { fill: #fdf1e1; } .ed--machines .fe__f .f3 { fill: #20140d; } .ed--machines .fe__f .f4 { fill: #ffd95a; } .ed--machines .fe__f .f5 { fill: #ef8a8a; transform-origin: 75px 128px; transform: scaleY(0); }
+.ed--machines .fe[data-live] .fe__e g { animation: fe-look 4.5s ease-in-out infinite; } .ed--machines .fe[data-live] .fe__e { transform-origin: 75px 76px; animation: fe-blink 4s infinite; } .ed--machines .fe[data-live] .f5 { animation: fe-lick 4.5s infinite; }
+@keyframes fe-look { 0%, 30% { transform: translate(-4px, 3px); } 42%, 72% { transform: translate(4px, 3px); } 84%, 100% { transform: translate(-4px, 3px); } }
+@keyframes fe-blink { 0%, 94%, 100% { transform: none; } 97% { transform: scaleY(.08); } }
+@keyframes fe-lick { 0%, 56%, 78%, 100% { transform: scaleY(0); } 60%, 74% { transform: none; } }
+.ed--machines .fe__f[data-s="over"] { --y: -276px; } .ed--machines .fe__f[data-s="off"] { --y: -206px; transition: transform 4.5s linear; }
+/* The hens: your services. They stare while there is a gap, and go back to eating when there is none */
+.ed--machines .fe__h { position: absolute; z-index: 3; left: 50%; bottom: 12px; display: flex; align-items: flex-end; gap: clamp(16px, 2.4vw, 44px); translate: -50% 0; font-size: 13.5px; line-height: 1; color: #eaf5e4; }
+:root[data-theme="light"] .ed--machines .fe__h { color: #1f3a17; }
+.ed--machines .fe__h > span { display: grid; justify-items: center; gap: 5px; white-space: nowrap; }
+.ed--machines .fe__h i { display: block; width: 92px; transform-origin: 50% 96%; }
+.ed--machines .fe__h svg { display: block; width: 100%; overflow: visible; transition: transform .3s; } .ed--machines .fe[data-look="l"] .fe__h i svg { transform: scaleX(-1); }
+.ed--machines .fe__h .h1 { fill: #fdf8ee; } .ed--machines .fe__h .h4 { fill: #e6dcc8; } .ed--machines .fe__h span:nth-child(2) .h1 { fill: #b8703d; } .ed--machines .fe__h span:nth-child(2) .h4 { fill: #92542a; } .ed--machines .fe__h span:nth-child(3) .h1 { fill: #4b4a52; } .ed--machines .fe__h span:nth-child(3) .h4 { fill: #34333a; } .ed--machines .fe__h u .h1 { fill: #ffd95a; }
+.ed--machines .fe__h .h2 { fill: #e24c3c; } .ed--machines .fe__h .h3 { fill: none; stroke: #e0932f; stroke-width: 3; stroke-linecap: round; } .ed--machines .fe__h .h5 { fill: #f2a83b; } .ed--machines .fe__h .h6 { fill: #1b1512; } .ed--machines .fe__h span:nth-child(3) .h6 { fill: #fff; }
+.ed--machines .fe[data-live]:not([data-g="A"]) .fe__h i { animation: fe-fear 3.2s calc(var(--i) * .13s) infinite; }
+.ed--machines .fe[data-live][data-g="A"] .fe__h i { animation: fe-peck 2.6s calc(var(--i) * .5s) infinite; }
+@keyframes fe-fear { 0%, 60%, 100% { transform: none; } 64%, 72% { transform: translateY(-11px) rotate(-4deg); } 68%, 76% { transform: none; } }
+@keyframes fe-peck { 0%, 40%, 100% { transform: none; } 48%, 58% { transform: rotate(24deg); } 53% { transform: rotate(16deg); } }
+.ed--machines .fe__h u { position: absolute; left: calc(100% + 24px); bottom: 18px; display: flex; gap: 10px; opacity: 0; transform: translateX(40px); transition: opacity .5s .6s, transform 1.4s .6s; } .ed--machines .fe__h u svg { width: 32px; }
+.ed--machines .fe[data-g="A"] .fe__h u { opacity: 1; transform: none; } .ed--machines .fe[data-live][data-g="A"] .fe__h u svg { animation: fe-hop .9s infinite; } .ed--machines .fe .fe__h u svg:nth-child(2) { animation-delay: -.3s !important; }
+@keyframes fe-hop { 0%, 60%, 100% { transform: none; } 30% { transform: translateY(-6px); } }
 @media (max-width: 1150px) {
   .ed--machines .tp__c .tp__i, .ed--machines .tp__c:first-child .tp__i { left: 50%; right: auto; top: 154px; translate: -50% 0; text-align: center; }
   .ed--machines .tp__x { margin-top: 314px; }
 }
-@media (max-width: 999px) {
+@media (max-width: 1099px) {
   /* The rooms lie one above the other */
   .ed--machines .rm { --open: 100vw; display: grid; height: auto; }
   .ed--machines .rm__r, .ed--machines .rm__r[data-on] { width: 100%; }
-  .ed--machines .rm__r { height: 84px; transition: height .6s cubic-bezier(.3, .8, .25, 1); }
+  .ed--machines .rm__r { height: 92px; transition: height .6s cubic-bezier(.3, .8, .25, 1), background .6s; }
   .ed--machines .rm__r[data-on] { height: 510px; }
   .ed--machines .rm__r:not([data-on])::after { display: none; }
+  .ed--machines .rm__r + .rm__r { box-shadow: inset 0 8px 0 var(--wall); }
   .ed--machines .rm__r:not([data-on]) h3 button { justify-items: start; align-content: center; padding: 0 130px 0 var(--pad); text-align: left; font-size: 18px; }
   .ed--machines .rm h3 small { justify-self: start; max-width: none; margin-top: 3px; font-size: 14px; }
   .ed--machines .rm__a { left: calc(100% - 64px); bottom: 10px; scale: .28; }
-
+}
+@media (max-width: 999px) {
   .ed--machines .tp__h span { display: none; }
   .ed--machines .bb__l { display: none; }
   .ed--machines .snd__l { width: calc(100% * var(--len)); margin-left: calc(100% * (1 - var(--len))); } .ed--machines .snd__r[style*="0.4"] { --len: .5; }
@@ -380,16 +448,17 @@
   .ed--machines .mf__t { padding: 8px 13px 8px 11px; font-size: 13px; }
 
   .ed--machines .rm { --pad: var(--gutter); --copy: calc(100vw - 2 * var(--gutter)); }
-  .ed--machines .rm__r[data-on] { height: 690px; }
+  .ed--machines .rm__r[data-on] { height: 770px; }
   .ed--machines .rm__r[data-on] h3 { inset: 0 0 auto 0; }
   .ed--machines .rm__r[data-on] h3 button { width: 100%; padding: 30px var(--gutter) 0; }
   .ed--machines .rm__r[data-on] h3 small { margin-top: 8px; font-size: 15.5px; }
-  .ed--machines .rm__c { top: 104px; }
+  .ed--machines .rm__p { box-sizing: border-box; padding-top: 104px; } .ed--machines .rm__c { position: static; margin-left: var(--gutter); }
   .ed--machines .rm__c > p { font-size: 16px; }
-  .ed--machines .rm__s, .ed--machines .rm__r .rm__s { left: var(--gutter); right: auto; top: 352px; width: var(--copy); }
+  .ed--machines .rm__s, .ed--machines .rm__r .rm__s { position: relative; left: var(--gutter); right: auto; top: 14px; width: var(--copy); }
   .ed--machines .rm__h { padding-bottom: 9px; }
-  .ed--machines .rm__s li { grid-template-columns: 62px minmax(0, 1fr) auto; padding: 8px 0; font-size: 14.5px; }
-  .ed--machines .rm__r[data-on] .rm__a { left: 50%; bottom: 20px; scale: .56; }
+  .ed--machines .rm__s li { grid-template-columns: 70px minmax(0, 1fr) auto; padding: 8px 0; font-size: 14.5px; }
+  .ed--machines .rm__r[data-on] .rm__a, .ed--machines .rm__r[data-on]:nth-child(n + 3) .rm__a { left: 50%; bottom: 20px; scale: .56; }
+  .ed--machines .rm__p::before { background: radial-gradient(300px 260px at 50% 670px, var(--light), var(--light2) 55%, transparent); }
   .ed--machines .rm__r[data-on]::after { height: 56px; }
 
   .ed--machines .tp { --gap: 78vw; }
@@ -429,13 +498,21 @@
   .ed--machines .ps__w { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; } .ed--machines .ps__p { padding-top: 60px; } .ed--machines .ps__p::before { height: 66px; } .ed--machines .ps__p:nth-child(n + 3) { margin-top: 30px; }
   .ed--machines .ps__y { right: -14px; width: 60px; } .ed--machines .ps .ps__s { min-height: 4.5em; }
 
-  .ed--machines .bs__g { font-size: 16px; min-height: 96px; } .ed--machines .bs__g b { height: 64px; min-width: 64px; }
-  .ed--machines .bs li { height: 54px; } .ed--machines .bs li p { font-size: 15.5px; } .ed--machines .bs li em { display: none; }
-  .ed--machines .bs li[data-act] { height: 112px; grid-template-columns: minmax(0, 1fr); align-content: center; gap: 8px; } .ed--machines .bs li[data-k="fail"]::before { transform: scaleY(.09); }
-  .ed--machines .bs__e { left: auto; right: 28px; margin-top: 24px; } .ed--machines .bs__w::before { left: 40%; }
+  /* On a phone the passed boards are narrow and read from top to bottom, and the sign hangs above the fence */
+  .ed--machines .fe { --bh: 330px; height: 604px; }
+  .ed--machines .fe__r { gap: 3px; } .ed--machines .fe__o { display: none; }
+  .ed--machines .fe li { flex: 1 1 0; width: auto; padding: 54px 5px 0 6px; } .ed--machines .fe li p { font-size: 14px; letter-spacing: -.02em; }
+  .ed--machines .fe li:nth-child(odd) { flex: 0 0 30px; padding: 54px 0 0; writing-mode: vertical-rl; text-orientation: sideways; } .ed--machines .fe li:nth-child(odd) p { position: absolute; left: 0; width: 30px; line-height: 30px; white-space: nowrap; } .ed--machines .fe li:nth-child(odd) em { display: none; }
+  .ed--machines .fe li em { font-size: 13px; } .ed--machines .fe li button { padding: 0; font-size: 13.5px; white-space: nowrap; letter-spacing: -.02em; }
+  .ed--machines .fe li > .fe__m { inset: -20px -10px -16px; }
+  .ed--machines .fe__g { position: absolute; left: 50%; bottom: calc(100% + 66px); width: min(340px, 100vw - 2 * var(--gutter)); height: auto; padding: 0; translate: -50% 0; border: 0; background: none; } .ed--machines .fe__g::before { display: none; }
+  .ed--machines .fe__g p { grid-template-columns: auto 1fr; gap: 14px; align-items: center; align-content: center; height: 90px; margin: 0; padding: 0 16px; text-align: left; justify-items: start; } .ed--machines .fe__g p::before { bottom: auto; top: 100%; height: 80px; border-width: 0 9px; border-color: var(--rail); }
+  .ed--machines .fe__t { bottom: 380px; }
+  .ed--machines .fe__f { width: 104px; margin-left: -52px; bottom: 52px; }
+  .ed--machines .fe__h { gap: 14px; } .ed--machines .fe__h i { width: 76px; } .ed--machines .fe__h u { left: calc(100% + 2px); gap: 3px; } .ed--machines .fe__h u svg { width: 21px; } .ed--machines .fe__h u svg:nth-child(3) { display: none; }
 
   .ed--machines .vi { grid-template-columns: minmax(0, 1fr); row-gap: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ed--machines :is(.rm__r, .rm__p, .rm__a, .rm__a *, .tp__c, .tp__c *, .bb__a *, .bb__l li, .bs__e u, .bs__e u::after) { transition: none !important; animation: none !important; }
+  .ed--machines :is(.rm__r, .rm__p, .rm__a, .rm__a *, .tp__c, .tp__c *, .bb__a *, .bb__l li, .fe *, .fe li::before, .fe li::after) { transition: none !important; animation: none !important; }
 }

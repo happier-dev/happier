@@ -18,7 +18,7 @@ import * as proofread from '../scenes/reviews/proofread.js';
 import * as quiet from '../scenes/reviews/quiet.js';
 import * as rally from '../scenes/reviews/rally.js';
 import * as read from '../scenes/reviews/read.js';
-import * as shelf from '../scenes/reviews/shelf.js';
+import * as cake from '../scenes/reviews/cake.js';
 import * as table from '../scenes/reviews/table.js';
 
 const ROUND2 = { lab: 'reviews/detail-round2', size: [2880, 3406] };
@@ -209,10 +209,10 @@ export default {
     {
       type: 'custom',
       id: 'reading-order',
-      title: 'Nobody reads a book<br>from A to Z.',
-      lede: 'So why read a pull request that way? Happier puts the files in the order that makes sense: the cause, the fix, then the tests.',
-      html: shelf.html,
-      mount: shelf.mount,
+      title: 'Nobody bakes a cake<br>in alphabetical order.',
+      lede: 'But a pull request lists its files that way. Happier puts them in the order that makes sense: the cause, the fix, then the tests.',
+      html: cake.html,
+      mount: cake.mount,
       bleed: true,
     },
 
