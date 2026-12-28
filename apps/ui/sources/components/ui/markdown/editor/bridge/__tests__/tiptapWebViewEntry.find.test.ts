@@ -104,6 +104,42 @@ describe.each([{ name: 'source', api: tiptapWebViewApi }, { name: 'generated bun
         } finally { runtime.destroy(); root.remove(); }
     });
 
+    it('updates matches in the edited document and reveals them on navigation', async () => {
+        const messages: Array<{ type: string; payload?: unknown }> = [];
+        const root = document.body.appendChild(document.createElement('div'));
+        const runtime = api.createRuntime({ root, postEnvelope: message => messages.push(message), config: { readOnly: false, changeDebounceMs: 0 } });
+        const scroll = vi.fn();
+        const previous = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+        Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: scroll });
+        try {
+            runtime.onEnvelope({ v: 1, type: 'init', payload: { doc: 'Pear orchard\n\nMarket stall' } });
+            const request = { query: 'pear', options: { matchCase: false, regex: false } };
+            runtime.onEnvelope({ v: 1, type: 'find.set', payload: request });
+            expect(scroll).toHaveBeenCalledTimes(1);
+            scroll.mockClear();
+
+            root.querySelectorAll('.ProseMirror p')[1]!.firstChild!.nodeValue = 'Market stall with pears';
+            await vi.waitFor(() => {
+                const status = readCodeMirrorFindStatus(messages.filter(message => message.type === 'find.status').at(-1)?.payload, request);
+                expect(status).toMatchObject({ total: 2, current: 1 });
+            });
+            expect(root.querySelectorAll('[data-rich-find="match"]')).toHaveLength(1);
+            expect(scroll).not.toHaveBeenCalled();
+
+            runtime.onEnvelope({ v: 1, type: 'find.step', payload: { direction: 1 } });
+            expect(root.querySelector('[data-rich-find="current"]')?.closest('p')?.textContent).toBe('Market stall with pears');
+            expect(scroll).toHaveBeenCalledTimes(1);
+            runtime.onEnvelope({ v: 1, type: 'find.step', payload: { direction: -1 } });
+            expect(root.querySelector('[data-rich-find="current"]')?.closest('p')?.textContent).toBe('Pear orchard');
+            expect(scroll).toHaveBeenCalledTimes(2);
+        } finally {
+            if (previous) Object.defineProperty(Element.prototype, 'scrollIntoView', previous);
+            else Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+            runtime.destroy();
+            root.remove();
+        }
+    });
+
     it('searches through the runtime bridge with host-readable counts and no doc change', () => {
         const messages: Array<{ type: string; payload?: unknown }> = [];
         const root = document.createElement('div');

@@ -26,7 +26,7 @@ export function createTiptapFind(editor: Editor) {
             (node.nodeType === 1 ? node as Element : node.parentElement)?.scrollIntoView?.({ block: 'nearest' });
         }
     };
-    const refresh = () => {
+    const refresh = (reveal: boolean) => {
         if (editor.isDestroyed) return;
         const positions: number[] = [];
         let text = '';
@@ -43,17 +43,17 @@ export function createTiptapFind(editor: Editor) {
         current = Math.min(current, Math.max(0, ranges.length - 1));
         snapshot = { ...snapshot, status: !snapshot.query ? { kind: 'idle' } : 'invalidPattern' in result ? { kind: 'invalidPattern' }
             : { kind: 'results', current: ranges.length ? current + 1 : null, total: ranges.length, coverage: 'complete' } };
-        decorate(true);
+        decorate(reveal);
         publish();
     };
     editor.registerPlugin(new Plugin({ key, props: { decorations: () => decorations } }));
-    const update = () => { if (opened) refresh(); };
+    const update = () => { if (opened) refresh(false); };
     editor.on('update', update);
     const find: CodeEditorFindHandle = {
         presentation: 'shared',
-        open: () => { opened = true; refresh(); },
-        seed: (query, options) => { opened = true; current = 0; snapshot = { ...snapshot, query, options }; refresh(); },
-        set: (query, options) => { opened = true; current = 0; snapshot = { ...snapshot, query, options }; refresh(); },
+        open: () => { opened = true; refresh(false); },
+        seed: (query, options) => { opened = true; current = 0; snapshot = { ...snapshot, query, options }; refresh(true); },
+        set: (query, options) => { opened = true; current = 0; snapshot = { ...snapshot, query, options }; refresh(true); },
         step: direction => {
             if (!opened || !ranges.length) return;
             current = (current + direction + ranges.length) % ranges.length;
