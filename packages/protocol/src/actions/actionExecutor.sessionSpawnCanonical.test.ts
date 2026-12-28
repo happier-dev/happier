@@ -1090,6 +1090,30 @@ describe('session.spawn_new canonical execution', () => {
     }));
   });
 
+  it('tells the calling Agent why a second delegation at a work depth limit of one cannot start', async () => {
+    const sessionSpawnNew = vi.fn();
+    const caller = { ...agentStartContext.caller, starterDepth: 1 };
+    const executor = createActionExecutor({
+      sessionSpawnNew,
+      resolveAgentStartContext: async () => ({ ...agentStartContext, caller, workDepthLimit: 1 }),
+    });
+
+    await expect(executor.execute('session.spawn_new', canonicalInput, {
+      surface: 'agent',
+      actionCaller: caller,
+      defaultSessionId: caller.sessionId,
+      callerPermissionMode: 'yolo',
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+      sessionAgentSpawnPolicyV1: { ...DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, allowCustomDirectory: true },
+    })).resolves.toEqual({
+      ok: false,
+      errorCode: 'work_depth_exceeded',
+      error: expect.stringMatching(/reached.*Work depth limit.*Settings › Subagents › Work depth/),
+      details: { code: 'work_depth_exceeded' },
+    });
+    expect(sessionSpawnNew).not.toHaveBeenCalled();
+  });
+
   it('enforces Home-admitted Machine reach before creating an Agent spawn approval artifact', async () => {
     const approvalsCreate = vi.fn();
     const sessionSpawnNew = vi.fn();

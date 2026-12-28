@@ -1202,10 +1202,14 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
     });
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)
         context.recordActionStartDiagnostic?.({ phase: 'agent_start_context', refusalReason: admission.refusal.reason });
-    return admission.ok ? admission : { ok: false as const, refusal: admission.refusal, error: {
-            ok: false as const, errorCode: admission.refusal.code, error: options?.placedByOwner ? admission.refusal.code
-                : readReachRefusalErrorV1(context, admission.refusal), details: admission.refusal,
-        } satisfies ActionExecuteFailure };
+    if (admission.ok) return admission;
+    const { refusal } = admission;
+    const error = refusal.code === 'work_depth_exceeded'
+        ? 'This Agent cannot start another Agent because it has reached your Work depth limit. You can change the limit in Settings › Subagents › Work depth.'
+        : options?.placedByOwner ? refusal.code : readReachRefusalErrorV1(context, refusal);
+    return { ok: false as const, refusal, error: {
+        ok: false as const, errorCode: refusal.code, error, details: refusal,
+    } satisfies ActionExecuteFailure };
 }
 export function readAgentStartTargetV1(value: unknown) {
     const parsed = PersistedBackendTargetRefV2Schema.safeParse(value);
