@@ -210,7 +210,9 @@ it('publishes the installed Account executable from a relocated generation for i
       return { data: { outcome: 'created', link: { ...coordinates, release: ref, accountArtifactId } } };
     });
     const expected = ['android', 'ios', 'web'];
-    await publishInstalledAccountExecutables(binding, (await oldStore.readAvailabilityInventory()).accountExecutableSources);
+    const originalSources = (await oldStore.readAvailabilityInventory()).accountExecutableSources;
+    if (!originalSources) throw new Error('Expected the original Account executable inventory');
+    await publishInstalledAccountExecutables(binding, originalSources);
     expect(publications.splice(0).sort(), JSON.stringify(accountReads)).toEqual(expected);
 
     vi.stubEnv('HAPPIER_FIRST_PARTY_INSTALL_HOME', join(root, 'managed-install'));
@@ -222,6 +224,7 @@ it('publishes the installed Account executable from a relocated generation for i
       store.readAvailabilityInventory().then(value => value.accountExecutableSources),
       store.readAccountExecutableSources([pluginId]),
     ]);
+    if (!inventory) throw new Error('Expected the recovered Account executable inventory');
     await publishInstalledAccountExecutables(binding, inventory);
     const inventoryPublications = publications.splice(0).sort();
     await publishInstalledAccountExecutables(binding, named);

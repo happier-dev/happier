@@ -1148,7 +1148,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       startProviderBrokerApplication: async () => ({
         accountConnectionIngress: false,
         resolveProviderBrokerApplicationTarget: () => null,
-        resolveExternalProviderBrokerApplicationTarget: () => null,
+        resolveExternalProviderBrokerApplicationTarget: async () => null,
         checkRunnerCredentialSelectionCurrentness,
         close: async () => undefined,
       }),

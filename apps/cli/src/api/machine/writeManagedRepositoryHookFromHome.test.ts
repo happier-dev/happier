@@ -155,7 +155,7 @@ it('unsubscribes the exact SEP-3415 callback using the stored event arguments', 
             }],
         });
         setActiveAccountSettingsSnapshot({
-            source: 'network', loadedAtMs: 1, settingsVersion: 1, settings: accountSettingsParse({}),
+            source: 'network', loadedAtMs: 1, settingsVersion: 1, settings: accountSettingsParse({}), settingsSecretsReadKeys: [],
             mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
                 catalog: { v: 1, bindings, servers } },
         });

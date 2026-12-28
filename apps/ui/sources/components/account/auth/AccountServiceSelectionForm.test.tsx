@@ -66,6 +66,7 @@ describe('AccountServiceSelectionForm', () => {
 
             await expect(onSelect.mock.results[0]?.value).resolves.toEqual({ kind: 'selected' });
             const selected = getAccountServiceEndpointSnapshot();
+            if (!selected) throw new Error('Expected a selected Account service');
             expect(selected).toMatchObject({ serverIdentityId });
             await expect(accountDirectoryAuthCredentials.get({
                 endpoint: selected.url,

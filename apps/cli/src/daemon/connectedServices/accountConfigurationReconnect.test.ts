@@ -10,6 +10,7 @@ import {
     GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID,
     PluginConnectedAccountDescriptorContributionV2Schema,
     QualifiedConnectedAccountConfigurationSnapshotV4Schema,
+    QualifiedConnectedAccountCredentialMutationV4Schema,
     QualifiedConnectedAccountCredentialSnapshotV4Schema,
 } from '@happier-dev/protocol';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -33,7 +34,7 @@ const configurationRefusal = { status: 'unavailable', code: 'connected_account_s
 function fixture(
     manifest: typeof supabaseManifest | typeof githubManifest,
     modeId: string,
-    mode: ConnectedAccountAuthenticationModeRuntime<ConnectedAccountAuthenticationContext>,
+    mode: ConnectedAccountAuthenticationModeRuntime,
     http = createUnavailablePluginServices().http,
 ) {
     const contribution = PluginConnectedAccountDescriptorContributionV2Schema.parse(manifest.contributes.connectedAccountDescriptors?.[0]);
@@ -55,14 +56,14 @@ function fixture(
         credentials, getAccountEncryptionMode: async () => 'plain', attemptTransactions: transactions, now,
         readCredential: async () => grant,
         readConfiguration: async () => config,
-        mutateCredential: async ({ mutation }) => {
+        mutateCredential: async ({ mutation: input }) => {
+            const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(input);
             const credentialRevision = grant ? nextGrantRevision : firstGrantRevision;
             expect(mutation.expectedCredentialRevision).toBe(grant?.credentialRevision ?? null);
-            if (grant) {
+            if (mutation.expectedCredentialRevision !== null) {
                 expect(mutation.expectedConfigurationRevision).toBe(config?.configurationRevision);
-                expect(mutation.initialConfiguration).toBeUndefined();
-            }
-            if (mutation.initialConfiguration) {
+                expect(mutation).not.toHaveProperty('initialConfiguration');
+            } else if (mutation.initialConfiguration) {
                 config = QualifiedConnectedAccountConfigurationSnapshotV4Schema.parse({
                     target: { kind: 'account', ref: account }, authenticationModeId: modeId,
                     revisionSemantics: 'revisioned', credentialRevision, configurationRevision,
@@ -113,6 +114,7 @@ function fixture(
         if (begin.status !== 'configurationRequired') {
             throw new Error(`Expected draft configuration, received ${begin.status}`);
         }
+        if (!begin.attemptId) throw new Error('Missing fixture draft attempt');
         const basis = await owner.resolveConfigurationControlTarget({ attemptId: begin.attemptId });
         if (!basis) throw new Error('Missing fixture draft configuration target');
         const saved = await configuration.replaceForControl({ ...basis, expectedRevision: null, values: {}, secretValues: {} });

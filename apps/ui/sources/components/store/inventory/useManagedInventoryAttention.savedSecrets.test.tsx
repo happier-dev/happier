@@ -80,14 +80,17 @@ async function openInventory(current: SecretSettingsTestHarness, { includeBindin
     const emptyAccount = { ...empty, appliesToScope: false };
     const families: ManagedInventoryFamilies = {
         mcpServer: { ...empty, rows },
-        skill: empty, provider: empty, agent: empty, app: empty, browserExtension: empty, plugin: empty, software: empty,
+        skill: empty, provider: empty, agent: empty, browserExtension: empty, plugin: empty, software: empty,
+        app: { ...empty, navigation: {
+            hasNextPage: false, hasPreviousPage: false, nextPage() {}, previousPage() {}, refresh: async () => {},
+        } },
         theme: emptyAccount, asset: emptyAccount,
     };
     const query = { scope, machine: null, projectKey: null, presented };
     const shownRows = presented ? rows : [];
     return renderHook(() => useManagedInventoryAttention(query, families, shownRows, scope).attention
         .filter(entry => entry.kind === 'capability' && entry.row?.kind === 'mcpServer'),
-    { wrapper: InboxArtifactSourceBoundary });
+    { wrapper: ({ children }) => <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary> });
 }
 
 describe('Installed MCP Saved Secret attention', () => {

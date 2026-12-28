@@ -1686,7 +1686,7 @@ describe('Plugin Account Availability reader', () => {
         if (!first) throw new Error('Missing published Account UI');
         const targets = resolveProjectedPluginUiClientExecutables({ actionProjection: { projection: first }, platform: 'web' });
         expect(targets.flatMap(entry => entry.actions.map(action => action.id))).toEqual([actionId]);
-        expect(targets.flatMap(entry => entry.contributes.resources ?? []).map(resource => resource.id)).toEqual(['status']);
+        expect(targets.flatMap(entry => entry.contributes.resources ?? [])).toEqual([expect.objectContaining({ id: 'status' })]);
         expect(Object.isFrozen(action.accountActionDeclaration)).toBe(true);
         expect(Object.isFrozen(action.accountActionDeclaration?.inputSchema)).toBe(true);
         // Count the real decoder after the canonical Account publication, not a

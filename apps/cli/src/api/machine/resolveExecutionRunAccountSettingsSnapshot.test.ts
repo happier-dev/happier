@@ -144,6 +144,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             // Only the configured Home can offer its active Settings projection.
             Object.assign(configuration, { apiServerUrl: 'https://run-owner.test' });
             const initial = await resolver();
+            if (!initial) throw new Error('Expected initial Run Settings');
             expect(initial.settingsVersion).toBe(7);
             setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({ preferredLanguage: 'de' }),
                 settingsVersion: 5, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
@@ -154,6 +155,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             for (let attempt = 0; attempt < 3; attempt++) {
                 // A new Run accepts no fallback; settings already held still serve it without a read.
                 const refreshed = await resolver(attempt > 0 ? { allowCacheFallback: false } : undefined);
+                if (!refreshed) throw new Error('Expected retained Run Settings');
                 expect(refreshed.settingsVersion).toBe(7);
                 expect(refreshed.settings.preferredLanguage).toBe('fr');
             }
@@ -905,6 +907,7 @@ describe('Machine Execution Run owner account snapshot', () => {
         const references = listSelectedMcpSharedSecretReferences(select(initial).selectedServersByName);
         expect(references).toEqual([{ ref: 'happier:shared-secret:v1:wilson-token' }]);
         const admitted = await resolver({ mcpServerCatalog: true, savedSecretReferences: references });
+        if (!admitted) throw new Error('Expected Run Settings with admitted Saved Secrets');
         const { selectedServersByName, mcpServerIdentities } = select(admitted);
         const materialized = await materializeMcpServerConfigRecord({
             resolved: { directory: '/repo', strictMode: true, serversByName: selectedServersByName },
@@ -936,6 +939,7 @@ describe('Machine Execution Run owner account snapshot', () => {
             serverHttpBaseUrl: 'https://run-owner.test', readCredentials: async () => credentials,
             isOwnerCurrent: () => true, onSettings: () => {} });
         const snapshot = await resolver({ mcpServerCatalog: true });
+        if (!snapshot) throw new Error('Expected Run Settings with the MCP catalog');
         expect(snapshot.settings.preferredLanguage).toBe('fr');
         expect(snapshot.mcpServerCatalog).toMatchObject({ status: 'ready', catalog: { servers: [{ id: 'wilson-brief' }] } });
         expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);

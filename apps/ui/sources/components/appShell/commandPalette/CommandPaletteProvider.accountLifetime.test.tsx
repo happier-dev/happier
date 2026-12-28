@@ -341,7 +341,10 @@ it('keeps a routed Session Action form through Search dismissal and focused Acco
         }
         throw new Error(`Unexpected palette machine method: ${request.method}`);
     });
-    const rendered = await renderHook(({ presented, shortcutBound = false }: { presented: boolean; shortcutBound?: boolean }) =>
+    const rendered = await renderHook<
+        ReturnType<typeof useCommandPalettePluginActionPresentation>,
+        { presented: boolean; shortcutBound?: boolean }
+    >(({ presented, shortcutBound = false }) =>
         useCommandPalettePluginActionPresentation(session.id, presented, presented || shortcutBound),
     { initialProps: { presented: false } });
     await flushHookEffects();
@@ -478,7 +481,7 @@ it('keeps a routed Session Action form through Search dismissal and focused Acco
 
     const cancelling = await openWhileDismissing(availableOptions);
     if (cancelling.result.kind !== 'form') throw new Error('Form must reopen after Search closes');
-    expect(cancelling.result.form.pickerContext.sessionId).toBe(session.id);
+    expect(cancelling.result.form.pickerContext).toMatchObject({ sessionId: session.id });
     const modal = vi.mocked(Modal.show).mock.lastCall?.[0];
     await act(async () => { modal?.onRequestClose?.(); });
     expect(cancelling.result.form.isRetired()).toBe(true);
