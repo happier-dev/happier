@@ -919,10 +919,14 @@ it.each(['desktop dismissal', 'phone Done', 'bound phone dismissal'] as const)(
             await screen.pressByTestIdAsync('core.area.addPopover.done');
         } else if (dismissal === 'bound phone dismissal') {
             const modal = gallery()!.findByType(WidgetSheetShell).findByType(BaseModal);
-            await act(async () => { modal.props.onClose(); });
+            const { onClose } = modal.props;
+            if (!onClose) throw new Error('Expected the widget sheet to expose a close callback');
+            await act(async () => { onClose(); });
         } else {
             const popover = gallery()!.findByType(Popover);
-            await act(async () => { popover.props.onRequestClose(); });
+            const { onRequestClose } = popover.props;
+            if (!onRequestClose) throw new Error('Expected the widget popover to expose a close callback');
+            await act(async () => { onRequestClose(); });
         }
         expect(gallery()).toBeUndefined();
         expect(screen.findByTestId('core.area.unavailable')).not.toBeNull();

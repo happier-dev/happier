@@ -8,7 +8,7 @@ import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokenSelfV1Schema } from
 import { EmbedHostToFrameEnvelopeV1Schema, type EmbedStyleV1 } from '@happier-dev/protocol/embed';
 import { EmbedBridgeRuntime } from '@/embed/bridge/EmbedBridgeRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
-import { darkTheme, lightTheme } from '@/theme';
+import { darkTheme, lightTheme, type Theme } from '@/theme';
 import { readThemeRuntimeInk } from '@/theme/profiles/themeProfileRuntime';
 import { resolveThemeStyleScales } from '@/theme/themeStyleScales';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -50,7 +50,7 @@ describe('frame-owned runtime mount', () => {
             });
             throw new Error(`Unexpected request: ${path}`);
         });
-        const themes = { light: lightTheme, dark: darkTheme };
+        const themes: Record<'light' | 'dark', Theme> = { light: lightTheme, dark: darkTheme };
         vi.spyOn(UnistylesRuntime, 'updateTheme').mockImplementation((mode, update) => {
             if (mode === 'light' || mode === 'dark') themes[mode] = update(themes[mode]);
         });

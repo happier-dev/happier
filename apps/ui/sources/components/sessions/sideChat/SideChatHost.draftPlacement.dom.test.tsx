@@ -8,6 +8,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestki
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SIDE_CHAT_ACTION_IDS } from '@happier-dev/protocol/actions/sideChatActionIds';
+import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import {
   deriveSessionRecordAssociationKeyV1, SESSION_RECORD_HISTORY_PATH_V1, SessionRecordHistoryRequestV1Schema,
 } from '@happier-dev/protocol/sessions/listing/recordHistory';
@@ -935,7 +936,9 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
     openSideChatFromUi(execute, target, { expectedAccountId: accountId }, record);
   const pushSession = async (changed: ReturnType<typeof createSessionFixture>) => {
     registeredSessions[changed.id] = changed;
-    const { session } = createPlainSessionByIdResponseFixture(changed);
+    const session = SessionCurrentProjectionRecordV1Schema.parse(createPlainSessionByIdResponseFixture(changed).session);
+    const { ownerMetadata } = session;
+    if (!ownerMetadata) throw new Error('Expected owner metadata for the pushed Session');
     sessionHttp.replaceSession(changed.id, session);
     const lifetime = captureActiveServerAccountScopeLifetime()!;
     await act(async () => sync.consumeSessionRealtimeUpdateForHome({
@@ -943,7 +946,7 @@ async function mountSeedLifecycle(accountId: string, synced: boolean) {
       update: { id: 'record-pin-changed', seq: 2, createdAt: 2,
         body: { t: 'update-session', id: changed.id, metadataLayoutVersion: 1,
           metadata: { version: session.metadataVersion, value: session.metadata },
-          ownerMetadata: { value: session.ownerMetadata } } },
+          ownerMetadata: { value: ownerMetadata } } },
     }));
   };
   try { await render(); } catch (error) { await dispose(); throw error; }

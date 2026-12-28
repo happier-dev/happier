@@ -6,7 +6,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
-import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
+import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel, type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
 import { loadPluginUiHostSupport } from '@/components/plugins/hostApi/loadPluginUiHostSupport';
 import * as hostedDocument from '@/components/plugins/hostedWeb/buildHostedHtmlDocument';
 import { HostedHtmlSurfaceAdapter, type CallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
@@ -439,14 +439,14 @@ it('retains the document and its global watch while a contextual Resource follow
             isAccountCurrent: () => true, isSessionCurrent: () => true, isSessionOwned: () => true,
             pluginTarget: {
                 machineId: 'machine-a', serverId: 'viewer-home', isCurrent: () => true,
-                get projection() {
+                get projection(): PluginUiProjectionModel {
                     return {
                         ...EMPTY_PLUGIN_UI_PROJECTION,
                         installedPackagesById: {
                             [pluginId]: { id: pluginId, displayName: 'Preview', enabled: true, occurrenceId,
                                 source: { kind: 'localPath', locator: pluginId } },
                         },
-                        resourcesById: Object.fromEntries(localIds.map(id => [`${pluginId}/${id}`, {
+                        resourcesById: Object.fromEntries<PluginUiResourceProjection>(localIds.map(id => [`${pluginId}/${id}`, {
                             pluginId, id, digest, contentType: 'application/json', resourceKind: 'config',
                             path: `${id}.json`, scope: id === 'global' ? 'global' : 'session',
                         }])),
@@ -468,7 +468,7 @@ it('retains the document and its global watch while a contextual Resource follow
         }),
     };
     const render = (headOid: string) => <HostedHtmlSurfaceAdapter
-        sessionId="session-a" title="Resource preview" recordRevision="initial" approvalSubject="preview"
+        sessionId="session-a" title="Resource preview" recordRevision="initial" approvalSubject="preview" testID="resource-preview-html"
         source={source} requestedCapabilities={requestedCapabilities}
         target={{ kind: 'session', sessionId: 'session-a', headOid }} runtime={runtime} />;
     const screen = await renderScreen(render('abc123'));

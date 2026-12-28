@@ -244,7 +244,7 @@ it.each(['about', 'controls', 'size'] as const)('uses the addressed Home for wid
       || !request.path.startsWith('/v1/artifacts')) return undefined;
     const url = new URL(request.url);
     return artifacts.handle(`${url.pathname}${url.search}`, { method: request.method, headers: request.headers,
-      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
+      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) }) ?? undefined;
   } });
   const disconnect = await homes.restoreActiveConnection();
   const restoreLoader = await installRealActionExecutorModuleLoader();

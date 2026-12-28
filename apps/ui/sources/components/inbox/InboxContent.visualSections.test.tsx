@@ -233,7 +233,6 @@ function createModel(options: Readonly<{
         markAllReadUnavailableReason: null,
         markAllPending: false,
         isLoading: false,
-        isComplete: true,
         hasPrimaryAttention: true,
         showCaughtUp: false,
         markRead: vi.fn(async () => new Map()),
