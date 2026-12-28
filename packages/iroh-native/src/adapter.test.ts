@@ -244,6 +244,38 @@ describe('Iroh native lifecycle adapter', () => {
     expect(new IrohError('identity_mismatch', 'test').code).toBe('identity_mismatch');
   });
 
+  it.each(['closed', 'error'] as const)('ignores a late %s from a replaced status subscription', async (outcome) => {
+    vi.useFakeTimers();
+    const status = { active: true, connectionActive: true, observedPath: 'direct' as const };
+    const previousRead = Promise.withResolvers<typeof status | null>();
+    const getTunnelStatus = vi.fn<() => Promise<Omit<typeof status, 'observedPath'> & { observedPath: 'direct' | 'relay' } | null>>()
+      .mockImplementationOnce(() => previousRead.promise)
+      .mockResolvedValueOnce(status)
+      .mockResolvedValue({ ...status, observedPath: 'relay' });
+    const adapter = createIrohNativeAdapter(nativeHarness({ getTunnelStatus }), { statusPollIntervalMs: 100 });
+    try {
+      const lease = await adapter.ensureHomeTunnel({
+        homeServerIdentityId: 'srv_home_a', endpointId: 'endpoint-a', policy: 'automatic',
+      });
+      const unsubscribe = adapter.subscribeEvents(lease.leaseId, () => undefined);
+      unsubscribe();
+      const events: unknown[] = [];
+      adapter.subscribeEvents(lease.leaseId, (event) => events.push(event));
+      await vi.advanceTimersByTimeAsync(0);
+      if (outcome === 'closed') previousRead.resolve(null);
+      else previousRead.reject(new Error('retired native read failed'));
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(events).toEqual([
+        expect.objectContaining({ type: 'ready', observedPath: 'direct' }),
+        expect.objectContaining({ type: 'path_changed', observedPath: 'relay' }),
+      ]);
+    } finally {
+      await adapter.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('normalizes polled native transport facts into coalesced lifecycle events without Home identity data', async () => {
     vi.useFakeTimers();
     try {
