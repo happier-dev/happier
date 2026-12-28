@@ -8,6 +8,8 @@ import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js'
 import { TriageReadSourceSessionLinksResultV1Schema } from '../actions/sessionLinksProtocol.js';
 import { decodeTriageSessionLinksResource, TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME } from './sessionLinksResource.js';
 
+import { TRIAGE_SESSION_LINKS_RESOURCE_PROJECTION_V1 } from './sessionLinksResourceProjection.js';
+
 describe('the Session relation Resource', () => {
     it('reads the full composed owner result for only the host-stamped Session', async () => {
         const result = TriageReadSourceSessionLinksResultV1Schema.parse({ kind: 'partial', links: [{
@@ -30,6 +32,37 @@ describe('the Session relation Resource', () => {
             { kind: 'readRelations', credentialRef: null, sessionIds: ['session-a'] }, { signal: options.signal },
         );
         expect(readAction).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the previous issue and the native PR when the whole source read fails', async () => {
+        const sessionId = 'session-a';
+        const issue = { entryRef: testkitEntryRef({ kindId: 'issue' }), sessionId, linkedAtMs: 1, displayPath: 'Issue #17' };
+        const pr = { sessionId, bindingId: 'native-pr', revision: 2, repositoryId: '123',
+            pullRequest: { repository: 'outside/source', number: 1 }, url: 'https://github.com/outside/source/pull/1', linkedAtMs: 10 };
+        const read = async (result: { kind: 'complete'; links: typeof issue[]; lanes?: [] } | PluginError,
+            previous?: ReturnType<typeof decodeTriageSessionLinksResource>) => {
+            const value = await TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+                context: { kind: 'session', sessionId }, signal: new AbortController().signal,
+                readAction: async action => {
+                    if (action.localId === SESSION_PULL_REQUEST_RELATIONS_ACTION_ID_V1) {
+                        return { ok: true, result: { kind: 'relations', links: [pr] } };
+                    }
+                    if (result instanceof PluginError) throw result;
+                    return { ok: true, result };
+                },
+            }));
+            return TRIAGE_SESSION_LINKS_RESOURCE_PROJECTION_V1.decode({
+                contentType: 'application/json', digest: 'test-digest', bytes: typeof value === 'string' ? new TextEncoder().encode(value) : value,
+            }, previous);
+        };
+        const first = await read({ kind: 'complete', links: [issue] });
+        const failed = await read(new PluginError({ code: 'unavailable', retryable: true, details: { requestId: 'source-read-1' } }), first);
+        expect(failed.links).toEqual([issue]);
+        expect(failed.channels?.links).toEqual([pr]);
+        expect(failed.sourceReadError).toMatchObject({ code: 'unavailable', requestId: 'source-read-1' });
+        const empty = await read({ kind: 'complete', links: [], lanes: [] }, failed);
+        expect(empty.links).toEqual([]);
+        expect(empty.channels?.links).toEqual([pr]);
     });
 
     it('retains the request ID when Channels rejects the Session relation read', async () => {

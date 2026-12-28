@@ -83,7 +83,7 @@ export const TRIAGE_SESSION_LINKS_RESOURCE_RUNTIME: PluginDynamicResourceRuntime
                 ...(isPluginError(failure) ? { retryable: failure.retryable } : {}),
                 ...(requestId === undefined ? {} : { requestId }),
             });
-            return JSON.stringify({ kind: 'partial', links: [], lanes: [], channels: native.value,
+            return JSON.stringify({ kind: 'partial', links: [], channels: native.value,
                 ...(diagnostic.success ? { sourceReadError: diagnostic.data } : {}) });
         }
         return JSON.stringify({ ...scoped.value, ...(native.value === undefined ? {} : { channels: native.value }) });
