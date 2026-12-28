@@ -1875,7 +1875,7 @@ describe('DiscussionDetailsView selection', () => {
     expect(pane.openDetailsTab).toHaveBeenCalledWith(
       expect.objectContaining({
         kind: 'executionRun',
-        resource: { kind: 'executionRun', runId: 'run-linked' },
+        resource: { kind: 'executionRun', runId: 'run-linked', sessionId: 'session-a' },
       }),
       { intent: 'preview' },
     );

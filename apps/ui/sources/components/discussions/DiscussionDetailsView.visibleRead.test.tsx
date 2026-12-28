@@ -142,7 +142,8 @@ function message(seq: number, opened: boolean): DiscussionOpenedMessageV1 {
     };
 }
 
-function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastReadSeq = 0, archivedAt: number | null = null) {
+function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastReadSeq = 0, archivedAt: number | null = null,
+    older: readonly DiscussionOpenedMessageV1[] = []) {
     const messageSeq = () => rows().at(-1)?.seq ?? 0;
     const readState = vi.fn<DiscussionRepositoryClient['readState']>(async (_discussionId, lastReadSeq) => ({
         kind: 'succeeded',
@@ -170,9 +171,10 @@ function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastRe
         removeGrant: vi.fn<DiscussionRepositoryClient['removeGrant']>(async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' })),
         list: vi.fn(async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [summary(messageSeq(), lastReadSeq)], nextCursor: null, incomplete: false } })) as never,
         get: vi.fn(async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussion: { ...summary(messageSeq(), lastReadSeq), archivedAt } } })) as never,
-        read: vi.fn(async (_discussionId: string, input?: { afterSeq?: number }) => {
+        read: vi.fn(async (_discussionId: string, input?: { afterSeq?: number; messageId?: string }) => {
             const all = rows();
-            const page = input?.afterSeq === undefined ? all : all.filter((row) => row.seq > input.afterSeq!);
+            const exact = older.filter(row => row.id === input?.messageId);
+            const page = exact.length > 0 ? exact : input?.afterSeq === undefined ? all : all.filter((row) => row.seq > input.afterSeq!);
             return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussionId: 'discussion-a', messages: [...page], hasMoreOlder: false, messageSeq: messageSeq(), incomplete: page.some((row) => row.content === null) } };
         }) as never,
         create,
@@ -439,14 +441,15 @@ describe('DiscussionDetailsView visible read', () => {
     });
 
     it('posts the explicit draft Reply target even when route focus points elsewhere and the parent is outside the loaded page', async () => {
-        const network = installNetwork(() => [message(1, true)]);
-        draftState.replyTarget = { kind: 'message', messageId: 'older-parent' };
-        await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-1' }} active standaloneSurface />);
-        await vi.waitFor(() => expect(composerProps.current).not.toBeNull());
+        const network = installNetwork(() => [message(5, true)], 0, null, [message(2, true)]);
+        draftState.replyTarget = { kind: 'message', messageId: 'message-2' };
+        await renderScreen(<DiscussionDetailsView target={{ ...target, messageId: 'message-5' }} active standaloneSurface />);
+        // Where the reply goes is read from its parent before it can be sent.
+        await vi.waitFor(() => expect(composerProps.current?.isSendDisabled).toBe(false));
         const content = buildDiscussionContentFromPendingText({ previousText: '', pendingText: 'Deliberate reply', mentions: [] });
         await act(async () => { composerProps.current!.onSend(content); });
         await vi.waitFor(() => expect(network.post).toHaveBeenCalled());
-        expect(network.post.mock.calls[0]![0].replyTarget).toEqual({ kind: 'message', messageId: 'older-parent' });
+        expect(network.post.mock.calls[0]![0].replyTarget).toEqual({ kind: 'message', messageId: 'message-2' });
     });
 
     it('shows a message\'s reactions as pills and withdraws the viewer\'s own through the thread repository', async () => {
