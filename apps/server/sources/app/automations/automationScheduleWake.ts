@@ -41,9 +41,9 @@ const hostedPresetChannel = 'happier:hosted-preset:wake';
 const publisherId = randomUUID();
 type HostedPresetRedisClient = Pick<ReturnType<typeof getRedisClient>, 'publish' | 'duplicate' | 'status' | 'on' | 'off' | 'options'>;
 let hostedPresetPublisher: HostedPresetRedisClient | undefined;
-let hostedPresetSubscriber: ReturnType<typeof getRedisClient> | null = null;
+type WakeSubscriber = ReturnType<typeof getRedisClient>;
+let hostedPresetSubscriber: WakeSubscriber | null = null;
 let hostedPresetSubscribed = false;
-type WakeSubscriber = NonNullable<typeof hostedPresetSubscriber>;
 const subscriptionRetries = new WeakMap<WakeSubscriber, Map<string, () => void>>();
 
 export function cancelWakeSubscriptions(connection: WakeSubscriber, channel?: string): void {
