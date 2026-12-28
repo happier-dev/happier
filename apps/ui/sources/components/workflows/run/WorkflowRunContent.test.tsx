@@ -5,6 +5,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 
@@ -34,6 +35,10 @@ import {
  * clock for the behaviour it asserts. `vi.mock` is hoisted above this import.
  */
 import { WorkflowRunContent } from './WorkflowRunContent';
+import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { artifactResourceRoute } from '@/utils/url/resourceRoute';
 import {
   WorkflowReviewCard,
   type WorkflowReviewDraft,
@@ -4682,6 +4687,66 @@ describe('WorkflowRunContent', () => {
     const open = screen.findAllByType(ToolbarButton).find((button) => button.props.testID === 'workflow-run-open-result');
     expect(open?.props.label).toBe('reviewWalkthrough.detail.openReview');
     expect(open?.props.tone).toBe('primary');
+  });
+
+  it('reads and opens a Run Review in its addressed Home while another Home is focused', async () => {
+    const reviewId = 'addressed-review';
+    const finding = 'Check the release destination';
+    const addressedArtifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'review-reader', encryptionMode: 'plain' });
+    addressedArtifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+      id: reviewId, title: 'Release Review', isDecrypted: true,
+      header: { kind: 'review.v1', v: 1, reviewId, title: 'Release Review' },
+      body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: ['first'], runs: [] }] }),
+      ownerAccountId: 'review-reader', access: 'owner', storageMode: 'plain',
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+    }, 'review-reader'));
+    const homes = await serveActionHomes({
+      homes: [
+        { key: 'addressed', serverUrl: 'https://run-review-addressed.test', accountId: 'review-reader', currentAccount: true },
+        { key: 'focused', serverUrl: 'https://run-review-focused.test', accountId: 'focused-reader' },
+      ],
+      route: request => {
+        if (request.home === 'addressed' && request.accountId === 'review-reader') {
+          const artifactReply = addressedArtifacts.handle(request.url.href, { method: request.method, body: JSON.stringify(request.body) });
+          if (artifactReply) return artifactReply;
+        }
+        if (request.home === 'addressed' && request.accountId === 'review-reader' && request.path === '/v1/reviews/get') {
+          return Response.json({
+            review: { reviewId, projectSourceId: null, workflowId: null, workflowRunId: 'run-1',
+              subjectKind: 'repository', sourceKind: 'workflow', state: 'running', currentRoundOrdinal: 1,
+              startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 2, counts: { total: 1, needsDecision: 1 } },
+            human: { reviewId, roundOrdinal: 1, requests: [], verdicts: [], needsYou: {
+              reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+              pendingDecisions: false, canSubmitVerdict: false,
+            } },
+          });
+        }
+        if (request.home === 'addressed' && request.accountId === 'review-reader' && request.path === '/v1/reviews/comments') {
+          return Response.json({ items: [storePlainReviewCommentFixture(buildReviewCommentFixture({
+            reviewId, accountId: 'review-reader', findingIdentity: 'a'.repeat(64), findingId: 'release-destination', finding: {
+              id: 'release-destination', title: finding, summary: finding, severity: 'high', category: 'correctness',
+            },
+          }))], cursor: null });
+        }
+        return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
+      },
+    });
+    onTestFinished(() => homes.dispose());
+    const serverId = homes.homes.addressed!.id;
+    function AddressedRun({ children }: React.PropsWithChildren) {
+      const { binding } = useServerCredentialAccountScopeBinding(serverId);
+      return <WorkflowAccountLifetimeProvider value={binding}>{children}</WorkflowAccountLifetimeProvider>;
+    }
+    const screen = await renderContent({
+      active: true, serverId,
+      run: createWorkflowRunSummaryFixture({ state: 'succeeded' }),
+      resultReview: { reviewId, isResult: true },
+    }, content => <AddressedRun>{content}</AddressedRun>);
+
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(finding));
+    await screen.pressByTestIdAsync('workflow-run-open-result');
+    expect(routerPush).toHaveBeenLastCalledWith(artifactResourceRoute({ kind: 'artifact', artifactId: reviewId }, serverId));
+    expect(getActiveServerAccountScope()?.accountId).toBe('focused-reader');
   });
 
   it('shows settled reviewer coverage in Flow, Steps and Activity when the reviewer invocation completed mechanically', async () => {

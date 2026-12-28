@@ -6,6 +6,7 @@ import { useWorkflowPageNavigationShown, WorkflowPageNavigation } from '../navig
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { normalizeResultPreview } from '@/components/workflows/presentation/resultPreview';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import type { PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
@@ -642,7 +643,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     const detailsPaneAvailable = sidePanesAvailable && props.embedded !== true;
     const phone = useDeviceType() === 'phone';
     const pageSectionStyle = phone ? styles.pageSectionSheet : styles.pageSection;
-    const navigationScope = useActiveServerAccountScope(props.serverId ?? null);
+    const accountLifetime = useWorkflowAccountLifetime();
+    const standaloneScope = useActiveServerAccountScope(props.serverId ?? null, accountLifetime === undefined);
+    const navigationScope = accountLifetime === undefined ? standaloneScope : accountLifetime?.scope ?? null;
     // The Review the embedded summary shows: when the Run's final output names it, that Review is the Run's result,
     // opened from the header, and no step pane prints its raw record (U8 R4 R1, R2).
     const producedReviewId = props.resultReview?.reviewId ?? null;
