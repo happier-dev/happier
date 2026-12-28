@@ -1938,6 +1938,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             uiDeploymentId: uiDeployment?.deploymentId,
             serverBinDir: dirname(installServerBinaryPath),
             platform,
+            env: { ...process.env, ...params.env },
         });
         const preservedClosedSignup = params.purpose?.kind === 'personal-home'
             && readEffectivePersonalHomeSignupPolicy(existingEnvText) === 'disabled';
