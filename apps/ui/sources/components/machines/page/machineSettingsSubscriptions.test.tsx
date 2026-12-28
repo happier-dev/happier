@@ -1,5 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { machineIsolationMetadataFieldV1, mutateMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, renderScreen, standardCleanup, waitForTestEvent } from '@/dev/testkit';
@@ -28,6 +32,7 @@ const { MachineComputerUseSection } = await import('../computer/MachineComputerU
 const { MachineInstallablesSection } = await import('../installables/MachineInstallablesSection');
 const { MachineRolesSection } = await import('../security/MachineRolesSection');
 const { MachineIsolationPage } = await import('../security/isolation/MachineIsolationPage');
+const { MachineIsolationPageView } = await import('../security/isolation/MachineIsolationPageView');
 const { Modal } = await import('@/modal');
 const { t } = await import('@/text');
 const { MachineToolRow } = await import('../installables/MachineToolRow');
@@ -147,6 +152,65 @@ describe('Machine settings subscriptions', () => {
             await screen.update(<MachineIsolationPage serverId={account.serverId}
                 machine={successor} machineName="Other Machine" online />);
             expect(screen.findByTestId('machine-isolation-save-failure')).toBeNull();
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['policy', 'unrelated metadata'] as const)('retries an Isolation save after a newer change to %s', async change => {
+        const defaultPolicy = machineIsolationMetadataFieldV1.defaultValue();
+        const originalPolicy: typeof defaultPolicy = { ...defaultPolicy, agentNativeSandboxEnabled: true };
+        const remotePolicy = { ...originalPolicy, configuredSandboxes: {
+            remote: { provisioner: { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' }, presetId: 'remote-preset' },
+        } };
+        const machine = createMachineFixture({ id: 'isolation-retry', isShared: false, activeAt: Date.now() });
+        let metadata = { ...machine.metadata!, isolationPolicyV1: originalPolicy };
+        let metadataVersion = 1;
+        let unavailable = true;
+        const attempts = installSessionActionRpcBoundary(request => {
+            if (!request.method.endsWith(RPC_METHODS.MACHINES_ISOLATION_SET)) throw new Error('Unexpected Machine RPC');
+            const { machineId: _machineId, serverId: _serverId, ...mutation } = request.params as Record<string, unknown>;
+            return mutateMachineIsolationV1(mutation, {
+                read: async () => unavailable ? { status: 'unavailable' } : { status: 'ready', metadata, metadataVersion },
+                compareAndSwap: async input => {
+                    expect(input.expectedMetadataVersion).toBe(metadataVersion);
+                    metadata = { ...metadata, ...input.metadata };
+                    return { status: 'applied', metadata, metadataVersion: ++metadataVersion };
+                },
+            }, { validateConfiguredSandboxes: async () => 'valid' });
+        });
+        const row = () => ({ ...machine, metadata, metadataVersion });
+        await account.restore({ currentAccount: true, machines: [row()] });
+        const page = () => <MachineIsolationPage serverId={account.serverId} machine={row()} machineName="Isolation Machine" online />;
+        const screen = await renderScreen(page());
+        const failure = () => screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'machine-isolation-save-failure');
+        try {
+            await act(async () => { await resolveServerCredentialAccountScope(account.serverId); });
+            await screen.pressByTestIdAsync('machine-isolation-native');
+            await vi.waitFor(() => expect(failure()?.props.diagnosticCode).toBe('unavailable'));
+            expect(attempts).toHaveLength(1);
+            unavailable = false;
+            metadata = { ...metadata, displayName: 'Renamed elsewhere',
+                isolationPolicyV1: change === 'policy' ? defaultPolicy : originalPolicy };
+            metadataVersion = 2;
+            await screen.update(page());
+            if (change === 'policy') {
+                metadata = { ...metadata, isolationPolicyV1: remotePolicy };
+                metadataVersion = 3;
+            }
+            await act(async () => { failure()!.props.action.onPress(); });
+            if (change === 'policy') {
+                await vi.waitFor(() => expect(failure()?.props.title).toBe(t('machineDetailPage.isolation.changed')));
+                expect(failure()?.props.action).toBeUndefined();
+                expect(metadata.isolationPolicyV1).toEqual(remotePolicy);
+                expect(screen.findByType(MachineIsolationPageView).props.policy).toEqual(remotePolicy);
+            } else {
+                await vi.waitFor(() => expect(metadata.isolationPolicyV1.agentNativeSandboxEnabled).toBe(false));
+                expect(metadata.displayName).toBe('Renamed elsewhere');
+                expect(failure()).toBeUndefined();
+            }
+            expect(attempts.map(({ params }) => params)).toEqual([
+                expect.objectContaining({ expectedMetadataVersion: 1, expectedPolicy: originalPolicy }),
+                expect.objectContaining({ expectedMetadataVersion: 1, expectedPolicy: originalPolicy }),
+            ]);
         } finally { await screen.unmount(); }
     });
 

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
-import { MachineIsolationMutationResultV1Schema } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+import type { MachineIsolationMutationV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readMachineProvisionerAgentNativeSandboxSupportV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -53,7 +53,7 @@ import { projectManagedPresetAllocationCounts } from '@/components/settings/mach
 
 
 type SaveFailure = Readonly<
-  | { kind: 'failed'; policy: MachineIsolationPolicyV1; code?: string; message?: string }
+  | { kind: 'failed'; mutation: MachineIsolationMutationV1; code?: string; message?: string }
   | { kind: 'conflict' }
 >;
 type ViewBase = Omit<MachineIsolationPageViewProps, 'entries' | 'checkFailure'>;
@@ -76,7 +76,7 @@ export function MachineIsolationPage(
 ) {
   const { serverId, machine, machineName } = props;
   const isolation = useMachineIsolationPolicy({ serverId, machine });
-  const { policy, savePolicy, targetKey } = isolation;
+  const { policy, preparePolicySave, savePolicy, targetKey } = isolation;
   const latestPolicy = React.useRef(policy);
   latestPolicy.current = policy;
   const latestTarget = React.useRef(targetKey);
@@ -92,20 +92,17 @@ export function MachineIsolationPage(
   );
   const { readOnlyReason, offline } = describeMachineIsolationAvailability(machine, props.online);
 
-  const save = React.useCallback(
-    async (next: MachineIsolationPolicyV1) => {
+  const submitSave = React.useCallback(
+    async (mutation: MachineIsolationMutationV1) => {
       if (latestTarget.current !== targetKey) return;
       setFailedSave(null);
       const showFailure = (failure: SaveFailure) => {
         if (latestTarget.current === targetKey) setFailedSave({ targetKey, failure });
       };
       try {
-        const result = await savePolicy(next);
-        if (!result) return;
-        const parsed = result.ok
-          ? MachineIsolationMutationResultV1Schema.safeParse(result.result)
-          : null;
-        const status = parsed?.success ? parsed.data.status : null;
+        const attempt = await savePolicy(mutation);
+        if (!attempt) return;
+        const { result, status } = attempt;
         if (
           status === 'applied' ||
           status === 'satisfied' ||
@@ -121,18 +118,22 @@ export function MachineIsolationPage(
           return;
         showFailure({
           kind: 'failed',
-          policy: next,
+          mutation,
           code: result.ok ? (status ?? 'invalid_result') : result.errorCode,
           message: result.ok
             ? undefined
             : resolveActionExecutionErrorMessage(result, t('machineDetailPage.isolation.saveFailed')),
         });
       } catch {
-        showFailure({ kind: 'failed', policy: next, code: 'unavailable' });
+        showFailure({ kind: 'failed', mutation, code: 'unavailable' });
       }
     },
     [savePolicy, targetKey],
   );
+  const save = React.useCallback((policy: MachineIsolationPolicyV1) => {
+    const mutation = preparePolicySave(policy);
+    if (mutation) void submitSave(mutation);
+  }, [preparePolicySave, submitSave]);
   const onChooseTarget = React.useCallback(
     (kind: MachineIsolationWorkKind, id: string | null) => {
       if (latestPolicy.current)
@@ -215,7 +216,7 @@ export function MachineIsolationPage(
             title: failure.message ?? t('machineDetailPage.isolation.saveFailed'),
             code: failure.code,
             onRetry: () => {
-              void save(failure.policy);
+              void submitSave(failure.mutation);
             },
           }
         : null;
