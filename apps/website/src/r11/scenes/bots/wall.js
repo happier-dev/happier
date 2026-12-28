@@ -15,13 +15,14 @@ const NOTES = [
 const HELLO = 'Eight things I know. Every one is yours to read, change and take back.';
 const esc = (s) => s.replace(/&/g, '&amp;');
 
-export const html = `<div class="mw"><div class="mw__s" tabindex="0" role="region" aria-label="What Scout remembers"><ul>${NOTES.map((n, i) => `<li style="--i:${i}"><div class="mw__p"><p class="mw__t">${esc(n.says)}</p><p class="mw__y">${n.why}</p><p class="mw__w">${n.who}${n.until ? `<span>${n.until}</span>` : ''}</p><p class="mw__b"><button type="button" aria-label="Change: ${esc(n.says)}">Change</button><button type="button" aria-label="Take back: ${esc(n.says)}">Take back</button></p></div><p class="mw__g" inert>Taken back.<button type="button" aria-label="Undo: ${esc(n.says)}">Undo</button></p></li>`).join('')}</ul></div>
+export const html = `<div class="mw"><div class="mw__s" tabindex="0" role="region" aria-label="What Scout remembers"><ul>${NOTES.map((n, i) => `<li style="--i:${i}"${i ? '' : ' data-hand'}><div class="mw__p"><p class="mw__t">${esc(n.says)}</p><p class="mw__y">${n.why}</p><p class="mw__w">${n.who}${n.until ? `<span>${n.until}</span>` : ''}</p><p class="mw__b"><button type="button" aria-label="Change: ${esc(n.says)}">Change</button><button type="button" aria-label="Take back: ${esc(n.says)}">Take back</button></p></div><p class="mw__g" inert>Taken back.<button type="button" aria-label="Undo: ${esc(n.says)}">Undo</button></p></li>`).join('')}</ul></div>
   <div class="mw__f"><div class="mw__c" aria-hidden="true"><canvas></canvas></div><p class="mw__h" aria-live="polite">${HELLO}</p><p class="mw__m"><button type="button" aria-label="Earlier notes">←</button><button type="button" aria-label="More notes">→</button></p></div></div>`;
 
 export function mount(host) {
   const el = host.querySelector('.mw'), strip = el.querySelector('.mw__s'), items = [...el.querySelectorAll('li')], says = el.querySelector('.mw__h'), [back, on] = el.querySelectorAll('.mw__m button'); let mood = 'quiet', since = -9, held = false, drift = 0, moment = 0, look = -0.3;
   let speak = (text, how) => { set(says, text); mood = how; since = moment; };
   items.forEach((item, i) => {
+    item.addEventListener('pointerdown', () => items.forEach((n) => n.toggleAttribute('data-hand', n === item)));
     const note = NOTES[i], text = item.querySelector('.mw__t'), page = item.querySelector('.mw__p'), gone = item.querySelector('.mw__g'), [change, take] = item.querySelectorAll('.mw__b button'), undo = gone.querySelector('button'); let was = text.textContent;
     const done = (keep) => { if (!text.isContentEditable) return; text.contentEditable = 'false'; if (!keep || !text.textContent.trim()) text.textContent = was; change.textContent = 'Change'; if (keep && text.textContent !== was) { was = text.textContent; speak(`Got it. ${was}`, 'done'); } };
     change.onclick = () => { held = true; if (text.isContentEditable) { done(true); return; } text.contentEditable = 'true'; change.textContent = 'Save'; text.focus(); getSelection().selectAllChildren(text); speak('I’m listening.', 'needsYou'); };
