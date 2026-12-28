@@ -14,13 +14,23 @@ import { createLumeNativeClient } from '../../../../../packages/plugins/machine-
 import { reloadConfiguration } from '@/configuration';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { runManagedMachineEnrollment, runManagedSessionSshTrust } from './enrollment';
+import { sshConfigArguments } from './sshConfigArguments.testkit';
 
 const boundary = vi.hoisted(() => ({ key: '', commands: 0, enrolledMachineId: undefined as string | undefined }));
 // Simulate the remote CLI at the physical SSH boundary.
+vi.mock('node:child_process', async original => {
+    const actual = await original<typeof import('node:child_process')>();
+    return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) => {
+        const [command, argv, options] = args;
+        return command === 'ssh' && argv?.[0] === '-G'
+            ? actual.spawn(process.execPath, sshConfigArguments(argv), options)
+            : actual.spawn(...args);
+    } };
+});
 vi.mock('@happier-dev/cli-common/ssh', async original => ({
     ...await original<typeof import('@happier-dev/cli-common/ssh')>(),
     runOpenSshCommand: async ({ command }: Parameters<typeof import('@happier-dev/cli-common/ssh').runOpenSshCommand>[0]) => ({
-        status: 0, stderr: '', stdout: command === 'ssh-keyscan' ? `192.168.64.7 ${boundary.key}\n` : 'hostname 192.168.64.7\nport 22\n',
+        status: 0, stderr: '', stdout: command === 'ssh-keyscan' ? `192.168.64.7 ${boundary.key}\n` : '',
     }),
     runOpenSshRemoteCommand: async (request: Parameters<typeof import('@happier-dev/cli-common/ssh').runOpenSshRemoteCommand>[0]) => {
         boundary.commands++;
