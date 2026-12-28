@@ -901,8 +901,10 @@ one you intend to use.
    MongoDB is the exception: Happier saves its current data after you choose
    **Replace data**, once the app has stopped. If that copy fails, the app starts
    again and its data stays as it was.
-3. Read the database and safety-backup details, then choose **Replace data**
-   only when ready. This is the confirmation that permits data replacement.
+3. Pause apps in other Environments that write to these data before choosing
+   **Replace data**. Happier leaves those apps running, and their writes during
+   the restore can be lost from the restored data. Read the database and
+   safety-backup details before confirming.
 4. Wait for the safety, stop, restore, start, and health steps to settle. Confirm
    the restored data in the app or database, rather than relying only on its health status.
 
@@ -992,8 +994,9 @@ certificate identity unverified.
    completed backup to verify it and choose **Restore** to see verified restore
    points for this link.
 3. Choose a restore point and check the backup. Pause applications that write
-   to the named database before choosing **Replace data**. Happier takes a
-   safety backup before replacing data. The import replaces objects in the
+   to the named database before choosing **Replace data**. Writes during the
+   restore can be lost. Happier takes a safety backup before replacing data.
+   The import replaces objects in the
    archive and can leave objects created after the backup. Logins keep the access they had just before the
    restore to schemas, tables, views, sequences and functions the backup
    contains. A table that has row level security now but not in the backup
