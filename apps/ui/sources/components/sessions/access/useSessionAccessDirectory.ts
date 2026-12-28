@@ -257,6 +257,10 @@ function isTeamSignInRefusal(source: GroupTeamPage): boolean {
     return source.failed && source.failure?.code === 'team_authentication_required';
 }
 
+function hasPendingGroupPage(source: GroupTeamPage): boolean {
+    return !isTeamSignInRefusal(source) && (!source.initialized || source.nextCursor !== null);
+}
+
 function groupRows(page: GroupDirectoryPage): readonly DirectoryCandidateRow[] {
     return Object.values(page.byTeam).flatMap((source) => source.rows);
 }
@@ -587,7 +591,7 @@ export function useSessionAccessDirectory(input: Readonly<{
             let sources = Object.values(byTeam).filter((source) => {
                 if (mode === 'initial') return !Object.hasOwn(base.byTeam, source.team.teamId);
                 if (mode === 'retry') return source.failed || !source.initialized;
-                return !source.initialized || (mode === 'more' && source.nextCursor !== null);
+                return hasPendingGroupPage(source);
             });
 
             // A Group continuation advances one bounded Team-directory page
@@ -603,7 +607,7 @@ export function useSessionAccessDirectory(input: Readonly<{
                     }
                     teamDiscoveryFailed = nextTeams?.failed ?? false;
                     teamDiscoveryFailure = nextTeams?.failure;
-                    sources = Object.values(byTeam).filter((source) => !source.initialized);
+                    sources = Object.values(byTeam).filter((source) => !source.initialized && hasPendingGroupPage(source));
                 } catch {
                     teamDiscoveryFailed = true;
                 }
@@ -950,7 +954,7 @@ export function useSessionAccessDirectory(input: Readonly<{
         const groupHasMore = groupFailed
             || hasUninitializedKnownTeam
             || Boolean(sharedTeamPage?.nextCursor)
-            || groupSources.some((source) => !source.initialized || source.nextCursor !== null);
+            || groupSources.some(hasPendingGroupPage);
         built.push({
             kind: 'group',
             title: t('session.access.groups'),

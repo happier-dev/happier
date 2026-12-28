@@ -1,8 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TeamGroupsListInputV1Schema } from '@happier-dev/protocol/teams/group';
+import { TeamsListInputV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { renderScreen } from '@/dev/testkit';
+import { teamGroupFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { listTeamGroups } from '@/sync/ops/teams/teamGroupOperations';
 import { runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -201,6 +204,60 @@ describe('useSessionAccessDirectory', () => {
         } finally {
             await screen.unmount();
         }
+    });
+
+    it('continues past a Team that requires sign-in and reads its Groups on return', async () => {
+        const { id: serverId } = await upsertServerProfile({ serverUrl: 'https://groups-sign-in.example.test' });
+        const { listTeamGroups: realListTeamGroups } = await vi.importActual<typeof import('@/sync/ops/teams/teamGroupOperations')>(
+            '@/sync/ops/teams/teamGroupOperations',
+        );
+        vi.mocked(listTeamGroups).mockImplementation(realListTeamGroups);
+        let signedIn = false;
+        const groupReads: string[] = [];
+        vi.mocked(runTeamAction).mockImplementation(async (request) => {
+            if (request.actionId === 'teams.list') {
+                return { kind: 'succeeded', value: TeamsListInputV1Schema.parse(request.input).cursor
+                    ? { items: [team('team-later')], nextCursor: null }
+                    : { items: [team('team-locked')], nextCursor: 'teams-next' },
+                } as never;
+            }
+            if (request.actionId !== 'teams.groups.list') throw new Error('unexpected action');
+            const { teamId } = TeamGroupsListInputV1Schema.parse(request.input);
+            groupReads.push(teamId);
+            if (teamId === 'team-locked' && !signedIn) {
+                return { kind: 'failed', failure: { kind: 'auth', code: 'team_authentication_required', retryable: false } } as never;
+            }
+            return { kind: 'succeeded', value: {
+                items: [teamGroupFixture({ teamId, id: `${teamId}-group` })], nextCursor: null,
+            } } as never;
+        });
+
+        let latest!: SessionAccessDirectory;
+        const probe = (key: string) => <Probe key={key} serverId={serverId} onValue={(value) => { latest = value; }} />;
+        const groups = () => latest.sections.find((section) => section.kind === 'group')!;
+        const teamRow = () => latest.sections.find((section) => section.kind === 'team')!.candidates
+            .find((row) => row.principal.key === 'team:team-locked');
+        const screen = await renderScreen(probe('before sign-in'));
+        await vi.waitFor(() => expect(latest.teamDirectoryStatus).toBe('ready'));
+        await act(async () => { await groups().resolveCandidates!('', new AbortController().signal); });
+        expect(teamRow()?.addition).toMatchObject({
+            kind: 'blocked', reason: { code: 'team_authentication_required', action: { onPress: expect.any(Function) } },
+        });
+        expect(groups().hasMore).toBe(true);
+
+        await act(async () => { latest.loadMore('group'); });
+        await vi.waitFor(() => expect(groups().candidates.map((row) => row.principal.ref))
+            .toContainEqual({ kind: 'group', teamId: 'team-later', groupId: 'team-later-group' }));
+        expect(groupReads).toEqual(['team-locked', 'team-later']);
+        expect(groups().hasMore).toBe(false);
+
+        signedIn = true;
+        await screen.update(probe('return from sign-in'));
+        await vi.waitFor(() => expect(latest.teamDirectoryStatus).toBe('ready'));
+        await act(async () => { await groups().resolveCandidates!('', new AbortController().signal); });
+        expect(groups().candidates.map((row) => row.principal.ref))
+            .toContainEqual({ kind: 'group', teamId: 'team-locked', groupId: 'team-locked-group' });
+        expect(teamRow()?.addition.kind).toBe('allowed');
     });
 
     it('keeps usable Groups when one Team fails, then retries that Team and loads another Group page', async () => {
