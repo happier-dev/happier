@@ -584,8 +584,10 @@ export function MachinePathBrowserView(props: MachinePathBrowserViewProps): Reac
         const parsed = readTypedMachinePath(resolveAbsolutePath(searchQuery.trim(), machineHomeDir));
         if (!parsed || !rootDirectoryPath) return parsed;
         const directory = normalizeAbsoluteLocalPath(parsed.directory.replace(/\\/g, '/'));
-        return resolvePathRelativeToRoot({ path: directory, root: rootDirectoryPath }) === null
-            ? null : { ...parsed, directory: normalizeAbsolutePath(directory) ?? directory };
+        const relative = resolvePathRelativeToRoot({ path: directory, root: rootDirectoryPath, preservePathSpelling: true });
+        if (relative === null) return null;
+        return { ...parsed, directory: relative === '.' ? rootDirectoryPath
+            : relative.split('/').reduce(joinMachinePath, rootDirectoryPath) };
     }, [machineHomeDir, rootDirectoryPath, searchQuery]);
     const typedTarget = typedPath ? (typedPath.prefix ? joinMachinePath(typedPath.directory, typedPath.prefix) : typedPath.directory) : null;
     // A typed path is the choice: while it is not there, nothing else (the open root) stands in for it.

@@ -16,7 +16,7 @@ export function resolveFileDetailsDisplayMode(input: Readonly<{
 }>): FileDisplayMode {
     if (input.requestedMode) return input.requestedMode === 'edit' ? 'file' : input.requestedMode;
     if (input.deepLinkSource === 'file') return 'file';
-    if (input.deepLinkSource === 'diff' && input.hasRenderableDiff) return 'diff';
+    if (input.deepLinkSource === 'diff') return 'diff';
     if (input.persistedEditing) return 'file';
     if (input.hasRenderableDiff) return 'diff';
     if (input.previewAvailable) return 'markdown';

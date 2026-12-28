@@ -986,6 +986,38 @@ describe('MachinePathBrowserModal', () => {
         expect(onResolve).toHaveBeenCalledWith(file, 'machine-1');
     });
 
+    it.each([
+        { separator: '/', truncated: false }, { separator: '\\', truncated: false },
+        { separator: '/', truncated: true }, { separator: '\\', truncated: true },
+    ])('picks a rooted Windows file typed with $separator separators (truncated $truncated)', async ({ separator, truncated }) => {
+        const root = 'C:\\work\\billing';
+        const directory = `${root}\\data`;
+        const file = `${directory}\\Analytics.sqlite`;
+        listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ directoryPath }) => ({
+            ok: true,
+            entries: directoryPath === root ? [{ name: 'data', path: directory, type: 'directory' }]
+                : directoryPath === directory && !truncated ? [{ name: 'Analytics.sqlite', path: file, type: 'file' }] : [],
+            truncated: directoryPath === directory && truncated,
+        }));
+        if (truncated) machineWorkspaceFileListMock.mockResolvedValue({ ok: true, paths: ['Analytics.sqlite'], truncated: false });
+        const onResolve = vi.fn();
+        const screen = await renderInModalChrome(<MachinePathBrowserModal machineId="machine-1"
+            rootDirectoryPath={root} selectionMode="file" onResolve={onResolve} onClose={vi.fn()} />);
+        await waitForTestId(screen, getPathBrowserToggleTestId(directory));
+        await act(async () => {
+            screen.changeTextByTestId('path-browser-search', file.replace(/\\/g, () => separator));
+        });
+        await waitForTestId(screen, getPathBrowserRowTestId(file));
+        await vi.waitFor(() => expect(screen.findByTestId(PATH_BROWSER_CONFIRM_TEST_ID)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+        expect(onResolve).toHaveBeenCalledWith(file, 'machine-1');
+        if (truncated) {
+            expect(machineWorkspaceFileListMock.mock.calls[0]?.[1]).toMatchObject({
+                rootPath: directory, query: 'Analytics.sqlite', maxDepth: 1,
+            });
+        } else expect(machineWorkspaceFileListMock).not.toHaveBeenCalled();
+    });
+
     it('supports a scoped popover view rooted at a specific directory without listing machine roots', async () => {
         const onPickPath = vi.fn();
         const onRequestClose = vi.fn();

@@ -7,6 +7,7 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { FileFindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
+import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import { ScmComparisonSchema, ScmWorkingEntrySchema } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionScmReviewComparison } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
@@ -160,7 +161,8 @@ it.each(['project', 'session', 'project-same-file'] as const)('addresses Search 
     try {
         await vi.waitFor(() => expect(screen.findAllByType(CodeLinesViewCore)).toHaveLength(host === 'project' ? 2 : 1));
         const owner = readActiveFileViewActionOwner();
-        expect(owner?.tabId).toBe(tabKey);
+        expect(owner?.tabId).toBe(JSON.stringify(['alice', buildWorkspaceCacheKey(fixture.scope), filePath]));
+        expect(owner?.legacyTabId).toBe(tabKey);
         expect(owner?.search?.scope).toMatchObject({ ...fixture.scope, accountId: 'alice' });
         expect(owner?.search?.symbols?.target.path).toBe(filePath);
         expect(owner?.search?.symbols?.getText()).toBe(text);

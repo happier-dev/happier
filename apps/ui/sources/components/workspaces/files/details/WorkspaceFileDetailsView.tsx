@@ -1712,7 +1712,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
     [fileContent]);
     const blameRegion = useFileBlameRegion({
         scope: blameScope, path: filePath, content: blameContent,
-        enabled: fileView.blame === true,
+        enabled: fileView.blame === true && !showingCapturedChanges,
         active: isActive,
         readBlame: scmSnapshot?.capabilities?.readBlame === true,
         sessionAddress, compact: phonePage,

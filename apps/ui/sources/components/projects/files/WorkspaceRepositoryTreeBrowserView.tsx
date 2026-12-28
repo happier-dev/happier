@@ -731,12 +731,12 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         if (view === 'media') setView('list');
         setShowChangedOnly(next);
     }, [setShowChangedOnly, setView, view]);
-    const galleryToolbar = React.useMemo(() => galleryHost ? {
+    const galleryToolbar = React.useMemo(() => (galleryHost || (view === 'gallery' && openFolderAsGallery)) ? {
         galleryView: { mode: view === 'gallery' ? 'gallery' as const : 'list' as const,
             onChange: (mode: 'list' | 'gallery') => (mode === 'gallery' ? showGallery(galleryPath) : setView('list')) },
-        media: galleryHost.media ? { selected: view === 'media', onSelect: () => setView('media') } : null,
+        media: galleryHost?.media ? { selected: view === 'media', onSelect: () => setView('media') } : null,
         onOpenMediaBeside: openMediaBeside,
-    } : null, [galleryHost, galleryPath, openMediaBeside, setView, showGallery, view]);
+    } : null, [galleryHost, galleryPath, openFolderAsGallery, openMediaBeside, setView, showGallery, view]);
     const defaultRenderRowActions = React.useCallback<NonNullable<WorkspaceRepositoryTreeBrowserViewProps['renderRowActions']>>((node, control) => {
         if (node.type !== 'file' && node.type !== 'directory') return null;
         const nodeKind: 'file' | 'directory' = node.type === 'file' ? 'file' : 'directory';

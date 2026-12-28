@@ -58,6 +58,29 @@ describe('File changes dependency settlement', () => {
         expect(screen.getTextContent()).not.toContain('unexpected-diff');
     });
 
+    it('shows an unavailable pull-request file patch as an error', async () => {
+        const reason = 'The provider could not supply a patch for this file';
+        const unavailable = ScmComparisonSchema.parse({ ...comparison,
+            inventory: { ...comparison.inventory, files: [{ ...fileAtPath('a.ts'),
+                occurrences: [], evidence: { state: 'unavailable', reason } }] } });
+        fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
+            if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+            return { success: true, comparison: unavailable, metadata: { sourceKey: unavailable.id, source: unavailable.source } };
+        } });
+        const currentFixture = fixture;
+        function Probe() {
+            const review = useFileChangesReview({ scope: currentFixture.scope, sessionId: 's1', filePath: 'a.ts',
+                view: { changesScope: { kind: 'session' } }, liveDiff: null, refreshLiveDiff: () => {},
+                onChangesScopeChange: () => {}, active: true });
+            return <FileChangesBody review={review} keyboardActive={false}>{() => null}</FileChangesBody>;
+        }
+        const screen = await fixture.render(<Probe />);
+        await vi.waitFor(() => expect(screen.findByTestId('file-changes-loading')).toBeNull());
+        expect(screen.findByTestId('file-changes-error')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(reason);
+        expect(screen.findByTestId('file-changes-empty')).toBeNull();
+    });
+
     it('keeps the capture refusal request id reachable through Technical details', async () => {
         const { readActionFailureDetails } = await import('@/dev/testkit/fixtures/actionFailureDetails');
         fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {

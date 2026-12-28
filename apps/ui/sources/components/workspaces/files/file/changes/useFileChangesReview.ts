@@ -134,7 +134,9 @@ export function useFileChangesReview(params: FileChangesReviewParams) {
 
   const capturedUnavailableReason = captured?.inventory.state === 'unavailable'
     ? captured.inventory.reasons.join(' · ') || t('hunkReview.noticeUnavailable')
-    : null;
+    : capturedFile?.evidence.state === 'unavailable'
+      ? capturedFile.evidence.reason
+      : null;
   const error = live ? params.liveDiffError ?? null : capturedUnavailableReason ?? changes.error;
   const status: 'loading' | 'error' | 'empty' | 'ready' = live
     ? params.liveDiff

@@ -8,6 +8,7 @@ import { standardCleanup } from '@/dev/testkit';
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import {
     createSessionFilesViewFixture,
+    fileViewSnapshot,
     installSessionFilesViewBoundaries,
     prepareSessionFilesViewTestkit,
     type FileViewRpcRequest,
@@ -66,6 +67,42 @@ describe('captured File evidence page', () => {
         const cold = await fixture.render(page);
         await vi.waitFor(() => expect(cold.getTextContent()).toContain(comment.body));
         expect(cold.getTextContent()).toContain('Include every price');
+    });
+
+    it('retains the blame preference without reading checkout blame in captured Changes', async () => {
+        const comparison = ScmComparisonSchema.parse({ id: 'b'.repeat(64), source: { kind: 'workingTree' },
+            repository: { rootPath: '/workspace' }, endpoints: {}, inventory: { state: 'complete', reasons: [], files: [{
+                path: 'source.txt', changeKind: 'modified', binary: false, generated: false, lockfile: false, occurrences: [],
+                evidence: { state: 'available', unifiedDiff: '@@ -1 +1 @@\n-old\n+captured-evidence\n' },
+            }] } });
+        const authorName = 'Live checkout author';
+        const blame = vi.fn(() => ({ success: true, commits: [{
+            sha: 'a'.repeat(40), shortSha: 'aaaaaaa', authorName, authoredAtMs: 1, summary: 'Insert a line',
+        }], ranges: [{ startLine: 1, lineCount: 2, commitIndex: 0 }] }));
+        const text = 'inserted-line\nlive-working-copy\n';
+        fixture = await createSessionFilesViewFixture({ rpc: request => {
+            if (request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return {
+                success: true, comparison, metadata: { sourceKey: comparison.id, source: comparison.source },
+            };
+            if (request.method === RPC_METHODS.SCM_BLAME_FILE) return blame();
+            if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE || request.method === RPC_METHODS.READ_FILE) return {
+                success: true, content: Buffer.from(text).toString('base64'),
+            };
+            if (request.method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'file', sizeBytes: text.length };
+            return undefined;
+        } });
+        fixture.storage.getState().updateWorkspaceScmSnapshot(fixture.scope, fileViewSnapshot({ capabilities: { readBlame: true } }));
+        const screen = await fixture.render(<WorkspaceFileDetailsView scopeId="captured-file:blame" scope={fixture.scope}
+            filePath="source.txt" initialChanges={{ kind: 'workingTree', comparisonId: comparison.id }}
+            initialView={{ view: 'view', blame: true }} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('live-working-copy'));
+        await vi.waitFor(() => expect(screen.findByTestId('blame-run:1')).not.toBeNull());
+        await act(async () => { await readActiveFileViewActionOwner()?.set({ mode: 'changes' }); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('captured-evidence'));
+        expect(screen.findByTestId('blame-run:1')).toBeNull();
+        expect(readActiveFileViewActionOwner()?.blame).toBe(true);
+        await act(async () => { await readActiveFileViewActionOwner()?.set({ mode: 'view' }); });
+        await vi.waitFor(() => expect(screen.findByTestId('blame-run:1')).not.toBeNull());
     });
 
     it('keeps the exact captured working-tree comparison readable without live file reads or mutation controls', async () => {

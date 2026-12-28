@@ -152,7 +152,10 @@ export async function createSessionFilesViewFixture(input: Readonly<{
     const capturedFileActionId = ACTION_ID_FAMILIES_V1.scm_git.find(
         actionId => getActionSpec(actionId).bindings?.rpcMethod === RPC_METHODS.SCM_DIFF_FILE,
     );
-    type FileViewActionId = FilesystemActionId | NonNullable<typeof capturedFileActionId>
+    const blameFileActionId = ACTION_ID_FAMILIES_V1.scm_git.find(
+        actionId => getActionSpec(actionId).bindings?.rpcMethod === RPC_METHODS.SCM_BLAME_FILE,
+    );
+    type FileViewActionId = FilesystemActionId | NonNullable<typeof capturedFileActionId | typeof blameFileActionId>
         | typeof ACTION_ID_FAMILIES_V1.scm_diff_summary[number] | typeof SESSION_MESSAGE_SEND_ACTION_ID_V1;
     const actionIssuers = new Map<FileViewActionId, ActionIssuer>();
     const emissions: FileViewTransport['emissions'] = [];
@@ -207,7 +210,7 @@ export async function createSessionFilesViewFixture(input: Readonly<{
         const handled = await input.request?.(url, init);
         if (handled && handled.status !== 404) return handled;
         const fileViewAction = /^\/v1\/actions\/([^/]+)(?:\/execution-authorization)?$/.exec(path)?.[1];
-        if (fileViewAction && (isFilesystemActionId(fileViewAction) || fileViewAction === capturedFileActionId
+        if (fileViewAction && (isFilesystemActionId(fileViewAction) || fileViewAction === capturedFileActionId || fileViewAction === blameFileActionId
             || (ACTION_ID_FAMILIES_V1.scm_diff_summary as readonly string[]).includes(fileViewAction)
             || (fileViewAction === SESSION_MESSAGE_SEND_ACTION_ID_V1 && input.sendMessage)) && machine) {
             // The admitted Account carrier: the Home issues the authorization and the Machine executes the Action.

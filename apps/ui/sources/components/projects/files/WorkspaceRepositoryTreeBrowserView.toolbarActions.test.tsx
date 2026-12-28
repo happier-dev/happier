@@ -572,6 +572,25 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
         }
     });
 
+    it('returns an inline Project gallery to List without remounting', async () => {
+        const { useRepositoryTreeBrowserState } = await import('@/hooks/workspaces/files/repositoryTreeBrowserState');
+        const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
+        const { WorkspaceRepositoryTreeBrowserView } = await import('./WorkspaceRepositoryTreeBrowserView');
+        const scope = { serverId, machineId: 'm1', rootPath: '/repo' };
+        let browser!: ReturnType<typeof useRepositoryTreeBrowserState>;
+        function ProjectFiles() {
+            browser = useRepositoryTreeBrowserState(buildWorkspaceCacheKey(scope));
+            return <WorkspaceRepositoryTreeBrowserView scope={scope} onOpenFile={onOpenFileSpy} />;
+        }
+        const screen = await renderScreen(<ProjectFiles />);
+        await act(async () => { browser.showGallery('images'); });
+        expect(browser.view).toBe('gallery');
+        const list = screen.findHostByTestId('workspace-repository-tree-view-list');
+        expect(list).not.toBeNull();
+        await act(async () => { list!.props.onPress(); });
+        expect(browser.view).toBe('list');
+    });
+
     it('keeps transfer actions unavailable for a daemon without a current transfer declaration', async () => {
         machineState.current = {
             id: 'm1',
