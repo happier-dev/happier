@@ -26,7 +26,7 @@ type ModelOptionsProbeState = ReturnType<typeof useNewSessionPreflightModelsStat
 
 type AcpSessionModeProbeState = Readonly<{
     phase: 'idle' | 'loading' | 'refreshing';
-    onRefresh?: () => void;
+    onRefresh: (() => void) | undefined;
     onOpen?: () => void;
 }>;
 
