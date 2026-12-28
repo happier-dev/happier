@@ -1,3 +1,4 @@
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -245,7 +246,6 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     [knownMachines, presenceNowMs, reachabilityRevision, scope],
   );
   const thisComputerMachineId = useThisComputerMachineId();
-  const draftScopeKey = !starterReceipt && scope ? `${scope.serverId}:${scope.accountId}` : null;
   const scopedCheckout = props.projectCheckout
     && !props.projectSourceId
     && (!scope || areServerProfileIdentifiersEquivalent(props.projectCheckout.serverId, scope.serverId))
@@ -254,8 +254,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const hasExplicitEntry = Boolean(
     props.starter || props.projectSourceId || props.projectCheckout || props.startOn || props.suggestion || props.prepareRailpack || props.catalogApp,
   );
+  const draftScopeKey = !hasExplicitEntry && !starterReceipt && scope ? `${scope.serverId}:${scope.accountId}` : null;
   const initialSessionDraft = React.useMemo(
-    () => (draftScopeKey && !hasExplicitEntry ? readNewAppSessionDraft(draftScopeKey) : null),
+    () => (draftScopeKey ? readNewAppSessionDraft(draftScopeKey) : null),
     // Read once on mount for the bound scope when already available synchronously.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
@@ -414,7 +415,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // Keep the selected version if the catalog refreshes or the draft is reopened.
   const [chosenCatalogApp, setChosenCatalogApp] = React.useState<RegistryCatalogItemSummary | null>(props.catalogApp ?? initialSessionDraft?.catalogApp ?? null);
   React.useEffect(() => {
-    if (!draftScopeKey || hasExplicitEntry || restoredDraftScopeRef.current !== null || userInteractedRef.current) return;
+    if (!draftScopeKey || restoredDraftScopeRef.current !== null || userInteractedRef.current) return;
     restoredDraftScopeRef.current = draftScopeKey;
     const saved = readNewAppSessionDraft(draftScopeKey);
     if (!saved) return;
@@ -424,7 +425,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     setCodeSource(saved.codeSource);
     setDoor(saved.door);
     setChosenCatalogApp(saved.catalogApp ?? null);
-  }, [draftScopeKey, hasExplicitEntry]);
+  }, [draftScopeKey]);
   // Back from the chooser the chosen tile is brought into view: on a phone the catalog sits below the fold.
   const [revealChosenApp, setRevealChosenApp] = React.useState(0);
   const bodyScrollRef = React.useRef<ScrollView>(null);
@@ -1000,13 +1001,20 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     (step === 'create' && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown'))
   );
   // The step's quieter ways out, before Back and the primary (lab autoThink: Stop · Close; autoNoAgent: Choose a starter myself).
+  const suggestAgain = useEventCallback(() => {
+    const note = adjustNote.trim();
+    if (!note) return;
+    setAdjusting(false);
+    setAdjustNote('');
+    auto.suggestAgain(note);
+  });
   const autoStop = auto.view.kind === 'working' ? (typeof auto.view.stop === 'object' ? 'refused' : auto.view.stop) : null;
   const autoSecondary: ReadonlyArray<Readonly<{ title: string; testID: string; onPress: () => void; loading?: boolean; disabled?: boolean }>> | null =
     step !== 'auto' || addingMachine ? null
     : adjustingNow ? [
         { title: t('common.back'), testID: 'newApp.auto.adjustBack', onPress: () => setAdjusting(false) },
         { title: t('newApp.auto.suggestAgain'), testID: 'newApp.auto.suggestAgain', disabled: !adjustNote.trim() || !auto.runnerReady,
-          onPress: () => { const note = adjustNote.trim(); if (!note) return; setAdjusting(false); setAdjustNote(''); auto.suggestAgain(note); } },
+          onPress: suggestAgain },
       ]
     : autoKind === 'recommendations' ? [{ title: t('newApp.auto.adjust'), testID: 'newApp.auto.adjust', disabled: auto.chosen === null,
         onPress: () => setAdjusting(true) }]

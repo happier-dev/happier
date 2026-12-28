@@ -303,8 +303,10 @@ describe('stored template preparation', () => {
     it('requires independent explicit Replace choices for both existing connection keys', () => {
         const input = { template, templateRef, source, current: current({ DATABASE_URL: 'hand-set', DIRECT_URL: 'hand-set-direct' }),
             bindings: [binding], connectTo: { service: 'app' } };
-        for (const replace of [[], ['DATABASE_URL']]) expect(() => prepareDeploymentTemplateInstantiationV1({ ...input, replace }))
-            .toThrowError(expect.objectContaining({ code: 'template_binding_conflict' }));
+        for (const [replace, keys] of [[[], ['DATABASE_URL', 'DIRECT_URL']], [['DATABASE_URL'], ['DIRECT_URL']]] as const) {
+            expect(() => prepareDeploymentTemplateInstantiationV1({ ...input, replace: [...replace] }))
+                .toThrowError(expect.objectContaining({ code: 'template_binding_conflict', details: { service: 'app', keys } }));
+        }
         const prepared = prepareDeploymentTemplateInstantiationV1({ ...input, replace: ['DATABASE_URL', 'DIRECT_URL'] });
         expect(JSON.parse(prepared.document).services.app.environment).toEqual(template.exports?.database?.env);
     });
@@ -388,6 +390,28 @@ describe('stored template preparation', () => {
             .toEqual({ kind: 'value', value: hostname });
         expect(prepared.bindings.find(binding => binding.name === 'domainUrl')?.source)
             .toEqual({ kind: 'value', value: `https://${hostname}/console` });
+    });
+
+    it('keeps a catalog app address and its variable during an upgrade', () => {
+        const selected = DeploymentTemplateV1Schema.parse({ ...template,
+            domains: [{ key: 'console', service: 'db', containerPort: 8080, protocol: 'https', required: true,
+                healthCheck: { path: '/ready', expectStatus: 204 } }],
+            variables: [...template.variables, { key: 'CONSOLE_URL', label: 'Console URL', required: true, valueKind: 'string',
+                secret: false, valueFrom: { kind: 'domainUrl', domainKey: 'console' },
+                sites: [{ service: 'db', path: ['environment', 'CONSOLE_URL'] }] }] });
+        const input = { template: selected, templateRef, source, bindings: [binding] };
+        expect(() => prepareDeploymentTemplateInstantiationV1(input)).toThrowError(expect.objectContaining({
+            code: 'template_domain_required',
+        }));
+        const initial = prepareDeploymentTemplateInstantiationV1({ ...input,
+            domainBindings: [{ templateDomainId: 'console', hostname: 'db.example.test' }] });
+        const existing = current();
+        const content = { ...existing.content, bindings: [...initial.bindings], template: { ...initial.template,
+            definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` } } };
+        const prepared = prepareDeploymentTemplateInstantiationV1({ ...input, templateRef: { ...templateRef, version: '2' }, bindings: [],
+            current: { content, source: JSON.parse(initial.document), baseline: { templateRef, source } } });
+        expect(prepared.domains).toEqual([]);
+        expect(prepared.bindings).toEqual(initial.bindings);
     });
 
     it.each(['not a host', 'x{env.X}.com', 'x{env.x}.com', 'x\".com', "x'.com", 'x`.com', 'x$.com', 'x_.com', '-x.com', 'x-.com', 'x..com', 'bücher.example', 'x.com\n'])('refuses non-DNS template hostname %s with the affected address field and reason', hostname => {

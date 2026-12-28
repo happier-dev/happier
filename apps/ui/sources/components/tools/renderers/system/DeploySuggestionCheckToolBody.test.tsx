@@ -222,6 +222,42 @@ describe('a card\u2019s platform plan facts (deploy auto-mode U3, review D1)', (
   });
 });
 
+it('shows platform plans from the Session Home when a different Home is focused', async () => {
+  const { createHomeGovernanceHarness, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+  const { createDeploymentTargetsTestPlugin, DEPLOYMENT_TARGETS_TEST_EXECUTION } = await import('@/components/projects/deployments/deploymentPlatformTargetPlugin.testFixture');
+  const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const { TranscriptToolResultCard } = await import('@/components/sessions/transcript/references/TranscriptToolResultCard');
+  const homes = createHomeGovernanceHarness();
+  await homes.reset();
+  const pluginId = 'com.example.session-plans';
+  const authored = createDeploymentTargetsTestPlugin(pluginId, undefined, { plans: true });
+  const targetId = `${pluginId}/alpha`;
+  const checkedCatalog = { ...catalog, targets: [{ ...catalog.targets[0]!, id: targetId }] };
+  const suggestion = { recommendations: [{ ...site, targetId }] };
+  const tool = makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
+    input: { actionId: DEPLOYMENT_SUGGESTIONS_CHECK_ACTION_ID_V1, input: checkInput({ suggestion }) },
+    result: { ok: true, result: checkDeploySuggestionV1(suggestion, checkedCatalog) } });
+  const focusedHome = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://focused-plans.test',
+    accountId: 'focused-owner', currentAccount: true });
+  const serverId = await homes.addHome({ name: 'Session Home', serverUrl: 'https://session-plans.test',
+    accountId: 'session-owner', currentAccount: true, active: false });
+  const account = await captureLazyActionAccountContext(serverId);
+  const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
+    activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account), accountLifetime: account.accountLifetime, publishProjection: true });
+  const screen = await renderScreen(<TranscriptToolResultCard serverId={serverId} tool={tool} mediaPreviewEnabled={false} />);
+  try {
+    await waitForHomeGovernance(() => expect(screen.findByTestId('deploy-suggestion-check.card:suggestion-0:plans')).not.toBeNull());
+    await screen.update(<TranscriptToolResultCard serverId={focusedHome} tool={tool} mediaPreviewEnabled={false} />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('deploy-suggestion-check.card:suggestion-0:plans')).toBeNull());
+  } finally {
+    await screen.unmount();
+    await installed.dispose();
+    account.dispose();
+    await homes.reset();
+  }
+});
+
 describe('a card takes its plans from the declared target it runs on', () => {
   it('reads the declared plans by the recommendation\u2019s target id, with the platform\u2019s name', async () => {
     const { presentDeploySuggestionCard } = await import('@/components/projects/starters/auto/DeploySuggestionCards');

@@ -595,7 +595,8 @@ it.each(['ready', 'needs_review'] as const)('opens a Dokploy suggestion without 
     deploymentSuggestionTargets: async () => ({ targets: [{ ...targets[0]!, accepts: ['static', 'compose', 'container'] }], stores: [] }),
     executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [{
       source: { kind: 'catalogApp', appId: '["app","plausible"]' }, targetId: 'own', title: 'Self-hosted analytics', why: 'It fits what you described.', whatToBuild: 'Self-hosted analytics',
-      stack: { framework: 'compose', output: 'container' }, data: { kind: 'none' }, variables: [] }] }) }),
+      stack: { framework: 'compose', output: 'container' },
+      data: state === 'ready' ? { kind: 'catalogApp', appId: '["app","other"]' } : { kind: 'none' }, variables: [] }] }) }),
   });
   const { fixture, screen, onClose } = await openDescribe('auto-catalog-where');
   try {
@@ -605,6 +606,16 @@ it.each(['ready', 'needs_review'] as const)('opens a Dokploy suggestion without 
     await screen.pressByTestIdAsync('newApp.auto.suggest');
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
     expect(bodyReads).toEqual([]);
+    if (state === 'ready') {
+      await screen.pressByTestIdAsync('newApp.auto.adjust');
+      await waitForHomeGovernance(() => expect(menu(screen, 'newApp.auto.adjust.data')?.props.selectedId).toBe('app:["app","other"]'));
+      expect(screen.getTextContent()).toContain('Other');
+      await act(async () => menu(screen, 'newApp.auto.adjust.data')!.props.onSelect('app:["app","other"]'));
+      expect(menu(screen, 'newApp.auto.adjust.data')?.props.selectedId).toBe('app:["app","other"]');
+      expect(screen.findByTestId('newApp.auto.adjust.refused')).toBeNull();
+      await screen.pressByTestIdAsync('newApp.auto.adjustBack');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.useSetup')?.props.disabled).toBe(false));
+    }
     await screen.pressByTestIdAsync('newApp.auto.useSetup');
     if (state === 'ready') {
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft')).toBeTruthy());
@@ -1228,7 +1239,12 @@ it('a result with cards and a question asks the question first; Skip shows those
 it('Adjust changes one fact through the validator and asks again with a note, from the same snapshot (journey-deploy autoAdjust)', async () => {
   suggestionBoundary({ deploymentSuggestionTargets: async () => ({ targets, stores: [{ id: 'db', engine: 'postgres' }] }),
     executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }) });
-  const { fixture, screen } = await openDescribe('auto-adjust');
+  type DialogChrome = Parameters<NonNullable<React.ComponentProps<typeof NewAppScreen>['setChrome']>>[0];
+  function Dialog({ view }: { view: React.ReactElement<React.ComponentProps<typeof NewAppScreen>> }) {
+    const [chrome, setChrome] = React.useState<DialogChrome>(null);
+    return <>{React.cloneElement(view, { setChrome })}{chrome?.kind === 'card' ? chrome.footer : null}</>;
+  }
+  const { fixture, screen } = await openDescribe('auto-adjust', view => renderScreen(<Dialog view={view} />));
   try {
     await enterAutoDescription(screen);
     await act(async () => screen.changeTextByTestId('newApp.auto.description', 'A bakery page'));
@@ -1240,6 +1256,7 @@ it('Adjust changes one fact through the validator and asks again with a note, fr
     await act(async () => { menu(screen, 'newApp.auto.adjust.data')!.props.onSelect('store:db'); });
     expect(execute, 'an adjustment is checked locally, no I/O').not.toHaveBeenCalled();
     expect(menu(screen, 'newApp.auto.adjust.data')?.props.selectedId).toBe('store:db');
+    await act(async () => screen.changeTextByTestId('newApp.auto.adjust.note', 'K'));
     await act(async () => screen.changeTextByTestId('newApp.auto.adjust.note', 'Keep it free'));
     await screen.pressByTestIdAsync('newApp.auto.suggestAgain');
     await waitForHomeGovernance(() => expect(calls('execution.run.start')).toHaveLength(1));

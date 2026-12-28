@@ -14,7 +14,7 @@ import { t } from '@/text';
 import { DeploymentTargetPlans, declaredPlanLine } from '@/components/projects/deployments/DeploymentTargetPlans';
 import { useDeploymentPlatformTargets } from '@/components/projects/deployments/DeploymentPlatformTargetSheet';
 import type { DeploymentPlatformTarget } from '@/components/projects/deployments/platformTargetLink';
-import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
 
 /** One labelled fact on a suggestion card (lab autoRecs): what it starts from, where it runs, its data, where its code lives. */
@@ -134,10 +134,10 @@ export function presentDeploySuggestionCard(
 export function useDeclaredTargetPlans(
   recommendations: readonly DeploySuggestionRecommendationV1[] | null,
   catalog: DeploySuggestionCatalogV1 | null,
+  lifetime: ServerAccountScopeLifetime | null,
 ): (targetId: string) => DeclaredTargetPlans | null {
   const wantsPlans = Boolean(recommendations?.some((recommendation) =>
     catalog?.targets.some((target) => target.id === recommendation.targetId && target.targetClass === 'platform')));
-  const lifetime = useActiveServerAccountScopeLifetime();
   const platforms = useDeploymentPlatformTargets(wantsPlans ? lifetime : null).state;
   const declared = platforms.status === 'ready' ? platforms.targets : null;
   return React.useCallback((targetId: string) => {
@@ -150,10 +150,11 @@ export function useDeclaredTargetPlans(
 export function useDeploySuggestionCards(
   recommendations: readonly DeploySuggestionRecommendationV1[] | null,
   catalog: DeploySuggestionCatalogV1 | null,
+  lifetime: ServerAccountScopeLifetime | null,
 ): readonly NewAppAutoCard[] {
   const { theme } = useUnistyles();
   const glyph = theme.colors.text.secondary;
-  const declaredPlans = useDeclaredTargetPlans(recommendations, catalog);
+  const declaredPlans = useDeclaredTargetPlans(recommendations, catalog, lifetime);
   return React.useMemo(() => {
     if (!recommendations || !catalog) return [];
     return recommendations.map((recommendation, index) =>

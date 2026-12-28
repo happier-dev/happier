@@ -895,10 +895,11 @@ export function DeploymentPlatformTargetEditor(
       ...(installedGrant ? { grant: installedGrant } : {}) });
   });
   const check = async () => {
+    const checkingController = props.environment.controllerMachineId;
     // The Home checks with the chosen token; a Machine checks with the chosen connection.
     const placement = hosted ? hostedDeploymentTarget
       : selectedCredentialRef && projectSourceId ? { projectSourceId, ...(environmentId ? { environmentId } : {}),
-        ...(props.environment.controllerMachineId ? { controllerMachineId: props.environment.controllerMachineId } : {}),
+        ...(checkingController ? { controllerMachineId: checkingController } : {}),
         credentialRef: selectedCredentialRef } : null;
     if (!target || !draft || !placement || busy) return;
     setBusy('check');
@@ -931,10 +932,10 @@ export function DeploymentPlatformTargetEditor(
         target: { pluginId: target.pluginId, localId: target.targetId },
         fields: mutableFields,
       });
-      if (!shouldContinue() || !props.lifetime.isCurrent()) return;
+      if (!shouldContinue() || !props.lifetime.isCurrent() || previousControllerMachineId.current !== checkingController) return;
       applyInspection(inspected);
     } catch (error) {
-      if (!shouldContinue() || !props.lifetime.isCurrent()) return;
+      if (!shouldContinue() || !props.lifetime.isCurrent() || previousControllerMachineId.current !== checkingController) return;
       const refusal = readDeploymentActionError(error);
       if (refusal.kind === 'approval') { onClose(); onApproval(refusal.artifactId); return; }
       if (refusal.kind === 'refused') setOutcome(refusal);
@@ -1069,7 +1070,7 @@ export function DeploymentPlatformTargetEditor(
   // outcome line says what Deploy does once the provider answers, and a refusal says itself under the fields.
   const autoCheck = props.presentation === 'card' && Boolean(props.setChrome === undefined && onPrepared) && !create;
   const autoCheckKey = autoCheck && draft && hasCredential && !missing && drawn.canCheck && !connectionNeeded && !reviewingCreate
-    ? JSON.stringify(draft) : null;
+    ? JSON.stringify([props.environment.controllerMachineId, draft]) : null;
   const autoChecked = React.useRef<string | null>(null);
   const runAutoCheck = useEventCallback(() => { void check(); });
   // A choice made while a read is out reads again once it settles; each draft is read once.

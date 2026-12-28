@@ -11,6 +11,7 @@ export type DeploymentTemplateInstantiationPreparationInputV1 = Readonly<{
     template: DeploymentTemplateV1; templateRef: TemplateRef; intent?: DeploymentTemplateInstantiateInputV1['intent'];
     /** Parsed by P41's source syntax owner, never a separately interpreted template language. */
     source: Record<string, unknown>;
+    deploy?: DeploymentTemplateInstantiateInputV1['deploy'];
     current?: Readonly<{ content: DeploymentEnvironmentContentV1; source: Record<string, unknown>; publicFiles?: DeploymentTemplateV1['compose']['publicFiles'];
         baseline?: Readonly<{ templateRef: TemplateRef; source: Record<string, unknown> }> & Pick<DeploymentTemplateV1['compose'], 'publicFiles'> }>;
     /** Preset selections, or a previous preparation's settled rows when re-preparing after Saved Secret creation. */
@@ -35,9 +36,10 @@ export type PreparedDeploymentTemplateInstantiationV1 = Readonly<{
 }> & Pick<DeploymentTemplateV1['compose'], 'publicFiles'>;
 export class DeploymentTemplatePreparationErrorV1 extends Error {
     constructor(readonly code: string, readonly details?: Readonly<{ key: string; dependency?: string }
-        | { key: string; field: 'hostname'; reason: 'invalid_hostname' }>) {
+        | { key: string; field: 'hostname'; reason: 'invalid_hostname' }
+        | { service: string; keys: readonly string[] }>) {
         const remedy = code === 'template_domain_invalid' ? readDeploymentRefusalRecoveryV1(code, details)?.remedy : undefined;
-        super(remedy ?? (details ? `${code}: ${JSON.stringify(details.key)}` : code));
+        super(remedy ?? (details && 'key' in details ? `${code}: ${JSON.stringify(details.key)}` : code));
         Object.assign(this, createActionExecuteFailureError({ ok: false, errorCode: code, error: this.message,
             ...(details ? { details } : {}) }));
     }
@@ -242,7 +244,8 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
     if (unknownDomain) return refuse('template_domain_unknown', { key: unknownDomain.templateDomainId });
     const domains = template.domains.flatMap(domain => {
         const selected = input.domainBindings?.find(binding => binding.templateDomainId === domain.key);
-        if (!selected) return domain.required ? refuse('template_domain_required', { key: domain.key }) : [];
+        if (!selected) return domain.required && (!upgrading || input.deploy)
+            ? refuse('template_domain_required', { key: domain.key }) : [];
         // The existing own-server Domain route and probe contract is HTTP only.
         if (domain.protocol === 'tcp') return refuse('template_needs_review');
         // The receiver takes the canonical address; the form uses the same owner to normalize typed text.
@@ -299,10 +302,10 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
             if (outputs.has(key) && outputs.get(key) !== value) return refuse('template_needs_review');
             outputs.set(key, value);
         }
-        for (const [key, value] of outputs) {
-            if (Object.hasOwn(env, key) && env[key] !== value && !replacements.has(key)) return refuse('template_binding_conflict');
-            env[key] = value;
-        }
+        const conflicts = [...outputs].flatMap(([key, value]) =>
+            Object.hasOwn(env, key) && env[key] !== value && !replacements.has(key) ? [key] : []);
+        if (conflicts.length) return refuse('template_binding_conflict', { service: name, keys: conflicts });
+        for (const [key, value] of outputs) env[key] = value;
         app.environment = env;
         if (template.data) {
             const dependency = template.data.service;

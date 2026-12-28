@@ -160,6 +160,11 @@ export function DeploymentAddReview(props: Readonly<{
     () => setAdded(true));
   const refusal = press.outcome?.kind === 'refused' ? press.outcome
     : preflight.status === 'failed' ? preflight.refusal : null;
+  const conflict = refusal?.code === 'template_binding_conflict' ? refusal.failure?.details : undefined;
+  const composeConflict = conflict && typeof conflict === 'object' && 'service' in conflict && typeof conflict.service === 'string'
+    && 'keys' in conflict && Array.isArray(conflict.keys)
+    && conflict.keys.every((key): key is string => typeof key === 'string')
+    ? { service: conflict.service, keys: conflict.keys } : undefined;
   const partial = press.outcome?.kind === 'refused' ? press.outcome.progress : undefined;
   const add = () => {
     if (!templateRef || !operands) return;
@@ -257,7 +262,7 @@ export function DeploymentAddReview(props: Readonly<{
             {read.kind === 'ready' && !props.update ? <>
               <DeploymentTemplateChoices template={read.app} lifetime={props.lifetime} value={choices} onChange={setChoices}
                 services={preflight.connectToServices ?? []} domainChoices={domainChoices} testID="project-deployments.add.choices"
-                existingVariableNames={existingVariableNames} />
+                existingVariableNames={existingVariableNames} composeConflict={composeConflict} />
               {!choicesChanged && preflight.status === 'failed' ? <RoundButton testID="project-deployments.add.reviewChoices"
                 size="small" display="secondary" title={t('capabilities.store.appPage.review')} disabled={press.running}
                 onPress={reviewChoices} /> : null}

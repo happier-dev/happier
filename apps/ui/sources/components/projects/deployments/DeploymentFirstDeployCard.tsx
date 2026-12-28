@@ -6,6 +6,7 @@ import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happie
 import {
   isDeploymentDomainAttachedV1,
   projectDeploymentDomainDnsReadinessV1,
+  projectOpenedDeploymentHistoryEntryV1,
   readOpenedDeploymentHistoryReceiptFactsV1,
 } from '@happier-dev/deployments';
 import type { HappierNodeOutlet } from '@happier-dev/plugin-ui/presentation';
@@ -106,6 +107,8 @@ type FirstDeployCardProps = Readonly<{
     what: string | null; environmentTitle: string }>;
   onOpenEnvironment: () => void;
   onPhase: (phase: DeploymentFirstDeployPhase, liveAddress: string | null) => void;
+  /** The exact attempt returned by Deploy, including a settled refusal. */
+  deploymentId?: string;
   /**
    * The host just pressed Deploy on an Environment that already has deploys (Use <Environment>): the settled attempt History
    * first answered with is the earlier deploy, not this one. The host holds it (`undefined` until read) across remounts.
@@ -227,13 +230,26 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   // that deploy's receipt. The host keeps that first answer, so a remounted card never takes the new deploy for it.
   const first = history.result.items[0] ?? null;
   const historyRead = history.result.status !== 'loading';
-  const { earlier } = props;
+  const { earlier, deploymentId } = props;
   const earlierId = earlier ? earlier.id : null;
   const firstSettledId = first && !isDeploymentAttemptGoing(first.state) ? first.id : null;
   React.useEffect(() => {
-    if (earlier && earlier.id === undefined && historyRead) earlier.onRead(firstSettledId);
-  }, [earlier, historyRead, firstSettledId]);
-  const latest = earlierId !== undefined && first !== null && first.id !== earlierId ? first : null;
+    if (!deploymentId && earlier && earlier.id === undefined && historyRead) earlier.onRead(firstSettledId);
+  }, [deploymentId, earlier, historyRead, firstSettledId]);
+  const historyAttempt = deploymentId
+    ? history.result.items.find(item => item.id === deploymentId) ?? null
+    : earlierId !== undefined && first !== null && first.id !== earlierId ? first : null;
+  const runningRead = useReceiptRead(controller, props.environmentId,
+    historyAttempt && !isDeploymentAttemptGoing(historyAttempt.state) ? null : deploymentId ?? historyAttempt?.id ?? null,
+    demand);
+  const runningReceipt = runningRead.snapshot.value;
+  const latest = React.useMemo(() => {
+    if (!deploymentId || runningReceipt?.deployment.id !== deploymentId
+      || (historyAttempt && historyAttempt.revision >= runningReceipt.deployment.revision)) return historyAttempt;
+    return runningReceipt.content !== null
+      ? projectOpenedDeploymentHistoryEntryV1(runningReceipt, deploymentStateLabel(runningReceipt.deployment.state))
+      : { ...runningReceipt.deployment, source: null, failure: null, steps: [] };
+  }, [deploymentId, historyAttempt, runningReceipt]);
   const running = latest === null || isDeploymentAttemptGoing(latest.state);
   // The latest attempt decides the phase: still going, failed, canceled, or settled (then the serving receipt names the
   // address). A canceled first deploy serves nothing, so it never reads as Serving now (R6 D12).
@@ -242,8 +258,8 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     && (latest === null || isDeploymentAttemptGoing(latest.state) || latest.state === 'outcome_unknown');
   const phase: DeploymentFirstDeployPhase =
     latest?.state === 'failed' ? 'failed' : latest?.state === 'cancelled' ? 'cancelled'
-      : offlineMidRun ? 'deploying'
       : latest === null && props.answerLost ? 'unconfirmed'
+      : offlineMidRun ? 'deploying'
       : latest?.state === 'outcome_unknown' ? props.answering ? 'deploying' : 'unconfirmed' : running ? 'deploying' : 'live';
   // A canceled redeploy leaves the earlier deploy serving: it keeps its receipt and address (R8 D2).
   const serving = firstDeployCardServes({ phase, latestId: latest?.id ?? null, activeId, activeReceipt: activeReceipt !== null });
@@ -257,9 +273,6 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   React.useEffect(() => {
     if (admitted || phase === 'unconfirmed') onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
   }, [onPhase, admitted, phase, liveUrl]);
-  // The running deploy's own receipt carries whether it can still stop (lab dt10). A sheet's footer carries that Cancel.
-  const runningRead = useReceiptRead(controller, props.environmentId, phase === 'deploying' ? latest?.id ?? null : null, demand);
-  const runningReceipt = runningRead.snapshot.value;
   const cancellation = useDeploymentCancellation({
     receipt: runningReceipt?.content ? runningReceipt : null,
     cancel: props.cancel ?? null,

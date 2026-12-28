@@ -114,6 +114,7 @@ function mount(
     detail?: ReturnType<typeof createDeploymentEnvironmentDetailV1>;
     domains?: readonly DomainListItem[];
     platformTitle?: string | null;
+    deploymentId?: string;
     earlier?: Readonly<{ id: string | null | undefined; onRead: (id: string | null) => void }>;
     runCaption?: React.ComponentProps<typeof DeploymentFirstDeployCardView>['runCaption'];
     onAddAddress?: () => void;
@@ -163,6 +164,7 @@ function mount(
           environmentTitle: 'Production',
         }}
         onOpenEnvironment={() => {}}
+        {...(input.deploymentId ? { deploymentId: input.deploymentId } : {})}
         {...(input.earlier ? { earlier: input.earlier } : {})}
         {...(input.runCaption ? { runCaption: input.runCaption } : {})}
         {...(input.onAddAddress ? { onAddAddress: input.onAddAddress } : {})}
@@ -297,6 +299,26 @@ describe('Deploy an app hand-off card (R10)', () => {
       await screen.unmount();
       controller.retire();
     }
+  });
+
+  it('shows the admitted redeploy failure on the first read even if History has not caught up', async () => {
+    const previous = createDeploymentReceiptHeaderV1({ id: 'previous', state: 'succeeded' });
+    const base = createDeploymentReceiptDetailV1();
+    const failure = createDeploymentReceiptDetailV1({
+      deployment: { ...base.deployment, id: 'redeploy', state: 'failed' },
+    });
+    const phases: Phase[] = [];
+    const { controller, element } = mount({
+      history: () => [previous],
+      receipt: id => id === failure.deployment.id ? failure : base,
+      phases, builder: { name: 'Vercel', machine: false },
+      deploymentId: failure.deployment.id, earlier: { id: undefined, onRead: () => {} },
+    });
+    const screen = await renderScreen(element);
+    try {
+      await act(async () => vi.waitFor(() => expect(phases.at(-1)).toBe('failed')));
+      expect(phases).not.toContain('live');
+    } finally { await screen.unmount(); controller.retire(); }
   });
 
   it('renders the .cap4 runCaption band inside the run card (f-e6/f-e7/f-e8 AO seam)', async () => {
@@ -982,14 +1004,24 @@ describe('Cancel in the Deploy an app sheet (R6-LIVE D-1, D-2, N1)', () => {
   });
 
   it('says it lost the answer while no deploy is recorded, then follows the deploy once the computer records it', async () => {
+    const hostMachineId = firstDeploy().targetLinks[0]!.targetLink.machines[0]!;
+    await publishMachineInventoryForTest(scope, [
+      createMachineFixture({ id: hostMachineId, active: false, activeAt: 1 }),
+    ]);
     const sheet = await open(null, null, false, true);
     try {
       await sheet.settle(() => expect(sheet.head()).toMatchObject({ title: t('projects.deployments.stateUnknown'), cancel: null }));
       expect(sheet.phases.at(-1)).toBe('unconfirmed');
+      expect(deploymentFirstDeployFooter(sheet.phases.at(-1)!)).toMatchObject({ primary: 'openEnvironment' });
       await sheet.push([attempt('first', 'running')]);
       await sheet.settle(() => expect(sheet.phases.at(-1)).toBe('deploying'));
       expect(sheet.head()?.title).toBe(t('newApp.deploy.liveDeploying', { name: 'storefront' }));
-    } finally { await sheet.screen.unmount(); sheet.controller.retire(); }
+      expect(sheet.screen.findByTestId('newApp.deploy.live.offlineSince')).not.toBeNull();
+    } finally {
+      await sheet.screen.unmount();
+      sheet.controller.retire();
+      await publishMachineInventoryForTest(scope, []);
+    }
   });
 
   it('a Cancel the receipt already records is busy in a sheet that did not press it', async () => {

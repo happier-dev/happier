@@ -651,6 +651,9 @@ it('keeps the draft across a real close for the app session with Kept from befor
     });
     await first.unmount();
 
+    const publish = await renderScreen(<NewAppScreen projectSourceId="other-source" onClose={() => {}} />);
+    await publish.unmount();
+
     const chromes: Array<Record<string, unknown>> = [];
     const second = await renderScreen(
       <NewAppScreen

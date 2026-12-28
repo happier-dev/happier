@@ -4,6 +4,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1897,13 +1898,14 @@ it('reads a chosen existing resource in Setup\'s card on its own: no Check press
   const projectSourceId = 'source-setup-existing';
   const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
   const inspections: { target: string; input: JsonValue }[] = [];
-  const authored = createDeploymentTargetsTestPlugin(pluginId, async (target, input) => { inspections.push({ target, input }); });
+  const authored = createDeploymentTargetsTestPlugin(pluginId, async (target, input) => { inspections.push({ target, input }); }, { upload: true });
   const serverId = await homes.addHome({ name: 'Setup existing', serverUrl: 'https://setup-existing.test',
     serverIdentityId: `srv_${'6'.repeat(32)}`, accountId: 'owner', currentAccount: true });
   const context = await captureLazyActionAccountContext(serverId);
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
     activate: api => authored.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account), accountLifetime: context.accountLifetime, publishProjection: true });
-  const receiver = await answerDeploymentTargetInspectForHome({ homes, serverId, accountId: 'owner', machineId: 'runtime', plugin: authored });
+  const receiver = await answerDeploymentTargetInspectForHome({ homes, serverId, accountId: 'owner', machineId: 'runtime', plugin: authored,
+    additionalMachines: [{ machineId: 'replacement' }] });
   homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
     id: projectSourceId, revision: 1, name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
     repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
@@ -1912,12 +1914,13 @@ it('reads a chosen existing resource in Setup\'s card on its own: no Check press
   const prepared = vi.fn();
   try {
     const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
-    const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
-      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: 'runtime', repositoryBranch: 'main' }}
+    const editor = (machineId: string) => <DeploymentPlatformTargetEditor name="Site"
+      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
       ownerAccountId="owner" lifetime={context.accountLifetime} initialTargetKey={`${pluginId}/beta`}
-      actions={createDeploymentActions(context.accountLifetime, projectSourceId)} sourceMethod="gitIntegration" presentation="card"
+      actions={createDeploymentActions(context.accountLifetime, projectSourceId)} sourceMethod="upload" presentation="card"
       renderSetup={(content: React.ReactNode, more: React.ReactNode) => <>{content}{more}</>}
-      onPrepared={prepared} onClose={() => {}} onApproval={() => {}} />);
+      onPrepared={prepared} onClose={() => {}} onApproval={() => {}} />;
+    const screen = await renderScreen(editor('runtime'));
     await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
     await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props
       .onChange({ kind: 'account', account: { service, accountId: 'cloud-account' } }, null));
@@ -1928,7 +1931,7 @@ it('reads a chosen existing resource in Setup\'s card on its own: no Check press
     await act(async () => field().props.onPatch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } }));
     await waitForHomeGovernance(async () => {
       await act(async () => {});
-      expect(inspections).toMatchObject([{ target: 'beta', input: { beta: 'beta-west' } }]);
+      expect(inspections.at(-1)).toMatchObject({ target: 'beta', input: { beta: 'beta-west' } });
       expect(prepared, JSON.stringify([inspections, screen.root.findAllByType(SurfaceStateCard).map(c => c.props.diagnosticCode)])).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'existing' }));
     });
     expect(screen.findByTestId('project-deployments.platform.check')).toBeNull();
@@ -1937,6 +1940,17 @@ it('reads a chosen existing resource in Setup\'s card on its own: no Check press
     // The card shows no "Deployment access" group with the provider's raw ids at rest (R4 N6): the Account field names
     // the connection, and the linked Environment's access section keeps the recorded ids.
     expect(screen.findByTestId('project-deployments.platform.access')).toBeNull();
+    const completedChecks = inspections.length;
+    prepared.mockClear();
+    await screen.update(editor('replacement'));
+    await waitForHomeGovernance(() => {
+      expect(inspections).toHaveLength(completedChecks + 1);
+      expect(inspections.at(-1)?.input).toMatchObject({ sourceMethod: 'upload' });
+      const dispatch = homes.requests.findLast(request => request.path === '/v1/actions/action.invoke');
+      const admitted = ExternalActionExecutionAuthorizationRequestV1Schema.parse(dispatch?.input);
+      expect(admitted.envelope.target).toEqual({ kind: 'machine', machineId: 'replacement' });
+      expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'existing' }));
+    });
     await screen.unmount();
   } finally {
     await receiver.dispose();

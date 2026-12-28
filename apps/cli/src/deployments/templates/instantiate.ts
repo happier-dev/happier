@@ -355,7 +355,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
         // No new collection, timer, freshness budget or Docker-filesystem guess.
         const sample = template.minimumResources?.memoryBytes !== undefined && input.target && input.machineId === host.machineId
             ? host.readMachineVitals?.() : undefined;
-        const prepareInput = { template, templateRef: input.templateRef, source: sourceDocument, intent: input.intent,
+        const prepareInput = { template, templateRef: input.templateRef, source: sourceDocument, intent: input.intent, deploy: deployIntent,
             ...(sample ? { targetResources: { sampledAt: sample.sampledAt,
                 ...(sample.memory.reported ? { memoryBytes: sample.memory.totalBytes } : {}) } } : {}),
             ...(currentInput ? { current: { ...currentInput, ...(baseline ? { baseline } : {}) } } : {}),

@@ -2007,9 +2007,13 @@ describe('Environment → Settings: checks, backups, previews', () => {
     homes.answer(serverId, 'POST /v3/automations/query', { body: { automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0 } });
     const account = await captureLazyActionAccountContext(serverId);
     const detail = createDeploymentEnvironmentDetailV1();
-    // The Home could run the check too; the form opens on the controller because that computer is online.
-    await publishMachineInventoryForTest(account.accountLifetime.scope, [createHydratedPlainMachineFixture({
-      id: detail.environment.controllerMachineId!, accountId: 'account-owner', machine: { active: true, activeAt: Date.now() } })]);
+    // A reachable alternative is present while the Home offer loads, but the Environment already chose its watcher.
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [
+      createHydratedPlainMachineFixture({ id: 'alternate-machine', accountId: 'account-owner',
+        machine: { active: true, activeAt: Date.now() } }),
+      createHydratedPlainMachineFixture({ id: detail.environment.controllerMachineId!, accountId: 'account-owner',
+        machine: { active: false, activeAt: 1 } }),
+    ]);
     const { screen, controller, settle } = await renderTab('settings', detail, {}, { lifetime: account.accountLifetime,
       environmentActions: { setController: vi.fn(), updateEnvironment: vi.fn() } });
     const id = 'project-deployments.environment.settings.checks-alerts';

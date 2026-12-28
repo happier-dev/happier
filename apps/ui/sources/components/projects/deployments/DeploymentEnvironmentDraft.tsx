@@ -216,10 +216,13 @@ function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: '
  * A Deploy refusal carrying its admitted receipt stays in the handoff so the receipt can show what happened.
  * The handoff can report a lost answer before History arrives only when the dispatched Action reported uncertainty.
  */
-function readDeployRefusalHandoff(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>,
-  dispatched: boolean): 'answerLost' | 'receipt' | 'beforeReceipt' {
-  if (dispatched && isActionOutcomeUnknownErrorCodeV1(outcome.code)) return 'answerLost';
-  return DeploymentExecutionFailureDetailsV1Schema.safeParse(outcome.failure?.details).success ? 'receipt' : 'beforeReceipt';
+function readDeployHandoff(outcome: DeploymentActionOutcome, dispatched: boolean):
+  Readonly<{ deploymentId: string; answerLost?: never } | { deploymentId?: never; answerLost: true }> | null {
+  if (outcome.kind === 'receipt') return { deploymentId: outcome.deploymentId };
+  if (outcome.kind !== 'refused') return null;
+  const details = DeploymentExecutionFailureDetailsV1Schema.safeParse(outcome.failure?.details);
+  if (details.success) return { deploymentId: details.data.deploymentId };
+  return dispatched && isActionOutcomeUnknownErrorCodeV1(outcome.code) ? { answerLost: true } : null;
 }
 
 /** Deploy refused after Create made the Environment: what exists stays, and the Environment's own Deploy continues. */
@@ -589,6 +592,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       redeploy?: true;
       /** Deploy's answer never arrived: only a recorded attempt can say what became of it. */
       answerLost?: true;
+      deploymentId?: string;
     }> | null>(null);
     const [savedDraft, setSavedDraft] = React.useState<SavedDraft | null>(null);
     const [editingSaved, setEditingSaved] = React.useState(false);
@@ -1354,7 +1358,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             ...(revising?.attempted ? { redeploy: true as const } : {}) } : null;
         if (revising?.attempted) setRedeployEarlierId(undefined);
         let dispatchedDeploy = false;
-        let answerLost: true | undefined;
+        let deployHandoff: ReturnType<typeof readDeployHandoff> = null;
         if (stepped && actions.deploy && runtimeTargetLinkId) {
           dispatchedDeploy = true;
           const sourceMethod = onPlatform ? readPreparedPlatformSourceMethod(platformProvider) : undefined;
@@ -1415,8 +1419,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               return accepted;
             } });
           // The admitted receipt owns the hand-off, including the cancelled Deploy result.
-          const refusalHandoff = deployed.kind === 'refused' && readDeployRefusalHandoff(deployed, sentDeploy);
-          if (deployed.kind === 'approval' || (deployed.kind === 'refused' && (!handoffTarget || refusalHandoff === 'beforeReceipt'))) {
+          deployHandoff = readDeployHandoff(deployed, sentDeploy);
+          if (deployed.kind === 'approval' || (deployed.kind === 'refused' && (!handoffTarget || !deployHandoff))) {
             setHandoff(null);
             if (deployed.kind === 'approval') {
               if (stepped) setRefusal(deployed);
@@ -1426,7 +1430,6 @@ export const DeploymentEnvironmentDraft = React.memo(
             }
             return;
           }
-          if (refusalHandoff === 'answerLost') answerLost = true;
         }
         // The place an app was deployed to is what Where offers first next time, on this device.
         if (stepped && targetKey !== null) rememberDeployTargetLastUsed(props.lifetime.scope, targetKey);
@@ -1434,7 +1437,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         // live steps and address the person watches here; the Environment page is one press away, never a jump.
         if (handoffTarget && dispatchedDeploy) {
           setHandoff(current => ({ ...(current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING }),
-            ...(answerLost ? { answerLost } : {}) }));
+            ...deployHandoff }));
           return;
         }
         openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
@@ -1489,8 +1492,8 @@ export const DeploymentEnvironmentDraft = React.memo(
           },
           onDispatch: () => { sentDeploy = true; setHandoff(current => current ?? { ...handoffTarget, progress: null }); },
           confirmCheckout: stepConfirm });
-        const refusalHandoff = deployed.kind === 'refused' && readDeployRefusalHandoff(deployed, sentDeploy);
-        if (deployed.kind === 'approval' || (deployed.kind === 'refused' && refusalHandoff === 'beforeReceipt')) {
+        const deployHandoff = readDeployHandoff(deployed, sentDeploy);
+        if (deployed.kind === 'approval' || (deployed.kind === 'refused' && !deployHandoff)) {
           setHandoff(null);
           if (deployed.kind === 'approval') {
             if (stepped) setRefusal(deployed);
@@ -1499,7 +1502,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           return;
         }
         setHandoff(current => ({ ...(current?.progress ? current : { ...handoffTarget, progress: HANDOFF_DEPLOYING }),
-          ...(refusalHandoff === 'answerLost' ? { answerLost: true as const } : {}) }));
+          ...deployHandoff }));
       } catch (error) {
         if (wizardAbort.signal.aborted) return;
         setHandoff(null);
@@ -3173,7 +3176,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
                   platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment} onAddAddress={addHandoffAddress}
                   onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead} answering={saving}
-                  answerLost={handoff.answerLost}
+                  answerLost={handoff.answerLost} deploymentId={handoff.deploymentId}
                   footerLogOutlet={props.steps?.footerLogOutlet}
                   {...(handoff.redeploy ? { earlier: redeployEarlier } : {})} />
               </ItemGroup>

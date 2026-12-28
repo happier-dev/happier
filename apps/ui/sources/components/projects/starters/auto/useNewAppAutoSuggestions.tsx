@@ -256,7 +256,7 @@ export function useNewAppAutoSuggestions(
   const pendingQuestions = phase.kind === 'settled' && !phase.skippedQuestions ? recommendations?.questions : null;
   // The cards ask for the Account's declared plans only while their step is visible.
   const shown = params.active && !pendingQuestions ? recommendations : null;
-  const declaredPlans = useDeclaredTargetPlans(shown?.recommendations ?? null, shown?.catalog ?? null);
+  const declaredPlans = useDeclaredTargetPlans(shown?.recommendations ?? null, shown?.catalog ?? null, binding);
   const view = React.useMemo((): NewAppAutoView => {
     if (phase.kind === 'describe') return { kind: 'describe' };
     if (phase.kind === 'working')

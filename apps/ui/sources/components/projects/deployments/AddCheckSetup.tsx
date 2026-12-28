@@ -237,8 +237,8 @@ export function AddCheckSetup(
   const collectorRefused = needsFallback && inventoryStatus === 'idle' && !awaitingOwnedPresence;
   const seed = React.useMemo(() => {
     if (!seedSourceInstanceId || !props.seed) return undefined;
-    return fallbackMachineId ? { ...props.seed, monitoringMachineId: fallbackMachineId } : props.seed;
-  }, [props.seed, fallbackMachineId, seedSourceInstanceId]);
+    return needsOwnedMachine && fallbackMachineId ? { ...props.seed, monitoringMachineId: fallbackMachineId } : props.seed;
+  }, [props.seed, needsOwnedMachine, fallbackMachineId, seedSourceInstanceId]);
   const online = presence.some(machine => machine.reachability === 'reachable');
   const presenceRead = online || (inventoryStatus !== 'loading' && inventory !== null
     && !presence.some(machine => machine.reachability === 'unknown'));

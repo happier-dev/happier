@@ -2212,15 +2212,17 @@ describe('Environment → Data → Add (P10)', () => {
     storage.getState().activateProfileScope(account.accountLifetime.scope);
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const base = createDeploymentEnvironmentDetailV1();
-    // The Environment already sets the app's connection values; the template's own DB_USER is new to it.
-    const existingBindings = choices ? ['DATABASE_URL', 'DIRECT_URL'].map(name => ({ purpose: 'variable' as const, name,
+    // DATABASE_URL is saved on the Environment; DIRECT_URL exists only in the Compose service.
+    const existingBindings = choices ? ['DATABASE_URL'].map(name => ({ purpose: 'variable' as const, name,
       phase: 'runtime' as const, source: { kind: 'value' as const, value: 'postgres://old' } })) : base.content.bindings;
+    const compose = choices ? 'services:\n  app:\n    image: app:1\n    environment:\n      DIRECT_URL: postgres://old\n'
+      : 'services:\n  app:\n    image: app:1\n';
     const backup = { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' }, occurrenceId: 'nightly',
       config: {}, credentialBindings: [], ownership: { environmentId: base.environment.id, prefix: '' }, retention: { kind: 'keepEverything' as const },
       sources: [{ kind: 'volume' as const, sourceId: 'files', service: 'app', volume: 'files', consistency: 'stopDuringCopy' as const }] };
     const detail = { ...base, runtimeTargetLink: createDeploymentTargetLinkHeaderV1(), builtInUrls: null, memberVersions: {}, secretRevisions: [],
       content: { ...base.content, bindings: existingBindings, ...(backups ? { backup } : {}), definition: repository ? { kind: 'repository' as const, ref: 'main', compose: { path: 'deploy/compose.yaml', profiles: [], services: ['app'] } } : { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}`,
-        document: 'services:\n  app:\n    image: app:1\n', profiles: [], services: ['app'], primaryService: 'app' } } };
+        document: compose, profiles: [], services: ['app'], primaryService: 'app' } } };
     const link = detail.runtimeTargetLink;
     if (link.targetKind !== 'ownServer') throw new Error('Expected own server');
     const member = link.members[0]!;
@@ -2263,6 +2265,10 @@ describe('Environment → Data → Add (P10)', () => {
         const input = DeploymentTemplateInstantiateInputV1Schema.parse(raw);
         if (input.mode === 'preview') {
           previews.push(input);
+          if (choices && input.connectTo?.service === 'app' && !input.replace?.includes('DIRECT_URL')) {
+            return ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'template_binding_conflict',
+              error: 'template_binding_conflict', details: { service: 'app', keys: ['DIRECT_URL'] } });
+          }
           return DeploymentTemplateInstantiateResultV1Schema.parse({ kind: 'preview',
           review: { templateRef: input.templateRef, connectToServices: ['app'], document: firstRun ? app.compose.document : 'services:\n  app:\n    image: app:2\n',
             profiles: app.compose.profiles, services: app.compose.services, bindings: [], firstRunSetup: app.firstRunSetup,
@@ -2381,25 +2387,28 @@ describe('Environment → Data → Add (P10)', () => {
         const connect = screen.findAll(node => node.props.testID === `${prefix}.connectTo` && typeof node.props.onSelect === 'function')[0];
         expect(connect).toBeTruthy();
         await act(async () => { connect!.props.onSelect('app'); });
-        // Only a value the Environment already has can be replaced.
-        expect(screen.findAll(node => node.props.testID === `${prefix}.replace.DB_USER`)).toHaveLength(0);
-        for (const key of ['DATABASE_URL', 'DIRECT_URL']) {
-          const replace = screen.findAll(node => node.props.testID === `${prefix}.replace.${key}` && typeof node.props.onValueChange === 'function')[0];
-          expect(replace).toBeTruthy();
-          await act(async () => { replace!.props.onValueChange(true); });
-        }
+        const replacement = (key: string) => screen.findAll(node => node.props.testID === `${prefix}.replace.${key}`
+          && typeof node.props.onValueChange === 'function')[0];
+        expect(replacement('DB_USER')).toBeUndefined();
+        expect(replacement('DIRECT_URL')).toBeUndefined();
+        await act(async () => { replacement('DATABASE_URL')!.props.onValueChange(true); });
+        await screen.pressByTestIdAsync('project-deployments.add.confirm');
+        await waitForHomeGovernance(() => expect(replacement('DIRECT_URL')).toBeDefined());
+        expect(applied).toEqual([]);
+        await act(async () => { replacement('DIRECT_URL')!.props.onValueChange(true); });
       }
       if (choices || selectsDomain) {
-        expect(previews).toHaveLength(before);
+        const reviewedCount = before + (choices ? 1 : 0);
+        expect(previews).toHaveLength(reviewedCount);
         expect(applied).toEqual([]);
         // Changed choices are reviewed by the primary press itself, never a disabled Add with no reason (D27).
         expect(screen.findByTestId('project-deployments.add.confirm')?.props.disabled).toBe(false);
         expect(screen.findByTestId('project-deployments.add.reviewChoices')).toBeNull();
         await screen.pressByTestIdAsync('project-deployments.add.confirm');
-        await waitForHomeGovernance(() => expect(previews).toHaveLength(before + 1));
+        await waitForHomeGovernance(() => expect(previews).toHaveLength(reviewedCount + 1));
         expect(applied).toEqual([]);
         await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.add.confirm')?.props.disabled).toBe(false));
-        expect(previews).toHaveLength(before + 1);
+        expect(previews).toHaveLength(reviewedCount + 1);
       }
       const reviewedDeployment = previews.at(-1)?.deploy;
       const selectedDomain = [{ templateDomainId: 'web', hostname: 'db.example.test' }];
