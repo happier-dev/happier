@@ -312,6 +312,7 @@ import { derivePluginUiEphemeralSharedScopeIdentity, usePluginUiEphemeralSharedS
 import {
     pluginUiProjectionAdmissionTargetKey,
     readPluginUiProjectionTargetedAdmissionSnapshot,
+    useBrowserPluginUiProjectionWarmCache,
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import { createPluginUiDataClient } from '@/sync/api/plugins/data/pluginUiDataClient';
 import { createHostedWebAccountDataBridge } from '@/sync/api/plugins/data/hostedWebAccountDataBridge';
@@ -2565,6 +2566,10 @@ function PluginSurfaceHostMount(props: Readonly<(
     // read-only by construction, since `daemonReachable` being false is exactly
     // what withholds every daemon-owned method from this mount. The moment a
     // daemon answers, the live snapshot above supersedes it.
+    const browserWarmProjection = useBrowserPluginUiProjectionWarmCache(
+        accountLifetime?.isCurrent() ? accountLifetime.scope : null,
+        !hasEmbeddedRendererMount && Boolean(mountedTarget) && !daemonInteraction.daemonReachable,
+    );
     const retainedOfflineTargetedContributions = React.useMemo(() => (
         !hasEmbeddedRendererMount
         && mountedTarget
@@ -2580,6 +2585,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             : null
     ), [
         accountLifetime,
+        browserWarmProjection,
         daemonInteraction.daemonReachable,
         hasEmbeddedRendererMount,
         machineId,

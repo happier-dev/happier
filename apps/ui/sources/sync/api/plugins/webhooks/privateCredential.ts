@@ -35,15 +35,15 @@ export async function discardPrivateWebhookEnrollment(
     usedEnrollment: NonNullable<ReturnType<typeof readPrivateWebhookEnrollment>>,
 ) {
     const key = serverAccountScopedResourceKey(lifetime.scope, webhookEndpointId);
-    if (localEnrollments.read(key) === usedEnrollment) localEnrollments.remove(key);
+    if (localEnrollments.read(key) === usedEnrollment) localEnrollments.removeStrict(key);
 }
 
 export async function retainPrivateWebhookEnrollment(lifetime: ServerAccountScopeLifetime,
     attempt: Awaited<ReturnType<typeof prepareInstalledPrivateWebhookCredential>>) {
     const { endpointId, operation } = attempt.signed.request;
     const key = serverAccountScopedResourceKey(lifetime.scope, endpointId);
-    if (operation === 'webhook.withdraw') localEnrollments.remove(key);
-    else localEnrollments.set(key, attempt.enrollment);
+    if (operation === 'webhook.withdraw') localEnrollments.removeStrict(key);
+    else localEnrollments.setStrict(key, attempt.enrollment);
 }
 
 /** The trusted installed client seals the reviewed provider secret and signs the exact endpoint. */

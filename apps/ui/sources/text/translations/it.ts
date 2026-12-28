@@ -17842,6 +17842,7 @@ settingsSession: {
     deleteAccountDeletedTitle: "Account eliminato",
     storedDataKeptTitle: "Alcuni dati sono ancora su questo dispositivo",
     storedDataKeptBody: "Happier non è riuscito a cancellare tutto ciò che conservava qui. Bozze, messaggi non inviati ed elenchi salvati potrebbero essere ancora su questo dispositivo.",
+    savedListsKeptBody: "Happier non ha potuto rimuovere gli elenchi salvati da questo dispositivo.",
     deleteAccountCleanupFailedTitle: "Account eliminato",
     deleteAccountOauthRevokeUnconfirmed: "Happier ha eliminato il tuo account, ma non ha potuto confermare la revoca dell’accesso da parte di tutti i provider OAuth collegati. Apri le impostazioni di ciascun provider e revoca l’accesso di Happier.",
     deleteAccountCleanupFailed: "L’Home ha confermato l’eliminazione, ma questo dispositivo non ha completato la cancellazione dei dati locali. Riapri Happier ed esci se l’account è ancora visibile.",

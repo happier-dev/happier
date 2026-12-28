@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
+import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 
 const RunRefSchema = z.object({ runId: z.string(), sidechainId: z.string(), question: z.string(),
     /** Set when the Session belongs to another person: the Run is on this computer and never in the Session. */
@@ -26,12 +26,7 @@ const state = createPersistentUiState<SessionSideQuestionPresentation>('session-
 const keyFor = ({ scope, sessionId }: SessionSideQuestionTarget) => serverAccountScopedResourceKey(scope, sessionId);
 
 function write(target: SessionSideQuestionTarget, next: SessionSideQuestionPresentation): void {
-    try {
-        state.set(keyFor(target), next);
-    } catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[side-question] Device presentation could not be persisted.');
-    }
+    state.set(keyFor(target), next);
 }
 
 export function readSessionSideQuestionState(target: SessionSideQuestionTarget): SessionSideQuestionPresentation {

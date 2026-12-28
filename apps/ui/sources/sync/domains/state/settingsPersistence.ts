@@ -113,6 +113,22 @@ export function loadSettings(): { settings: unknown; version: number | null } {
 }
 
 export function saveSettings(settings: Settings, version: number) {
+    try {
+        persistSettings(settings, version);
+    } catch (cause) {
+        throw new Error('Settings could not be saved on this device.', { cause });
+    }
+}
+
+export function cacheAcceptedSettings(settings: Settings, version: number): void {
+    try {
+        persistSettings(settings, version);
+    } catch {
+        // The Home already holds the accepted version.
+    }
+}
+
+function persistSettings(settings: Settings, version: number): void {
     const mmkv = getPersistenceStorage();
     // Retained bootstrap memory must be durably admitted before a parsed
     // preference snapshot can replace its legacy Settings envelope.
@@ -208,7 +224,7 @@ export class LocalSettingsPersistenceError extends Error {
     readonly cause: unknown;
 
     constructor(cause: unknown) {
-        super(cause instanceof Error ? cause.message : 'Failed to write local settings');
+        super('Settings could not be saved on this device.');
         this.name = 'LocalSettingsPersistenceError';
         this.cause = cause;
     }

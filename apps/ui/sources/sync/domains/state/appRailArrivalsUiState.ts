@@ -5,7 +5,6 @@ import {
 } from '@/sync/domains/scope/serverAccountScope';
 import {
   createPersistentUiState,
-  UiStatePersistenceError,
   usePersistentUiStateValue,
 } from './persistentUiState';
 
@@ -39,19 +38,13 @@ export function useAppRailArrival(
   );
 }
 
-/** Records the arrival; `false` when it was already recorded or cannot be persisted (nothing to announce). */
+/** Records the arrival and returns whether this page should announce it. */
 export function recordAppRailArrival(
   scope: ServerAccountScope,
   id: string,
 ): boolean {
   const key = arrivalKey(scope, id);
   if (readAppRailArrival(scope, id)) return false;
-  try {
-    appRailArrivalsState.set(key, true);
-    return true;
-  } catch (error) {
-    if (!(error instanceof UiStatePersistenceError)) throw error;
-    console.warn('[rail] Arrival could not be persisted.');
-    return false;
-  }
+  appRailArrivalsState.set(key, true);
+  return true;
 }

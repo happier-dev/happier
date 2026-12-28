@@ -17,6 +17,7 @@ import { runConnectedAccountControlCommand } from '@/sync/ops/connectedAccounts/
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
+import { SavedListsRemovalError } from '@/sync/domains/state/forgetStoredAccounts';
 import { t } from '@/text';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
@@ -69,8 +70,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
         const beforeCredentialRemoval = async () => {
             account.assertCurrent();
             context.signal?.throwIfAborted();
-            // Auth invokes this only after its first-key custody guard allows
-            // leaving; retire the signed-in page before removing credentials.
+            // The mounted workspace or router replaces the page inside the current App.
             await leave();
         };
         let completed = false;
@@ -209,6 +209,7 @@ export function createUiAccountLifecycleAction(account: LazyActionAccountContext
                         title: t(deletionPending ? 'homeGovernance.deleteIncompleteTitle' : 'settingsAccount.deleteAccountCleanupFailedTitle'),
                         reason: [t(deletionPending && warning ? 'settingsAccount.accountErasureDeviceSignOutPending'
                             : deletionPending ? 'settingsAccount.deleteAccountFinishingCleanupFailed' : 'settingsAccount.deleteAccountCleanupFailed'),
+                            ...(error.cause instanceof SavedListsRemovalError ? [t('settingsAccount.savedListsKeptBody')] : []),
                             ...(warning ? [warning] : []),
                             ...(deletion.manualRevokeRequired ? [t('settingsAccount.deleteAccountOauthRevokeUnconfirmed')] : [])].join('\n\n'),
                         action: { label: t('common.retry'), invitation: true, onPress: () => resolve(true) },

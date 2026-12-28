@@ -59,7 +59,7 @@ export function createDatabaseStatsLastLook(scope: ServerAccountScope, target: D
             // More pages are not partial coverage: the baseline contains only the displayed keys.
             if (!recorded && isDatabaseStatsCoverageComparableV1(current.coverage)) {
                 try {
-                    lastLook.set(key, current);
+                    lastLook.setStrict(key, current);
                     recorded = true;
                 } catch (error) {
                     if (!(error instanceof UiStatePersistenceError)) throw error;

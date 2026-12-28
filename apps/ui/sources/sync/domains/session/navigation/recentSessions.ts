@@ -1,4 +1,4 @@
-import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
+import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 import { moveSessionMruEntryToFront } from './sessionNavigationOrder';
 
 const EMPTY_ORDER: readonly string[] = [];
@@ -66,15 +66,9 @@ function rememberRecentTarget(key: string, sessionKey: string): void {
     // Preserve event order even when two user intents share a millisecond.
     const timestamp = Math.max(Date.now(), (readLastCaptureSessionPick()?.timestamp ?? 0) + 1,
         (readLastFocusedSessionVisit()?.timestamp ?? 0) + 1);
-    try {
-        const visit = { sessionKey, timestamp };
-        sessionMruState.set(key, visit);
-        if (key === focusedSessionKey) sessionMruState.set(`${focusedSessionKey}:${sessionKey}`, visit);
-    }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[session-navigation] Recent target could not be persisted.');
-    }
+    const visit = { sessionKey, timestamp };
+    sessionMruState.set(key, visit);
+    if (key === focusedSessionKey) sessionMruState.set(`${focusedSessionKey}:${sessionKey}`, visit);
 }
 
 export function rememberCaptureSessionPick(sessionKey: string): void {
@@ -90,11 +84,7 @@ export function rememberSessionVisit(sessionKey: string): void {
     const order = readSessionMruOrder();
     const next = moveSessionMruEntryToFront({ order, activeSessionKey: sessionKey });
     if (order.length === next.length && order.every((key, index) => key === next[index])) return;
-    try { sessionMruState.set(orderKey, next); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[session-navigation] Recent visit could not be persisted.');
-    }
+    sessionMruState.set(orderKey, next);
 }
 
 /** The supported predecessor string-list carrier is an import seed, never an active writer. */
@@ -102,7 +92,7 @@ export function migrateSessionMruFromSettings(input: unknown): unknown {
     if (!input || typeof input !== 'object' || Array.isArray(input) || !Object.hasOwn(input, 'sessionMruOrderV1')) return input;
     const source = input as Record<string, unknown>;
     if (!Array.isArray(source.sessionMruOrderV1)) return input;
-    if (sessionMruState.readStrict(orderKey, admitOrder) === undefined) sessionMruState.set(orderKey, parseOrder(source.sessionMruOrderV1));
+    if (sessionMruState.readStrict(orderKey, admitOrder) === undefined) sessionMruState.setStrict(orderKey, parseOrder(source.sessionMruOrderV1));
     const { sessionMruOrderV1: _legacyOrder, ...retained } = source;
     return retained;
 }

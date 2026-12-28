@@ -343,7 +343,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             { revokeCurrentHomeSignIn },
             { unregisterPushTokenForHomeBestEffort },
             { switchConnectionToActiveServer },
-            { forgetStoredAccounts, forgetStoredLists, storedHomeIds },
+            { forgetStoredAccounts, forgetStoredLists, reportSavedListsRemovalFailure, storedHomeIds },
             { removeRunnerCreatorCustodyForAccount },
         ] = await Promise.all([
             import('@/sync/domains/state/storageStore'),
@@ -418,9 +418,9 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             setCredentials(null);
             setIsAuthenticated(false);
             await switchConnectionToActiveServer();
-            // This device is signed out already; what it could not remove must not keep the Homes from hearing it.
+            // Leaving stands. Report separately if the rebuildable lists or other local records remain.
             const storedAccounts = { homeIds: listServerProfiles().flatMap(profile => storedHomeIds(resolveServerProfileScopeId(profile))) };
-            await Promise.all([
+            const deviceCleanup = Promise.all([
                 forgetStoredAccounts(storedAccounts).catch(async cause => {
                     console.warn('[storage] Some data of the forgotten Accounts could not be removed from this device.', cause);
                     const { offerStoredAccountsRemovalAgain } = await import('@/components/settings/account/offerStoredAccountsRemovalAgain');
@@ -430,12 +430,13 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                     const scope = homeAccountCredentialScope(home.serverId, home.credentials.token);
                     if (scope) await removeRunnerCreatorCustodyForAccount(scope);
                 }),
-            ]).catch(cause => console.warn('[auth] Some data of the forgotten Accounts could not be removed from this device.', cause));
-            // After the line above, so it reads what is stored now and not what this tab remembered.
-            forgetLastSignInMethod();
+            ]).catch(cause => console.warn('[auth] Some data of the forgotten Accounts could not be removed from this device.', cause))
+                // After the line above, so it reads what is stored now and not what this tab remembered.
+                .then(forgetLastSignInMethod);
             if (options?.localOnly) {
                 fireAndForget(Promise.allSettled(signedInHomes.flatMap(pushTargetsFor).map(unregisterPushTokenForHomeBestEffort)),
                     { tag: 'AuthContext.logout.unregisterAllPushTokens' });
+                await deviceCleanup;
                 return { kind: 'completed' };
             }
             // This device has left every Home already; each Home is told with the credential it issued.
@@ -445,6 +446,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
                 credentials: home.credentials,
                 unregisterPushTokens: () => Promise.allSettled(pushTargetsFor(home).map(unregisterPushTokenForHomeBestEffort)),
             })));
+            await deviceCleanup;
             return { kind: 'completed', ...(homeSignOuts.every(Boolean) ? {} : { homeSignOut: 'unconfirmed' as const }) };
         }
 
@@ -510,11 +512,15 @@ export function AuthProvider({ children, initialCredentials }: { children: React
         if (shouldClearFocusedAuth) {
             await switchConnectionToActiveServer();
         }
-        // Names, summaries and folders come back from the Home; drafts and unsent messages wait here for the next sign-in.
+        // The Home can supply these lists again. Drafts and unsent messages wait here for the next sign-in.
         const leftScope = forgottenScope ?? (activeCredentials ? homeAccountCredentialScope(activeServerId, activeCredentials.token) : null);
-        if (leftScope) forgetStoredLists({ homeIds: storedHomeIds(leftScope.serverId), accountId: leftScope.accountId });
+        const deviceCleanup = leftScope
+            ? forgetStoredLists({ homeIds: storedHomeIds(leftScope.serverId), accountId: leftScope.accountId })
+                .catch(reportSavedListsRemovalFailure)
+            : undefined;
         if (!shouldRevoke || !activeCredentials) {
             fireAndForget(unregisterPushTokens(), { tag: 'AuthContext.logout.unregisterPushToken' });
+            await deviceCleanup;
             return { kind: 'completed' };
         }
         // This device has left the Home already, so a Home that is down or slow can't keep the person signed in here.
@@ -524,6 +530,7 @@ export function AuthProvider({ children, initialCredentials }: { children: React
             credentials: activeCredentials,
             unregisterPushTokens,
         });
+        await deviceCleanup;
         return { kind: 'completed', ...(homeSignOutConfirmed ? {} : { homeSignOut: 'unconfirmed' }) };
     }, []);
 

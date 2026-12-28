@@ -30,7 +30,7 @@ import { settleAppShellProjectionAvailability } from './projectionAvailability';
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY,
     type PluginSkillSourceIdentity } from '@/sync/domains/skills/pluginSkillSourceIdentity';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
-import { loadPluginUiProjectionWarmCacheEntries } from '@/sync/domains/state/warmCachePersistence';
+import { loadPluginUiProjectionWarmCacheEntries, preparePluginUiProjectionWarmCacheEntries } from '@/sync/domains/state/warmCachePersistence';
 import {
     createConnectedAccountDescriptorProjectionPublication,
     type ConnectedAccountDescriptorMachineProjection,
@@ -832,6 +832,14 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
             if (!sameScope) {
                 retirement?.dispose();
                 resetDerived();
+                const lifetime = next.accountLifetime;
+                if (lifetime?.isCurrent()) {
+                    void preparePluginUiProjectionWarmCacheEntries(lifetime.scope.serverId, lifetime.scope.accountId)?.then(() => {
+                        if (sources?.accountLifetime !== lifetime || !lifetime.isCurrent() || sources.activeInventoryLoaded) return;
+                        targetBasis = [];
+                        publishDerived(false, true);
+                    });
+                }
                 retirement = next.accountLifetime?.onRetire(() => {
                     if (sources?.accountLifetime !== next.accountLifetime) return;
                     const previous = snapshot;

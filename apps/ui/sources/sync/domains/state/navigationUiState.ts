@@ -17,7 +17,7 @@ export function migrateMainAppTabFromSettings(input: unknown): unknown {
     const stored = input as Record<string, unknown>;
     if (!Object.hasOwn(stored, 'mainAppTab')) return input;
     if (mainAppTabState.readStrict(MAIN_APP_TAB_UI_KEY) === undefined) {
-        mainAppTabState.set(MAIN_APP_TAB_UI_KEY, parseMainAppTab(stored.mainAppTab));
+        mainAppTabState.setStrict(MAIN_APP_TAB_UI_KEY, parseMainAppTab(stored.mainAppTab));
     }
     const { mainAppTab: _legacyTab, ...retained } = stored;
     return retained;
@@ -56,7 +56,7 @@ export function migrateSessionMobileSurfacesFromSettings(input: unknown): unknow
             const surface = typeof value === 'string' ? normalizeSessionMobileSurface(value) : null;
             if (!surface || surface !== value) continue;
             // A partial-copy retry must not overwrite a later current-owner write.
-            if (sessionLastMobileSurfaceState.readStrict(key) === undefined) sessionLastMobileSurfaceState.set(key, surface);
+            if (sessionLastMobileSurfaceState.readStrict(key) === undefined) sessionLastMobileSurfaceState.setStrict(key, surface);
         }
     }
     const { sessionLastMobileSurfaceBySessionId: _legacySurfaces, ...retained } = stored;

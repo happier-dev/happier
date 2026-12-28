@@ -12,7 +12,7 @@ import { registerWorkspaceRouteContext } from '@/components/appShell/workspace/w
 import { preloadWorkspaceDestinationBody } from '@/components/appShell/workspace/WorkspaceDestinationBody';
 import {
     PUSH_NOTIFICATION_BUNDLED_SOUND_FILES, PUSH_NOTIFICATION_ANDROID_CHANNEL_IDS, resolveAndroidNotificationSoundName, } from '@happier-dev/protocol/push/pushNotificationActions';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { TokenStorage, homeAccountCredentialScope, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { isWelcomeRoute } from '@/auth/routing/authRouting';
 import { AuthProvider, InjectedAuthProvider, ConcurrentSessionCacheRuntime, useAuth } from '@/auth/context/AuthContext';
 import { WebServerOverrideGate } from '@/components/navigation/root/RootLayoutRedirectGate';
@@ -81,7 +81,8 @@ import { AppLaunchState, LaunchCurtain } from '@/components/appShell/workspace/A
 import { finishLaunchCurtain, useLaunchCurtainHold, useLaunchDestinationBodyMounted, useLaunchUsable } from '@/boot/launchCurtain';
 import { createDeferredMount } from '@/boot/createDeferredMount';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
-import { prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
+import { preparePluginUiProjectionWarmCacheEntries, prepareWarmCacheStorage } from '@/sync/domains/state/warmCachePersistence';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { installTauriMcpBridgeOnce } from '@/desktop/mcp/maybeInstallTauriMcpBridge';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
@@ -856,6 +857,11 @@ const AppBootWelcomeShellLayoutBridge = React.memo(function AppBootWelcomeShellL
     return props.children(isWelcomeRoute(segments) ? undefined : props.onAcknowledgeLayout);
 });
 
+function prepareBrowserCredentialWarmCache(credentials: AuthCredentials): void {
+    const scope = homeAccountCredentialScope(browserAppWindow?.homeId ?? getActiveServerSnapshot().serverId, credentials.token);
+    if (scope) void preparePluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
+}
+
 function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     //
     // Init sequence
@@ -939,6 +945,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                         serverId: browserAppWindow.homeId, accountId: browserAppWindow.accountId,
                     }, receivePrepared),
             prepareWarmCache: prepareWarmCacheStorage,
+            ...(Platform.OS === 'web' ? { prepareCredentialWarmCache: prepareBrowserCredentialWarmCache } : {}),
             waitForWarmCache: Platform.OS === 'ios' || Platform.OS === 'android',
             prepareSessionDrafts: prepareSessionDraftPersistenceStorage,
             prepareTranslations: () => preloadTranslations(),

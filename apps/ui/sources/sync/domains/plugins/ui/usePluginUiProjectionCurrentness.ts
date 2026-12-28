@@ -21,6 +21,7 @@ import {
     pluginUiProjectionAdmissionTargetKey,
     readPluginUiProjectionAdmissionEntry,
     readPluginUiProjectionAdmissionSnapshot,
+    useBrowserPluginUiProjectionWarmCache,
 } from '@/sync/domains/plugins/ui/projectionWarmCache';
 import {
     getMachineContributionRegistryProjectionRevision,
@@ -37,7 +38,7 @@ import {
     useEndpointStatus,
     useSetting,
 } from '@/sync/domains/state/storage';
-import { loadPluginUiProjectionWarmCacheEntries } from '@/sync/domains/state/warmCachePersistence';
+import { loadPluginUiProjectionWarmCacheEntries, preparePluginUiProjectionWarmCacheEntries } from '@/sync/domains/state/warmCachePersistence';
 import { useMachinePresenceSummaries, useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import {
     captureActiveServerAccountScopeLifetime,
@@ -397,10 +398,11 @@ export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarge
     }, [attached, targets]);
     const coldIds = React.useMemo(() => coldTargets.map(target => target.machineId), [coldTargets]);
     const presence = useMachinePresenceSummaries(serverId, coldIds, suppliedLifetime, sameProjectionReachability);
+    const scope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
+    const browserWarmEntries = useBrowserPluginUiProjectionWarmCache(scope, coldTargets.length > 0);
     const coldReports = React.useMemo(() => {
-        const scope = accountLifetime?.isCurrent() ? accountLifetime.scope : null;
-        const warmEntries = scope && coldTargets.length > 0
-            ? loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId) : null;
+        const warmEntries = browserWarmEntries ?? (scope && coldTargets.length > 0
+            ? loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId) : null);
         return coldTargets.map((target, index): PluginUiProjectionCurrentness => {
             const reachability = presence[index]?.reachability;
             const awaitingFocusedEndpoint = endpointFirstConnecting && reachability !== 'unreachable';
@@ -433,7 +435,7 @@ export function usePluginUiProjectionObservers<T extends PluginUiProjectionTarge
             };
         });
     }, [accountLifetime, accountLifetimeCurrent, accountResolving, coldTargets, endpointAdmitsReads,
-        endpointFirstConnecting, platform, presence]);
+        endpointFirstConnecting, platform, presence, scope, browserWarmEntries]);
     return { attached, coldReports };
 }
 
@@ -581,6 +583,22 @@ export function usePluginUiProjectionCurrentness(params: Readonly<{
         });
         return () => retirement.dispose();
     }, [accountLifetime]);
+
+    React.useEffect(() => {
+        if (!targetKey || !machineId || !accountLifetime?.isCurrent()) return;
+        const { serverId, accountId } = accountLifetime.scope;
+        let cancelled = false;
+        void preparePluginUiProjectionWarmCacheEntries(serverId, accountId)?.then(() => {
+            if (cancelled || !accountLifetime.isCurrent()) return;
+            setLoadedProjection(previous => {
+                if (previous.targetKey !== targetKey || previous.accountLifetime !== accountLifetime || previous.phase === 'current'
+                    || (previous.phase !== 'establishing' && previous.connectedAccountProjection !== CONNECTED_ACCOUNT_PROJECTION_TRANSPORT_ERROR)) return previous;
+                const restored = createRestoredLoadedProjectionState({ targetKey, machineId, accountLifetime, platform });
+                return restored.phase === 'current' ? restored : previous;
+            });
+        });
+        return () => { cancelled = true; };
+    }, [accountLifetime, machineId, platform, targetKey]);
 
     React.useEffect(() => {
         if (!target || !targetKey) {

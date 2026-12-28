@@ -23,12 +23,14 @@ afterEach(async () => {
     const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
     await disconnectActiveServerConnection();
     restoreStorage?.();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
 
 it('forgets only the signed-out Account’s Home lists and resumes its local work on web', async () => {
-    const { IDBFactory, IDBKeyRange } = await import('fake-indexeddb');
-    vi.stubGlobal('indexedDB', new IDBFactory());
+    const { forceCloseDatabase, IDBFactory, IDBKeyRange, IDBObjectStore, IDBOpenDBRequest } = await import('fake-indexeddb');
+    const idb = new IDBFactory();
+    vi.stubGlobal('indexedDB', idb);
     vi.stubGlobal('IDBKeyRange', IDBKeyRange);
     const events = new EventTarget();
     vi.stubGlobal('window', {
@@ -86,7 +88,7 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
     const settings = await import('@/sync/domains/state/accountSettingsPersistence');
     const cache = await import('@/sync/domains/state/warmCachePersistence');
     const drafts = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-    const { readBrowserRecord, updateBrowserRecord } = await import('@/sync/domains/state/browserRecordStorage');
+    const { openBrowserRecordDatabase, readBrowserRecord, updateBrowserRecord } = await import('@/sync/domains/state/browserRecordStorage');
     const { buildSessionListCacheEntryFromRenderable } = await import('@/sync/domains/state/warmCacheAdapters');
     const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
     const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
@@ -107,6 +109,7 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
     const screen = await renderScreen(<AuthProvider initialCredentials={null}><AccountPanes /></AuthProvider>);
     const paneFiles = () => Object.values(pane?.state.scopes[scopeId]?.details.tabsByKey ?? {}).map(tab => tab.title);
     const hubKey = (id: string, accountId: string) => `home-hub-layout-warm-cache-v1:${id}:${accountId}`;
+    const pluginKey = (id: string, accountId: string) => `plugin-ui-projection-warm-cache-v1:${id}:${accountId}`;
     const followQuery = 'follow-candidates';
     const isCurrent = () => true;
     const crash = await import('@/utils/system/preRestartBugReportSnapshot');
@@ -136,13 +139,14 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
         await vi.waitFor(() => expect(storage.getState().profileScope).toEqual(a));
         await act(async () => pane!.dispatch({ type: 'openDetailsTab', scopeId, openAs: 'pinned',
             tab: { key: `file:${file}`, kind: 'file', title: file, resource: { kind: 'file', path: file } } }));
-        await act(async () => pane!.flushPersistence?.());
+        await act(async () => { await pane!.flushPersistence?.(); });
         expect(paneFiles()).toEqual([file]);
 
         for (const { serverId: id, accountId } of [a, b, { ...a, serverId: home.id }]) {
             cache.saveSessionListWarmCacheEntries(id, accountId, { [sessionId]: session });
             cache.saveFoundWarmCacheEntry(id, accountId, found);
             await updateBrowserRecord(hubKey(id, accountId), () => ({ value: browserLayout, result: undefined }));
+            await updateBrowserRecord(pluginKey(id, accountId), () => ({ value: '{}', result: undefined }));
             await cache.saveCoveredSessionListQueryWarmCacheEntry(id, accountId, followQuery, {
                 serverId: id, sessionIds: [sessionId],
                 coverage: { cursor: '42', changesFloor: 0, binding: 'follow-fixture', projections: [{ t: 'encrypted', c: 'fixture' }] },
@@ -162,9 +166,21 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
 
         await leaveReport();
         expect(await readReport()).toMatchObject({ crash: { errorDetails: 'Crash of Account A' }, log: true, actions: ['Action of Account A'] });
-        await act(async () => {
-            await expect(getCurrentAuth()!.logout()).resolves.toEqual({ kind: 'completed' });
+        const catalogueRemovalCommitted = vi.fn();
+        const deleteRecord = IDBObjectStore.prototype.delete;
+        const observeDelete = vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (this: IDBObjectStore, key) {
+            if (key === pluginKey(serverId, a.accountId)) this.transaction.addEventListener('complete', catalogueRemovalCommitted);
+            return deleteRecord.call(this, key);
         });
+        await act(async () => {
+            await expect(getCurrentAuth()!.logout({ target: { serverId, serverUrl: home.serverUrl }, expectedCredentials: credentials }))
+                .resolves.toEqual({ kind: 'completed' });
+        });
+        observeDelete.mockRestore();
+        expect(catalogueRemovalCommitted).toHaveBeenCalled();
+        expect(await readBrowserRecord(pluginKey(serverId, a.accountId))).toBeUndefined();
+        expect(await readBrowserRecord(pluginKey(home.id, a.accountId))).toBeUndefined();
+        expect(await readBrowserRecord(pluginKey(serverId, b.accountId))).toBe('{}');
         expect.soft(await readReport()).toEqual(emptyReport);
         expect(homeSignOuts).toEqual([`Bearer ${credentials.token}`]);
         expect.soft(paneFiles()).toEqual([]);
@@ -206,6 +222,128 @@ it('forgets only the signed-out Account’s Home lists and resumes its local wor
         expect(cache.loadFoundWarmCacheEntry(serverId, b.accountId, found.kind, found.machineId)).toBeNull();
         expect(await readBrowserRecord(hubKey(serverId, b.accountId))).toBeUndefined();
         expect(await cache.loadCoveredSessionListQueryWarmCacheEntry(serverId, b.accountId, followQuery, isCurrent)).toBeUndefined();
+
+        const { createUiAccountLifecycleAction } = await import('@/sync/ops/actions/accountLifecycleActionDeps');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const leave = vi.fn();
+        const account = { accountId: a.accountId, serverId, endpointUrl: home.serverUrl, credentials, assertCurrent: () => {} };
+        const action = createUiAccountLifecycleAction(account as Parameters<typeof createUiAccountLifecycleAction>[0], leave);
+        for (const { actionId, failure } of [
+            { actionId: 'account.signOut', failure: 'delete' },
+            { actionId: 'account.signOut', failure: 'open' },
+            { actionId: 'account.credentials.forgetAll', failure: 'delete' },
+            { actionId: 'account.credentials.forgetAll', failure: 'open' },
+        ] as const) {
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials(credentials, { signInMethodId: 'email_password' }))
+                    .resolves.toEqual({ kind: 'completed' });
+            });
+            await vi.waitFor(() => expect(storage.getState().profileScope).toEqual(a));
+            const key = pluginKey(serverId, a.accountId);
+            await updateBrowserRecord(key, () => ({ value: '{}', result: undefined }));
+            const open = idb.open.bind(idb);
+            if (failure === 'open') {
+                const db = await openBrowserRecordDatabase();
+                const closed = new Promise<void>(resolve => db.addEventListener('close', () => resolve(), { once: true }));
+                // fake-indexeddb’s declaration takes the constructor, but its implementation closes an instance.
+                forceCloseDatabase(db as unknown as Parameters<typeof forceCloseDatabase>[0]);
+                await closed;
+            }
+            const refusal = failure === 'delete'
+                ? vi.spyOn(IDBObjectStore.prototype, 'delete').mockImplementation(function (this: IDBObjectStore, entryKey) {
+                    if (entryKey === key) throw new DOMException('Device rejected removal', 'QuotaExceededError');
+                    return deleteRecord.call(this, entryKey);
+                })
+                : vi.spyOn(idb, 'open').mockImplementation((name, version) => {
+                    if (name !== 'happier-local-records') return open(name, version);
+                    const request = new IDBOpenDBRequest();
+                    Object.defineProperty(request, 'error', { value: new DOMException('Device rejected opening', 'UnknownError') });
+                    queueMicrotask(() => request.onerror?.(new Event('error')));
+                    return request;
+                });
+            alert.mockClear();
+            confirm.mockClear();
+            leave.mockClear();
+            try {
+                await act(async () => {
+                    await expect(action({
+                        actionId, input: { serverId, accountId: a.accountId }, context: { surface: 'ui' },
+                    } as Parameters<typeof action>[0])).resolves.toMatchObject({
+                        ok: true, result: { status: actionId === 'account.signOut' ? 'signed_out' : 'forgotten' },
+                    });
+                });
+                expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId })).toBeNull();
+                expect(getCurrentAuth()?.isAuthenticated).toBe(false);
+                expect(leave).toHaveBeenCalledWith('/');
+                const warning = actionId === 'account.signOut' ? alert : confirm;
+                await vi.waitFor(() => expect(warning).toHaveBeenCalledWith(
+                    t('settingsAccount.storedDataKeptTitle'),
+                    t(actionId === 'account.credentials.forgetAll' ? 'settingsAccount.storedDataKeptBody' : 'settingsAccount.savedListsKeptBody'),
+                    ...(actionId === 'account.signOut' ? [] : [expect.any(Object)]),
+                ));
+            } finally {
+                refusal.mockRestore();
+            }
+            expect(await readBrowserRecord(key)).toBe('{}');
+        }
+
+        for (const operation of ['home-sign-out', 'forget-all', 'replace-sign-in'] as const) {
+            await act(async () => {
+                await expect(getCurrentAuth()!.loginWithCredentials(credentials, { signInMethodId: 'email_password' }))
+                    .resolves.toEqual({ kind: 'completed' });
+            });
+            await vi.waitFor(() => expect(storage.getState().profileScope).toEqual(a));
+            const db = await openBrowserRecordDatabase();
+            const closed = new Promise<void>(resolve => db.addEventListener('close', () => resolve(), { once: true }));
+            // fake-indexeddb’s declaration takes the constructor, but its implementation closes an instance.
+            forceCloseDatabase(db as unknown as Parameters<typeof forceCloseDatabase>[0]);
+            await closed;
+            const open = idb.open.bind(idb);
+            const pendingRequests: InstanceType<typeof IDBOpenDBRequest>[] = [];
+            const stalledOpen = vi.spyOn(idb, 'open').mockImplementation((name, version) => {
+                if (name !== 'happier-local-records') return open(name, version);
+                const request = new IDBOpenDBRequest();
+                pendingRequests.push(request);
+                return request;
+            });
+            const signOutsBefore = homeSignOuts.length;
+            const replacement = { token: createAccountTokenForTests(b.accountId, { currentAccount: true }) };
+            let lifecycle: ReturnType<NonNullable<ReturnType<typeof getCurrentAuth>>['logout']> | undefined;
+            let completion: Awaited<typeof lifecycle>;
+            try {
+                await act(async () => {
+                    const auth = getCurrentAuth()!;
+                    lifecycle = operation === 'replace-sign-in'
+                        ? auth.loginWithCredentials(replacement, { signInMethodId: 'email_password' })
+                        : auth.logout(operation === 'forget-all' ? { scope: 'all-credentials' } : {});
+                    void lifecycle.then(result => { completion = result; }, () => {});
+                });
+                await vi.waitFor(() => expect(pendingRequests.length).toBeGreaterThan(0));
+                if (operation === 'replace-sign-in') {
+                    await expect.soft(vi.waitFor(() => { expect(completion?.kind).toBe('completed'); }), operation).resolves.toBeUndefined();
+                    await expect.soft(TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId }))
+                        .resolves.toMatchObject(replacement);
+                } else {
+                    await expect.soft(vi.waitFor(() => { expect(getCurrentAuth()?.isAuthenticated).toBe(false); }), operation).resolves.toBeUndefined();
+                    await expect.soft(vi.waitFor(() => {
+                        expect(homeSignOuts.slice(signOutsBefore)).toEqual([`Bearer ${credentials.token}`]);
+                    }), operation).resolves.toBeUndefined();
+                    expect.soft(completion, operation).toBeUndefined();
+                }
+            } finally {
+                stalledOpen.mockRestore();
+                await act(async () => {
+                    for (const request of pendingRequests) {
+                        Object.defineProperty(request, 'error', { value: new DOMException('Device rejected opening', 'UnknownError') });
+                        request.onerror?.(new Event('error'));
+                    }
+                    await expect(lifecycle).resolves.toMatchObject({ kind: 'completed' });
+                });
+            }
+        }
     } finally {
         await screen.unmount();
     }

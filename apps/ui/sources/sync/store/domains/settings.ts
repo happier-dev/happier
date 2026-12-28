@@ -10,6 +10,7 @@ import {
     loadAccountSettings,
     prepareAccountSettingsScopeForActivation,
     saveAccountSettings,
+    cacheAcceptedAccountSettings,
     saveActiveAccountSettingsScope,
 } from '../../domains/state/accountSettingsPersistence';
 import {
@@ -21,7 +22,7 @@ import { reconcileSettingsReferences } from '../../domains/settings/reconcileSet
 import {
     prepareAccountProfileScopeForActivation,
 } from '../../domains/state/accountProfilePersistence';
-import { loadLocalSettings, saveLocalSettings, saveLocalSettingsDelta, saveSettings, subscribeLocalSettingsChanges } from '../../domains/state/settingsPersistence';
+import { cacheAcceptedSettings, loadLocalSettings, saveLocalSettings, saveLocalSettingsDelta, saveSettings, subscribeLocalSettingsChanges } from '../../domains/state/settingsPersistence';
 import { loadStartupAccountSettings } from '../../domains/state/startupAccountSettings';
 import { getActiveServerSnapshot } from '../../domains/server/serverRuntime';
 import type { ConcurrentSessionListCacheByServerId } from '../../domains/session/listing/concurrentSessionListCache';
@@ -344,13 +345,13 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                 }
                 if (state.settingsScope) {
                     if (state.settingsVersion == null || state.settingsVersion < nextVersion) {
-                        saveAccountSettings(state.settingsScope, nextSettings, nextVersion);
+                        cacheAcceptedAccountSettings(state.settingsScope, nextSettings, nextVersion);
                         return projectSettings(state, nextSettings, nextVersion, state.settingsScope, remoteAlertPolicyStatus);
                     }
                     return state;
                 }
                 if (state.settingsVersion == null || state.settingsVersion < nextVersion) {
-                    saveSettings(nextSettings, nextVersion);
+                    cacheAcceptedSettings(nextSettings, nextVersion);
                     return projectSettings(state, nextSettings, nextVersion, null, remoteAlertPolicyStatus);
                 }
                 return state;
@@ -381,7 +382,7 @@ export function createSettingsDomain<S extends SettingsDomain & SettingsDomainDe
                     }
                     return state;
                 }
-                saveAccountSettings(scope, nextSettings, nextVersion);
+                cacheAcceptedAccountSettings(scope, nextSettings, nextVersion);
                 if (!areAccountSettingsScopesEqual(state.settingsScope, scope)) {
                     return state;
                 }

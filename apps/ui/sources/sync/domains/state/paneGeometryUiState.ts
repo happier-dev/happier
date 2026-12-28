@@ -2,7 +2,7 @@ import { z } from 'zod/mini';
 import { HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { SETTINGS_NAV_SIDEBAR_DEFAULT_WIDTH_PX } from '@/components/settings/shell/settingsSidebarSizing';
 import { DEFAULT_RIGHT_PREFERRED_PX, DEFAULT_SESSION_WIDTH_PX } from '@/components/ui/panels/paneBreakpoints';
-import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from './persistentUiState';
+import { createPersistentUiState, usePersistentUiStateValue } from './persistentUiState';
 
 export const paneGeometryDefaults = {
     sidebarWidthPx: HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX,
@@ -43,11 +43,7 @@ export function usePaneGeometry(key: PaneGeometryKey): number {
 }
 
 export function writePaneGeometry(key: PaneGeometryKey, value: number): void {
-    try { paneGeometry.set(key, width.parse(value)); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[ui-state] Pane geometry could not be persisted.');
-    }
+    paneGeometry.set(key, width.parse(value));
 }
 
 export function useCollectionRailGeometry(key: string): number | undefined {
@@ -75,12 +71,12 @@ export function migratePaneGeometryFromSettings(input: unknown): unknown {
         // A previous whole-record save persisted the then-default shell width as 272.
         const usedFormerSidebarDefault = key === 'sidebarWidthPx' && pixels.data === 272;
         if (usedScaledDefault || usedFormerSidebarDefault) continue;
-        if (paneGeometry.readStrict(key, width.parse) === undefined) paneGeometry.set(key, pixels.data);
+        if (paneGeometry.readStrict(key, width.parse) === undefined) paneGeometry.setStrict(key, pixels.data);
     }
     const rails = railWidthsSchema.safeParse(source.collectionRailWidthsV1);
     if (rails.success) {
         for (const [key, pixels] of Object.entries(rails.data)) {
-            if (railWidths.readStrict(key, width.parse) === undefined) railWidths.set(key, pixels);
+            if (railWidths.readStrict(key, width.parse) === undefined) railWidths.setStrict(key, pixels);
         }
     }
     const remaining = { ...source };

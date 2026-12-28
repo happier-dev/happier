@@ -17616,6 +17616,7 @@ settingsSession: {
     deleteAccountDeletedTitle: "Cuenta eliminada",
     storedDataKeptTitle: "Aún quedan datos en este dispositivo",
     storedDataKeptBody: "Happier no pudo borrar todo lo que guardaba aquí. Puede que aún queden borradores, mensajes sin enviar y listas guardadas en este dispositivo.",
+    savedListsKeptBody: "Happier no pudo eliminar las listas guardadas de este dispositivo.",
     deleteAccountCleanupFailedTitle: "Cuenta eliminada",
     storeCancellationBillingContinues: "Tu suscripción de la tienda sigue facturándose hasta que la canceles en la tienda. Eliminar tu cuenta no la cancela.",
     storeCancellationLink: ({ store }: { store: string }) => `Cancelar la suscripción en ${store === "app_store" ? "App Store" : store === "play_store" ? "Google Play" : "Amazon Appstore"}`,

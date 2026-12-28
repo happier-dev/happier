@@ -17137,6 +17137,7 @@ settingsSession: {
     deleteAccountDeletedTitle: "账户已删除",
     storedDataKeptTitle: "此设备上仍有数据",
     storedDataKeptBody: "Happier 未能删除此处保存的全部数据。草稿、未发送的消息和已保存的列表可能仍在此设备上。",
+    savedListsKeptBody: "Happier 未能移除此设备上保存的列表。",
     deleteAccountCleanupFailedTitle: "账户已删除",
     deleteAccountOauthRevokeUnconfirmed: "Happier 已删除你的账户，但无法确认所有已连接的 OAuth 提供商都已撤销访问权限。请打开每个提供商的账户设置，手动撤销 Happier 的访问权限。",
     deleteAccountCleanupFailed: "Home已确认删除，但此设备未能完成本地数据清理。请重新打开 Happier；如果仍显示此账户，请退出登录。",

@@ -48,20 +48,20 @@ function createAccountPaneState() {
             stored.readStrict(keyOf(scopeId), admission) ?? stored.readStrict(scopeId, admission),
         set: (scopeId: string, pane: PersistedPaneScope) => {
             const key = keyOf(scopeId);
-            stored.set(key, pane);
-            if (key !== scopeId) stored.remove(scopeId);
+            stored.setStrict(key, pane);
+            if (key !== scopeId) stored.removeStrict(scopeId);
         },
         remove: (scopeId: string) => {
-            stored.remove(keyOf(scopeId));
-            stored.remove(scopeId);
+            stored.removeStrict(keyOf(scopeId));
+            stored.removeStrict(scopeId);
         },
         /** Files every waiting pane whose Account is known now under it, unless that Account saved its own. */
         takeOver: () => {
             for (const [scopeId, pane] of Object.entries(stored.readAll())) {
                 const key = keyOf(scopeId);
                 if (scopeIdOf(scopeId) !== scopeId || key === scopeId) continue;
-                if (stored.readStrict(key) === undefined) stored.set(key, pane);
-                stored.remove(scopeId);
+                if (stored.readStrict(key) === undefined) stored.setStrict(key, pane);
+                stored.removeStrict(scopeId);
             }
         },
         subscribe: stored.subscribe,

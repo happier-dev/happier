@@ -41,8 +41,8 @@ export function writeMachineAdministrationTargetPreferenceToDevice(
 ): boolean {
     try {
         const resourceKey = serverAccountScopedResourceKey(scope, key);
-        if (target === null) machineAdministrationTargetPreferencesState.remove(resourceKey);
-        else machineAdministrationTargetPreferencesState.set(resourceKey, target);
+        if (target === null) machineAdministrationTargetPreferencesState.removeStrict(resourceKey);
+        else machineAdministrationTargetPreferencesState.setStrict(resourceKey, target);
         return true;
     } catch (error) {
         if (!(error instanceof UiStatePersistenceError)) throw error;
@@ -67,7 +67,7 @@ export function migrateMachineAdministrationTargetPreferences(
         // An explicit choice already made through the new owner wins over an
         // older cached Settings value; neither target is silently discarded.
         if (machineAdministrationTargetPreferencesState.readStrict(resourceKey, MachineAdministrationTargetV1Schema.parse) === undefined) {
-            machineAdministrationTargetPreferencesState.set(resourceKey, target);
+            machineAdministrationTargetPreferencesState.setStrict(resourceKey, target);
         }
     }
     const migrated = { ...settings };
@@ -113,9 +113,9 @@ export function migrateMachineAdministrationTargetPreferenceScope(
         if (selectionKey === null) continue;
         const destinationKey = serverAccountScopedResourceKey(to, selectionKey);
         if (machineAdministrationTargetPreferencesState.readStrict(destinationKey, MachineAdministrationTargetV1Schema.parse) === undefined) {
-            machineAdministrationTargetPreferencesState.set(destinationKey, target);
+            machineAdministrationTargetPreferencesState.setStrict(destinationKey, target);
         }
-        machineAdministrationTargetPreferencesState.remove(resourceKey);
+        machineAdministrationTargetPreferencesState.removeStrict(resourceKey);
     }
 }
 
@@ -137,19 +137,11 @@ export function useMachineAdministrationTargetObservation(scope: ServerAccountSc
 }
 
 export function rememberMachineAdministrationTargetObservation(scope: ServerAccountScope, key: string, target: MachineAdministrationTargetV1): void {
-    try { machineAdministrationTargetObservationsState.set(serverAccountScopedResourceKey(scope, key), target); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[machines] Last-used target could not be persisted.');
-    }
+    machineAdministrationTargetObservationsState.set(serverAccountScopedResourceKey(scope, key), target);
 }
 
 export function clearMachineAdministrationTargetObservation(scope: ServerAccountScope, key: string): void {
-    try { machineAdministrationTargetObservationsState.remove(serverAccountScopedResourceKey(scope, key)); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[machines] Automatic target could not be cleared.');
-    }
+    machineAdministrationTargetObservationsState.remove(serverAccountScopedResourceKey(scope, key));
 }
 
 export function useMachinesRailSeen(scope: ServerAccountScope | null): MachinesRailSeen {
@@ -158,9 +150,5 @@ export function useMachinesRailSeen(scope: ServerAccountScope | null): MachinesR
 
 export function writeMachinesRailSeen(scope: ServerAccountScope | null, seen: MachinesRailSeen): void {
     if (!scope) return;
-    try { machinesRailSeenState.set(serverAccountScopeKeySuffix(scope), seen); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[machines] Seen attention could not be persisted.');
-    }
+    machinesRailSeenState.set(serverAccountScopeKeySuffix(scope), seen);
 }

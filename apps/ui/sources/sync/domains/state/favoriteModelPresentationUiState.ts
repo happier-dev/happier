@@ -14,7 +14,7 @@ import {
     type AccountSettingsScope,
 } from '@/sync/domains/settings/scope/accountSettingsScope';
 
-import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from './persistentUiState';
+import { createPersistentUiState, usePersistentUiStateValue } from './persistentUiState';
 
 type FavoriteModelPresentations = Readonly<Record<string, FavoriteModelPresentationV1>>;
 
@@ -73,13 +73,8 @@ export function rememberFavoriteModelPresentation(
     if (Object.keys(presentation).length === 0) return;
     const key = scopeKey(scope);
     const identity = favoriteModelRefIdentityKey(ref);
-    try {
-        const previous = presentations.read(key) ?? EMPTY_PRESENTATIONS;
-        presentations.set(key, { ...previous, [identity]: { ...previous[identity], ...presentation } });
-    } catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[favorite-models] Favorite presentation could not be persisted.');
-    }
+    const previous = presentations.read(key) ?? EMPTY_PRESENTATIONS;
+    presentations.set(key, { ...previous, [identity]: { ...previous[identity], ...presentation } });
 }
 
 /** `providerAgentId` is the predecessor's name for `catalogAgentId`. */
@@ -129,7 +124,7 @@ export function migrateFavoriteModelPresentationsFromSettings(
         nextFavorites[index] = normalized;
     }
 
-    if (nextPresentations && nextPresentations !== current) presentations.set(key, nextPresentations);
+    if (nextPresentations && nextPresentations !== current) presentations.setStrict(key, nextPresentations);
     if (!nextFavorites) return settings;
     return { ...record, favoriteModelSelectionsV1: nextFavorites };
 }

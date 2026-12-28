@@ -203,11 +203,11 @@ describe('device-local keyed UI state', () => {
         const unsubscribe = state.subscribeKey('draft', listener);
         const write = vi.spyOn(getPersistenceStorage(), 'set').mockImplementation(() => { throw new Error('storage refused'); });
         try {
-            expect(() => state.set('draft', 'after')).toThrow(UiStatePersistenceError);
+            expect(() => state.setStrict('draft', 'after')).toThrow(UiStatePersistenceError);
             expect(state.read('draft')).toBe('before');
             expect(listener).not.toHaveBeenCalled();
         } finally { write.mockRestore(); unsubscribe(); }
-        state.set('draft', 'after');
+        state.setStrict('draft', 'after');
         expect(state.read('draft')).toBe('after');
     });
 });

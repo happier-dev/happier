@@ -214,10 +214,16 @@ function writeAndroidPreviewCredential(scope: ServerAccountScope | null, token: 
 
 /** Adoption calls this only after its credential write and profile commit have succeeded. */
 export async function completeHomeCredentialReplacement(serverUrl: string, serverId: string | null, previousToken: string | undefined, nextToken: string): Promise<void> {
-    if (desktopHostKind() !== 'tauri') return;
     const previous = homeAccountCredentialScope(serverId, previousToken);
     if (!previous || previous.accountId === homeAccountCredentialScope(serverId, nextToken)?.accountId) return;
-    await completeDesktopAccountCredentialReplacement([previous], { kind: 'credentials_set', serverId: previous.serverId, serverUrl: normalizeUrl(serverUrl) });
+    if (Platform.OS === 'web') {
+        const { forgetStoredLists, reportSavedListsRemovalFailure, storedHomeIds } = await import('@/sync/domains/state/forgetStoredAccounts');
+        void forgetStoredLists({ homeIds: storedHomeIds(previous.serverId), accountId: previous.accountId })
+            .catch(reportSavedListsRemovalFailure);
+    }
+    if (desktopHostKind() === 'tauri') {
+        await completeDesktopAccountCredentialReplacement([previous], { kind: 'credentials_set', serverId: previous.serverId, serverUrl: normalizeUrl(serverUrl) });
+    }
 }
 
 type HomeCredentialMutationListener = (event: HomeCredentialMutationEvent) => void;
@@ -300,7 +306,7 @@ function observeBrowserHomeCredentials(): (() => void) | undefined {
                         continue;
                     }
                     if ([keys.primary, ...keys.legacy].every((slot) => storageArea.getItem(slot) === null)) {
-                        emitHomeCredentialMutation('credentials_removed', serverUrl, lookup);
+                        emitHomeCredentialMutation('credentials_removed', serverUrl, lookup, undefined, parseCredentialsRaw(oldValue) ?? undefined);
                     }
                 }
                 return gainedAtFocus;

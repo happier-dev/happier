@@ -152,7 +152,7 @@ export function migratePetCompanionPositionFromSettings(input: unknown): unknown
     // tolerant presentation default must never authorize deleting their source.
     const position = PetCompanionStoredPositionSchema.parse(stored.petsCompanionPosition);
     if (petCompanionPositionState.readStrict(position.surface, value => PetCompanionStoredPositionSchema.parse(value)) === undefined) {
-        petCompanionPositionState.set(position.surface, position);
+        petCompanionPositionState.setStrict(position.surface, position);
     }
     const { petsCompanionPosition: _legacyPosition, ...retained } = stored;
     return retained;

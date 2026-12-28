@@ -15,7 +15,7 @@ export function readThemeProfileLegacyAccountScope(): AccountSettingsScope | nul
 }
 
 export function writeThemeProfileLegacyAccountScope(scope: AccountSettingsScope | null): void {
-    legacyScope.set(legacyScopeKey, scope);
+    legacyScope.setStrict(legacyScopeKey, scope);
 }
 
 export function useThemeProfileLegacyAccountScope(): AccountSettingsScope | null {

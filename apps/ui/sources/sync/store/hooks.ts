@@ -4478,10 +4478,10 @@ export function useSessionLastMobileSurface(
     if (!currentStorageKey || !predecessorStorageKey || !predecessorSurface) return;
     const currentPredecessorSurface = sessionLastMobileSurfaceState.read(predecessorStorageKey);
     if (!currentPredecessorSurface) return;
-    if (sessionLastMobileSurfaceState.read(currentStorageKey) === undefined) {
-      sessionLastMobileSurfaceState.set(currentStorageKey, currentPredecessorSurface);
+    const currentSurface = sessionLastMobileSurfaceState.read(currentStorageKey);
+    if (sessionLastMobileSurfaceState.setWithPersistenceResult(currentStorageKey, currentSurface ?? currentPredecessorSurface)) {
+      sessionLastMobileSurfaceState.remove(predecessorStorageKey);
     }
-    sessionLastMobileSurfaceState.remove(predecessorStorageKey);
   }, [currentStorageKey, predecessorStorageKey, predecessorSurface]);
 
   return selection.surface;
@@ -4506,8 +4506,9 @@ export function usePersistSessionLastMobileSurface(): (
     if (!persistenceKeys) return;
     const currentStorageKey = persistenceKeys.realmQualifiedStorageKey;
     const predecessorStorageKey = persistenceKeys.predecessorServerQualifiedStorageKey;
-    sessionLastMobileSurfaceState.set(currentStorageKey, surface);
-    sessionLastMobileSurfaceState.remove(predecessorStorageKey);
+    if (sessionLastMobileSurfaceState.setWithPersistenceResult(currentStorageKey, surface)) {
+      sessionLastMobileSurfaceState.remove(predecessorStorageKey);
+    }
   }, [activeServer.serverId]);
 }
 

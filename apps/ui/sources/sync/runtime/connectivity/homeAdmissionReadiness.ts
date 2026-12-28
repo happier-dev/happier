@@ -205,7 +205,7 @@ export function publishHomeAdmission(
     const target = { serverId, serverUrl, generation };
     if (verdict.kind === 'auth_failed') {
         retireLocalAccountPresentation(target);
-        if (accountId) forgetAccountWarmCache(serverId, accountId);
+        if (accountId) void forgetAccountWarmCache(serverId, accountId);
     }
     readRegisteredStorageState()?.setHomeAdmission({ target, verdict });
 }

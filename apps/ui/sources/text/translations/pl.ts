@@ -17444,6 +17444,7 @@ settingsSession: {
     deleteAccountDeletedTitle: "Konto usunięte",
     storedDataKeptTitle: "Na tym urządzeniu są jeszcze dane",
     storedDataKeptBody: "Happier nie mógł usunąć wszystkiego, co tu przechowywał. Szkice, niewysłane wiadomości i zapisane listy mogą nadal być na tym urządzeniu.",
+    savedListsKeptBody: "Happier nie mógł usunąć zapisanych list z tego urządzenia.",
     deleteAccountCleanupFailedTitle: "Konto usunięte",
     deleteAccountOauthRevokeUnconfirmed: "Happier usunął Twoje konto, ale nie mógł potwierdzić cofnięcia dostępu u wszystkich połączonych dostawców OAuth. Otwórz ustawienia konta u każdego dostawcy i cofnij tam dostęp Happier.",
     deleteAccountCleanupFailed: "Home potwierdził usunięcie, ale to urządzenie nie zakończyło czyszczenia danych lokalnych. Otwórz Happier ponownie i wyloguj się, jeśli konto nadal jest widoczne.",

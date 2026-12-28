@@ -17697,6 +17697,7 @@ settingsSession: {
         deleteAccountDeletedTitle: "Konto gelöscht",
         storedDataKeptTitle: "Auf diesem Gerät sind noch Daten",
         storedDataKeptBody: "Happier konnte nicht alles löschen, was hier gespeichert war. Entwürfe, nicht gesendete Nachrichten und gespeicherte Listen können noch auf diesem Gerät sein.",
+        savedListsKeptBody: "Happier konnte die gespeicherten Listen nicht von diesem Gerät entfernen.",
         deleteAccountCleanupFailedTitle: "Konto gelöscht",
         deleteAccountOauthRevokeUnconfirmed: "Happier hat dein Konto gelöscht, konnte aber den Widerruf des Zugriffs bei allen verbundenen OAuth-Anbietern nicht bestätigen. Öffne die Kontoeinstellungen der Anbieter und widerrufe dort den Zugriff für Happier.",
         deleteAccountCleanupFailed: "Das Home hat die Löschung bestätigt, aber dieses Gerät konnte die lokalen Daten nicht vollständig entfernen. Öffne Happier erneut und melde dich ab, falls das Konto noch erscheint.",

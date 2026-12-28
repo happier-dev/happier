@@ -57,7 +57,7 @@ export function readHostedDataViewBrokerArm(lifetime: ServerAccountScopeLifetime
 
 export function retainHostedDataViewBrokerEnrollment(lifetime: ServerAccountScopeLifetime, artifactId: string, arm: TriggerPin, enrollment: Enrollment) {
     const { automationId, triggerId, triggerRevision } = arm;
-    localEnrollments.set(serverAccountScopedResourceKey(lifetime.scope, automationId),
+    localEnrollments.setStrict(serverAccountScopedResourceKey(lifetime.scope, automationId),
         { artifactId, arm: { automationId, triggerId, triggerRevision }, enrollment });
 }
 

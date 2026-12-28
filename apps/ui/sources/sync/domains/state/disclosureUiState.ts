@@ -41,7 +41,7 @@ export function migrateDisclosureUiStateFromSettings(settings: unknown): unknown
     const parsed = DisclosureRecordSchema.safeParse(record.collapsedGroupKeysV1);
     if (!parsed.success) return settings;
     for (const [key, value] of Object.entries(parsed.data)) {
-        if (collapsedGroupsState.readStrict(key) === undefined) collapsedGroupsState.set(key, value);
+        if (collapsedGroupsState.readStrict(key) === undefined) collapsedGroupsState.setStrict(key, value);
     }
     const { collapsedGroupKeysV1: _legacy, ...retained } = record;
     return retained;

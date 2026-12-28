@@ -24,7 +24,7 @@ export function migrateComposerBannerUiStateFromSettings(settings: unknown): unk
     const record = settings as Record<string, unknown>;
     if (!Object.hasOwn(record, 'sessionComposerCollapsedBannerKinds')) return settings;
     const parsed = BannerCollapseRecordSchema.parse(record.sessionComposerCollapsedBannerKinds);
-    if (state.readStrict(KEY) === undefined) state.set(KEY, parsed);
+    if (state.readStrict(KEY) === undefined) state.setStrict(KEY, parsed);
     const { sessionComposerCollapsedBannerKinds: _legacy, ...retained } = record;
     return retained;
 }

@@ -17460,6 +17460,7 @@ settingsSession: {
     deleteAccountDeletedTitle: "Аккаунт удалён",
     storedDataKeptTitle: "На этом устройстве ещё остались данные",
     storedDataKeptBody: "Happier не смог удалить всё, что здесь хранилось. На этом устройстве ещё могут быть черновики, неотправленные сообщения и сохранённые списки.",
+    savedListsKeptBody: "Happier не смог удалить сохранённые списки с этого устройства.",
     deleteAccountCleanupFailedTitle: "Аккаунт удалён",
     deleteAccountOauthRevokeUnconfirmed: "Happier удалил ваш аккаунт, но не смог подтвердить отзыв доступа у всех подключённых поставщиков OAuth. Откройте настройки аккаунта каждого поставщика и отзовите доступ Happier.",
     deleteAccountCleanupFailed: "Home подтвердил удаление, но этому устройству не удалось полностью очистить локальные данные. Снова откройте Happier и выйдите, если аккаунт всё ещё отображается.",

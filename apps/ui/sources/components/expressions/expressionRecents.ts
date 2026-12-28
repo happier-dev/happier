@@ -10,7 +10,6 @@ import {
 } from '@/sync/domains/scope/serverAccountScope';
 import {
   createPersistentUiState,
-  UiStatePersistenceError,
   usePersistentUiStateValue,
 } from '@/sync/domains/state/persistentUiState';
 
@@ -87,10 +86,5 @@ export function recordExpressionRecent(
       (existing) => recentKey(existing) !== key,
     ),
   ].slice(0, EXPRESSION_RECENTS_SHOWN);
-  try {
-    expressionRecentsState.set(serverAccountScopeKeySuffix(scope), next);
-  } catch (error) {
-    if (!(error instanceof UiStatePersistenceError)) throw error;
-    console.warn('[expressions] Recent pick could not be persisted.');
-  }
+  expressionRecentsState.set(serverAccountScopeKeySuffix(scope), next);
 }

@@ -30,6 +30,8 @@ export type AppBootSequence = Readonly<{
      */
     prepareWarmCache: () => Promise<unknown>;
     waitForWarmCache?: boolean;
+    /** Browser projection bytes are Account-qualified once the boot credential is known. */
+    prepareCredentialWarmCache?: (credentials: AuthCredentials) => void;
     /** Authoritative user input must be loaded before any synchronous reader can mount. */
     prepareSessionDrafts: () => Promise<void>;
     /** Loads the selected locale and English fallback after local Account settings are restored. */
@@ -154,7 +156,10 @@ export async function runAppBootSequence(sequence: AppBootSequence): Promise<voi
             if (sequence.waitForWarmCache) await warmCachePrepared;
             if (prerequisiteFailed) return readCurrent;
             const credentials = readCurrent();
-            if (credentials) startSyncRestore(sequence, credentials);
+            if (credentials) {
+                sequence.prepareCredentialWarmCache?.(credentials);
+                startSyncRestore(sequence, credentials);
+            }
         }
         if (prerequisiteFailed) return readCurrent;
         sequence.onPhase?.('translations');

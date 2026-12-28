@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from './persistentUiState';
+import { createPersistentUiState, usePersistentUiStateValue } from './persistentUiState';
 
 const NativeRendererQuarantineSchema = z.nullable(z.object({
     renderer: z.enum(['ios-ghosttykit', 'android-termux']),
@@ -18,10 +18,5 @@ export function useTerminalNativeRendererQuarantine(): NativeRendererQuarantine 
 }
 
 export function writeTerminalNativeRendererQuarantine(value: NativeRendererQuarantine): void {
-    try {
-        terminalNativeRendererQuarantineState.set('native', value);
-    } catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[terminal] Native renderer quarantine could not be persisted.');
-    }
+    terminalNativeRendererQuarantineState.set('native', value);
 }

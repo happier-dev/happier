@@ -17904,6 +17904,7 @@ settingsSession: {
     deleteAccountDeletedTitle: "アカウントを削除しました",
     storedDataKeptTitle: "この端末にデータが残っています",
     storedDataKeptBody: "Happier は、ここに保存していたデータをすべて削除できませんでした。下書き、未送信のメッセージ、保存済みのリストがこの端末に残っている可能性があります。",
+    savedListsKeptBody: "Happier は、この端末に保存されたリストを削除できませんでした。",
     deleteAccountCleanupFailedTitle: "アカウントを削除しました",
     deleteAccountOauthRevokeUnconfirmed: "Happier はアカウントを削除しましたが、接続されたすべての OAuth プロバイダーでアクセスが取り消されたことを確認できませんでした。各プロバイダーのアカウント設定で Happier のアクセスを取り消してください。",
     deleteAccountCleanupFailed: "Homeは削除を確認しましたが、この端末のローカルデータを完全に消去できませんでした。Happier を開き直し、アカウントが残っている場合はログアウトしてください。",

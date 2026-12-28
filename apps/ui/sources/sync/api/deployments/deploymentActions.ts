@@ -571,7 +571,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
                 const retained = privateDeploymentEnrollments.read(key);
                 if (!retained || retained.binding.resourceId !== request.resourceId || retained.binding.brokerId !== request.brokerId
                     || retained.binding.resourceRevision >= request.resourceRevision) return { status: 'withdrawn', resourceRevision, localEnrollment: 'unchanged' };
-                privateDeploymentEnrollments.remove(key);
+                privateDeploymentEnrollments.removeStrict(key);
                 return { status: 'withdrawn', resourceRevision, localEnrollment: 'removed' };
             } catch {
                 return { status: 'withdrawn', resourceRevision, localEnrollment: 'failed' };

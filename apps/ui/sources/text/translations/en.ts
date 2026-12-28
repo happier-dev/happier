@@ -19786,6 +19786,7 @@ const enSettingsAccount = {
   deleteAccountDeletedTitle: 'Account deleted',
   storedDataKeptTitle: "Some data is still on this device",
   storedDataKeptBody: "Happier couldn’t delete everything it kept here. Drafts, unsent messages and saved lists can still be on this device.",
+  savedListsKeptBody: "Happier couldn’t remove the saved lists from this device.",
   deleteAccountCleanupFailedTitle: 'Account deleted',
   deleteAccountOauthRevokeUnconfirmed: 'Happier deleted your account, but could not confirm that every connected OAuth provider revoked access. Open each provider’s account settings and revoke Happier there.',
   deleteAccountCleanupFailed:

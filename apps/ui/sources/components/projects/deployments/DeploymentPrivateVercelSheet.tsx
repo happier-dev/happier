@@ -128,7 +128,7 @@ function DeploymentPrivateVercelOperatorSheet({ lifetime, projectSourceId, envir
     };
     const saveEnrollment = (next: DeploymentBrokerEnrollmentPackageV1) => {
         try {
-            enrollments.set(key, next);
+            enrollments.setStrict(key, next);
             return true;
         } catch {
             setStorageFailed(true);

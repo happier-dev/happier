@@ -3,7 +3,6 @@ import { Platform } from 'react-native';
 import { storedKeyNamesAccount, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileLegacyServerIds } from '@/sync/domains/server/serverProfiles';
 
-import { deleteBrowserRecordsWhere } from './browserRecordStorage';
 import { getPersistenceStorage, publishPersistenceStorageCleared, usesVolatileBrowserStorage } from './persistenceStorage';
 import { prepareWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
 import { forgetAccountWarmCache, forgetWarmCacheWhere } from './warmCachePersistence';
@@ -27,14 +26,28 @@ function storedKeysOf(accounts: StoredAccounts): (key: string) => boolean {
 
 /**
  * Removes only the saved lists (Sessions, computers, usage): copies the Home gives again after the next sign-in.
- * Best effort: leaving never waits for them.
+ * The browser waits for the Account's IndexedDB projection to be removed before leaving.
  */
-export function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>): void {
+export async function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>): Promise<void> {
     if (Platform.OS === 'web') {
-        for (const homeId of accounts.homeIds) forgetAccountWarmCache(homeId, accounts.accountId);
+        const removed = await Promise.all(accounts.homeIds.map(homeId => forgetAccountWarmCache(homeId, accounts.accountId)));
+        if (removed.some(result => !result)) throw new SavedListsRemovalError();
         return;
     }
-    forgetWarmCacheWhere(storedKeysOf(accounts));
+    await forgetWarmCacheWhere(storedKeysOf(accounts));
+}
+
+export class SavedListsRemovalError extends Error {
+    constructor(cause?: unknown) {
+        super('saved_lists_removal_failed', { cause });
+        this.name = 'SavedListsRemovalError';
+    }
+}
+
+/** Present a failure to remove the Account's rebuildable lists. */
+export async function reportSavedListsRemovalFailure(): Promise<void> {
+    const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
+    Modal.alert(t('settingsAccount.storedDataKeptTitle'), t('settingsAccount.savedListsKeptBody'));
 }
 
 /**
@@ -47,13 +60,20 @@ export function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[
  */
 export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<void> {
     const matches = storedKeysOf(accounts);
+    // Right after a start the phone's cache opens only once its key is read.
+    await prepareWarmCacheEncryptionKey();
+    const otherFailure = await forgetOtherStoredAccountData(matches)
+        .then(() => null, (cause: unknown) => ({ cause }));
+    // A pending draft flush belongs to the old Account. Wait for it before removing its stored records.
+    if (!await forgetWarmCacheWhere(matches)) throw new SavedListsRemovalError(otherFailure?.cause);
+    if (otherFailure) throw otherFailure.cause;
+}
+
+async function forgetOtherStoredAccountData(matches: (key: string) => boolean): Promise<void> {
     const { forgetSessionDrafts } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     await forgetSessionDrafts(matches);
     const storage = getPersistenceStorage();
     for (const key of storage.getAllKeys()) if (matches(key)) storage.delete(key);
-    // Right after a start the phone's cache opens only once its key is read.
-    await prepareWarmCacheEncryptionKey();
-    const listsRemoved = forgetWarmCacheWhere(matches);
     (await import('@/sync/domains/workflows/workflowPinnedOutputs')).forgetWorkflowPinnedOutputs(matches);
     // Projections that already read a removed value read the device again.
     publishPersistenceStorageCleared();
@@ -64,6 +84,4 @@ export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<vo
         ]);
         await Promise.all([pictureStore.forgetAccounts(matches), notificationSoundRecords.forgetAccounts(matches)]);
     }
-    if (Platform.OS === 'web' && !usesVolatileBrowserStorage()) await deleteBrowserRecordsWhere(matches);
-    if (!listsRemoved) throw new Error('Saved lists could not be removed from this device');
 }

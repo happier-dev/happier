@@ -21,6 +21,7 @@ type RecordsUpdate<T> = (current: ReadonlyMap<string, string | undefined>) => {
 type Dependencies = {
     legacy: { getAllKeys(): string[]; getString(key: string): string | undefined; delete(key: string): void };
     records: {
+        available?: boolean;
         list(): Promise<Map<string, string>>;
         read(key: string): Promise<string | undefined>;
         /** One transaction over `keys`: every returned change commits, or none does. */
@@ -98,6 +99,11 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
     async function prepare(): Promise<void> {
         if (ready) return;
         if (preparation) return preparation;
+        if (records.available === false) {
+            // Keep earlier draft copies untouched. A flush still reports an unavailable device store.
+            ready = true;
+            return;
+        }
         preparation = (async () => {
             let stored = await records.list();
             let migrated = false;
@@ -243,6 +249,7 @@ export function getSessionDraftPersistenceStorage() {
     browserStorage ??= createSessionDraftPersistenceStorage({
         legacy: getPersistenceStorage(),
         records: {
+            available: typeof indexedDB !== 'undefined',
             list: () => listBrowserRecords(PREFIX),
             read: readBrowserRecord,
             updateMany: updateBrowserRecords,

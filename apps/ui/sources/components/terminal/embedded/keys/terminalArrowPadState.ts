@@ -26,8 +26,8 @@ export function useTerminalArrowPadPlacement(orientation: Orientation): ArrowPad
         ? readLegacyPlacement(orientation) : null, [orientation]);
     useEffect(() => {
         try {
-            if (placementState.read(orientation) === undefined) placementState.set(orientation, layoutOf(legacy));
-            if (tuckedState.read(orientation) === undefined) tuckedState.set(orientation, legacy?.tucked ?? false);
+            if (placementState.read(orientation) === undefined) placementState.setStrict(orientation, layoutOf(legacy));
+            if (tuckedState.read(orientation) === undefined) tuckedState.setStrict(orientation, legacy?.tucked ?? false);
         } catch (error) {
             if (!(error instanceof UiStatePersistenceError)) throw error;
             console.warn('[terminal] Arrow pad placement could not be migrated.');
@@ -39,11 +39,6 @@ export function useTerminalArrowPadPlacement(orientation: Orientation): ArrowPad
 
 /** Both the live pad and the phone specimen commit through the same keyed state. */
 export function writeTerminalArrowPadPlacement(orientation: Orientation, placement: ArrowPadPlacement | null): void {
-    try {
-        placementState.set(orientation, layoutOf(placement));
-        tuckedState.set(orientation, placement?.tucked ?? false);
-    } catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[terminal] Arrow pad placement could not be persisted.');
-    }
+    placementState.set(orientation, layoutOf(placement));
+    tuckedState.set(orientation, placement?.tucked ?? false);
 }

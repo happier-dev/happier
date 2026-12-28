@@ -227,8 +227,21 @@ function saveAccountSettingsEnvelope(
     scope: AccountSettingsScope,
     settings: Settings,
     version: number | null,
+    acceptedByHome = false,
 ): void {
     assertNoUnsealedSettingsSecretValues(settings);
+    try {
+        persistAccountSettingsEnvelope(scope, settings, version);
+    } catch (cause) {
+        if (!acceptedByHome) throw new Error('Settings could not be saved on this device.', { cause });
+    }
+}
+
+function persistAccountSettingsEnvelope(
+    scope: AccountSettingsScope,
+    settings: Settings,
+    version: number | null,
+): void {
     const storage = getPersistenceStorage();
     const key = accountSettingsKey(scope);
     const previous = storage.getString(key);
@@ -359,6 +372,11 @@ export function readAccountSettingsForScope(
 
 export function saveAccountSettings(scope: AccountSettingsScope, settings: Settings, version: number): void {
     saveAccountSettingsEnvelope(scope, settings, version);
+}
+
+/** The Home accepted this version. Device storage is a copy of that snapshot. */
+export function cacheAcceptedAccountSettings(scope: AccountSettingsScope, settings: Settings, version: number): void {
+    saveAccountSettingsEnvelope(scope, settings, version, true);
 }
 
 export async function prepareAccountSettingsScopeForActivation(

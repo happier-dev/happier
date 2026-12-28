@@ -182,6 +182,7 @@ function useCredentialScopeEntries(
             const resolution = projectionLifecycle ? null : readCurrentServerCredentialAccountScopeResolution(serverId);
             if (!resolution) return [serverId, RESOLVING_ENTRY];
             const requestedServerUrl = credentialTargets.get(serverId);
+            void preparePluginUiProjectionWarmCacheEntries(resolution.scope.serverId, resolution.scope.accountId);
             const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
             const lifetime: ScopeResolutionLifetime = {
                 revision: 1,
@@ -194,7 +195,6 @@ function useCredentialScopeEntries(
             };
             resolutionLifetimesRef.current.set(serverId, lifetime);
             startedBoundRef.current.set(serverId, resolution);
-            preparePluginUiProjectionWarmCacheEntries(resolution.scope.serverId, resolution.scope.accountId);
             return [serverId, Object.freeze({
                 resolution, binding: createScopeBinding(serverId, resolution, lifetime, retirementCallbacksRef.current),
             })];
@@ -304,7 +304,7 @@ function useCredentialScopeEntries(
             }
             const scope = resolution.scope;
             const binding = createScopeBinding(requestedServerId, resolution, { revision, isCurrent }, retirementCallbacksRef.current);
-            preparePluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
+            void preparePluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId);
             projectionLifecycleRef.current?.beforeBinding?.(binding);
             setEntries((current) => {
                 if (!binding.isCurrent()) return current;

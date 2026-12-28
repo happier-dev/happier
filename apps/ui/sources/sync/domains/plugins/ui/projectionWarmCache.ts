@@ -1,3 +1,5 @@
+import * as React from 'react';
+import { Platform } from 'react-native';
 import type { DaemonContributionRegistryProjectionMountedTargetV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type {
     PluginUiPlatformV1,
@@ -56,6 +58,21 @@ export function pluginUiProjectionAdmissionTargetKey(input: Readonly<{
         ? input.serverId
         : null;
     return `${serverId ?? 'default'}:${input.machineId}`;
+}
+
+/** Wait-free browser read for presentation consumers that must notice a late cache restore. */
+export function useBrowserPluginUiProjectionWarmCache(scope: ServerAccountScope | null, enabled: boolean) {
+    const read = React.useCallback(() => scope && enabled && Platform.OS === 'web'
+        ? loadPluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId) : null, [scope, enabled]);
+    const subscribe = React.useCallback((listener: () => void) => {
+        if (!scope || !enabled || Platform.OS !== 'web') return () => {};
+        let closed = false;
+        void preparePluginUiProjectionWarmCacheEntries(scope.serverId, scope.accountId)?.then(() => {
+            if (!closed) listener();
+        });
+        return () => { closed = true; };
+    }, [scope, enabled]);
+    return React.useSyncExternalStore(subscribe, read, read);
 }
 
 function hasAnyOwnKey(value: Readonly<Record<string, unknown>> | undefined | null): boolean {
