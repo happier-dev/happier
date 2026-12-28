@@ -15,6 +15,7 @@ import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { formatSharePrincipalDisplayLine, presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { t } from '@/text';
 
+import { useLockedTeamGroup } from '../groups/useLockedTeamGroup';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { credentialApprovalFailureMessage, credentialDirectExportFailureMessage, credentialFailureMessage, deliveryModeLabel } from './teamCredentialPresentation';
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
@@ -79,8 +80,13 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         enabled: true,
     });
     const groupDisplayNames = useTeamGroupDisplayNames({ scope: context.scope, groups: groups.rows });
+    const lockedGroup = useLockedTeamGroup(context.scope, groups.rows);
     const nameOf = React.useCallback((key: string) => {
-        if (key.startsWith('group:')) return groupDisplayNames.get(key.slice('group:'.length)) ?? pickedNames.get(key);
+        if (key.startsWith('group:')) {
+            const groupId = key.slice('group:'.length);
+            const group = groups.rows.find(row => row.id === groupId);
+            return groupDisplayNames.get(groupId) ?? (group && lockedGroup(group)?.title) ?? pickedNames.get(key);
+        }
         const membership = members.rows.find(row => `member:${row.id}` === key);
         if (!membership) return pickedNames.get(key);
         return formatSharePrincipalDisplayLine(presentSharePrincipal({
@@ -88,7 +94,7 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
             profile: membership.account,
             viewerAccountId: accountId,
         }));
-    }, [accountId, groupDisplayNames, members.rows, pickedNames]);
+    }, [accountId, groupDisplayNames, groups.rows, lockedGroup, members.rows, pickedNames]);
     React.useImperativeHandle(props.nameOfRef, () => nameOf, [nameOf]);
     const modes = offeredDeliveryModes({
         deliveryPolicy: draft.deliveryPolicy,

@@ -4,9 +4,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { accountDisplayProfileFixture, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
+import { accountDisplayProfileFixture, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialDisplayNameFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createProviderConnectionViewFixture, createProviderConnectionsDescribeFixture, createProviderSettingsHarness, installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -832,6 +833,54 @@ describe('TeamCredentialCreateScreen', () => {
         expect(everyoneDetail()).toBe('teams.credentials.delivery.both');
         await screen.pressByTestIdAsync('team-credential-create-ceiling:brokered_only');
         expect(everyoneDetail()).toBe('teams.credentials.delivery.brokered');
+    });
+
+    it('identifies a picked locked Group in the create form and review', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        harness.answer(serverId, SOURCES_PATH, {
+            body: { candidates: [teamCredentialSourceCandidateFixture({})], supportedKinds: ['connected_pool'],
+                brokerPresentation: emptyBrokerPresentation() },
+        });
+        harness.answer(serverId, '/v1/teams/groups/list', { body: {
+            items: [teamGroupFixture({ id: 'group-locked', name: { kind: 'available',
+                label: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null },
+            } })], nextCursor: null,
+        } });
+        const screen = await renderCreate(serverId);
+        await waitForTestId(screen, 'team-credential-create-source');
+        await screen.pressByTestIdAsync('team-credential-create-source');
+        const source = shownModals.at(-1)?.props;
+        const step = source?.rootStep as { sections: { options: { id: string }[] }[] };
+        await act(async () => {
+            await (source?.onSelect as (id: string) => Promise<void>)(step.sections[0]!.options[0]!.id);
+        });
+        await screen.pressByTestIdAsync('team-credential-create-audience-add');
+        const modal = shownModals.at(-1);
+        if (!modal?.component) throw new Error('audience_picker_not_opened');
+        const picker = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: () => {} }));
+        const option = 'team-credential-audience-pick-group:group-locked';
+        await waitForTestId(picker, option);
+        await picker.pressByTestIdAsync(option);
+        const title = 'artifacts.browser.locked.plainTitle';
+        await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-create-audience-group:group-locked')[0]?.props.title)
+            .toBe(title));
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const review = screen.findAllByType(ItemGroup).find(node => node.props.title === 'teams.credentials.create.reviewLabel');
+        expect(review?.findAllByProps({ title }).length).toBeGreaterThan(0);
+        await picker.unmount();
+
+        await screen.pressByTestIdAsync('team-credential-create-limit-subject:team_group');
+        const limitPickerIndex = shownModals.length;
+        await screen.pressByTestIdAsync('team-credential-create-limit-group-choose');
+        const limitPicker = shownModals[limitPickerIndex]?.props;
+        expect(limitPicker?.allowedKinds).toEqual(['group']);
+        await act(async () => {
+            (limitPicker?.onChoose as (principal: { kind: 'group'; id: string; name: string }) => void)({
+                kind: 'group', id: 'group-locked', name: 'shareSheet.group',
+            });
+        });
+        expect(screen.findAllByTestId('team-credential-create-limit-group:group-locked')[0]?.props.title).toBe(title);
     });
 
     it('reaches audience principals through the canonical chooser rather than an inline roster', async () => {

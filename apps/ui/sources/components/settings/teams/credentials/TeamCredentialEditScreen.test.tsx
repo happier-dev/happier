@@ -10,10 +10,11 @@ import {
     type MachinePoolViewV1,
 } from '@happier-dev/protocol/machines/pools/v1';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceUpdateInputV1Schema, TeamCredentialUsageLimitListInputV1Schema, type TeamCredentialUsageLimitV1 } from '@happier-dev/protocol/teams';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PrivateLabelStoredV1Schema } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
-import { accountDisplayProfileFixture, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
+import { accountDisplayProfileFixture, collectRenderedTestIds, createDeferred, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     applyTeamCredentialResource,
@@ -171,6 +172,7 @@ async function renderEditor(params?: Readonly<{
     /** The focused administration routes render exactly one section. */
     section?: 'access' | 'request_policy' | 'limits';
     roster?: readonly ReturnType<typeof teamMembershipFixture>[];
+    groups?: readonly ReturnType<typeof teamGroupFixture>[];
     sourceReadFails?: boolean;
     limitsRefusal?: Readonly<{ status: number; error: string }>;
     usageLimits?: readonly TeamCredentialUsageLimitV1[];
@@ -202,6 +204,9 @@ async function renderEditor(params?: Readonly<{
     harness.answer(serverId, TEAM_GET_PATH, { body: team });
     if (params?.roster) harness.answer(serverId, '/v1/teams/members/list', {
         body: { items: params.roster, nextCursor: null },
+    });
+    if (params?.groups) harness.answer(serverId, '/v1/teams/groups/list', {
+        body: { items: params.groups, nextCursor: null },
     });
     const firstPoolId = '00000000-0000-4000-8000-000000000001';
     const secondPoolId = '00000000-0000-4000-8000-000000000002';
@@ -1182,6 +1187,18 @@ it('keeps saved request restrictions when support is unavailable', async () => {
 });
 
 describe('TeamCredentialEditScreen disclosure narrowing', () => {
+    it('identifies a locked Group on a saved Access grant', async () => {
+        const { screen } = await renderEditor({
+            section: 'access',
+            groups: [teamGroupFixture({ id: 'group-locked', name: { kind: 'available',
+                label: { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(1)) }, recipientEnvelope: null },
+            } })],
+            resourceOverrides: { groupGrants: [{ teamGroupId: 'group-locked', allowedRoutes: ['brokered'] }] },
+        });
+        await vi.waitFor(() => expect(findDeclaredRow(screen, 'team-credential-audience-group:group-locked')?.props.title)
+            .toBe(t('artifacts.browser.locked.plainTitle')));
+    });
+
     it('identifies an unnamed roster member on a saved direct grant', async () => {
         const { screen } = await renderEditor({
             section: 'access',

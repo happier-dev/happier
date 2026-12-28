@@ -27,6 +27,8 @@ import { isTeamCredentialProviderSourceOfferCurrent, type TeamCredentialSourceCa
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { getPreferredLanguage, t } from '@/text';
 import { TeamSection } from '../TeamSection';
+import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
+import { useLockedTeamGroup } from '../groups/useLockedTeamGroup';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { useTeamReadFailureAction } from '../useTeamReadFailureAction';
 import { teamCredentialCreatePath, teamCredentialDetailPath } from '../teamsRoutes';
@@ -101,6 +103,18 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         requestPolicy: policyDraft,
         pendingLimit: limitDraft,
     } = resourceDraft.draft;
+    const groups = useTeamGroups({
+        scope: context.scope, address: context.address, archived: 'active',
+        enabled: managesResources && (groupGrants.size > 0 || (limitDraft.subjectKind === 'team_group' && limitDraft.subjectId !== '')),
+    });
+    const lockedGroup = useLockedTeamGroup(context.scope, groups.rows);
+    const lockedGroupTitle = (groupId: string) => {
+        const group = groups.rows.find(row => row.id === groupId);
+        return group && lockedGroup(group)?.title;
+    };
+    const audienceNameOf = (key: string) => (
+        (key.startsWith('group:') ? lockedGroupTitle(key.slice('group:'.length)) : undefined) ?? pickedNames.get(key)
+    );
     // Where its use runs is asked only when there is a choice; once the person answers, their answer stands.
     const [placementAnswered, setPlacementAnswered] = React.useState(false);
     const placement = placementAnswered ? chosenPlacement : onlyTeamCredentialBrokerPlacement(sources.brokerPresentation);
@@ -409,7 +423,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
                 ...draft,
                 audience: { ...draft.audience, allMembers: next },
             }))}
-            {[...groupGrants.keys()].map(groupId => { const key = `group:${groupId}`; const mode = groupGrants.get(groupId) ?? null; const title = pickedNames.get(`group:${groupId}`) ?? t('teams.credentials.limits.unknownSubject'); return <React.Fragment key={key}><Item testID={`team-credential-create-audience-group:${groupId}`} title={title} detail={mode ? deliveryModeLabel(mode) : t('teams.credentials.audience.none')} disabled={busy} onPress={() => setExpanded(expanded === key ? null : key)} showChevron={false} />{chooser(key, title, mode, (draft, next) => ({ ...draft, audience: { ...draft.audience, groups: withAudienceEntry(draft.audience.groups, groupId, next) } }))}</React.Fragment>; })}
+            {[...groupGrants.keys()].map(groupId => { const key = `group:${groupId}`; const mode = groupGrants.get(groupId) ?? null; const title = audienceNameOf(key) ?? t('teams.credentials.limits.unknownSubject'); return <React.Fragment key={key}><Item testID={`team-credential-create-audience-group:${groupId}`} title={title} detail={mode ? deliveryModeLabel(mode) : t('teams.credentials.audience.none')} disabled={busy} onPress={() => setExpanded(expanded === key ? null : key)} showChevron={false} />{chooser(key, title, mode, (draft, next) => ({ ...draft, audience: { ...draft.audience, groups: withAudienceEntry(draft.audience.groups, groupId, next) } }))}</React.Fragment>; })}
             {[...memberGrants.keys()].map(membershipId => { const key = `member:${membershipId}`; const title = pickedNames.get(`member:${membershipId}`) ?? t('teams.credentials.limits.unknownSubject'); const mode = memberGrants.get(membershipId) ?? null; return <React.Fragment key={key}><Item testID={`team-credential-create-audience-member:${membershipId}`} title={title} detail={mode ? deliveryModeLabel(mode) : t('teams.credentials.audience.none')} disabled={busy} onPress={() => setExpanded(expanded === key ? null : key)} showChevron={false} />{chooser(key, title, mode, (draft, next) => ({ ...draft, audience: { ...draft.audience, members: withAudienceEntry(draft.audience.members, membershipId, next) } }))}</React.Fragment>; })}
             {/* Both directories are paged and neither is searchable inline, so
                 reaching someone past the first page is the chooser's job. */}
@@ -446,7 +460,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         </ItemGroup> : null}
         {managesResources ? needsBroker ? <ItemGroup title={t('teams.credentials.limits.title')} description={hasLimit && pendingLimit === null ? t('teams.credentials.limits.maximumInvalid') : t('teams.credentials.limits.overshoot')}>
             {TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS.map(kind => <Item key={kind} testID={`team-credential-create-limit-subject:${kind}`} title={limitSubjectKindLabel(kind)} selected={limitDraft.subjectKind === kind} disabled={busy} onPress={() => { setLimitSubjectName(null); setLimitSubjectMembershipId(null); setLimitDraft(current => ({ ...current, subjectKind: kind, subjectId: '' })); }} showChevron={false} />)}
-            {limitDraft.subjectKind === 'team_group' && limitDraft.subjectId ? <Item testID={`team-credential-create-limit-group:${limitDraft.subjectId}`} title={limitSubjectName ?? t('teams.credentials.limits.unknownSubject')} selected disabled={busy} onPress={() => { setLimitSubjectName(null); setLimitDraft(current => ({ ...current, subjectId: '' })); }} showChevron={false} /> : null}
+            {limitDraft.subjectKind === 'team_group' && limitDraft.subjectId ? <Item testID={`team-credential-create-limit-group:${limitDraft.subjectId}`} title={lockedGroupTitle(limitDraft.subjectId) ?? limitSubjectName ?? t('teams.credentials.limits.unknownSubject')} selected disabled={busy} onPress={() => { setLimitSubjectName(null); setLimitDraft(current => ({ ...current, subjectId: '' })); }} showChevron={false} /> : null}
             {limitDraft.subjectKind === 'team_group' ? <TeamCredentialAudiencePicker scope={context.scope} address={context.address} excludedGroupIds={limitDraft.subjectId ? [limitDraft.subjectId] : []} excludedMemberIds={[]} allowedKinds={['group']} label={t('teams.credentials.limits.subject.group')} disabled={busy} onChoose={principal => { if (principal.kind !== 'group') return; setLimitSubjectName(principal.name); setLimitDraft(current => ({ ...current, subjectId: principal.id })); }} testID="team-credential-create-limit-group-choose" /> : null}
             {limitDraft.subjectKind === 'team_member' && limitDraft.subjectId ? <Item testID={`team-credential-create-limit-member:${limitDraft.subjectId}`} title={limitSubjectName ?? t('teams.credentials.limits.unknownSubject')} selected disabled={busy} onPress={() => { setLimitSubjectName(null); setLimitSubjectMembershipId(null); setLimitDraft(current => ({ ...current, subjectId: '' })); }} showChevron={false} /> : null}
             {limitDraft.subjectKind === 'team_member' ? <TeamCredentialAudiencePicker scope={context.scope} address={context.address} excludedGroupIds={[]} excludedMemberIds={limitSubjectMembershipId ? [limitSubjectMembershipId] : []} allowedKinds={['member']} label={t('teams.credentials.limits.subject.member')} disabled={busy} onChoose={principal => { if (principal.kind !== 'member') return; setLimitSubjectName(principal.name); setLimitSubjectMembershipId(principal.id); setLimitDraft(current => ({ ...current, subjectId: principal.accountId })); }} testID="team-credential-create-limit-member-choose" /> : null}
@@ -464,7 +478,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
             {managesResources ? <><Item testID="team-credential-create-review-broker" title={t('teams.credentials.detail.brokerLabel')} detail={teamCredentialBrokerPlacementDraftLabel({ serverId: context.scope.serverId, placement, brokerPresentation: sources.brokerPresentation, pickerRows: machineAdministrationRows, poolDisplayNames: brokerPoolDisplayNames })} showChevron={false} />
             <Item testID="team-credential-create-review-use-policy" title={t('teams.credentials.usePolicy.label')} detail={sessionUsePolicyLabel(usePolicy)} showChevron={false} />
             <Item testID="team-credential-create-review-audience" title={t('teams.credentials.detail.access')} detail={grants.length === 0 ? t('teams.credentials.audience.none') : allMembers ? `${t('teams.credentials.audience.everyone')}: ${deliveryModeLabel(allMembers)}` : t('teams.credentials.audience.limitsNote')} showChevron={false} />
-            {[...groupGrants].map(([groupId, mode]) => <Item key={`review-group:${groupId}`} title={pickedNames.get(`group:${groupId}`) ?? t('teams.credentials.limits.unknownSubject')} detail={deliveryModeLabel(mode)} showChevron={false} />)}
+            {[...groupGrants].map(([groupId, mode]) => <Item key={`review-group:${groupId}`} title={audienceNameOf(`group:${groupId}`) ?? t('teams.credentials.limits.unknownSubject')} detail={deliveryModeLabel(mode)} showChevron={false} />)}
             {[...memberGrants].map(([membershipId, mode]) => <Item key={`review-member:${membershipId}`} title={pickedNames.get(`member:${membershipId}`) ?? t('teams.credentials.limits.unknownSubject')} detail={deliveryModeLabel(mode)} showChevron={false} />)}
             <Item testID="team-credential-create-review-request-policy" title={t('teams.credentials.requestPolicy.title')} detail={requestPolicy === null ? t('teams.credentials.requestPolicy.protocolsAny') : requestPolicy.allowedProtocolKinds?.map(requestProtocolKindLabel).join(' · ') ?? t('teams.credentials.requestPolicy.protocolsAny')} showChevron={false} />
             {requestPolicy !== null ? <>
@@ -485,7 +499,7 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
                         const confirmedByPresentUser = needsTeamCredentialDisclosureConfirmation(resourceDraft.draft, resourceDraft.baseline);
                         if (currentTargetKey.current !== requestedTargetKey) return;
                         if (confirmedByPresentUser && !await confirmTeamCredentialDisclosure(
-                            teamCredentialDisclosureRecipients(resourceDraft.draft, key => pickedNames.get(key)),
+                            teamCredentialDisclosureRecipients(resourceDraft.draft, audienceNameOf),
                         )) return;
                         if (currentTargetKey.current !== requestedTargetKey) return;
                         const outcome = await submitTeamCredentialOffer({ ...(confirmedByPresentUser ? { confirmedByPresentUser: true } : {}), scope: context.scope, address: context.address, resourceId: requestId.current, name, source: selected.candidate.source, share, deliveryPolicy: { preferredAllowedModes: [...deliveryPolicy.preferredAllowedModes] }, sessionUsePolicy: managesResources ? usePolicy : 'personal_allowed', brokerPlacement: placement, requestPolicy, allMembersAllowedRoutes: managesResources && allMembers ? [...allMembers] : null, groupGrants: managesResources ? [...groupGrants].map(([teamGroupId, allowedRoutes]) => ({ teamGroupId, allowedRoutes: [...allowedRoutes] })) : [], memberGrants: managesResources ? [...memberGrants].map(([teamMembershipId, allowedRoutes]) => ({ teamMembershipId, allowedRoutes: [...allowedRoutes] })) : [], usageLimits: managesResources ? usageLimits : [], handlers: { onApprovalSucceeded: summary => { if (currentTargetKey.current === requestedTargetKey) { allowSavedNavigation(); router.replace(teamCredentialDetailPath(context.address, summary.id)); } }, onApprovalFailed: code => { if (currentTargetKey.current === requestedTargetKey) refused(code, credentialApprovalFailureMessage(code)); } } });
