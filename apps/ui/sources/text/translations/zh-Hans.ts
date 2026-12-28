@@ -2019,7 +2019,7 @@ export const zhHans: TranslationStructure = {
             agents: '同时运行的智能体',
             agentsSub: '正在进行的智能体回合',
             workflows: '同时运行的工作流',
-            workflowsSub: '自动化运行',
+            workflowsSub: '工作流运行',
             voiceAtOnce: '同时语音',
             voiceAtOnceSub: '实时语音对话',
             backupVault: 'Backup Vault',

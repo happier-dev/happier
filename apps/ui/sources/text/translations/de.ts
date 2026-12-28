@@ -1784,7 +1784,7 @@ export const de: TranslationStructure = {
             agents: 'Gleichzeitig arbeitende Agents',
             agentsSub: 'Gerade laufende Agent-Durchläufe',
             workflows: 'Gleichzeitige Workflow-Läufe',
-            workflowsSub: 'Automatisierungsläufe',
+            workflowsSub: 'Workflow-Ausführungen',
             voiceAtOnce: 'Gleichzeitige Voice-Gespräche',
             voiceAtOnceSub: 'Live-Sprachgespräche',
             backupVault: 'Backup Vault',

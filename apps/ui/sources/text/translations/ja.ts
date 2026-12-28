@@ -2003,7 +2003,7 @@ export const ja: TranslationStructure = {
             agents: '同時に動くエージェント',
             agentsSub: '実行中のエージェントのターン',
             workflows: '同時実行のワークフロー',
-            workflowsSub: '自動化の実行',
+            workflowsSub: 'ワークフローの実行',
             voiceAtOnce: '同時の音声',
             voiceAtOnceSub: 'ライブ音声会話',
             backupVault: 'Backup Vault',

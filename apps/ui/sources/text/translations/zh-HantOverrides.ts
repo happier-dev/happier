@@ -1911,7 +1911,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             agents: '同時運作的智慧代理',
             agentsSub: '正在進行的代理回合',
             workflows: '同時執行的工作流程',
-            workflowsSub: '自動化執行',
+            workflowsSub: '工作流程執行',
             voiceAtOnce: '同時語音',
             voiceAtOnceSub: '即時語音對話',
             backupVault: 'Backup Vault',

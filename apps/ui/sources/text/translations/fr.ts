@@ -1967,7 +1967,7 @@ export const fr: TranslationStructure = {
             agents: 'Agents actifs en même temps',
             agentsSub: 'Tours d’agent en cours',
             workflows: 'Exécutions de workflows simultanées',
-            workflowsSub: 'Exécutions d’automatisations',
+            workflowsSub: 'Exécutions de workflows',
             voiceAtOnce: 'Voix simultanée',
             voiceAtOnceSub: 'Conversations vocales en direct',
             backupVault: 'Backup Vault',

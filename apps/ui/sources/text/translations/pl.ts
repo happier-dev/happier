@@ -2037,7 +2037,7 @@ export const pl: TranslationStructure = {
             agents: 'Agenci pracujący jednocześnie',
             agentsSub: 'Trwające tury agentów',
             workflows: 'Jednoczesne uruchomienia workflow',
-            workflowsSub: 'Uruchomienia automatyzacji',
+            workflowsSub: 'Uruchomienia przepływów pracy',
             voiceAtOnce: 'Głos jednocześnie',
             voiceAtOnceSub: 'Rozmowy głosowe na żywo',
             backupVault: 'Backup Vault',

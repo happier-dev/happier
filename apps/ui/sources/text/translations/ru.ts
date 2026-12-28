@@ -2038,7 +2038,7 @@ export const ru: TranslationStructure = {
             agents: 'Агенты, работающие одновременно',
             agentsSub: 'Текущие ходы агентов',
             workflows: 'Одновременные запуски процессов',
-            workflowsSub: 'Запуски автоматизаций',
+            workflowsSub: 'Запуски рабочих процессов',
             voiceAtOnce: 'Голос одновременно',
             voiceAtOnceSub: 'Голосовые разговоры в реальном времени',
             backupVault: 'Backup Vault',

@@ -1986,7 +1986,7 @@ export const ca: TranslationStructure = {
             agents: 'Agents treballant alhora',
             agentsSub: 'Torns d’agent en curs',
             workflows: 'Execucions de fluxos alhora',
-            workflowsSub: 'Execucions d’automatitzacions',
+            workflowsSub: 'Execucions de fluxos de treball',
             voiceAtOnce: 'Veu alhora',
             voiceAtOnceSub: 'Converses de veu en directe',
             backupVault: 'Backup Vault',

@@ -27306,7 +27306,7 @@ const enPlanSurface = {
             agents: 'Agents working at once',
             agentsSub: 'Agent turns running now',
             workflows: 'Workflow runs at once',
-            workflowsSub: 'Automation runs',
+            workflowsSub: 'Workflow runs',
             voiceAtOnce: 'Voice at once',
             voiceAtOnceSub: 'Live voice conversations',
             backupVault: 'Backup Vault',

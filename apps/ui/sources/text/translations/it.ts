@@ -2019,7 +2019,7 @@ export const it: TranslationStructure = {
             agents: 'Agenti attivi insieme',
             agentsSub: 'Turni degli agenti in corso',
             workflows: 'Esecuzioni di workflow insieme',
-            workflowsSub: 'Esecuzioni di automazioni',
+            workflowsSub: 'Esecuzioni dei workflow',
             voiceAtOnce: 'Voce insieme',
             voiceAtOnceSub: 'Conversazioni vocali dal vivo',
             backupVault: 'Backup Vault',
