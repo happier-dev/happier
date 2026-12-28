@@ -20,6 +20,7 @@ import { readHomeEnrollmentCarrierFailure, type HomeEnrollmentCarrierFailure } f
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { borrowServerHttpRuntimeHomeTunnel } from '@/api/client/serverHttpBaseUrl';
 import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { logger } from '@/ui/logger';
 import { requireCliIrohNative } from '@/packagedRuntime/installables/resolveCliIrohNative';
 import type { TerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentClient';
 
@@ -36,6 +37,15 @@ export type AcquiredTerminalAuthEnrollmentRuntime =
       error: unknown;
       carrierFailure: HomeEnrollmentCarrierFailure;
     }>;
+
+export async function closeTerminalAuthEnrollmentRuntime(
+  acquired: Extract<AcquiredTerminalAuthEnrollmentRuntime, { ok: true }>,
+  operation: string,
+): Promise<void> {
+  await acquired.close().catch(() => {
+    logger.warn(`Failed to release the Home connection after ${operation}.`);
+  });
+}
 
 type TerminalAuthEnrollmentRuntimeDeps = Readonly<{
   createSession(input: Readonly<{ keylessEndpoint: 'account_client'; relayPolicy?: 'automatic' | 'disabled'; relayUrls?: readonly string[] }>): Promise<NodeIrohHomeTunnelSession>;

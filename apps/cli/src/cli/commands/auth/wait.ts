@@ -28,7 +28,7 @@ import {
   removeProtectedLocalStateFile,
 } from '@/utils/fs/protectedLocalState';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveRetainedCliHomeEnrollmentTarget } from '@/server/homeTarget';
-import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
   claimTerminalAuthRequest,
   readTerminalAuthRequestStatus,
@@ -429,6 +429,6 @@ export async function handleAuthWait(argsRaw: string[], signal?: AbortSignal): P
     await waitForPollInterval(pollIntervalMs, signal);
     }
   } finally {
-    await acquired.close();
+    await closeTerminalAuthEnrollmentRuntime(acquired, 'waiting for terminal approval');
   }
 }

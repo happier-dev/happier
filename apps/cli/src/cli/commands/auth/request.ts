@@ -20,7 +20,7 @@ import {
 } from '@/utils/fs/protectedLocalState';
 import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
 import { describeThisComputer } from '@/auth/describeThisComputer';
-import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import {
   createTerminalAuthRequest,
   verifyTerminalAuthEnrollmentRuntime,
@@ -215,6 +215,6 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
       stateFile: statePath,
     });
   } finally {
-    await acquired.close();
+    await closeTerminalAuthEnrollmentRuntime(acquired, 'requesting terminal approval');
   }
 }

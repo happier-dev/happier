@@ -21,7 +21,7 @@ import {
   resolveAuthenticatedExactHomeConnectionDescriptorObservation,
   verifyTerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
-import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
+import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { completeFullPairing, completeRestrictedPairing, registerAndPersistRestrictedBootstrapEnrollment, verifyHostedPlainBootstrapEnrollment, verifyRestrictedBootstrapEnrollment } from '@/auth/restrictedBootstrapEnrollment';
 import {
@@ -418,6 +418,6 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
       });
     }
   } finally {
-    await acquired.close();
+    await closeTerminalAuthEnrollmentRuntime(acquired, 'remote enrollment');
   }
 }
