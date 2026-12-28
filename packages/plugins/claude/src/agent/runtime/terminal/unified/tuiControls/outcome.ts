@@ -118,9 +118,16 @@ function aggregateStatus(changes: readonly RuntimeConfigChangeOutcome[]): Runtim
   return 'applied';
 }
 
-function aggregateTiming(changes: readonly RuntimeConfigChangeOutcome[]): RuntimeConfigOutcomeTimingV1 | undefined {
+function aggregateTiming(
+  status: RuntimeConfigOutcomeStatusV1,
+  changes: readonly RuntimeConfigChangeOutcome[],
+): RuntimeConfigOutcomeTimingV1 | undefined {
   if (changes.length === 0) return 'not_applicable';
   if (changes.length === 1) return changes[0].timing;
+  if (status === 'applied') {
+    const deferred = changes.find((change) => change.status === 'applied' && isDeferredTiming(change.timing));
+    if (deferred) return deferred.timing;
+  }
   const allApplied = changes.every((c) => c.status === 'applied');
   if (!allApplied) return undefined;
   const timings = new Set(changes.map((c) => c.timing));
@@ -148,7 +155,7 @@ export function aggregateApplyOutcome(
   changes: readonly RuntimeConfigChangeOutcome[],
 ): RuntimeConfigApplyOutcome {
   const status = aggregateStatus(changes);
-  const timing = aggregateTiming(changes);
+  const timing = aggregateTiming(status, changes);
   const promptMayProceed = !changes.some(isRuntimeConfigChangePromptBlocking);
   return {
     status,

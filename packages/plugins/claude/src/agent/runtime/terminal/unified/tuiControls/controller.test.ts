@@ -70,6 +70,24 @@ describe('createClaudeUnifiedTuiControlController — ordering and aggregation',
     expect(port.sentLiteral.some((t) => t.startsWith('/permissions'))).toBe(false);
   });
 
+  it.each([true, false])('preserves the timing of effort when the model is already applied (effort deferred: %s)', async (deferred) => {
+    const port = createFakeControlPort({
+      captures: [IDLE, IDLE, MODEL_OK, ...(deferred ? [GENERATING] : [IDLE, IDLE, EFFORT_OK])],
+    });
+    const controller = await controllerFor(port);
+    const outcome = await controller.applyDesiredRuntimeConfig({
+      desired: { model: 'sonnet', reasoningEffort: 'high' }, reason: 'out_of_band',
+    });
+    expect(outcome).toMatchObject({
+      status: 'applied', timing: deferred ? 'next_idle' : 'current_window', promptMayProceed: !deferred,
+      changes: [
+        { key: 'model', timing: 'current_window', effective: 'Sonnet 4.6' },
+        deferred ? { key: 'reasoningEffort', timing: 'next_idle' }
+          : { key: 'reasoningEffort', timing: 'current_window', effective: 'high' },
+      ],
+    });
+  });
+
   it('maps plan mode onto the sessionMode change key', async () => {
     const port = createFakeControlPort({ captures: [['╭─╮', '│ >│', '╰─╯', '  ⏸ plan mode on (shift+tab to cycle)'].join('\n')] });
     const controller = await controllerFor(port);
