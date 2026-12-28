@@ -17,14 +17,15 @@ const definitionMetadata = z.extend(SavedDatabaseQueryRefV1Schema, {
     label: id,
     connectionRef: DatabaseConnectionRefV1Schema,
     parameters: z.array(z.strictObject({ name: id, defaultValue: z.optional(DatabaseValueV1Schema) })),
-    visibility: z.enum(['private', 'shared']),
 });
-export const SavedDatabaseQueryRevisionContentV1Schema = z.extend(definitionMetadata, { sql: id });
+const visibility = z.enum(['private', 'shared']);
+export const SavedDatabaseQueryRevisionContentV1Schema = z.extend(definitionMetadata, { visibility, sql: id });
 export const SavedDatabaseQueryV1Schema = z.extend(SavedDatabaseQueryRevisionContentV1Schema, {
     certification: z.optional(z.strictObject({ revision, certifierAccountId: id, certifiedAtMs: time })),
     deprecatedAtMs: z.optional(time),
 });
 export const SavedDatabaseQueryReadResultV1Schema = z.extend(definitionMetadata, {
+    visibility: z.optional(visibility),
     status: SavedDatabaseQueryTrustStatusV1Schema, sql: z.optional(id),
     access: z.enum(['owner', 'edit', 'view']),
     verifiedByAccountId: z.optional(id),

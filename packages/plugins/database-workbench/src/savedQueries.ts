@@ -93,10 +93,17 @@ function queryAccount(context: AccountDataContext) {
     return { collection, accountId: owner.accountId };
 }
 
-function projectSavedDatabaseQuery({ value, contentDigest, status, statusEvent, access }: AssembledRevision, includeSql = false): SavedDatabaseQueryReadResultV1 {
-    const { sql, ...definition } = value;
+type QueryVisibility = SavedDatabaseQueryReadResultV1['visibility'];
+
+function projectSavedDatabaseQuery(
+    { value, contentDigest, status, statusEvent, access }: AssembledRevision,
+    { includeSql = false, visibility = access === 'owner' ? undefined : 'shared' }: {
+        includeSql?: boolean; visibility?: QueryVisibility;
+    } = {},
+): SavedDatabaseQueryReadResultV1 {
+    const { sql, visibility: _storedVisibility, ...definition } = value;
     // The recorded verifier has the same trust as the editor-writable status event.
-    return { ...definition, contentDigest, status, access, ...(includeSql ? { sql } : {}),
+    return { ...definition, contentDigest, status, access, ...(includeSql ? { sql } : {}), ...(visibility ? { visibility } : {}),
         ...(access !== 'view' && statusEvent?.kind === 'verified' ? { verifiedByAccountId: statusEvent.byAccountId } : {}) };
 }
 
@@ -146,6 +153,15 @@ async function grantQueryView(
     }, { signal });
 }
 
+async function readOwnedQueryVisibility(collection: QueryCollection, rowId: string, signal: AbortSignal): Promise<QueryVisibility> {
+    try {
+        const { grants } = await collection.sharing.listGrants(rowId, { signal });
+        return grants.length > 0 ? 'shared' : 'private';
+    } catch {
+        return undefined;
+    }
+}
+
 async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: AccountDataContext) {
     const { collection, accountId } = queryAccount(context);
     if (accountId === ref.ownerAccountId) {
@@ -153,7 +169,7 @@ async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: A
     }
     const row = await collection.sharing.get({ ownerAccountId: ref.ownerAccountId, rowId: ref.rowId }, { signal: context.signal });
     const revision = requireRevision(row, row.ownerAccountId, sharedQueryAccess(row), ref);
-    return { collection, accountId, row, revision: { ...revision, value: { ...revision.value, visibility: 'shared' as const } } };
+    return { collection, accountId, row, revision };
 }
 
 async function editableRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: AccountDataContext) {
@@ -232,7 +248,7 @@ async function latestQueryRevision(
                 ? assembleRevision(row, row.ownerAccountId, sharedQueryAccess(row))
                 : assembleRevision(row, accountId, 'owner');
             if (candidate?.value.ownerAccountId === ownerAccountId && (status === undefined || candidate.status === status)) {
-                selected = shared ? { ...candidate, value: { ...candidate.value, visibility: 'shared' } } : candidate;
+                selected = candidate;
             }
         }
         cursor = page.nextCursor;
@@ -258,10 +274,13 @@ export const readSavedDatabaseQueryAction = {
         if (isEditRevisionRead(read)) {
             const { collection, accountId } = queryAccount(context);
             const admitted = await ownedRevision(collection, accountId, read.preferLatestForEditing, context.signal);
-            return projectSavedDatabaseQuery(await latestQueryRevision({ collection, accountId, ...admitted }, context.signal), true);
+            return projectSavedDatabaseQuery(await latestQueryRevision({ collection, accountId, ...admitted }, context.signal), { includeSql: true });
         }
-        const { revision } = await readRevisionForRequester(read, context);
-        return projectSavedDatabaseQuery(revision, true);
+        const { collection, accountId, row, revision } = await readRevisionForRequester(read, context);
+        const visibility = accountId === read.ownerAccountId
+            ? await readOwnedQueryVisibility(collection, row.rowId, context.signal)
+            : 'shared';
+        return projectSavedDatabaseQuery(revision, { includeSql: true, visibility });
     },
     async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: AccountDataContext) {
         const read = input as ReadQueryInput;
@@ -294,6 +313,13 @@ const listQueriesResult = defineProtocolObject({
     unavailable: defineProtocolLiteral(true).optional(),
 }, closed);
 
+const queryReadResultSchema = SavedDatabaseQueryReadResultV1Schema.jsonSchema;
+const saveQueryResultSchema = {
+    ...queryReadResultSchema,
+    properties: { ...queryReadResultSchema.properties, shareApplied: { type: 'boolean' as const } },
+};
+export type SaveSavedDatabaseQueryResult = SavedDatabaseQueryReadResultV1 & { shareApplied?: boolean };
+
 export const saveSavedDatabaseQueryAction = {
     ...queryAction,
     title: { key: 'plugins.database.actions.queries.save', fallback: 'Save a draft query revision' }, changesAccount: true,
@@ -302,9 +328,9 @@ export const saveSavedDatabaseQueryAction = {
         variant: { when: { op: 'truthy' as const, path: 'audience' }, title: { key: 'plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion', fallback: 'Share this saved query for viewing?' }, inputFields: queryAudienceFields } },
     confirmationWhen: { presentUserUi: false },
     inputSchema: saveQueryInput,
-    resultSchema: SavedDatabaseQueryReadResultV1Schema,
+    resultSchema: saveQueryResultSchema,
     secretInputPaths: ['sql', 'parameters.[].defaultValue.value'],
-    async run(input: JsonValue, context: AccountDataContext): Promise<SavedDatabaseQueryReadResultV1> {
+    async run(input: JsonValue, context: AccountDataContext): Promise<SaveSavedDatabaseQueryResult> {
         const { previous, audience, ...editable } = input as ReturnType<typeof saveQueryInput.parse>;
         // Approval is chosen per Action: an agent that may save a private draft has not been given sharing. It uses Share.
         if (audience && resolveDatabaseRequesterKindV1(context) !== 'person') {
@@ -351,14 +377,17 @@ export const saveSavedDatabaseQueryAction = {
         } else {
             savedRow = await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
         }
-        if (!audience || !savedRow) return projectSavedDatabaseQuery(saved);
-        try {
-            await grantQueryView(collection, savedRow, audience, context.signal);
-        } catch {
-            // The revision is saved either way; it stays private and the Share Action reports why a new try fails.
-            return projectSavedDatabaseQuery(saved);
+        let shareApplied = false;
+        if (audience && savedRow) {
+            try {
+                await grantQueryView(collection, savedRow, audience, context.signal);
+                shareApplied = true;
+            } catch {
+                // The revision is saved either way. The Share Action can report why a new try fails.
+            }
         }
-        return projectSavedDatabaseQuery({ ...saved, value: { ...saved.value, visibility: 'shared' } });
+        const visibility = await readOwnedQueryVisibility(collection, saved.value.rowId, context.signal);
+        return { ...projectSavedDatabaseQuery(saved, { visibility }), ...(audience ? { shareApplied } : {}) };
     },
 } satisfies PluginActionDefinition;
 
@@ -489,7 +518,7 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
             reportUnavailable({ ownerAccountId, rowId: row.rowId });
             return [];
         }
-        return [projectSavedDatabaseQuery(shared ? { ...revision, value: { ...revision.value, visibility: 'shared' } } : revision)];
+        return [projectSavedDatabaseQuery(revision, { visibility: shared ? 'shared' : undefined })];
     });
     return {
         queries,

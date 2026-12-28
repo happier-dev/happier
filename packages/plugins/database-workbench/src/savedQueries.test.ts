@@ -25,7 +25,7 @@ import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import {
     readSavedDatabaseQueryAction, savedDatabaseQueries, saveSavedDatabaseQueryAction,
     createVerifySavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, shareSavedDatabaseQueryAction,
-    listSavedDatabaseQueriesAction,
+    listSavedDatabaseQueriesAction, type SaveSavedDatabaseQueryResult,
 } from './savedQueries.js';
 
 const plugin = definePlugin({
@@ -276,8 +276,9 @@ describe('saved database query read Action', () => {
         const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
         const get = vi.fn(collection.get);
         const grants: { rowId: string; expectedRevision: number; actualRevision: number }[] = [];
+        const appliedGrants = new Map<string, Awaited<ReturnType<QueryCollection['sharing']['listGrants']>>['grants'][number]>();
         let renameBeforeGrant = false;
-        const setGrant: QueryCollection['sharing']['setGrant'] = async (rowId, { principal, expectedRevision }) => {
+        const setGrant: QueryCollection['sharing']['setGrant'] = async (rowId, { principal, accessLevel, expectedRevision }) => {
             const row = await collection.get(rowId);
             if (!row) throw new Error('The grant addressed an absent row');
             const current = renameBeforeGrant
@@ -286,9 +287,15 @@ describe('saved database query read Action', () => {
             expect(principal).toEqual({ kind: 'team', teamId: 'analytics' });
             grants.push({ rowId, expectedRevision, actualRevision: current.revision });
             if (expectedRevision !== current.revision) throw new PluginError({ code: 'plugin_collection_conflict' });
+            appliedGrants.set(rowId, { principal, accessLevel, createdByAccountId: 'owner', createdAt: 0, display: { name: null } });
             return { changed: true };
         };
-        const shared = { ...collection, get, sharing: { ...collection.sharing, setGrant } };
+        const shared: QueryCollection = { ...collection, get, sharing: { ...collection.sharing, setGrant,
+            async listGrants(rowId) {
+                const grant = appliedGrants.get(rowId);
+                return { ownerAccountId: 'owner', access: 'owner', grants: grant ? [grant] : [] };
+            },
+        } };
         const account: PluginAccountStorageScope = {
             get kv(): never { throw new Error('Saved queries must not read account KV'); },
             collection: declared => resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, shared),
@@ -298,10 +305,10 @@ describe('saved database query read Action', () => {
         const person = { requesterAccount: { accountId: 'owner' }, authority: 'present_user', agentCaller: false } as const;
         const audience = { kind: 'team', teamId: 'analytics' } as const;
         const save = async (label: string, previous?: { ownerAccountId: string; rowId: string; revision: number }, sql = 'select 1') =>
-            SavedDatabaseQueryReadResultV1Schema.parse(await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+            await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
                 label, sql, parameters: [], connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' },
                 audience, ...(previous ? { previous } : {}),
-            }, person));
+            }, person) as SaveSavedDatabaseQueryResult;
         try {
             const reads: number[] = [];
             const first = await save('Sales');
@@ -321,8 +328,10 @@ describe('saved database query read Action', () => {
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, { query: editedRef, audience }, person))
                 .resolves.toEqual({ ok: true });
             reads.push(get.mock.calls.length);
-            expect([first, renamed, unchanged, edited].map(row => row.visibility)).toEqual(Array(4).fill('shared'));
-            expect(conflicted).toMatchObject({ rowId: edited.rowId, visibility: 'private' });
+            for (const result of [first, renamed, unchanged, edited]) {
+                expect(result).toMatchObject({ visibility: 'shared', shareApplied: true });
+            }
+            expect(conflicted).toMatchObject({ rowId: edited.rowId, visibility: 'shared', shareApplied: false });
             expect(grants).toEqual([
                 { rowId: first.rowId, expectedRevision: 1, actualRevision: 1 },
                 { rowId: first.rowId, expectedRevision: 2, actualRevision: 2 },
@@ -332,6 +341,67 @@ describe('saved database query read Action', () => {
                 { rowId: edited.rowId, expectedRevision: 3, actualRevision: 3 },
             ]);
             expect(reads.map((count, index) => count - (reads[index - 1] ?? 0))).toEqual([0, 1, 1, 1, 1, 1]);
+        } finally { await kit.dispose(); }
+    });
+
+    it('reports the current Team grants for one owner revision independently of the requested share', async () => {
+        const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
+        const analytics = { kind: 'team', teamId: 'analytics' } as const;
+        const finance = { kind: 'team', teamId: 'finance' } as const;
+        type Grant = Awaited<ReturnType<QueryCollection['sharing']['listGrants']>>['grants'][number];
+        const grants = new Map<string, Grant>();
+        const listGrants = vi.fn<QueryCollection['sharing']['listGrants']>(async rowId => {
+            const grant = grants.get(rowId);
+            return { ownerAccountId: 'owner', access: 'owner', grants: grant ? [grant] : [] };
+        });
+        const scoped: QueryCollection = { ...collection, sharing: { ...collection.sharing, listGrants,
+            async setGrant(rowId, { principal, accessLevel }) {
+                if (principal.kind === 'team' && principal.teamId === finance.teamId)
+                    throw new PluginError({ code: 'collection_unavailable' });
+                grants.set(rowId, { principal, accessLevel, createdByAccountId: 'owner', createdAt: 0, display: { name: null } });
+                return { changed: true };
+            },
+            async revokeGrant(rowId, { principal }) {
+                return { changed: principal.kind === 'team' && principal.teamId === analytics.teamId && grants.delete(rowId) };
+            },
+        } };
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection: declared => resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, scoped),
+        };
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        const owner = { requesterAccount: { accountId: 'owner' }, authority: 'present_user', agentCaller: false } as const;
+        const input = { label: 'Daily sales', sql: 'select 1', parameters: [],
+            connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' } };
+        try {
+            const saved = SavedDatabaseQueryReadResultV1Schema.parse(await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, input, owner));
+            const query = { ownerAccountId: saved.ownerAccountId, rowId: saved.rowId, revision: saved.revision };
+            const read = () => kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, query, owner);
+            const rename = (label: string, audience?: typeof finance) => kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, {
+                ...input, previous: query, label, ...(audience ? { audience } : {}),
+            }, owner);
+            expect.soft(saved).toMatchObject({ visibility: 'private' });
+            await kit.invokeAction(SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1, { query, audience: analytics }, owner);
+            expect.soft(await read()).toMatchObject({ visibility: 'shared' });
+            const listed = await kit.invokeAction(SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, {}, owner);
+            expect.soft(listed).toMatchObject({ queries: [{ rowId: query.rowId }] });
+            expect.soft(listed).not.toHaveProperty('queries.0.visibility');
+            expect.soft(await rename('Sales')).toMatchObject({ rowId: query.rowId, visibility: 'shared' });
+            const failedShare = await rename('Weekly sales', finance);
+            expect.soft(failedShare).toMatchObject({ rowId: query.rowId, visibility: 'shared', shareApplied: false });
+            const saveResultSchema = plugin.manifest.contributes.actions?.find(
+                action => action.id === SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
+            )?.resultSchema;
+            if (!saveResultSchema) throw new Error('Expected the declared Save result schema');
+            expect.soft(isValidPluginJsonSchemaValue(compilePluginJsonSchema(saveResultSchema), failedShare)).toBe(true);
+            await scoped.sharing.revokeGrant(query.rowId, { principal: analytics });
+            expect.soft(await read()).toMatchObject({ visibility: 'private' });
+            listGrants.mockRejectedValueOnce(new PluginError({ code: 'collection_unavailable' }));
+            const unavailable = await read();
+            expect.soft(unavailable).toMatchObject({ rowId: query.rowId, sql: input.sql });
+            expect.soft(unavailable).not.toHaveProperty('visibility');
+            expect.soft(listGrants.mock.calls.map(([rowId]) => rowId)).toEqual(Array(6).fill(query.rowId));
         } finally { await kit.dispose(); }
     });
 
@@ -372,7 +442,11 @@ describe('saved database query read Action', () => {
         await storeRevision(owner, corrected);
         const teamGrants = new Map<string, string>();
         const repair = { preferLatestVerifiedFor: ref };
-        const read = async (accountId: string, agentCaller: boolean, input: typeof ref | typeof repair = ref) => {
+        const invoke = async (
+            accountId: string, agentCaller: boolean,
+            action: typeof SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1 | typeof SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
+            input: typeof ref | typeof repair | { teamId: string },
+        ) => {
             const { collection } = createWorkbenchAccountCollectionFixture({ definition: savedDatabaseQueries, pluginId: plugin.manifest.id });
             const account: PluginAccountStorageScope = {
                 get kv(): never { throw new Error('Saved queries must not read account KV'); },
@@ -386,8 +460,7 @@ describe('saved database query read Action', () => {
                             return { ...admitted, ownerAccountId: ref.ownerAccountId, access: 'view' as const };
                         },
                         async sharedWithMe({ query }: Parameters<typeof collection.sharing.sharedWithMe>[0] = {}) {
-                            if (!query) throw new Error('Expected the query revision range');
-                            const page = await owner.query(query);
+                            const page = await owner.query(query ?? { index: 'by-row', order: 'asc' });
                             return { ...page, rows: page.rows.flatMap(row =>
                                 accountId === 'viewer' && teamGrants.get(row.rowId) === 'analytics'
                                     ? [{ ...row, ownerAccountId: ref.ownerAccountId, access: 'view' as const }] : []) };
@@ -399,11 +472,13 @@ describe('saved database query read Action', () => {
             const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
                 services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
             try {
-                return await kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, input, {
+                return await kit.invokeAction(action, input, {
                     requesterAccount: { accountId }, agentCaller, ...(agentCaller ? { sessionId: 'query-session', authority: 'present_user' as const } : {}),
                 });
             } finally { await kit.dispose(); }
         };
+        const read = (accountId: string, agentCaller: boolean, input: typeof ref | typeof repair = ref) =>
+            invoke(accountId, agentCaller, SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, input);
         await expect(read('viewer', false)).rejects.toMatchObject({ code: 'collection_unavailable' });
         const ownerStorage: PluginAccountStorageScope = {
             get kv(): never { throw new Error('Saved queries must not read account KV'); },
@@ -428,6 +503,8 @@ describe('saved database query read Action', () => {
             }, { requesterAccount: { accountId: 'owner' } })).resolves.toEqual({ ok: true });
             await expect(read('viewer', false)).resolves.toMatchObject({ ...ref, status: 'verified', sql: value.sql, contentDigest });
             await expect(read('viewer', true)).resolves.toMatchObject({ ...ref, status: 'verified' });
+            await expect(invoke('viewer', false, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, { teamId: 'analytics' }))
+                .resolves.toMatchObject({ queries: [{ ...ref, access: 'view', visibility: 'shared' }] });
             await expect(read('unrelated', false)).rejects.toMatchObject({ code: 'collection_unavailable' });
             await expect(read('unrelated', false, repair)).rejects.toMatchObject({ code: 'collection_unavailable' });
             await expect(read('viewer', false, repair)).resolves.toMatchObject({ ...ref });

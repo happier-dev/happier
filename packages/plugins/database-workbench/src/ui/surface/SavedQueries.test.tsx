@@ -192,7 +192,15 @@ async function daemon(
           throw new PluginError({ code: 'collection_unavailable' });
         }
         grants.push({ rowId, grant });
-        return { ok: true } as never;
+        return { changed: true };
+      },
+      async listGrants(rowId: string) {
+        return { ownerAccountId: owner, access: 'owner' as const,
+          grants: grants.filter(grant => grant.rowId === rowId).map(({ grant }) => ({
+            principal: grant.principal, accessLevel: grant.accessLevel, createdByAccountId: owner,
+            createdAt: 0, display: { name: null },
+          })),
+        };
       },
     },
   };
@@ -2201,7 +2209,7 @@ describe('saved queries in the Console', () => {
   it('shows the existing Team audience and retains its grant when renaming a saved query', async () => {
     const { page, control, remote } = await mountConsole({
       sql: 'SELECT 7 AS week',
-      teams: [{ id: 'team-analytics', name: 'Analytics' }],
+      teams: [{ id: 'team-analytics', name: 'Analytics' }, { id: 'team-finance', name: 'Finance' }],
       readTeamPage: async (request, page) => TeamsListInputV1Schema.parse(request.input).cursor
         ? page : { items: [], nextCursor: 'later-teams' },
     });
@@ -2242,6 +2250,24 @@ describe('saved queries in the Console', () => {
     expect(remote.grants).toHaveLength(1);
     const savedRow = await remote.queryRows.get(remote.grants[0]!.rowId);
     expect(savedRow?.value.body).toMatchObject({ label: 'Weekly renamed', revision: 1 });
+
+    remote.failNextGrant();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await page.press(await page.getByRole('button', { name: 'Save query' }));
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'Who can use it: Shared with Analytics' }));
+    await act(async () => page.press(await page.getByRole('menuitemradio', { name: 'Finance, view only' })));
+    await settle();
+    await act(async () => control.press('Save query'));
+    await settle();
+    expect(await page.getByText('Saved. Now share it for viewing.')).toBeTruthy();
+    expect(remote.grants).toHaveLength(1);
+    await act(async () => control.press('Share for viewing'));
+    await settle();
+    expect(remote.grants.map(({ rowId, grant }) => ({ rowId, principal: grant.principal }))).toEqual([
+      { rowId: savedRow?.rowId, principal: { kind: 'team', teamId: 'team-analytics' } },
+      { rowId: savedRow?.rowId, principal: { kind: 'team', teamId: 'team-finance' } },
+    ]);
   });
 
   it('keeps the saved revision and offers the share again when the Team share fails', async () => {

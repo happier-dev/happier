@@ -37,7 +37,7 @@ import {
   SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
 } from '../../actionIdsSavedQueries.js';
-import { savedDatabaseQueries } from '../../savedQueries.js';
+import { savedDatabaseQueries, type SaveSavedDatabaseQueryResult } from '../../savedQueries.js';
 import {
   type useDatabaseSavedQuery,
   useDatabaseSavedQueryRecord,
@@ -106,7 +106,7 @@ function settleQuery(
   execution: PluginUiActionControlExecution,
   t: PluginTranslate,
 ):
-  | Readonly<{ kind: 'query'; query: SavedQuery }>
+  | Readonly<{ kind: 'query'; query: SavedQuery; shareApplied?: boolean }>
   | Readonly<{ kind: 'pending' | 'declined' }>
   | Readonly<{ kind: 'failed'; execution: PluginActionExecution }> {
   const settled = projectPluginActionControlExecutionV1(execution, t);
@@ -116,7 +116,8 @@ function settleQuery(
   if (isPluginActionApprovalRequestCreated(settled.result))
     return { kind: 'pending' };
   // Save, Verify and Deprecate declare the saved revision as their host-validated output.
-  return { kind: 'query', query: settled.result as SavedQuery };
+  const { shareApplied, ...query } = settled.result as SaveSavedDatabaseQueryResult;
+  return { kind: 'query', query, shareApplied };
 }
 
 export function useSavedQueryTeams(open: boolean) {
@@ -395,7 +396,7 @@ export function SaveQueryFlow(
               }
               if (settled.kind !== 'query') return;
               // The save shares it too. Only when that part failed is the share offered again.
-              props.onSaved(settled.query, statement, settled.query.visibility === 'shared' ? undefined : team);
+              props.onSaved(settled.query, statement, settled.shareApplied === false ? team : undefined);
             },
           }}
         />
