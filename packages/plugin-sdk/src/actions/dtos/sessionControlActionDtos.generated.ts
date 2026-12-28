@@ -225,6 +225,11 @@ export type SessionControlActionInputById = {
     readonly "session.status.get": {
         [x: string]: unknown;
         sessionId: SessionTargetV1<true>;
+        pendingRequest?: undefined | {
+            requestId: string;
+            turnId: string;
+            requestCreatedAt?: number | undefined;
+        };
         includeAcceptedWorkspace?: boolean | undefined;
         live?: boolean | undefined;
         readiness?: boolean | undefined;
