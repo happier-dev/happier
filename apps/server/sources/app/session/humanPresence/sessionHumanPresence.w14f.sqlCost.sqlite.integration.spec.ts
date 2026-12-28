@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { ArtifactHumanPresenceLocationV1 } from '@happier-dev/protocol/sessions';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
@@ -183,7 +184,7 @@ describe('sessionHumanPresenceService O(1) access notification & batched room/ed
             expect(replaceSummary?.ormCount ?? Infinity).toBeLessThanOrEqual(12);
 
             // A person who only keeps an Artifact open asks nothing about Sessions, so no Session access is read.
-            const artifactLocation = { artifactId: randomUUID() };
+            const artifactLocation = { kind: 'artifact', artifactId: randomUUID() } satisfies ArtifactHumanPresenceLocationV1;
             const artifactSocket = { ...editorSocket, rooms: new Set(['editor-sock', sessionHumanPresenceLocationRoom(artifactLocation)]) } as unknown as Socket;
             const { result: artifactOnly, summary: artifactSummary } = await captureSqlTelemetry(() =>
                 service.replaceVisible(artifactSocket, owner.id, [], [], [], [artifactLocation]),
