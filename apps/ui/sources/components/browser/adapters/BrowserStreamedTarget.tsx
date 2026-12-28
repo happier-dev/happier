@@ -10,7 +10,7 @@ import { useRemoteViewerActions, type RemoteViewerKeyboard } from '@happier-dev/
 import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 import type { RemoteViewerClipboardShortcut } from '@happier-dev/plugin-ui/presentation';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
-import { LiveStreamPlayer, type LiveStreamPlayerDisplayState } from '@/components/stream/LiveStreamPlayer';
+import { LiveStreamPlayer, useDisplayedFrameSize, type LiveStreamPlayerDisplayState } from '@/components/stream/LiveStreamPlayer';
 import type { LiveStreamInputGesture } from '@/sync/domains/machines/peer/mediation/stream/inputGesture';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -22,6 +22,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { t } from '@/text';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import type { BrowserDaemonControlDispatchClientResult } from '@/sync/domains/browser/control/machineRpc';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { ChromeTabEnd } from '@/sync/domains/browser/control/chromeTabEnd';
@@ -438,16 +439,19 @@ export function BrowserStreamedTarget(props: Readonly<{
     }, []);
     // The page's natural size is read only when something maps through it (viewer input, the cursor).
     const wantsPageRect = Boolean(props.runtime?.input) || Boolean(props.onPageRectChange);
-    const frameSize = useFirstFrameSize(pictureUp && wantsPageRect ? playerState?.lastFrameUrl : null, playerState?.phase);
+    const { frameSize, onImageSize } = useDisplayedFrameSize();
     const input = props.runtime?.input ?? null;
-    // The daemon's applied page size is the page's shape once it is known (the controlling viewer may
-    // have resized it since the first frame); the first frame stands in until then.
-    const pageShape = input?.viewport ?? frameSize;
-    // A page someone else sized reads like a page: across the pane, from the top. Below it the inset stays;
-    // the page itself scrolls through the forwarded wheel and swipe, so the pane needs no scroller of its own.
-    // Never larger than the page itself: its own CSS size once the daemon reports it, else one frame pixel per
-    // device pixel (as the Computer viewer holds a window). A smaller page sits whole in the middle, sharp.
-    const pageCap = input?.viewport ? 1 : 1 / PixelRatio.get();
+    // The loaded frame owns the painted aspect ratio. The applied viewport still
+    // caps its CSS size as the encoder lowers or raises its capture resolution.
+    const remoteViewport = input?.viewport;
+    const pageShape = React.useMemo(() => {
+        if (!frameSize || !remoteViewport) return frameSize ?? remoteViewport;
+        const scale = Math.min(remoteViewport.width / frameSize.width, remoteViewport.height / frameSize.height);
+        return { width: frameSize.width * scale, height: frameSize.height * scale };
+    }, [frameSize, remoteViewport]);
+    // The page fits from the top unless it is held at its own size. Without the applied
+    // viewport, keep one image pixel per device pixel.
+    const pageCap = remoteViewport ? 1 : 1 / PixelRatio.get();
     const controlling = input?.viewerInput?.controlling === true;
     // The page has the whole stage: a finger's control bar floats over its foot, and the stage lets that foot be
     // lifted clear of the bar. A controlling viewer sizes the remote page to the whole stage.
@@ -571,6 +575,7 @@ export function BrowserStreamedTarget(props: Readonly<{
                 <LiveStreamPlayer
                     testID={`${props.testID}-player`}
                     state={playerState}
+                    onImageSize={wantsPageRect ? onImageSize : undefined}
                     statusOwnedByHost
                     avcc={playerState.avccChunks && playerState.avccChunks.length > 0
                         ? { chunks: playerState.avccChunks }
@@ -606,8 +611,12 @@ export function BrowserStreamedTarget(props: Readonly<{
             <BrowserFrameStatusCapsule
                 visible={surfaceState === 'stalled'}
                 testID={`${props.testID}-stalled`}
-                text={t('browserPresence.stream.stalled')}
-                busy
+                text={playerState.phase === 'error'
+                    ? resolveReasonCopy({ kind: 'streamPlayer', reasonCode: playerState.diagnostic?.reasonCode }).body
+                    : t('browserPresence.stream.stalled')}
+                busy={playerState.phase === 'reconnecting'}
+                action={playerState.phase === 'error' && props.runtime?.onRetry
+                    ? { label: t('browserPresence.stream.tryAgain'), onPress: props.runtime.onRetry } : undefined}
             />
             {chromeTabEnd && playerState.lastFrameAtMs !== undefined ? (
                 <ChromeTabEndCapsule end={chromeTabEnd.end} lastFrameAtMs={playerState.lastFrameAtMs} phone={phone}

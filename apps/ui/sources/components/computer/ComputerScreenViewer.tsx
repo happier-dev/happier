@@ -342,10 +342,10 @@ function WatchingComputerViewer({ watchStream, streamInput, ...props }: Computer
     return <ComputerScreenStreamScope runtime={stream && { ...stream, input }}><ComputerScreenViewerBody {...props} /></ComputerScreenStreamScope>;
 }
 
-function ComputerStreamPicture(props: Readonly<{ testID: string }>): React.ReactElement | null {
+function ComputerStreamPicture(props: Pick<React.ComponentProps<typeof LiveStreamPlayer>, 'testID' | 'onImageSize'>): React.ReactElement | null {
     const runtime = useComputerScreenPicture();
     return runtime?.playerState
-        ? <LiveStreamPlayer testID={props.testID} state={runtime.playerState} statusOwnedByHost />
+        ? <LiveStreamPlayer {...props} state={runtime.playerState} statusOwnedByHost />
         : null;
 }
 
@@ -583,7 +583,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                     ? { position: 'absolute', left: pageRect.x, top: pageRect.y, width: pageRect.width, height: pageRect.height }
                     : stylesheet.fill}
             >
-                <ComputerStreamPicture testID={`${testID}-player`} />
+                <ComputerStreamPicture testID={`${testID}-player`} onImageSize={stream.onImageSize} />
             </View>
             </RemoteViewerStage>
             {surfaceState === 'stalled' ? (

@@ -2,10 +2,10 @@ import * as React from 'react';
 
 import {
     resolveBrowserStreamedSurfaceState,
-    useFirstFrameSize,
     type BrowserStreamedSurfaceRuntime,
 } from '@/components/browser/adapters/BrowserStreamedTarget';
 
+import { useDisplayedFrameSize } from '@/components/stream/LiveStreamPlayer';
 import { useComputerScreenStream, type ComputerScreenStreamInput } from './useComputerScreenStream';
 import type { LiveStreamPlayerDiagnostic } from '@/sync/domains/machines/peer/mediation/stream/diagnostics';
 
@@ -43,7 +43,8 @@ type ComputerScreenChrome = Readonly<{
     failureCause?: LiveStreamPlayerDiagnostic['failureCause'];
     effectAttempted?: LiveStreamPlayerDiagnostic['effectAttempted'];
     pausedAtMs: number | undefined;
-    frameSize: ReturnType<typeof useFirstFrameSize>;
+    frameSize: ReturnType<typeof useDisplayedFrameSize>['frameSize'];
+    onImageSize?: ReturnType<typeof useDisplayedFrameSize>['onImageSize'];
     input: BrowserStreamedSurfaceRuntime['input'];
     onRetry: BrowserStreamedSurfaceRuntime['onRetry'];
 }>;
@@ -83,13 +84,12 @@ export function ComputerScreenStreamScope(props: React.PropsWithChildren<Readonl
     const failureCause = player?.diagnostic?.failureCause;
     const effectAttempted = player?.diagnostic?.effectAttempted;
     const pausedAtMs = surfaceState === 'stalled' ? player?.lastFrameAtMs : undefined;
-    const pictureUp = surfaceState === 'live' || surfaceState === 'stalled';
-    const frameSize = useFirstFrameSize(pictureUp ? player?.lastFrameUrl : null, phase);
+    const { frameSize, onImageSize } = useDisplayedFrameSize();
     const input = runtime?.input;
     const onRetry = runtime?.onRetry;
     const chrome = React.useMemo<ComputerScreenChrome>(() => ({
-        hasPlayer, connecting, surfaceState, phase, diagnosticCode, failureCause, effectAttempted, pausedAtMs, frameSize, input, onRetry,
-    }), [hasPlayer, connecting, surfaceState, phase, diagnosticCode, failureCause, effectAttempted, pausedAtMs, frameSize, input, onRetry]);
+        hasPlayer, connecting, surfaceState, phase, diagnosticCode, failureCause, effectAttempted, pausedAtMs, frameSize, onImageSize, input, onRetry,
+    }), [hasPlayer, connecting, surfaceState, phase, diagnosticCode, failureCause, effectAttempted, pausedAtMs, frameSize, onImageSize, input, onRetry]);
     return <ChromeContext.Provider value={chrome}>
         <PictureContext.Provider value={runtime}>{props.children}</PictureContext.Provider>
     </ChromeContext.Provider>;

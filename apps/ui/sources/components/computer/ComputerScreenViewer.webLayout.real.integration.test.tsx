@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { Image, View } from 'react-native';
+import { View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installWebLayoutBridge, measureWebLayout, type WebLayoutMeasurement } from '@/dev/testkit/render/measureWebLayout';
@@ -121,7 +121,14 @@ describe('a Computer state that is not a picture, in the floating viewer body', 
 
 it.each(['intrinsic', 'bounded'] as const)('keeps the retained Machine picture in a 390 px %s column at its fitted height', async (sizing) => {
     const frame = { width: 1280, height: 1024 };
-    const readSize = vi.spyOn(Image, 'getSize').mockImplementation((_uri, onSize) => onSize?.(frame.width, frame.height));
+    // jsdom does not decode the relay's blob. Let React Native Web receive the browser's image load event.
+    const decodedImage = document.createElement('img');
+    Object.defineProperties(decodedImage, {
+        naturalWidth: { value: frame.width },
+        naturalHeight: { value: frame.height },
+        decode: { value: async () => {} },
+    });
+    const loadImage = vi.spyOn(window, 'Image').mockImplementation(function () { return decodedImage; });
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
@@ -145,8 +152,8 @@ it.each(['intrinsic', 'bounded'] as const)('keeps the retained Machine picture i
                             failure="MACHINE_RPC_UNREACHABLE"
                             stopFailed
                             stream={{ machineName: 'devbox', playerState: {
-                                phase: 'error', selectedCodec: null, activeRenderer: null,
-                                avccChunks: [new Uint8Array([0])], lastFrameUrl: 'blob:held-display',
+                                phase: 'error', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+                                avccChunks: [], lastFrameUrl: 'blob:held-display',
                                 decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0,
                             } }}
                             presence={{ kind: 'agent', activity: null, target: null, controlEpoch: 0 }}
@@ -161,6 +168,7 @@ it.each(['intrinsic', 'bounded'] as const)('keeps the retained Machine picture i
                 </View>
             </SessionCockpitBottomChromeHeightContext.Provider>,
         ));
+        await act(async () => { decodedImage.dispatchEvent(new Event('load')); });
         const layout = await measureWebLayout(host, {
             viewport: { width: 390, height: 844 },
             settle: (replay) => act(replay),
@@ -181,6 +189,6 @@ it.each(['intrinsic', 'bounded'] as const)('keeps the retained Machine picture i
         expect(layout.rect('v').bottom).toBeCloseTo(capsule.bottom, 0);
         expect(layout.rect('v-recovery').bottom).toBeLessThanOrEqual(stage.top);
     } finally {
-        readSize.mockRestore();
+        loadImage.mockRestore();
     }
 });

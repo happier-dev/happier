@@ -473,6 +473,48 @@ await import('./BrowserShell');
 await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 
 describe('BrowserShell', () => {
+  it('claims the address shortcut only while its editable field is shown', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
+    const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard');
+    const { SessionViewerBodyPresentation } = await import('@/components/sessions/viewer/SessionViewerController');
+    const empty = createBrowserControlState();
+    const page = await createShellState();
+    const focus = vi.fn();
+    let execute: ReturnType<typeof useKeyboardCommand> = () => false;
+    function Probe() {
+      execute = useKeyboardCommand();
+      return null;
+    }
+    const render = (state: typeof empty, editable: boolean, floating = false) => (
+      <KeyboardShortcutProvider handlers={{}}>
+        <Probe />
+        <SessionViewerBodyPresentation presentation={floating ? 'viewer' : 'pane'}>
+          <BrowserShell browserSessionId="browser_session_1" platform="web" state={state}
+            onCommand={() => {}} onNavigateInPlace={editable ? () => {} : undefined} testID="browser-shell" />
+        </SessionViewerBodyPresentation>
+      </KeyboardShortcutProvider>
+    );
+    const focusAddress = () => execute('browser.address.focus');
+    const screen = await renderScreen(render(page, true), {
+      createNodeMock: element => element.props.testID === 'browser-shell-address' ? { focus } : null,
+    });
+    try {
+      expect(focusAddress()).toBe(true);
+      expect(focus).toHaveBeenCalledOnce();
+      await screen.update(render(empty, true));
+      expect(focusAddress()).toBe(true);
+      expect(focus).toHaveBeenCalledTimes(2);
+      await screen.update(render(empty, false));
+      expect(focusAddress()).toBe(false);
+      await screen.update(render(page, true, true));
+      expect(focusAddress()).toBe(false);
+      expect(focus).toHaveBeenCalledTimes(2);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('removes failed navigation progress without announcing success, then completes a successful retry', async () => {
     const { BrowserShell } = await import('./BrowserShell');
     const { applyBrowserControlEvent } = await import('@/sync/domains/browser/control/reducer');

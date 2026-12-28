@@ -36,7 +36,13 @@ vi.mock('react-native', async () => {
   // Image sizing is a platform boundary; retain the real viewer and input geometry.
   return createReactNativeWebMock({
     Image: Object.assign(
-      (props: Record<string, unknown>) => React.createElement('Image', props),
+      (props: Record<string, unknown>) => {
+        const { source, onLoad } = props as { source?: { uri: string }; onLoad?: (event: unknown) => void };
+        React.useLayoutEffect(() => {
+          onLoad?.({ nativeEvent: { source: { width: 800, height: 600, uri: 'image' } } });
+        }, [source?.uri, onLoad]);
+        return React.createElement('Image', props);
+      },
       {
         getSize: (
           _url: string,
@@ -264,6 +270,43 @@ function pictureStage(screen: Awaited<ReturnType<typeof renderScreen>>) {
 }
 
 describe('ComputerScreenViewer', () => {
+  it('maps input to the newly displayed frame when a shared window resizes', async () => {
+    const send = vi.fn();
+    const target = (lastFrameUrl: string) => <ComputerScreenViewer {...props({
+      presence: { kind: 'human', controlEpoch: 1, interruptedCompletion: null },
+      stream: { machineName: 'machine', input: { sourceId: 'source', streamId: 'stream', send },
+        playerState: { phase: 'playing', selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg',
+          lastFrameUrl, decodedFrames: 1, droppedFrames: 0, bufferedBytes: 0 } },
+    })} />;
+    const screen = await renderScreen(target('data:image/jpeg;base64,AQID'));
+    try {
+      await act(async () => pictureStage(screen).props.onLayout({ nativeEvent: { layout: { width: 400, height: 300 } } }));
+      const imageLoaded = (cssWidth: number, cssHeight: number) => act(async () => {
+        const source = { width: cssWidth * PixelRatio.get(), height: cssHeight * PixelRatio.get() };
+        screen.findHostByTestId('v-player-frame')!.props.onLoad?.({ nativeEvent: { source } });
+      });
+      const picture = () => StyleSheet.flatten(screen.findHostByTestId('v-picture')!.props.style);
+      await imageLoaded(400, 300);
+      expect(picture()).toMatchObject({ left: 0, top: 0, width: 400, height: 300 });
+      const click = (x: number, y: number) => act(async () => {
+        const input = screen.findHostByTestId('v-input-capture')!;
+        input.props.onFocus();
+        input.props.onResponderGrant({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
+        input.props.onResponderRelease({ nativeEvent: { locationX: x, locationY: y, timestamp: 2 } });
+      });
+      const tap = expect.objectContaining({ kind: 'tap', x: 0.25, y: 0.5 });
+      await click(100, 150);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(tap));
+      send.mockClear();
+      await screen.update(target('data:image/jpeg;base64,BAUG'));
+      await imageLoaded(400, 150);
+      expect(picture()).toMatchObject({ left: 0, top: 75, width: 400, height: 150 });
+      await click(100, 25);
+      await click(100, 150);
+      await vi.waitFor(() => expect(send.mock.calls.map(([event]) => event).filter(event => event.kind === 'tap')).toEqual([tap]));
+    } finally { await screen.unmount(); }
+  });
+
   it('uses the existing annotation palette over a held picture and leaves no live input surface beneath it', async () => {
     const { AnnotatorPalette } = await import('@/components/ui/media/annotation/AnnotatorPalette');
     const send = vi.fn();
@@ -1056,8 +1099,8 @@ describe('ComputerScreenViewer', () => {
             machineName: 'mac-vm-1',
             playerState: {
               phase: 'playing',
-              selectedCodec: null,
-              activeRenderer: null,
+              selectedCodec: 'image.mjpeg',
+              activeRenderer: 'mjpeg',
               lastFrameUrl: 'blob:frame',
               avccChunks: [],
               lastFrameAtMs: Date.now(),

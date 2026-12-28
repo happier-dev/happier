@@ -170,11 +170,12 @@ export function BrowserPresenceFooter(
     const { frameTestID, ...capsule } = props;
     // While this viewer controls the picture with a finger, its touch bar carries "You have control · Hand back";
     // the footer then draws no second band under it.
-    const human = capsule.presence.kind === 'human' && !capsule.ended;
+    const lendHandBack = capsule.presence.kind === 'human'
+        && capsule.presence.interruptedCompletion !== 'unknown' && !capsule.ended;
     const { onHandBack, humanTitle } = capsule;
-    const offer = React.useMemo(() => (human && onHandBack ? {
+    const offer = React.useMemo(() => (lendHandBack && onHandBack ? {
         title: humanTitle ?? t('browserPresence.youHaveControl'), label: t('browserPresence.handBack'), onPress: onHandBack,
-    } : null), [human, humanTitle, onHandBack]);
+    } : null), [lendHandBack, humanTitle, onHandBack]);
     const barHolds = useRemoteViewerHandBackOffer(offer);
     if (!capsule.ended && (capsule.presence.kind === 'idle' || barHolds)) return null;
     return (

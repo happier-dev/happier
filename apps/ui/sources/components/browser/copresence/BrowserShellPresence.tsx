@@ -1,5 +1,6 @@
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import type { HappierPresenceEnded, HappierPresenceTakeControlResult } from '@happier-dev/plugin-ui/presentation';
+import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { type ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
 import { type BrowserCommandV1 } from '@happier-dev/protocol/browser/control/v1';
@@ -12,7 +13,7 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { useSessionSelector } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { showActionFailureDetails } from '@/utils/errors/alertActionFailure';
+import { alertActionFailure, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { readBrowserAgentPoint, selectBrowserAgentPoint, selectBrowserCopresence } from '@/sync/domains/browser/automation/copresence';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
@@ -204,9 +205,32 @@ export function BrowserShellPresence(props: Readonly<{
     const checkAgain = React.useCallback(async () => {
         if (!props.onCheckAgain) return;
         setChecking(true);
-        try { await props.onCheckAgain(viewKey); } catch {
-            // A failed fresh look does not change the owner's existing recovery evidence.
-        } finally { setChecking(false); }
+        const fallback = t('common.requestFailed');
+        try {
+            const result = await props.onCheckAgain(viewKey);
+            if (!result.ok) {
+                const failure = presentActionExecutionFailure(result, fallback, { closedCodesOnly: true });
+                alertActionFailure({
+                    reason: failure.reason,
+                    code: result.errorCode,
+                    context: Object.fromEntries(failure.technicalDetails.filter(line => line.key !== 'code')
+                        .map(line => [line.key, line.value])),
+                });
+                return;
+            }
+
+            const snapshot = BrowserAutomationActionResultV1Schema.safeParse(result.result);
+            if (snapshot.success && snapshot.data.status === 'succeeded') return;
+            const code = snapshot.success ? snapshot.data.errorCode : undefined;
+            const reason = code
+                ? presentActionExecutionFailure({ ok: false, errorCode: code, error: code }, fallback, { closedCodesOnly: true }).reason
+                : fallback;
+            alertActionFailure({ reason, code: code ?? null });
+        } catch {
+            alertActionFailure({ reason: fallback, code: null });
+        } finally {
+            setChecking(false);
+        }
     }, [props.onCheckAgain, viewKey]);
     // The source owner holds Agent reading and recording while a confidential entry stays on the page;
     // only closing the page ends it (navigating or handing back does not).

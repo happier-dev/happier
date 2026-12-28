@@ -887,6 +887,47 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         } finally { boundary.startRelay = null; boundary.watchViews = null; await hook.unmount(); }
     });
 
+    it('keeps the picture after its grant expires and retries on the same viewer socket', async () => {
+        boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
+            supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];
+        boundary.watchViews = async () => new Promise(() => {});
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        function Picture() {
+            const runtime = useBrowserStreamedSurfaceRuntime({ view, machineId: 'machine_1', serverId });
+            return <BrowserStreamedTarget runtime={runtime} agentName="Agent" testID="held-picture" />;
+        }
+        const screen = await renderScreen(<Picture />);
+        const starts = () => boundary.requests.filter(request =>
+            (request as { method: string }).method === RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START);
+        const startRequest = (index: number) => DaemonMachineLiveStreamRelayStartRequestV1Schema
+            .parse((starts()[index] as { payload: unknown }).payload).startRequest;
+        const deliver = (message: MachineLiveStreamRelayEnvelopeV1['message']) => act(async () => {
+            const envelope = { v: 1, sourceMachineId: 'machine_1', targetMachineId: 'machine_1', message };
+            for (const listener of boundary.listeners) listener(envelope);
+        });
+        try {
+            await waitForStreamAdmission();
+            const { streamId, viewerSocketId } = startRequest(0);
+            const frame = {
+                v: 1, streamId, sequence: 1, timestampMs: 1, codecId: 'image.mjpeg',
+                payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64', payloadBase64: 'AQID', payloadSizeBytes: 3,
+            } as const;
+            await deliver({ kind: 'frame', frame });
+            const held = screen.findByType(LiveStreamPlayer).props.state.lastFrameUrl;
+            expect(held).toBeTruthy();
+            await deliver({ kind: 'control', control: { v: 1, streamId, kind: 'grant_expiring', expiresAtMs: Date.now() } });
+            expect(screen.findByType(LiveStreamPlayer).props.state).toMatchObject({
+                phase: 'error', lastFrameUrl: held, diagnostic: { reasonCode: 'grant_expired' },
+            });
+            await screen.pressByTestIdAsync('held-picture-stalled-action');
+            await act(async () => { await vi.waitFor(() => expect(starts()).toHaveLength(2)); });
+            await flushHookEffects();
+            expect(startRequest(1)).toMatchObject({ streamId, viewerSocketId });
+            await deliver({ kind: 'frame', frame: { ...frame, sequence: 2, timestampMs: 2 } });
+            expect(screen.findByType(LiveStreamPlayer).props.state.phase).toBe('playing');
+        } finally { await screen.unmount(); }
+    });
+
     it('says that the picture could not be reached, and opens it when the person tries again', async () => {
         boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];
@@ -1829,12 +1870,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                         navigationGenerationBefore: 0, navigationGenerationAfter: 0, controlEpochBefore: 3, controlEpochAfter: 3 }) });
                     return;
                 }
-                if (takeover && event.offset === 0) {
-                    // First human input takes control before its result is published.
-                    deliver({ viewerInput: { controlling: true, controlEpoch: 4 } });
-                    await flushHookEffects();
-                }
-                if (takeover && event.offset > 0) expect(envelope.message.control.controlEpoch).toBe(4);
+                expect(envelope.message.control.controlEpoch).toBe(3);
                 // The source can return a shorter range to account for its metadata overhead.
                 const chunk = bytes.slice(event.offset, event.offset + 2);
                 deliver({ inputResult: BrowserAutomationActionResultV1Schema.parse({ v: 1, automationRequestId: eventId, status: 'succeeded',
@@ -1971,7 +2007,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         expect(hook.getCurrent()).toBeNull();
     });
 
-    it.each(['hover', 'wheel', 'modifiers', 'alert', 'confirm', 'prompt'] as const)('delivers viewer %s through the real input layer and stream runtime to CDP', async kind => {
+    it.each(['hover', 'wheel', 'modifiers', 'alert', 'confirm', 'prompt', 'download'] as const)('delivers viewer %s through the real input layer and stream runtime to CDP', async kind => {
         const frames: FrameRequestCallback[] = [];
         if (kind === 'hover') {
             vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
@@ -1983,6 +2019,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
         const commands: Array<{ method: string; params?: Record<string, unknown> }> = [];
         let openDialog = false;
+        let downloadPath = '';
         let finishDialogClick: (() => void) | undefined;
         const emit = (method: string, params: Record<string, unknown>) => {
             for (const listener of [...listeners]) listener({ method, sessionId: 'cdp-page', params });
@@ -1993,6 +2030,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             dispatchPageCommand: async (command: (typeof commands)[number]) => {
                 commands.push(command);
                 if (command.method === 'Runtime.evaluate') return { result: { value: 'complete' } };
+                if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'download-frame' } } };
                 if (openDialog && command.method === 'Input.dispatchMouseEvent' && command.params?.type === 'mouseReleased') {
                     openDialog = false;
                     emit('Page.javascriptDialogOpening', { type: kind, message: 'A page question', defaultPrompt: 'guest' });
@@ -2002,7 +2040,12 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 if (command.method === 'Page.handleJavaScriptDialog') { finishDialogClick?.(); emit('Page.javascriptDialogClosed', {}); }
                 return {};
             },
-            dispatchBrowserCommand: async () => ({ success: true }),
+            dispatchBrowserCommand: async (command: (typeof commands)[number]) => {
+                if (command.method === 'Browser.setDownloadBehavior' && typeof command.params?.downloadPath === 'string') {
+                    downloadPath = command.params.downloadPath;
+                }
+                return { success: true };
+            },
             subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         };
         const created = await createBrowserSidecarCdpControlAdapterFactory({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar',
@@ -2016,8 +2059,13 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         const producer = createBrowserCdpScreencastProducer({ contextCapture });
         const registry = createMachineLiveStreamCaptureRegistry();
         const registration = registerBrowserLiveCapture({ registry, contextCapture, producer, automation: () => automation });
+        const downloadResults: unknown[] = [];
         const relay = createMachineLiveStreamRelayTerminator({ machineId: 'machine_1', nowMs: Date.now,
             captureAdapter: createDaemonMachineLiveStreamCaptureAdapter(registry), emitEnvelope: envelope => {
+                if (kind === 'download' && envelope.message.kind === 'frame' && envelope.message.frame.payloadKind === 'metadata') {
+                    const batch = BrowserEventBatchV1Schema.parse(JSON.parse(Buffer.from(envelope.message.frame.payloadBase64, 'base64').toString()));
+                    if (batch.inputResult) downloadResults.push(batch.inputResult);
+                }
                 for (const listener of boundary.listeners) listener(envelope);
             } });
         const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
@@ -2049,6 +2097,44 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 capture().props.onResponderGrant({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 1 } });
                 capture().props.onResponderRelease({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 2 } });
             });
+            if (kind === 'download') {
+                const firstViewer = { ...view, viewerId: 'first-interactive-viewer' };
+                await act(async () => {
+                    automation.registerViewer(firstViewer);
+                    await automation.recordHumanInput({ ...firstViewer, authority: 'present_user' });
+                });
+                expect(automation.isViewerControlling(firstViewer)).toBe(true);
+                const controlEpoch = automation.getStatus(view).controlEpoch;
+                await vi.waitFor(() => expect(downloadPath).toBeTruthy());
+                const downloadId = 'ready-download';
+                await act(async () => {
+                    for (const listener of [...listeners]) listener({ method: 'Browser.downloadWillBegin',
+                        params: { frameId: 'download-frame', guid: downloadId, suggestedFilename: 'report.bin' } });
+                    await writeFile(join(downloadPath, downloadId), Buffer.from([0, 255, 128]));
+                    emit('Browser.downloadProgress', { guid: downloadId, state: 'completed', receivedBytes: 3, totalBytes: 3 });
+                });
+                expect(contextCapture.interactions?.getState(view)?.downloads).toContainEqual(expect.objectContaining({ downloadId, state: 'completed' }));
+                for (const [sequence, id] of [downloadId, 'absent-download'].entries()) {
+                    await act(async () => {
+                        expect(relay.applyControl(MachineLiveStreamDecodedEnvelopeV1Schema.parse({
+                            v: 1, sourceMachineId: 'machine_1', targetMachineId: 'machine_1',
+                            message: { kind: 'sideband_control', control: { v: 1, kind: 'browser_input', sourceId,
+                                streamId: startRequest.streamId, controlEpoch, eventId: `download-${sequence}`,
+                                event: { kind: 'download', target: 'page', downloadId: id, byteLength: 3, offset: 0, sequence: sequence + 10 } } },
+                        }))).toMatchObject({ ok: true });
+                    });
+                }
+                await act(async () => {
+                    await vi.waitFor(() => expect(downloadResults).toEqual(expect.arrayContaining([
+                        expect.objectContaining({ automationRequestId: 'download-0', status: 'succeeded',
+                            interactionResult: { kind: 'download', downloadId, name: 'report.bin', offset: 0, dataBase64: 'AP+A', eof: true } }),
+                        expect.objectContaining({ automationRequestId: 'download-1', status: 'failed', errorCode: 'unsupported_action' }),
+                    ])));
+                });
+                expect(automation.isViewerControlling(firstViewer)).toBe(true);
+                expect(automation.getStatus(view).controlEpoch).toBe(controlEpoch);
+                return;
+            }
             const hover = () => wheelTarget.dispatchEvent(Object.assign(new Event('pointermove'),
                 { clientX: 100, clientY: 100, pointerType: 'mouse', buttons: 0 }));
             if (kind === 'hover') {

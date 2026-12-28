@@ -1,9 +1,28 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
 describe('MjpegImageRenderer web', () => {
+    it('reports the decoded dimensions from the web image load event', async () => {
+        const { MjpegImageRenderer } = await import('./MjpegImageRenderer.web');
+        const onImageSize = vi.fn();
+        class LoadedImage {
+            readonly naturalWidth = 640;
+            readonly naturalHeight = 240;
+        }
+        vi.stubGlobal('HTMLImageElement', LoadedImage);
+        const screen = await renderScreen(<MjpegImageRenderer frameUrl="data:image/jpeg;base64,AQID" testID="mjpeg-frame" onImageSize={onImageSize} />);
+        try {
+            await act(async () => screen.findHostByTestId('mjpeg-frame')!.props.onLoad({ nativeEvent: { target: new LoadedImage() } }));
+            expect(onImageSize).toHaveBeenCalledWith(640, 240);
+        } finally {
+            await screen.unmount();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('revokes replaced and unmounted object URLs while leaving data URLs alone', async () => {
         const mod = await import('./MjpegImageRenderer.web').catch((error: unknown) => ({ importError: error }));
 

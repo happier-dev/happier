@@ -774,15 +774,6 @@ export function BrowserShell(props: Readonly<{
     const browserRootRef = React.useRef<View>(null);
     const browserContainsTarget = React.useCallback(
         (target: unknown) => isFindSurfaceTarget(browserRootRef.current as unknown as Element | null, target), []);
-    const browserShortcutLabels = useBrowserKeyboardShortcuts({
-        model: toolbar,
-        containsTarget: browserContainsTarget,
-        onFocusAddress: () => urlFieldRef.current?.focus(),
-        onBack: () => dispatchViewCommand('goBack'),
-        onForward: () => dispatchViewCommand('goForward'),
-        onReload: () => dispatchViewCommand('reload'),
-        onStop: () => dispatchViewCommand('stop'),
-    });
 
     // The Session viewer presents the page itself (lab `b-watch`): no browser chrome around the
     // picture. Its Back, Forward and Reload move to the viewer's menu; the pane keeps the full shell.
@@ -837,6 +828,18 @@ export function BrowserShell(props: Readonly<{
     const addressNeedsMachine = props.platform === 'web' && props.managedBrowserAvailable === true;
     const navigateInPlace = props.interactionEnabled === false || addressNeedsMachine && machineReachability.unreachable
         ? undefined : props.onNavigateInPlace;
+    const showAddressField = !annotating && !inViewer && (!phone || showPhoneChrome);
+    const addressFieldDisabled = activeView ? !toolbar.canNavigate : !navigateInPlace;
+    const focusAddressField = React.useCallback(() => urlFieldRef.current?.focus(), []);
+    const browserShortcutLabels = useBrowserKeyboardShortcuts({
+        model: toolbar,
+        containsTarget: browserContainsTarget,
+        onFocusAddress: showAddressField && !addressFieldDisabled ? focusAddressField : undefined,
+        onBack: () => dispatchViewCommand('goBack'),
+        onForward: () => dispatchViewCommand('goForward'),
+        onReload: () => dispatchViewCommand('reload'),
+        onStop: () => dispatchViewCommand('stop'),
+    });
     const addressField = (
         <BrowserUrlField
             testID={`${testID}-address`}
@@ -849,7 +852,7 @@ export function BrowserShell(props: Readonly<{
             displayHost={selectBrowserViewDisplayHost(activeView)}
             value={selectBrowserViewAddress(activeView)
                 ?? (firstUseConnecting ? streamedChrome?.firstUseTargetUrl : undefined) ?? ''}
-            disabled={activeView ? !toolbar.canNavigate : !navigateInPlace}
+            disabled={addressFieldDisabled}
             onEditStart={onAddressEdit}
             editIntentKey={activeView ? JSON.stringify([activeView.browserSessionId, activeView.viewId,
                 activeView.automationController?.controller, activeView.automationController?.controlEpoch]) : undefined}
@@ -983,14 +986,14 @@ export function BrowserShell(props: Readonly<{
                     <BrowserAnnotatorBar annotator={annotator} phone={phone} onClose={annotatorControl.close} attach={annotatorControl.attach}
                         heldPicture={Boolean(annotatorSession?.heldPictureId)} escapeScope={annotatorControl.escapeScope} />
                 </View>
-            ) : inViewer ? null : phone ? (showPhoneChrome ? (
+            ) : showAddressField ? (phone ? (
                 <View testID={`${testID}-top-bar`} style={stylesheet.phoneTopBar}>
                     <View style={stylesheet.phoneAddressSlot}>{addressField}</View>
                     {recordingCapsule}
                     {privacyControl}
                     {lentControls}
                 </View>
-            ) : null) : (
+            ) : (
                 <View style={[stylesheet.toolbarRow, { paddingVertical: controlMetrics.rowPaddingVerticalPx }]}>
                     {navigationControls}
                     <View style={stylesheet.addressFieldSlot}>{addressField}</View>
@@ -1001,7 +1004,7 @@ export function BrowserShell(props: Readonly<{
                     {viewportPicker}
                     {overflowMenu}
                 </View>
-            )}
+            )) : null}
             {!inViewer && props.headerAccessory ? (
                 <View testID={`${testID}-header-accessory`} style={stylesheet.headerAccessory}>
                     {props.headerAccessory}

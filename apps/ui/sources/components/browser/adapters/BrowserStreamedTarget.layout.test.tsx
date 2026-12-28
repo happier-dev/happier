@@ -101,6 +101,44 @@ describe('BrowserStreamedTarget page placement', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('remaps the same point of the displayed image after its aspect changes in place', async () => {
+    const send = vi.fn();
+    const reports = vi.fn();
+    const runtime = watchedRuntime({ width: 400, height: 300, deviceScaleFactor: 1 });
+    const target = (frameUrl: string) => <BrowserStreamedTarget
+      runtime={{ ...runtime, input: { ...runtime.input!, send,
+        viewerInput: { controlling: true, controlEpoch: 1 } },
+        playerState: { ...runtime.playerState!, selectedCodec: 'image.mjpeg', activeRenderer: 'mjpeg', lastFrameUrl: frameUrl } }}
+      agentName="Agent" onPageRectChange={reports} testID="resize" />;
+    const screen = await renderScreen(target('data:image/jpeg;base64,AQID'));
+    try {
+      await act(async () => screen.findHostByTestId('resize-live')!.props.onLayout({ nativeEvent: { layout: { width: 400, height: 300 } } }));
+      const imageLoaded = (width: number, height: number) => act(async () => {
+        screen.findHostByTestId('resize-player-frame')!.props.onLoad?.({ nativeEvent: { source: { width, height } } });
+      });
+      await imageLoaded(400, 300);
+      const initial = reports.mock.lastCall?.[0];
+      expect(initial).toMatchObject({ x: 0, y: 0, width: 400, height: 300 });
+      const click = async (x: number, y: number) => act(async () => {
+        const input = screen.findHostByTestId('resize-input-capture')!;
+        input.props.onFocus();
+        input.props.onResponderGrant({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
+        input.props.onResponderRelease({ nativeEvent: { locationX: x, locationY: y, timestamp: 2 } });
+      });
+      const tap = expect.objectContaining({ kind: 'tap', x: 0.25, y: 0.5 });
+      await click(100, 150);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(tap));
+      send.mockClear();
+      await screen.update(target('data:image/jpeg;base64,BAUG'));
+      await imageLoaded(400, 150);
+      const resized = reports.mock.lastCall?.[0];
+      expect(resized).toMatchObject({ x: 0, y: 0, width: 400, height: 150 });
+      await click(100, 225);
+      await click(100, 75);
+      await vi.waitFor(() => expect(send.mock.calls.map(([event]) => event).filter(event => event.kind === 'tap')).toEqual([tap]));
+    } finally { await screen.unmount(); }
+  });
+
   it('draws a watched page across the pane width from the top, not centred between grey bars', async () => {
     const rects: (BrowserStreamedPageRect | null)[] = [];
     const onPageRectChange = vi.fn((rect: BrowserStreamedPageRect | null) => {
