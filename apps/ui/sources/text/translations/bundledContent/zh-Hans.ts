@@ -647,6 +647,8 @@ export const bundledContentZhHans = {
                 simplify: "简化",
                 includeDirty: "也包括未提交的更改",
                 includeDirtyDescription: "除了所选 Git 引用之后已提交的更改，也检查已编辑和未跟踪的文件。",
+                excludeFolders: "要排除的文件夹",
+                excludeFoldersDescription: "每行输入一个仓库文件夹。留空时使用常规排除规则。",
                 slice: "切片",
                 parallelSlices: "并行切片数",
                 folder: "文件夹",

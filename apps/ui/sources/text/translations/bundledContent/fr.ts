@@ -647,6 +647,8 @@ export const bundledContentFr = {
                 simplify: "Simplifier",
                 includeDirty: "Inclure les modifications non validées",
                 includeDirtyDescription: "Incluez les fichiers modifiés et non suivis en plus des changements validés depuis la référence Git choisie.",
+                excludeFolders: "Dossiers à exclure",
+                excludeFoldersDescription: "Saisissez un dossier du dépôt par ligne. Laissez vide pour appliquer les exclusions habituelles.",
                 slice: "Tranche",
                 parallelSlices: "Tranches en parallèle",
                 folder: "Dossier",

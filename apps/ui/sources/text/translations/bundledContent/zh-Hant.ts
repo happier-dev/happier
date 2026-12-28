@@ -647,6 +647,8 @@ export const bundledContentZhHant = {
                 simplify: "簡化",
                 includeDirty: "也包含未提交的變更",
                 includeDirtyDescription: "除了所選 Git 參照之後已提交的變更，也檢查已編輯和未追蹤的檔案。",
+                excludeFolders: "要排除的資料夾",
+                excludeFoldersDescription: "每行輸入一個儲存庫資料夾。留空時使用一般排除規則。",
                 slice: "切片",
                 parallelSlices: "平行切片數",
                 folder: "資料夾",

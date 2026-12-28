@@ -647,6 +647,8 @@ export const bundledContentCa = {
                 simplify: "Simplifica",
                 includeDirty: "Inclou els canvis sense confirmar",
                 includeDirtyDescription: "Inclou els fitxers editats i sense seguiment, a més dels canvis confirmats des de la referència de Git seleccionada.",
+                excludeFolders: "Carpetes per ometre",
+                excludeFoldersDescription: "Escriu una carpeta del repositori per línia. Si ho deixes en blanc, s’apliquen les exclusions habituals.",
                 slice: "Segment",
                 parallelSlices: "Segments en paral·lel",
                 folder: "Carpeta",

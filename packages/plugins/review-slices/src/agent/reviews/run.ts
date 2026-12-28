@@ -30,6 +30,7 @@ export type RunClawpatchReviewInput = Readonly<{
   folder?: string;
   changedSince?: string;
   includeDirty?: boolean;
+  excludeFolders?: readonly string[];
   mode?: 'default' | 'deslopify';
   provider?: string;
   model?: string;
@@ -87,6 +88,14 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     code: 'clawpatch_scope_unsupported',
     message: 'Choose a folder or changed-since scope, or choose slices to rerun.',
   });
+  const excluded = (input.excludeFolders ?? []).map(folder => {
+    const relative = folder.replace(/\\/gu, '/').replace(/^(?:\.\/)+/u, '').replace(/\/+$/u, '');
+    if (folder.startsWith('/') || folder.startsWith('\\') || relative.startsWith('/')
+        || /^[a-z]:/iu.test(relative) || relative.split('/').includes('..') || !relative) {
+      throw new PluginError({ code: 'clawpatch_scope_unsupported', message: 'Enter folders relative to the repository.' });
+    }
+    return relative.endsWith('/**') ? relative : relative + '/**';
+  });
   const directory = await input.fs.getPluginDataDirectory({ relativePath: input.stateRelativePath, signal: input.signal });
   const statePath = (name: string) => ({ root: 'pluginData' as const, relativePath: `${input.stateRelativePath}/${name}` });
   const readState = async (name: string) => new TextDecoder().decode(await input.fs.readFile(statePath(name), { signal: input.signal }));
@@ -119,7 +128,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
       env: { ...input.environment, CLAWPATCH_PROVIDER_TIMEOUT_MS: '2147483647' }, unsetEnvKeys: input.unsetEnvKeys };
     const options = { signal: input.signal, outputDelivery: 'invocation' } as const;
     let result: PluginProcessResult;
-    if (args[0] === 'review') {
+    if (args[0] === 'review' && !args.includes('--dry-run')) {
       const child = await input.exec.spawn(request, options);
       const decoder = new TextDecoder();
       let pending = '';
@@ -174,13 +183,16 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
   // FileSystemService contract; retained native state uses pluginData above.
   const selection = createSecureTempDirectorySync({ prefix: 'review-clawpatch-selection' });
   try {
-    if (input.codexConfig) {
+    if (input.codexConfig || excluded.length) {
       // Init owns native defaults. Preserve those settings and override only the
       // admitted route in a trusted explicit file; never persist credentials.
-      const config: Record<string, unknown> & { provider: Readonly<Record<string, unknown>> } = JSON.parse(
-        await readState('config.json'));
+      const config: Record<string, unknown> & { exclude: readonly string[]; provider: Readonly<Record<string, unknown>> } =
+        JSON.parse(await readState('config.json'));
       const configPath = join(selection.path, 'config.json');
-      await writeFile(configPath, JSON.stringify({ ...config, provider: { ...config.provider, codexConfig: input.codexConfig } }));
+      await writeFile(configPath, JSON.stringify({
+        ...config, exclude: [...config.exclude, ...excluded],
+        provider: { ...config.provider, codexConfig: input.codexConfig ?? {} },
+      }));
       common.unshift('--config', configPath);
     }
     // Mapping can drop deleted paths from an otherwise active slice.
@@ -194,11 +206,26 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
         || typeof mappedRepository.features !== 'number' || !Number.isSafeInteger(mappedRepository.features)
         || mappedRepository.features < 0) throw new Error('Invalid native clawpatch mapped feature count');
     const mappedCount = mappedRepository.features;
+    const scopeArgs = [
+      ...(input.folder ? ['--project', input.folder] : []),
+      ...(input.changedSince ? ['--since', input.changedSince, ...(input.includeDirty ? ['--include-dirty'] : [])] : []),
+    ];
     let featureIds = input.featureIds;
+    const features = excluded.length ? (await readFeatures()).map(readSliceSelection) : undefined;
+    const skipped = new Set(features?.filter(feature => feature.status === 'skipped').map(feature => feature.featureId));
+    if (scoped && features && mappedCount > 0) {
+      // Changed-since selection includes skipped records. Keep native scope and
+      // sort order, intersected with the current mapping.
+      const nativeSelection = await invoke(['review', '--dry-run', '--limit', String(features.length), ...scopeArgs, ...providerArgs]);
+      requireSuccess(nativeSelection);
+      featureIds = readDryRunFeatureIds(decode(nativeSelection));
+    }
+    featureIds = featureIds?.filter(id => !skipped.has(id));
     const recoveryErrors: ClawpatchReviewResult['errors'][number][] = [];
     const runs = new Map<string, ReturnType<typeof readSliceRun>>();
     const recovered = defaultHunt && initialized
-      ? await readUnfinishedReviewFindings(listRecordIds, readRecord, recoveryErrors, runs) : new Map<string, UnfinishedFinding>();
+      ? await readUnfinishedReviewFindings(listRecordIds, readRecord, recoveryErrors, runs, skipped)
+      : new Map<string, UnfinishedFinding>();
     if (defaultHunt || input.reviewAll && featureIds === undefined) {
       let dirtyPaths: Promise<readonly string[] | null> | undefined;
       const changesByCommit = new Map<string, Promise<ReadonlySet<string> | null>>();
@@ -242,8 +269,7 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     const result = await invoke(['review', ...selectionArgs,
       ...(input.mode === 'deslopify' ? ['--mode', input.mode] : []),
       ...(input.jobs === undefined ? [] : ['--jobs', String(input.jobs)]),
-      ...(input.folder ? ['--project', input.folder] : []),
-      ...(input.changedSince ? ['--since', input.changedSince, ...(input.includeDirty ? ['--include-dirty'] : [])] : []),
+      ...(featureIds ? [] : scopeArgs),
       ...(input.instructions ? ['--prompt-file', promptPath] : []), ...providerArgs]);
     // A failed native review still writes its run and full findings. Its start
     // diagnostic identifies that run; never discover it by scanning old history.
@@ -275,6 +301,15 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     try { selection.cleanup(); }
     catch { input.onCleanupFailure?.(); }
   }
+}
+
+function readDryRunFeatureIds(response: unknown): readonly string[] {
+  if (response && typeof response === 'object') {
+    if ('next' in response && response.next === 'no features touched by diff') return [];
+    if ('featureIds' in response && Array.isArray(response.featureIds)
+        && response.featureIds.every((id): id is string => typeof id === 'string')) return response.featureIds;
+  }
+  throw new Error('Invalid native clawpatch dry-run selection');
 }
 
 /** One repository comparison per distinct retained review commit. A missing
@@ -326,6 +361,7 @@ async function readUnfinishedReviewFindings(
   readRecord: (folder: string, id: string) => Promise<unknown>,
   errors: ClawpatchReviewResult['errors'][number][],
   runs: Map<string, ReturnType<typeof readSliceRun>>,
+  skipped: ReadonlySet<string>,
 ): Promise<Map<string, UnfinishedFinding>> {
   const readForRecovery = async <T>(folder: string, id: string, read: (native: unknown) => T): Promise<T | undefined> => {
     try { return read(await readRecord(folder, id)); }
@@ -348,6 +384,7 @@ async function readUnfinishedReviewFindings(
   // run only at settlement. The checkpoint's ids are cumulative, so limit the
   // replay to open records written between that run's start and the checkpoint.
   const recovered = await Promise.all(featureIds.map(async featureId => {
+    if (skipped.has(featureId)) return [];
     const checkpoint = await readForRecovery('features', featureId, native => readSliceReviewCheckpoint(native, featureId));
     if (!checkpoint) return [];
     const run = unfinished.get(checkpoint.runId);

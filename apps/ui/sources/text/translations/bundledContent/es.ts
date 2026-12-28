@@ -647,6 +647,8 @@ export const bundledContentEs = {
                 simplify: "Simplificar",
                 includeDirty: "Incluir cambios sin confirmar",
                 includeDirtyDescription: "Incluye archivos editados y sin seguimiento, además de los cambios confirmados desde la referencia de Git elegida.",
+                excludeFolders: "Carpetas que se omitirán",
+                excludeFoldersDescription: "Escribe una carpeta del repositorio por línea. Si lo dejas en blanco, se aplican las exclusiones habituales.",
                 slice: "Segmento",
                 parallelSlices: "Segmentos en paralelo",
                 folder: "Carpeta",

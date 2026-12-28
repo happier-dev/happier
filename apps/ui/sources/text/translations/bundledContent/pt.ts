@@ -647,6 +647,8 @@ export const bundledContentPt = {
                 simplify: "Simplificar",
                 includeDirty: "Incluir alterações sem commit",
                 includeDirtyDescription: "Inclua arquivos editados e não rastreados junto com as alterações registradas desde a referência Git escolhida.",
+                excludeFolders: "Pastas a excluir",
+                excludeFoldersDescription: "Insira uma pasta do repositório por linha. Deixe em branco para usar as exclusões padrão.",
                 slice: "Segmento",
                 parallelSlices: "Segmentos em paralelo",
                 folder: "Pasta",

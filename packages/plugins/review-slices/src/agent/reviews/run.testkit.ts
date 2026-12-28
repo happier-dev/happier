@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { afterEach, expect } from 'vitest';
 import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, matchesGlob } from 'node:path';
 import type { ExecService, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -29,12 +29,16 @@ function finding(id: string, featureId: string) {
     createdAt: '2026-11-17T00:00:00Z', updatedAt: '2026-11-17T00:00:00Z' };
 }
 
-export async function createClawpatchProcessFixture(mode: 'success' | 'counts-only' | 'failed' | 'all-failed' = 'success', reviewCompletion?: Promise<void>, cleanupFailure = false, slices: readonly string[] = ['slice-a', 'slice-b']) {
+export async function createClawpatchProcessFixture(mode: 'success' | 'counts-only' | 'failed' | 'all-failed' = 'success', reviewCompletion?: Promise<void>, cleanupFailure = false, slices: readonly string[] = ['slice-a', 'slice-b'], paths: Record<string, string> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-clawpatch-')); directories.push(directory);
   const git = async (...args: string[]) => (await runGit('git', args, { cwd: directory })).stdout.trim();
   await git('init', '-q');
-  for (const id of slices) await writeFile(join(directory, `${id}.ts`), 'export const value = 1;\n');
-  await git('add', '--', ...slices.map(id => `${id}.ts`));
+  const pathFor = (id: string) => paths[id] ?? `${id}.ts`;
+  for (const id of slices) {
+    await mkdir(dirname(join(directory, pathFor(id))), { recursive: true });
+    await writeFile(join(directory, pathFor(id)), 'export const value = 1;\n');
+  }
+  await git('add', '--', ...slices.map(pathFor));
   await git('-c', 'user.name=Review Test', '-c', 'user.email=review@example.test', 'commit', '-qm', 'Initial files');
   const controller = new AbortController();
   const stateRoot = join(directory, '.git', 'clawpatch-state');
@@ -82,7 +86,8 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
       }
     }
     commands.push(args); environments.push(request.env); unsets.push(request.unsetEnvKeys);
-    if (args.includes('--config')) configs.push(JSON.parse(await readFile(args[args.indexOf('--config') + 1]!, 'utf8')));
+    const config = args.includes('--config') ? JSON.parse(await readFile(args[args.indexOf('--config') + 1]!, 'utf8')) : undefined;
+    if (config) configs.push(config);
     expect(request.executable).toEqual({ kind: 'managedDependency', id: 'review-executable' });
     expect(options?.signal?.aborted).toBe(false);
     const state = args[args.indexOf('--state-dir') + 1]!;
@@ -90,7 +95,7 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
     if (args[0] === 'init') {
       await mkdir(join(state, 'runs'), { recursive: true });
       await writeFile(join(state, 'project.json'), '{}');
-      await writeFile(join(state, 'config.json'), JSON.stringify({ schemaVersion: 1, provider: { name: 'codex', model: null },
+      await writeFile(join(state, 'config.json'), JSON.stringify({ schemaVersion: 1, exclude: ['dist/**'], provider: { name: 'codex', model: null },
         review: { preservedNativeSetting: true } }));
       return completed({ initialized: true });
     }
@@ -105,21 +110,24 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
     if (args[0] === 'map') {
       selected = [];
       await mkdir(join(state, 'features'), { recursive: true });
+      const active = slices.filter(id => !config?.exclude?.some((folder: string) => matchesGlob(pathFor(id), folder) || pathFor(id).startsWith(folder + '/')));
       for (const featureId of [...slices, 'stale']) {
         const path = join(state, 'features', `${featureId}.json`);
-        await writeFile(path, JSON.stringify({ schemaVersion: 1, featureId,
-          status: featureId === 'stale' ? 'skipped' : 'pending', ownedFiles: [{ path: `${featureId}.ts` }], findingIds: [], analysisHistory: [] }), { flag: 'wx' }).catch(error => {
-          if (error.code !== 'EEXIST') throw error;
-        });
+        const previous = await readFile(path, 'utf8').then(JSON.parse, () => undefined);
+        if (!active.includes(featureId) && previous === undefined && featureId !== 'stale') continue;
+        const status = !active.includes(featureId) ? 'skipped' : previous?.status === 'skipped' ? 'pending' : previous?.status ?? 'pending';
+        await writeFile(path, JSON.stringify({ schemaVersion: 1, featureId, ownedFiles: [{ path: pathFor(featureId) }],
+          findingIds: [], analysisHistory: [], ...previous, status }));
       }
-      return completed({ features: slices.length });
+      return completed({ features: active.length });
     }
     expect(args[0]).toBe('review');
     const since = args.indexOf('--since');
     const changed = since === -1 ? undefined : await git('diff', '--name-only', `${args[since + 1]}...HEAD`, '--')
       .then(output => new Set(output.split('\n')), () => new Set<string>());
     if (changed && args.includes('--include-dirty')) {
-      for (const entry of (await git('status', '--porcelain=v1', '-z', '--untracked-files=all')).split('\0')) {
+      const { stdout } = await runGit('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: directory });
+      for (const entry of stdout.split('\0').filter(Boolean)) {
         changed.add(entry.slice(3));
       }
     }
@@ -128,11 +136,13 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
     selected = featureList !== -1
       ? (await readFile(args[featureList + 1]!, 'utf8')).trim().split('\n')
       : (await Promise.all(slices.map(async id => {
-        const feature = JSON.parse(await readFile(join(state, 'features', `${id}.json`), 'utf8'));
-        if (changed) return changed.has(`${id}.ts`) ? [id] : [];
+        const feature = await readFile(join(state, 'features', `${id}.json`), 'utf8').then(JSON.parse, () => undefined);
+        if (!feature) return [];
+        if (changed) return changed.has(pathFor(id)) ? [id] : [];
         return feature.status === 'pending' || feature.status === 'error' ? [id] : [];
       }))).flat().slice(0, limit === -1 ? 1 : Number(args[limit + 1]));
     if (changed && !selected.length) return completed({ next: 'no features touched by diff' });
+    if (args.includes('--dry-run')) return completed({ dryRun: true, wouldReview: selected.length, featureIds: selected });
     if (pausedReview) {
       const started = pausedReview;
       pausedReview = undefined;
@@ -171,7 +181,7 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
     const failed = mode === 'all-failed' ? selected : mode === 'failed' ? selected.slice(-1) : [];
     const reviewed = selected.filter(id => !failed.includes(id));
     for (const id of reviewed) await writeFile(join(state, 'features', `${id}.json`),
-      JSON.stringify({ schemaVersion: 1, featureId: id, status: 'reviewed', ownedFiles: [{ path: `${id}.ts` }], findingIds: [id === 'slice-a' ? 'one' : 'two'],
+      JSON.stringify({ schemaVersion: 1, featureId: id, status: 'reviewed', ownedFiles: [{ path: pathFor(id) }], findingIds: [id === 'slice-a' ? 'one' : 'two'],
         analysisHistory: [{ kind: 'review', runId: 'native-run', createdAt: '2026-11-17T00:00:02Z' }] }));
     if (mode !== 'counts-only') await writeFile(join(state, 'runs', 'native-run.json'), JSON.stringify({
       schemaVersion: 1, runId: 'native-run', command: 'review', startedAt: '2026-11-17T00:00:01Z',

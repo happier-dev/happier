@@ -44,7 +44,10 @@ Use **Folder** to select slices touching a repository folder, or **Changed
 since** to select slices touching committed changes since a Git branch, tag or
 commit. Turn on **Also uncommitted changes** to include edited and untracked
 files as well. These options scope the Hunt in the current checkout. They cannot be combined
-with an explicit slice selection. **Parallel slices** overrides how many slices
+with an explicit slice selection. Enter **Folders to leave out** as repository-relative
+paths, one per line. Folder patterns can use wildcards, such as `packages/*/fixtures`,
+and exclude all files below each match. Leave the list blank to use clawpatch’s usual exclusions.
+**Parallel slices** overrides how many slices
 clawpatch reviews at once. If you leave it blank, clawpatch chooses the number.
 The tool does not report review cost.
 

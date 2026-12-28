@@ -647,6 +647,8 @@ export const bundledContentDe = {
                 simplify: "Vereinfachen",
                 includeDirty: "Auch nicht committete Änderungen",
                 includeDirtyDescription: "Berücksichtige bearbeitete und unversionierte Dateien zusätzlich zu den Commits seit der gewählten Git-Referenz.",
+                excludeFolders: "Auszulassende Ordner",
+                excludeFoldersDescription: "Gib pro Zeile einen Ordner im Repository ein. Ohne Angabe gelten die üblichen Ausschlüsse.",
                 slice: "Abschnitt",
                 parallelSlices: "Parallele Abschnitte",
                 folder: "Ordner",

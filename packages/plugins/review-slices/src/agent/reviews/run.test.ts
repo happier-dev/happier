@@ -48,6 +48,40 @@ describe('native clawpatch review', () => {
     expect(full).toMatchObject({ status: 'completed' });
     expect(full.findings).toHaveLength(2);
   });
+  it('leaves removed folders out of a scoped Hunt even when their slices are retained', async () => {
+    const f = await fixture('success', undefined, false, ['slice-a', 'slice-b'], { 'slice-b': 'fixtures/local/slice-b.ts' });
+    const base = await f.git('rev-parse', 'HEAD');
+    await f.run();
+    await writeFile(join(f.directory, 'slice-a.ts'), 'export const value = 2;');
+    await writeFile(join(f.directory, 'fixtures/local/slice-b.ts'), 'export const value = 2;');
+    const result = await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      changedSince: base, includeDirty: true, excludeFolders: ['fixtures\\local\\'], signal: f.controller.signal });
+    expect(result.findings).toHaveLength(1);
+    expect(f.selected()).toEqual(['slice-a']);
+    expect(f.configs.at(-1)).toMatchObject({ exclude: ['dist/**', 'fixtures/local/**'] });
+    expect(await readdir(f.directory)).not.toContain('clawpatch.config.json');
+    await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      featureIds: ['slice-b', 'slice-a'], excludeFolders: ['fixtures/local'], signal: f.controller.signal });
+    expect(f.selected()).toEqual(['slice-a']);
+  });
+  it.each(['/private', 'C:/private', 'C:private', '..\\private', 'packages/../private'])(
+    'refuses a folder outside the repository before mapping (%s)', async folder => {
+      const f = await fixture();
+      await expect(runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+        excludeFolders: [folder], signal: f.controller.signal }))
+        .rejects.toMatchObject({ message: 'Enter folders relative to the repository.' });
+      expect(f.commands).toEqual([]);
+    });
+  it('leaves out descendants of wildcard folders', async () => {
+    const f = await fixture('success', undefined, false, ['slice-a', 'slice-b', 'nested'], {
+      'slice-a': 'packages/app/fixtures/nested/a.ts', nested: 'src/part/nested/c.ts',
+    });
+    const result = await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: 'repository-a',
+      excludeFolders: ['packages/*/fixtures', 'src/*'], signal: f.controller.signal });
+    expect(result.findings).toHaveLength(1);
+    expect(f.selected()).toEqual(['slice-b']);
+    expect(f.configs.at(-1)).toMatchObject({ exclude: ['dist/**', 'packages/*/fixtures/**', 'src/*/**'] });
+  });
   it('joins changed, pending and failed slices in one native review', async () => {
     const slices = ['slice-a', 'slice-b', 'open', 'unchanged', 'deleted', 'unknown', 'missing', 'pending', 'failed', 'untracked'];
     const f = await fixture('success', undefined, false, slices);

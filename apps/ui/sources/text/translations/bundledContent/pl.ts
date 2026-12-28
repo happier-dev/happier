@@ -647,6 +647,8 @@ export const bundledContentPl = {
                 simplify: "Uprość",
                 includeDirty: "Uwzględnij też zmiany bez commita",
                 includeDirtyDescription: "Uwzględnij pliki zmienione i nieśledzone oraz zmiany zatwierdzone od wybranego odwołania Git.",
+                excludeFolders: "Foldery do pominięcia",
+                excludeFoldersDescription: "Wpisz po jednym folderze z repozytorium w każdym wierszu. Puste pole zachowuje standardowe wykluczenia.",
                 slice: "Fragment",
                 parallelSlices: "Równoległe fragmenty",
                 folder: "Folder",

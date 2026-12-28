@@ -647,6 +647,8 @@ export const bundledContentRu = {
                 simplify: "Упростить",
                 includeDirty: "Включить изменения без коммита",
                 includeDirtyDescription: "Добавьте изменённые и неотслеживаемые файлы к изменениям, внесённым после выбранной ссылки Git.",
+                excludeFolders: "Папки для исключения",
+                excludeFoldersDescription: "Укажите по одной папке репозитория на строку. Если оставить поле пустым, действуют обычные исключения.",
                 slice: "Сегмент",
                 parallelSlices: "Параллельные сегменты",
                 folder: "Папка",

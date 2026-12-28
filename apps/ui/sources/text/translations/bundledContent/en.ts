@@ -651,6 +651,8 @@ export const bundledContentEn = {
                 simplify: "Simplify",
                 includeDirty: "Also uncommitted changes",
                 includeDirtyDescription: "Include edited and untracked files along with committed changes since the selected Git ref.",
+                excludeFolders: "Folders to leave out",
+                excludeFoldersDescription: "Enter one repository folder per line. Leave blank to use the usual exclusions.",
                 slice: "Slice",
                 parallelSlices: "Parallel slices",
                 folder: "Folder",
