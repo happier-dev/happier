@@ -61,6 +61,17 @@ export type PersonalHomeCreateResult = Readonly<{
 }>;
 
 export type HomePairDeviceResult = CliDirectHomeQrResult;
+const HOME_MOVE_STEP_TEXT: Readonly<Record<string, string>> = {
+  'personal_home.preflight': 'Checking both computers',
+  'personal_home.stopping_source': 'Stopping the Home on this computer',
+  'personal_home.creating_final_backup': 'Backing up the Home',
+  'personal_home.staging_destination': 'Restoring the Home on the other computer',
+  'personal_home.quarantining_source': 'Setting the old Home aside',
+  'personal_home.returning_to_source': 'Returning to the original Home',
+  'personal_home.publishing_destination': 'Switching to the new computer',
+  'personal_home.finishing_move': 'Starting the Home on the new computer',
+};
+
 type RemoteHomePairingResult = HomePairDeviceResult | Readonly<{ kind: 'not_requested' }>;
 
 export type HomeLinkAccountResult = CliHomeLinkResult;
@@ -440,7 +451,9 @@ async function runTask(params: Readonly<{
           params.onEvent?.(event);
           if (!params.visible) return;
           if (params.json) await writeJsonStdout(event);
-          else if (event.type !== 'prompt' && (event.message || event.stepId)) console.log(event.message ?? event.stepId);
+          else if (event.type !== 'prompt' && (event.message || event.stepId)) {
+            console.log(event.message ?? HOME_MOVE_STEP_TEXT[event.stepId ?? ''] ?? event.stepId);
+          }
         }
       : undefined,
   });

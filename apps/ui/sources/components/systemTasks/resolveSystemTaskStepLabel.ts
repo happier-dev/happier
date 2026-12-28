@@ -56,6 +56,11 @@ const SYSTEM_TASK_STEP_TRANSLATION_KEYS: Readonly<Record<string, TranslationKey>
     'ssh.auth.wait': 'settings.machineEnrollStageConnect',
     'ssh.installCli': 'settings.machineEnrollStageInstall',
     'relay.runtime.install': 'settings.machineEnrollStageInstall',
+    'remote.cli.install': 'settings.machineEnrollStageInstall',
+    'ssh.payload.prepare': 'settings.machineEnrollStageInstall',
+    'ssh.payload.archive': 'settings.machineEnrollStageInstall',
+    'ssh.payload.transfer': 'settings.machineEnrollStageInstall',
+    'ssh.payload.promote': 'settings.machineEnrollStageInstall',
     'ssh.complete': 'settings.machineEnrollStageFinish',
 };
 

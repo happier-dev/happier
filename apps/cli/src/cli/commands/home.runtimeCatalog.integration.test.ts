@@ -268,7 +268,8 @@ function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject, beforeR
     return { ...runner, poll: async request => {
       if (request.taskId !== 'task-3') return await defaultPoll();
       if (request.cursor === 0) return {
-        events: [{ protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: request.taskId, tsMs: 1, type: 'progress', stepId: 'ssh.payload.transfer', message: 'Transferring the remote Happier payload' }],
+        events: [{ protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: request.taskId, tsMs: 1, type: 'progress', stepId: 'ssh.payload.transfer', message: 'Transferring the remote Happier payload' },
+          { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: request.taskId, tsMs: 2, type: 'progress', stepId: 'personal_home.stopping_source' }],
         nextCursor: 1, result: null, pendingPrompt: null,
       };
       beforeResult();
@@ -1483,7 +1484,11 @@ describe('handleHomeCommand', () => {
       await handleHomeCommand(['relocate', '--target', 'dev@example.test', '--yes'], createRelocationOutcomeDeps({
         operationId: 'relocation-fixed', status: 'committed',
         destinationMachineId: 'dev@example.test', sourceDescriptorRevision: 4,
-      }, () => expect(output.text()).toContain('Transferring the remote Happier payload')));
+      }, () => {
+        expect(output.text()).toContain('Transferring the remote Happier payload');
+        expect(output.text()).toContain('Stopping the Home on this computer');
+        expect(output.text()).not.toContain('personal_home.');
+      }));
     } finally {
       output.restore();
     }
