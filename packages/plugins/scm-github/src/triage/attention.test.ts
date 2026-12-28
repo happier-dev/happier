@@ -38,7 +38,7 @@ describe('registered GitHub attention feed', () => {
         reviewRequest,
         { ...reviewRequest, subject: { ...reviewRequest.subject, url: 'https://api.github.com/repos/octo-org/other-app/pulls/1284' } },
       ] };
-      if (path === '/repos/octo-org/example-app/pulls/1284') return { status: 200, body: GITHUB_PULL_REQUEST_RESPONSE };
+      if (path === '/repos/octo-org/example-app/pulls/1284') return { status: 200, body: { ...GITHUB_PULL_REQUEST_RESPONSE, title: 'Updated review title' } };
       return undefined;
     } });
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
@@ -48,11 +48,11 @@ describe('registered GitHub attention feed', () => {
       const result = TriageReadAttentionResultV1Schema.parse(await kit.invokeAction(
         GITHUB_TRIAGE_ACTION_IDS_V1.readAttention, { v: 1, instance }, { surface: 'plugin' }));
       expect(result.kind === 'page' && result.items).toMatchObject([
-        { reason: 'reviewRequested', localRef: { entryId: '1284' } },
-        { reason: 'reviewRequested', localRef: { entryId: '1284' } },
+        { reason: 'reviewRequested', localRef: { entryId: '1284' }, title: 'Updated review title' },
+        { reason: 'reviewRequested', localRef: { entryId: '1284' }, title: 'Updated review title' },
       ]);
-      expect(transport.requests.map(request => new URL(request.url).pathname).filter(path => path.includes('/pulls/')))
-        .toEqual(['/repos/octo-org/example-app/pulls/1284']);
+      expect(transport.requests.map(request => new URL(request.url).pathname))
+        .toEqual(['/notifications', '/repos/octo-org/example-app/pulls/1284']);
     } finally { await kit.dispose(); }
   });
 
