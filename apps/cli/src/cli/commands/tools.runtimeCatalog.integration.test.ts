@@ -246,8 +246,10 @@ describe('happier tools --json', () => {
         expect(JSON.parse(output.stdoutChunks.join(''))).toMatchObject({ ok: false, error: { code: 'agent_isolation_unavailable' } });
       }
       if (!signIn) {
-        expect(selfReads).toBe(1);
-        expect(machineReads).toBe(1);
+        // Account-token scripts use Home Action admission without loading the signed-in MCP context.
+        const mcpContextReads = scenario === 'read-only run' ? 0 : 1;
+        expect(selfReads).toBe(mcpContextReads);
+        expect(machineReads).toBe(mcpContextReads);
       }
       expect(openToolConnections).toBe(0);
     } finally {

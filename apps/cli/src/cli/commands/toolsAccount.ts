@@ -22,7 +22,7 @@ import { readAgentShellSignInRefusal } from '@/session/actions/agentShellAction'
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readServerIdentityIdFromFeaturesSnapshot, refreshServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_TOOLS_CALL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionToolsSearchInputV1Schema, SessionToolsDescribeInputV1Schema,
@@ -294,8 +294,8 @@ export async function connectAccountToolScript(request: Omit<ToolsRequestContext
         if (operation === 'describe') return { ok: true, result: await actions.sessionToolsDescribe(SessionToolsDescribeInputV1Schema.parse(input), ctx) };
         return await actions.callTool(SessionToolsCallInputV1Schema.parse(input), ctx);
       } catch (error) {
-        const failure = ActionExecuteFailureSchema.safeParse(error);
-        if (failure.success) return failure.data;
+        const failure = parseActionExecuteFailure(error);
+        if (failure) return failure;
         return { ok: false, errorCode: 'tool_failed', error: error instanceof Error ? error.message : 'Tool failed.' };
       }
     } };
