@@ -560,10 +560,15 @@ describe('History unified conversation search', () => {
         rpc.mockImplementation(async call => {
             if (call.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection };
             if (call.method === RPC_METHODS.DAEMON_MEMORY_SETTINGS_GET) return DEFAULT_MEMORY_SETTINGS;
-            if (call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST) return call.payload.cursor
-                ? { ok: true, candidates: [{ remoteSessionId: 'later-native', updatedAtMs: 1,
-                    match: { snippet: 'body phrase', sourceItemId: 'later-message', messageIndex: 0 } }], contentCoverage: 'complete', nextCursor: null }
-                : { ok: true, candidates: [], contentCoverage: 'partial', nextCursor: 'remaining-file' };
+            if (call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST) {
+                if (call.payload.searchTarget !== 'content') return { ok: true, candidates: [{
+                    remoteSessionId: 'title-native', updatedAtMs: 1, title: 'new phrase',
+                }], nextCursor: null };
+                return call.payload.cursor
+                    ? { ok: true, candidates: [{ remoteSessionId: 'later-native', updatedAtMs: 1,
+                        match: { snippet: 'body phrase', sourceItemId: 'later-message', messageIndex: 0 } }], contentCoverage: 'complete', nextCursor: null }
+                    : { ok: true, candidates: [], contentCoverage: 'partial', nextCursor: 'remaining-file' };
+            }
             throw new Error(`Unexpected History scan transport ${call.method}`);
         });
         const screen = await renderScreen(<ExternalSessionsBrowseScreen
@@ -579,10 +584,18 @@ describe('History unified conversation search', () => {
         const list = screen.findAllByType(ExternalSessionBrowseCandidatesList)[0];
         expect(list.props.candidates).toEqual([]);
         expect(list.props.contentCoverage).toBe('partial');
+        await screen.pressByTestIdAsync('external-sessions-search-target:content');
+        expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props).toMatchObject({
+            searchQuery: 'body phrase', contentCoverage: 'partial', nextCursor: 'remaining-file',
+        });
         await screen.pressByTestIdAsync('direct-session-candidates:pagination:more');
         await waitForHomeGovernance(async () => { await flush(); expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props.candidates).toMatchObject([
             { remoteSessionId: 'later-native', searchMode: 'standard', match: { sourceItemId: 'later-message' } },
         ]); });
+        await screen.pressByTestIdAsync('external-sessions-search-target:content');
+        expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props.candidates).toMatchObject([
+            { remoteSessionId: 'later-native' },
+        ]);
         const requests = rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST).map(([call]) => call);
         expect(requests).toMatchObject([
             { machineId: 'machine-1', serverId, accountId: 'history-account', payload: { agentId: 'acme.archive', source: { kind: 'archive' }, searchTerm: 'body phrase', searchTarget: 'content' } },
@@ -592,6 +605,10 @@ describe('History unified conversation search', () => {
         await flush();
         expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props.candidates).toEqual([]);
         expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST)).toHaveLength(2);
+        await screen.pressByTestIdAsync('external-sessions-search-target:metadata');
+        await waitForHomeGovernance(async () => { await flush(); expect(screen.findAllByType(ExternalSessionBrowseCandidatesList)[0].props).toMatchObject({
+            searchQuery: 'new phrase', searchTarget: 'metadata', candidates: [{ remoteSessionId: 'title-native' }],
+        }); });
     });
     // F6 (r11): "Press Return to search…" invited an action that could not run while Search on demand was off.
     it('says Search on demand is off, and leads to its setting, instead of inviting Return', async () => {

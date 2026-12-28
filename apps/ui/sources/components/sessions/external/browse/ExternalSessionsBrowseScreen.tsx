@@ -1019,10 +1019,11 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
     const handleDefaultRequestClose = React.useCallback(() => router.back(), [router]);
     const onRequestClose = props.onRequestClose ?? handleDefaultRequestClose;
     const handleSelectSearchTarget = React.useCallback((target: 'metadata' | 'content') => {
+        if (target === searchTarget) return;
         setCandidateSearchTerm('');
         setSubmittedContentSearch(null);
         setSearchTarget(target);
-    }, []);
+    }, [searchTarget]);
     // Titles | Conversations is part of asking (Find lab H2): beside the field on wide layouts, its own row
     // on a phone where the field needs the width, a row beneath the field like a search scope bar.
     const searchTargetControl = React.useMemo(() => (
