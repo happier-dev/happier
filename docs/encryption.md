@@ -440,12 +440,13 @@ Leaving the chooser creates no Account. Finalization uses the original provider
 return, applies hosted Terms where required, and writes the signed content public
 key binding at creation for E2EE. Existing provider links keep their stored mode.
 
-If the encrypted Directory sign-up stops after the Home confirms creation, the
-App uses the existing recovery-key backup dialog. If a submitted finalization
-loses its reply, the App makes one existing-Account sign-in attempt with the
-generated key. A match resumes sign-up. If the lookup cannot confirm the
-Account, the original retryable failure remains and the App does not show the key.
-The generated key stays out of the waiting OAuth record.
+If encrypted Directory sign-up stops after the Home confirms creation, the
+App uses the recovery-key backup dialog. When ordinary Home or Directory OAuth
+sign-up loses its reply, the App checks for the Account with the generated key.
+A match resumes sign-up. An explicit Account-not-found answer lets the App discard
+the key. If the Home's answer remains unknown, the App shows the key so the person
+can save it and return to sign in to the same Account. The key stays out of the
+waiting OAuth record.
 
 The development `GET /v1/account/encryption/currentness` response includes
 `recipientEnvelopeReadiness`, projected by the server's

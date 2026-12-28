@@ -482,7 +482,7 @@ describe('Account Directory OAuth exchange custody', () => {
     it.each([
         { scenario: 'lost reply with an Account', answer: 'lost', accountExists: true, probes: 1, disclosed: false, kind: 'authenticated' },
         { scenario: 'lost reply without an Account', answer: 'lost', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'token-exchange-failed' },
-        { scenario: 'lost reply and unreachable probe', answer: 'lost', accountExists: false, probes: 1, disclosed: false, kind: 'failed', code: 'token-exchange-failed', probeUnavailable: true },
+        { scenario: 'lost reply and unreachable probe', answer: 'lost', accountExists: true, probes: 1, disclosed: true, kind: 'failed', code: 'token-exchange-failed', probeUnavailable: true },
         { scenario: 'credential saving fails', answer: 'created', probes: 0, disclosed: true, kind: 'failed', code: 'credential-storage-failed', failSave: true },
         { scenario: 'page leaves after submission', answer: 'created', probes: 0, disclosed: true, kind: 'cancelled', leavePage: true },
         { scenario: 'created with an unusable answer', answer: 'invalid', probes: 0, disclosed: true, kind: 'failed', code: 'invalid-response' },
@@ -498,6 +498,7 @@ describe('Account Directory OAuth exchange custody', () => {
         let signingPublicKey: string | undefined;
         let finalizations = 0;
         let existingAccountProbes = 0;
+        let homeSilent = probeUnavailable;
         const shownKeys: Uint8Array[] = [];
         vi.mocked(Modal.show).mockImplementation((modal) => {
             const props = modal.props as ComponentProps<typeof SecretKeyBackupModal>;
@@ -537,10 +538,12 @@ describe('Account Directory OAuth exchange custody', () => {
             if (path === '/v1/auth/account-directory') {
                 existingAccountProbes += 1;
                 const body = JSON.parse(String(init?.body));
-                expect(body).toMatchObject({
-                    publicKey: signingPublicKey, proofSuite: 'ed25519', requireExistingAccount: true,
-                });
-                if (probeUnavailable) throw new TypeError('Network request failed');
+                expect(body.requireExistingAccount).toBe(true);
+                if (body.proofSuite !== 'ed25519') {
+                    return Response.json({ error: 'Invalid signature' }, { status: 401 });
+                }
+                expect(body.publicKey).toBe(signingPublicKey);
+                if (homeSilent) throw new TypeError('Network request failed');
                 return accountExists
                     ? Response.json({ success: true, token: fixture.directoryToken })
                     : Response.json({ error: 'account-not-found' }, { status: 401 });
@@ -551,7 +554,7 @@ describe('Account Directory OAuth exchange custody', () => {
             ...input, provisioningMode: 'e2ee', signal: controller.signal,
         });
         expect(result).toMatchObject({ kind, ...(code ? { code } : {}),
-            ...(answer === 'lost' && !accountExists ? { retryable: true } : {}) });
+            ...(probeUnavailable ? { retryable: false } : answer === 'lost' && !accountExists ? { retryable: true } : {}) });
         expect(finalizations).toBe(1);
         expect(existingAccountProbes).toBe(probes);
         expect(shownKeys).toHaveLength(disclosed ? 1 : 0);
@@ -559,6 +562,21 @@ describe('Account Directory OAuth exchange custody', () => {
         if (disclosed) {
             expect(encodeBase64(deriveAccountSigningPublicKey(shownKeys[0]!))).toBe(signingPublicKey);
             expect(vi.mocked(Modal.show).mock.calls[0]?.[0].props).toMatchObject({ secret: new Uint8Array(32) });
+        }
+        if (probeUnavailable) {
+            expect(vi.mocked(Modal.show).mock.calls[0]?.[0].props).toMatchObject({ description: expect.any(String) });
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toBeNull();
+
+            // The Home answers when the person comes back with the key from the card.
+            homeSilent = false;
+            fixture.state.mode = 'e2ee';
+            expect(await accountDirectoryAuthClient.loginWithKey({
+                endpointUrl: input.endpointUrl, endpointServerIdentityId: input.serverIdentityId,
+                canonicalServerUrl: input.canonicalServerUrl, secret: shownKeys[0]!,
+                verifiedServerFeaturesSnapshot: fixture.service.snapshot,
+            })).toEqual({ token: fixture.directoryToken });
+            expect(await TokenStorage.accountDirectoryAuthCredentials.get(target)).toEqual({ token: fixture.directoryToken });
+            expect(finalizations).toBe(1);
         }
         if (result.kind === 'authenticated') {
             const { consumeAccountServiceOAuthReturn } = await import('@/sync/ops/accountDirectory/consumeAccountServiceOAuthReturn');

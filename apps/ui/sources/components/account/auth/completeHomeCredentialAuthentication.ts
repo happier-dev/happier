@@ -5,6 +5,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
+import { describeHomeNotAnswering } from './accountServiceFailurePresentation';
 
 export type HomeCredentialAuthenticationCompletion = 'completed' | 'retired';
 
@@ -13,6 +14,7 @@ export async function discloseProvisionedRecoveryKey(
     target: RecoveryKeyReminderTarget,
     /** This device didn't keep the sign-in, so nothing could show the key later. */
     onlyCopy = false,
+    description?: string,
 ): Promise<'saved' | 'later' | 'interrupted'> {
     const disclosureSecret = recoverySecret.slice();
     recoverySecret.fill(0);
@@ -35,6 +37,7 @@ export async function discloseProvisionedRecoveryKey(
                 component: SecretKeyBackupModal,
                 props: {
                     secret: disclosureSecret,
+                    ...(description ? { description } : {}),
                     onSaved: async () => {
                         await TokenStorage.setRecoveryKeyReminderDismissed(true, target).catch(() => false);
                         settle('saved');
@@ -48,7 +51,7 @@ export async function discloseProvisionedRecoveryKey(
                         settle('later');
                     },
                 },
-                // Account creation has already committed. The two explicit actions
+                // This may be the only copy of the key. The two explicit actions
                 // are the truthful exits; an accidental backdrop/back dismissal
                 // must not discard the one process-held disclosure before a choice.
                 dismissible: false,
@@ -65,6 +68,14 @@ export async function discloseProvisionedRecoveryKey(
             return;
         }
     });
+}
+
+export async function discloseUnconfirmedProvisionedRecoveryKey(
+    secret: Uint8Array, target: RecoveryKeyReminderTarget, homeUrl: string,
+): Promise<void> {
+    await discloseProvisionedRecoveryKey(secret, target, true, [
+        describeHomeNotAnswering(homeUrl).body, t('settingsAccount.backupDescription'),
+    ].join('\n\n'));
 }
 
 /**

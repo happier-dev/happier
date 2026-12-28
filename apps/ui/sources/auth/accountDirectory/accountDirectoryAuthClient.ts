@@ -807,6 +807,7 @@ export const accountDirectoryAuthClient = {
         if (!await ownsCustody()) return failed('invalid-pending');
         let committed = false;
         let provisionedKey: Uint8Array | undefined;
+        let provisioningUnconfirmed = false;
         let closeTransport = async () => {};
         try {
             const acquired = await acquireAccountServiceAuthTransport({ ...pending, signal: input.signal }, input.transport);
@@ -878,6 +879,14 @@ export const accountDirectoryAuthClient = {
                                 ...endpointContext, addressAnchorUrl: canonicalServerUrl,
                                 serverIdentityId: pending.serverIdentityId, credentialTarget: 'account_directory',
                             },
+                            onUnconfirmed: async (key) => {
+                                if (!generatesSignupKey) return;
+                                provisioningUnconfirmed = true;
+                                const { discloseUnconfirmedProvisionedRecoveryKey } = await import('@/components/account/auth/completeHomeCredentialAuthentication');
+                                await discloseUnconfirmedProvisionedRecoveryKey(key, {
+                                    kind: 'account_service', serverIdentityId: pending.serverIdentityId,
+                                }, canonicalServerUrl);
+                            },
                         },
                     });
                     body = await response.json();
@@ -937,7 +946,7 @@ export const accountDirectoryAuthClient = {
             return { kind: 'authenticated', destination };
         } catch (error) {
             if (input.signal?.aborted) return { kind: 'cancelled', accountCredentialCommitted: committed };
-            return failed('token-exchange-failed', isExplicitlyRetryableError(error), error);
+            return failed('token-exchange-failed', !provisioningUnconfirmed && isExplicitlyRetryableError(error), error);
         } finally {
             await closeTransport().catch(() => {});
             if (provisionedKey) {

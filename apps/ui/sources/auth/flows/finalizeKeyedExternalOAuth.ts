@@ -19,7 +19,11 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
     bootstrapping: boolean;
     request: ServerFetch;
     /** Provisioning can commit after the screen closes, so read its answer on a request independent of that screen. */
-    provisioningFinalize?: Readonly<{ request: ServerResponseRequest; endpoint: UnansweredKeySignInEndpoint }>;
+    provisioningFinalize?: Readonly<{
+        request: ServerResponseRequest;
+        endpoint: UnansweredKeySignInEndpoint;
+        onUnconfirmed: (secret: Uint8Array) => Promise<void>;
+    }>;
     ownsCustody: () => Promise<boolean>;
     signal?: AbortSignal;
 }>): Promise<Response> {
@@ -77,7 +81,10 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
             if (!issued || refused || !isTransientConnectivityError(error)) throw error;
             const token = await signInWithUnansweredKey({
                 ...provisioning.endpoint, confirmAlternateAddress: false,
-            }, input.secret).catch(() => null);
+            }, input.secret).catch(async () => {
+                await provisioning.onUnconfirmed(input.secret).catch(() => {});
+                return null;
+            });
             if (!token) throw error;
             return Response.json({ success: true, accountCreated: true, token });
         }

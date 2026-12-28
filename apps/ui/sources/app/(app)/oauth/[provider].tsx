@@ -30,6 +30,7 @@ import { createAccountServiceReturn } from '@/auth/accountDirectory/accountDirec
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { ProviderResetConfirmationRequiredSchema, type ProviderResetConfirmation } from '@happier-dev/protocol/auth/externalOAuth';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
+import { discloseUnconfirmedProvisionedRecoveryKey } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
@@ -131,7 +132,7 @@ type HomeOAuthRetry = Readonly<{
 }>;
 type AccountDirectoryCallbackState =
     | Readonly<{ kind: 'progress'; stage: AccountDirectoryCallbackStage; providerName: string; endpointUrl: string }>
-    | Readonly<{ kind: 'error'; failure: AccountServiceFailureCode; providerName: string; badgeIconName?: IconName; endpointUrl: string }>
+    | Readonly<{ kind: 'error'; failure: AccountServiceFailureCode; providerName: string; badgeIconName?: IconName; endpointUrl: string; returnToEntry?: true }>
     | Readonly<{ kind: 'browser_wait'; wait: OAuthBrowserWait; returnTo: string }>;
 type ExternalSignInFailure = Readonly<{
     presentation: ReturnType<typeof describeOAuthSignInFailure>;
@@ -487,7 +488,7 @@ function OAuthProviderReturnBody() {
                 } else {
                     restart = admitInternalRouteHref(failureReturnTo);
                 }
-                setExternalFailure({ presentation, iconName, restart, ...(home ? { retry: {
+                setExternalFailure({ presentation, iconName, restart, ...(home && ctx.secret ? { retry: {
                     profileRef: home.id, providerId: ctx.providerId,
                     returnTo: admitOpaqueInternalReturnPath(ctx.returnTo) ?? '/',
                 } } : {}) });
@@ -621,6 +622,7 @@ function OAuthProviderReturnBody() {
                             ...(signup ? { provisioningFinalize: {
                                 request: createServerFetchAtEndpoint({ ...signupEndpoint, credentials: null }),
                                 endpoint: signupEndpoint,
+                                onUnconfirmed: async (key) => await discloseUnconfirmedProvisionedRecoveryKey(key, { serverUrl: address, serverId: ctx.serverId }, address),
                             } } : {}),
                         });
                         response = await finalize(reset ? 'preview' : undefined);
@@ -1352,6 +1354,8 @@ function OAuthProviderReturnBody() {
                         failure: result.kind === 'relink_required'
                             ? { source: 'oauth_callback', code: 'directory_link_conflict' }
                             : classifyAccountServiceOAuthCallbackFailure(result.code),
+                        ...(result.kind === 'failed' && result.code === 'token-exchange-failed' && !result.retryable
+                            ? { returnToEntry: true as const } : {}),
                         ...providerPresentation,
                         endpointUrl: directoryEndpoint ?? resolvedEndpointUrl ?? '',
                     });
@@ -2230,9 +2234,9 @@ function OAuthProviderReturnBody() {
                     backDisabled={busy}
                     primary={{
                         testID: 'oauth-account-directory-recover',
-                        label: directoryFailure.action.label,
+                        label: visibleAccountDirectoryJourney.returnToEntry ? t('common.done') : directoryFailure.action.label,
                         disabled: busy,
-                        onPress: directoryFailure.action.kind === 'restart'
+                        onPress: directoryFailure.action.kind === 'restart' && !visibleAccountDirectoryJourney.returnToEntry
                             ? recoverAccountDirectoryJourney
                             : () => { void cancelAccountDirectoryJourney(); },
                     }}
