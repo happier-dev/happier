@@ -592,7 +592,7 @@ function VisualSelectionTiles<T extends string, I extends string>(props: Happier
           >
             {/* The ring sits on an outer frame with a gap so it reads as a selection, not a border. */}
             <View style={[styles.visualRing, selected ? styles.visualRingSelected : null]}>
-              <View style={[styles.visualPreview, fill && !measuredPreview ? styles.visualPreviewFill : null, previewAspect, option.previewEdge === 'dashed' || option.action !== undefined ? styles.visualPreviewDashed : null]} pointerEvents="none">
+              <View style={[styles.visualPreview, fill && !measuredPreview ? styles.visualPreviewFill : null, previewAspect, option.previewEdge === 'dashed' || option.action !== undefined ? styles.visualPreviewDashed : null]} {...PREVIEW_IS_A_PICTURE}>
                 {option.preview ?? null}
                 {option.previewBadge ? (
                   <View style={styles.visualPreviewBadge}>
@@ -1368,10 +1368,10 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
               </> : <>
               {leadingPreview ? (
                 <View style={[styles.cardLeadingPreview, { aspectRatio: props.previewAspectRatio ?? CARD_LEADING_PREVIEW_ASPECT_RATIO }]}
-                  pointerEvents="none" aria-hidden>{option.preview}</View>
+                  {...PREVIEW_IS_A_PICTURE} aria-hidden>{option.preview}</View>
               ) : null}
               <View style={[styles.headerRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
-                {hasPreview ? <View style={[styles.cardPreview, previewSize]} pointerEvents="none" aria-hidden>{option.preview}</View> : null}
+                {hasPreview ? <View style={[styles.cardPreview, previewSize]} {...PREVIEW_IS_A_PICTURE} aria-hidden>{option.preview}</View> : null}
                 <View style={[styles.titleRow, sheet ? styles.titleRowCentered : null, compact ? styles.titleRowCompact : null]}>
                   {option.mark || glyph ? <View style={[styles.iconSlot, compact ? styles.iconSlotCompact : below ? styles.iconSlotBelow : null]}>
                     {option.mark ? (
@@ -1450,6 +1450,12 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
     </View>
   );
 }
+
+/**
+ * A preview may be the product's own component: no part of it takes the press or keyboard focus. On the web
+ * `pointerEvents` alone isn't enough, since a disabled control inside opens its content to the pointer again.
+ */
+const PREVIEW_IS_A_PICTURE = { pointerEvents: 'none' as const, ...(Platform.OS === 'web' ? { inert: true } : {}) };
 
 const VISUAL_TILE_WIDTH_PX = 112;
 const VISUAL_TILE_MIN_WIDTH_PX = 84;

@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { expect, it, vi } from 'vitest';
 import { HappierSelectionTiles } from '@happier-dev/plugin-ui/presentation';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
@@ -114,5 +114,24 @@ it('keeps short centred values on one row at one height, described or not', asyn
     const phone = await tiles(350, true);
     expect(rowLength(phone)).toBe(3);
     expect(new Set(phone.map((rect) => rect.height)).size).toBe(1);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+// A preview can be the product's own component: a control in it that is off opens its content to the pointer again.
+it.each(['visual', 'compact', 'below'] as const)('leaves a press on a live preview to its tile (%s)', async (kind) => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<View style={{ width: 512 }}><HappierSelectionTiles
+      {...(kind === 'visual' ? { variant: 'visual' as const } : kind === 'compact' ? { density: 'compact' as const } : { descriptionPlacement: 'below' as const })}
+      value={null} onChange={() => {}} testIdPrefix="style" accessibilityLabel="Style"
+      options={[{ id: 'turns', title: 'Turns', subtitle: 'Cards', preview: <Pressable disabled style={{ width: '100%', height: '100%' }}>
+        <View testID="preview-content" style={{ width: '100%', height: '100%' }} /></Pressable> }, { id: 'linear', title: 'Linear' }]}
+      colors={{tileBackground:'white',tileBorder:'gray',selection:'black',glyph:'black',ring:'black',previewBackground:'white',actionBackground:'white',actionBorderHovered:'black'}}
+      renderGlyph={() => null} renderText={({text}) => <Text style={{fontSize:14,lineHeight:20}}>{text}</Text>}
+    /></View>));
+    const layout = await measureWebLayout(host, {viewport:{width:1440,height:900},settle:replay=>act(replay)});
+    expect(layout.rect('preview-content').width).toBeGreaterThan(0);
+    expect(layout.rect('preview-content').receivesPointer).toBe(false);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
