@@ -350,15 +350,17 @@ The released `HAPPIER_FEATURE_AUTOMATIONS__ENABLED` variable is a fallback alias
 canonical variable takes precedence. Current servers publish the legacy `features.automations.enabled`
 bit from the same final decision, including build-policy denial, for supported older clients.
 This default means a current Home explicitly advertises support; it does not make absence truthy.
-Current clients and daemons treat a missing or malformed `features.workflows.enabled` bit as
-disabled, so they safely degrade against an older Home. Older clients drop the additive unknown
-field and retain their representable one-shot Automation behavior.
+Current clients and daemons require an explicit `true` for new Workflows work. In the App,
+an explicit `false` means the Home has switched Workflows off. A missing or malformed bit
+leaves Workflows unavailable. Older clients drop the additive unknown field and retain
+their representable one-shot Automation behavior.
 
 Workflow definition and trigger configuration routes use `createServerFeatureGatedRouteApp`
 with `workflows`. Run admission checks the same Home decision for both direct and automatic Runs,
 after resolving an exact replay. Server operations on an existing Run, including claim, reclaim,
 worker assignment catch-up, lease renewal, progress, result, reads and Stop, use their
-existing Account or claim authorization. Runtime
+existing Account or claim authorization. The Inbox still lists admitted Runs that need an
+answer when the Home switches Workflows off. Runtime
 registration, UI routes, and Action/MCP availability consume the same catalog decision through
 their existing feature-policy owners. A legacy-only response is not proof of Workflow support,
 and capabilities, Action presence, route probing, or local environment checks must not replace the

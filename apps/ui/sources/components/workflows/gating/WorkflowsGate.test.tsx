@@ -82,7 +82,10 @@ describe('WorkflowsGate', () => {
         await publishFeatures(false, true);
         const screen = await renderScreen(<WorkflowsGate surface={surface}><Allowed /></WorkflowsGate>);
         expect(screen.findAllByProps({ testID: 'workflows-allowed-child' })).toHaveLength(0);
-        expect(screen.findByTestId('workflows-gate-disabled')).not.toBeNull();
+        expect(screen.tree.root.findByProps({ testID: 'workflows-gate-disabled' }).props).toMatchObject({
+            title: 'workflows.destination.gate.serverTitle',
+            reason: 'workflows.destination.gate.serverBody',
+        });
     });
     it('fails closed while the decisions are unresolved', async () => {
         const response = createDeferred<void>();
@@ -153,8 +156,18 @@ describe('WorkflowsGate', () => {
      * An unavailable capability is not a failed read: the canonical Workflow problem mapping owns the
      * copy and its (absent) repair, so no retry is offered that could never succeed.
      */
-    it('states Workflows are unavailable on a hard server denial, with no repair', async () => {
-        await publishFeatures(false, false);
+    it.each(['missing bit', 'malformed bit', 'no feature answer'] as const)('states Workflows are unavailable with %s, with no repair', async (scenario) => {
+        const features = createRootLayoutFeaturesResponse();
+        const { workflows: _workflows, ...otherFeatures } = features.features;
+        if (scenario === 'no feature answer') {
+            answerFeatures(serverId, { status: 500, body: {} });
+        } else {
+            answerFeatures(serverId, { body: { ...features, features: {
+                ...otherFeatures, ...(scenario === 'malformed bit' ? { workflows: { enabled: 'false' } } : {}),
+            } } });
+        }
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await getServerFeaturesSnapshot({ serverId, force: true });
         const tree = await renderGate();
 
         expect(tree.root.findAllByProps({ testID: 'workflows-allowed-child' })).toHaveLength(0);

@@ -601,7 +601,9 @@ export function isWorkflowExistingRunAccessActionIdV1(actionId: string, input: u
     case 'workflow.run.list': {
       if (typeof input !== 'object' || input === null) return false;
       const runIds = Reflect.get(input, 'runIds');
-      return Boolean(Reflect.get(input, 'runId')) || (Array.isArray(runIds) && runIds.length > 0);
+      return Reflect.get(input, 'attention') === 'required'
+        || Boolean(Reflect.get(input, 'runId'))
+        || (Array.isArray(runIds) && runIds.length > 0);
     }
     default:
       return false;

@@ -118,7 +118,9 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
  * The Inbox model groups by work root over the real classifier and the real workflow window.
  * Only HTTP, Socket.IO and device credentials are boundaries; the Action front door stays real.
  */
-const listRuns = vi.hoisted(() => vi.fn<(params: { filter?: Record<string, unknown> }) => Promise<WorkflowRunListPage>>());
+const listRuns = vi.hoisted(() => vi.fn<(params: { filter?: Record<string, unknown> }) =>
+    Promise<WorkflowRunListPage & Partial<Awaited<ReturnType<typeof import('@/dev/testkit/fixtures/workflowRunFixtures').createWorkflowRunListStorageFixture>>>
+        & { heldProgressByRunId?: Record<string, { index: ReturnType<typeof import('@/dev/testkit/fixtures/workflowRunFixtures').createWorkflowInvocationIndexFixture>; contentEnvelope: string }> }>>());
 const executed = vi.hoisted(() => [] as Array<{ actionId: string; input: unknown }>);
 const automationBoundary = vi.hoisted((): { request: ReturnType<typeof vi.fn<typeof fetch>>;
     definition?: (path: string, init?: RequestInit) => Response } => ({ request: vi.fn() }));
@@ -1540,7 +1542,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v3/automations/runs/workflow-storage') {
                 const body = JSON.parse(String(init?.body)) as { request: Record<string, unknown> };
                 const result = await listRuns({ filter: body.request });
-                return Response.json({ runs: result.runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, nextCursor: result.nextCursor });
+                return Response.json({ runs: result.runs, nextCursor: result.nextCursor,
+                    acceptedEnvelopesByRunId: result.acceptedEnvelopesByRunId ?? {}, keyCensusByRunId: result.keyCensusByRunId ?? {},
+                    heldProgressByRunId: result.heldProgressByRunId, projection: result.projection });
             }
             if (path === '/v2/session-organization/batch') {
                 const batch = JSON.parse(String(init?.body)) as { sessionIds: string[]; op: { kind: string; request: unknown } };
@@ -3797,6 +3801,69 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (scenario.reason === 'offline') await act(async () => storage.setState({ socketStatus }));
             await act(async () => { await cleanupSecondary?.(); });
         }
+    });
+
+    it('lists an authored Wait and counts it in Needs you before and after the Home turns Workflows off', async () => {
+        const { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture } =
+            await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } =
+            await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
+        const run = createWorkflowRunSummaryFixture({
+            id: 'authored-wait', ownerAccountId: 'account-a', origin: { kind: 'direct' }, state: 'waiting_for_review',
+            attentionRequired: true, invocationAttentionRequired: true, heldCount: 1,
+        });
+        const failure = createWorkflowRunSummaryFixture({
+            id: 'unread-failure', ownerAccountId: 'account-a', origin: { kind: 'direct' }, state: 'failed',
+            attentionRequired: true, failureUnseen: true,
+        });
+        const definition = createWorkflowDefinitionFixture({ defaults: {}, blocks: [{ kind: 'wait', id: 'confirm',
+            name: 'Confirm the result', document: { text: 'Ready to continue?', references: [], attachments: [] } }] });
+        const index = createWorkflowInvocationIndexFixture({ id: 'held-wait', runId: run.id, sequence: '1',
+            parentRecordId: 'root', lifecycle: 'waiting_for_review' });
+        const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
+                recordId: index.id, sequence: index.sequence, parentRecordId: index.parentRecordId,
+                memberOrdinal: index.memberOrdinal, attempt: index.attempt },
+            progress: { kind: 'happier.workflow-progress.v1', blockKind: 'wait', logicalInvocationRecordId: index.id,
+                attempt: index.attempt, invocationPath: { blockId: 'confirm', scope: [] } },
+        }));
+        const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition });
+        listRuns.mockImplementation(async ({ filter }) => {
+            if (filter?.attention !== 'required') return page([]);
+            if (filter.projection === 'membership') return { ...page([run, failure]), projection: 'membership' };
+            return { ...page([run, failure]), ...stored, runs: [run, failure], heldProgressByRunId: { [run.id]: { index, contentEnvelope } } };
+        });
+        let badge: InboxSummary | null = null;
+        function Badge() { badge = useSharedInboxSummary(); return null; }
+        const screen = await renderScreen(<InboxSummaryProvider><Badge /><InboxModelProvider><Probe /></InboxModelProvider></InboxSummaryProvider>);
+        const workflowItems = () => model?.items.filter(item => item.source.kind === 'workflow_run');
+        const wait = expect.objectContaining({ view: 'needs_you', context: 'Confirm the result',
+            focus: expect.objectContaining({ kind: 'workflow_run', id: run.id }) });
+        await vi.waitFor(() => {
+            expect(workflowItems()).toEqual(expect.arrayContaining([
+                wait, expect.objectContaining({ view: 'updates', focus: expect.objectContaining({ id: failure.id }) }),
+            ]));
+            expect(badge).toMatchObject({ count: 2, needsYouCount: 1 });
+        });
+
+        const serverId = appliedSnapshot().serverId;
+        readInboxFeatures = async () => Response.json({
+            ...inboxHomeFeatures, features: { ...inboxHomeFeatures.features, workflows: { enabled: false } },
+        });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        await act(async () => { await getServerFeaturesSnapshot({ serverId, force: true }); });
+
+        await vi.waitFor(() => {
+            expect(workflowItems()).toEqual([wait]);
+            expect(badge).toMatchObject({ count: 1, needsYouCount: 1 });
+        });
+        await screen.unmount();
+        // Reopening on a cold window must read from the Home with Workflows already off.
+        (await import('@/components/workflows/library/workflowLibraryReads')).resetWorkflowLibraryReadsForTests();
+        storage.setState({ workflowRunListWindows: {}, workflowRunsById: {} });
+        const reopened = await renderModel();
+        await vi.waitFor(() => expect(workflowItems()).toEqual([wait]));
+        await reopened.unmount();
     });
 
     it('does not claim caught up after an initial workflow failure, and retries into grouped attention', async () => {

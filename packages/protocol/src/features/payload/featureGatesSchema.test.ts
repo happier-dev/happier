@@ -99,13 +99,13 @@ describe('FeatureGatesSchema', () => {
       features: { automations: { enabled: true } },
       capabilities: {},
     });
-    expect(readServerEnabledBit(missing, 'workflows')).toBe(false);
+    expect(readServerEnabledBit(missing, 'workflows')).toBe(null);
 
     const malformed = FeaturesResponseSchema.parse({
       features: { automations: { enabled: true }, workflows: { enabled: 'yes' } },
       capabilities: {},
     });
-    expect(readServerEnabledBit(malformed, 'workflows')).toBe(false);
+    expect(readServerEnabledBit(malformed, 'workflows')).toBe(null);
   });
   it('preserves pets companion and sync gates', () => {
     const parsed = FeaturesResponseSchema.parse({

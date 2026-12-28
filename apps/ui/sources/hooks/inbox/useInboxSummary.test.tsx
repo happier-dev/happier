@@ -58,7 +58,7 @@ import { createWorkflowPublicationApprovalArtifact } from '@/dev/testkit/fixture
  */
 const listRuns = vi.fn<(input: { operation: string; request: { attention?: string; projection?: 'membership'; limit?: number; runIds?: readonly string[] } }) => Promise<unknown>>();
 const listAutomationRuns = vi.fn<() => Promise<unknown>>();
-let workflowsEnabled = true;
+let workflowsEnabled: boolean | undefined = true;
 let otherApprovalHomeId: string | null = null;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 const initialState = storage.getInitialState();
@@ -504,18 +504,26 @@ describe('useInboxSummary workflow source', () => {
         expect(membership?.refs).toEqual(expect.arrayContaining([{ kind: 'workflow_run', runId: 'run-held' }]));
     });
 
-    it('does not read ordinary failures through the released alias when Workflows is disabled', async () => {
+    it('keeps failure news and Automation occurrences out of the badge when Workflows is off', async () => {
         await getServerFeaturesSnapshot({ serverId: connection!.home.id, force: true });
         workflowsEnabled = false;
         primeServerFeaturesSnapshot({ serverId: connection!.home.id, snapshot: { status: 'ready', features: features() } });
+        listRuns.mockResolvedValue({ ...page([]), runs: [createWorkflowRunSummaryFixture({
+            id: 'unseen-failure', state: 'failed', attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false,
+        })] });
         listAutomationRuns.mockResolvedValue({ runs: [createAutomationRunFixture({ id: 'pre-session', state: 'failed' })], nextCursor: null });
         await renderSummary();
-        expect(listRuns).not.toHaveBeenCalled();
+        expect(listRuns).toHaveBeenCalledWith(expect.objectContaining({
+            request: expect.objectContaining({ attention: 'required', projection: 'membership' }),
+        }));
         expect(listAutomationRuns).not.toHaveBeenCalled();
         expect(latest).toEqual({ count: 0, needsYouCount: 0, hasContent: false });
     });
 
-    it('lets an answered off-page hold recede on the next Account-change wake', async () => {
+    it.each([true, false])('lets an answered off-page hold recede with Workflows enabled=%s', async (enabled) => {
+        await getServerFeaturesSnapshot({ serverId: connection!.home.id, force: true });
+        workflowsEnabled = enabled;
+        primeServerFeaturesSnapshot({ serverId: connection!.home.id, snapshot: { status: 'ready', features: features() } });
         let held = true;
         listRuns.mockImplementation(async () => page(held ? ['run-held'] : []));
 
@@ -536,7 +544,7 @@ describe('useInboxSummary workflow source', () => {
     it('reads nothing and counts nothing when the Home does not offer Workflows', async () => {
         // Drain restoration's initial public observation before changing the served capability.
         await getServerFeaturesSnapshot({ serverId: connection!.home.id, force: true });
-        workflowsEnabled = false;
+        workflowsEnabled = undefined;
         primeServerFeaturesSnapshot({ serverId: connection!.home.id, snapshot: { status: 'ready', features: features() } });
 
         await renderSummary();

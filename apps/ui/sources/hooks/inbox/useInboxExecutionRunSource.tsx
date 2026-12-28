@@ -111,6 +111,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
     const enabled = useFeatureEnabled('sessions.following', { scopeKind: 'spawn', serverId: scope?.serverId ?? '' });
     const readsAdmitted = useInboxSourceReadsAdmitted();
     const workflowAttention = useWorkflowAttentionSource();
+    const workflowActivityAvailable = workflowAttention.available && !workflowAttention.holdsOnly;
     const occurrenceRunIds = useInboxWorkflowOccurrenceRunIds();
     const [census, setCensus] = React.useState<Readonly<{
         lifetime: typeof lifetime; follows: readonly RunFollow[]; loading: boolean; failed: boolean;
@@ -169,13 +170,13 @@ function useCreateSource(detailsDemanded: boolean): Source {
         return () => { refreshCensusRef.current = null; controller.abort(); retirement.dispose(); unsubscribe(); };
     }, [readsAdmitted, enabled, lifetime]);
     const follows = enabled && lifetime?.isCurrent() && census?.lifetime === lifetime ? census.follows : null;
-    const workflowFollows = React.useMemo(() => workflowAttention.available
+    const workflowFollows = React.useMemo(() => workflowActivityAvailable
         ? follows?.filter(follow => follow.source.kind === 'workflow_run' && follow.onceDeliveries?.length) ?? EMPTY_FOLLOWS : EMPTY_FOLLOWS,
-    [follows, workflowAttention.available]);
-    const activityFollows = React.useMemo(() => workflowAttention.available && detailsDemanded
+    [follows, workflowActivityAvailable]);
+    const activityFollows = React.useMemo(() => workflowActivityAvailable && detailsDemanded
         ? new Map((follows ?? EMPTY_FOLLOWS).flatMap(follow => follow.source.kind === 'workflow_run'
             && ((follow.following && follow.persistent) || follow.onceDeliveries?.length) ? [[follow.source.runId, follow] as const] : []))
-        : null, [workflowAttention.available, detailsDemanded, follows]);
+        : null, [workflowActivityAvailable, detailsDemanded, follows]);
     const publishSource = React.useRef<() => void>(() => {});
     const sessionAddresses = React.useMemo(() => {
         const addresses = new Map<string, SessionAddress>();
@@ -295,7 +296,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
                 if (header?.failed || header?.unavailable) continue;
             } else if (workflowFailed(follow.source.runId)) continue;
             if (follow.source.kind === 'execution_run' && follow.onceDeliveries?.some(delivery => delivery.event.kind !== 'needs_you')) countable.add(sourceKey(follow.source));
-            if (workflowAttention.available && follow.source.kind === 'workflow_run' && !workflowAttention.runIds.includes(follow.source.runId)
+            if (workflowActivityAvailable && follow.source.kind === 'workflow_run' && !workflowAttention.runIds.includes(follow.source.runId)
                 && !occurrenceRunIds.has(follow.source.runId)
                 && follow.onceDeliveries?.some(delivery => delivery.event.kind !== 'needs_you')) countable.add(sourceKey(follow.source));
         }
@@ -311,7 +312,7 @@ function useCreateSource(detailsDemanded: boolean): Source {
             } } : {}),
             loading: census?.lifetime !== lifetime || census.loading || Boolean(follows && (projection?.follows !== follows || projection.loading)),
             failed: census?.lifetime === lifetime && (census.failed || Boolean(projection?.follows === follows && projection.failed)) };
-    }, [enabled, lifetime, follows, projection, census, workflowFollows, workflowAttention.available, workflowAttention.runIds, occurrenceRunIds, markOpened, retry, headerReads, workflowFailed, activityFollows, workflowWindow.rows, detailsDemanded]);
+    }, [enabled, lifetime, follows, projection, census, workflowFollows, workflowActivityAvailable, workflowAttention.runIds, occurrenceRunIds, markOpened, retry, headerReads, workflowFailed, activityFollows, workflowWindow.rows, detailsDemanded]);
 }
 
 function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {

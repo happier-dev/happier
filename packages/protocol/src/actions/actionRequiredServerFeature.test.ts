@@ -97,6 +97,10 @@ describe('getActionRequiredServerFeatureId', () => {
     expect(getActionRequiredServerFeatureId('workflow.run.cancel', person, { runId, expectedRevision: 1 })).toBeNull();
     expect(getActionRequiredServerFeatureId('workflow.run.list', person, { runIds: [runId] })).toBeNull();
     expect(getActionRequiredServerFeatureId('workflow.run.list', person, { runIds: [] })).toBe('workflows');
+    const attention = { attention: 'required' };
+    expect(getActionRequiredServerFeatureId('workflow.run.list', person, attention)).toBeNull();
+    expect(getActionRequiredServerFeatureId('workflow.run.list', person, { ...attention, projection: 'membership' })).toBeNull();
+    expect(getActionRequiredServerFeatureId('workflow.run.list', { ...person, surface: 'agent' }, attention)).toBe('workflows');
     const answer = { runId, mode: 'use_result' };
     expect(getActionRequiredServerFeatureId('workflow.run.invocations.complete_review', person, answer)).toBeNull();
     expect(getActionRequiredServerFeatureId('workflow.run.invocations.complete_review', { ...person, surface: 'agent' }, answer)).toBe('workflows');

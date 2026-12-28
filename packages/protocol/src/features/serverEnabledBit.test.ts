@@ -8,13 +8,13 @@ import { readServerEnabledBit, resolveServerEnabledBitPath, tryWriteServerEnable
 describe('server enabled bit helpers', () => {
   it('does not infer Workflows support from a released legacy-only Home response', () => {
     const legacy = FeaturesResponseSchema.parse({ features: { automations: { enabled: true } }, capabilities: {} });
-    expect(readServerEnabledBit(legacy, 'workflows')).toBe(false);
-    expect(readServerEnabledBit(legacy, 'automations')).toBe(false);
+    expect(readServerEnabledBit(legacy, 'workflows')).toBe(null);
+    expect(readServerEnabledBit(legacy, 'automations')).toBe(null);
     const malformed = FeaturesResponseSchema.parse({
       features: { automations: { enabled: true }, workflows: { enabled: 'true' } }, capabilities: {},
     });
-    expect(readServerEnabledBit(malformed, 'workflows')).toBe(false);
-    expect(readServerEnabledBit(malformed, 'automations')).toBe(false);
+    expect(readServerEnabledBit(malformed, 'workflows')).toBe(null);
+    expect(readServerEnabledBit(malformed, 'automations')).toBe(null);
   });
 
   it('admits public profiles only with the explicit Account capability, independently of Friends', () => {
@@ -99,7 +99,7 @@ describe('server enabled bit helpers', () => {
 
   it('supports enabled-bit paths for every server-represented catalog feature', () => {
     const parsed = FeaturesResponseSchema.parse({
-      features: {},
+      features: { workflows: { enabled: false } },
       capabilities: {},
     });
 

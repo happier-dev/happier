@@ -340,6 +340,14 @@ export function useServerFeaturesMainSelectionSnapshot(
     return state;
 }
 
+function resolveAdvertisedFeature(
+    features: Parameters<typeof readServerEnabledBit>[0],
+    featureId: FeatureId,
+): Readonly<{ serverSupported: boolean; serverEnabled: boolean }> {
+    const bit = readServerEnabledBit(features, featureId);
+    return { serverSupported: featureId !== 'workflows' || bit !== null, serverEnabled: bit === true };
+}
+
 export function resolveRuntimeFeatureDecisionFromSnapshot(params: {
     featureId: FeatureId;
     settings: FeatureLocalPolicySettings;
@@ -401,15 +409,13 @@ export function resolveRuntimeFeatureDecisionFromSnapshot(params: {
             });
         }
 
-        const serverEnabled = readServerEnabledBit(params.snapshot.features, featureId) === true;
         return evaluateFeatureDecision({
             featureId,
             scope,
             supportsClient: true,
             buildPolicy,
             localPolicyEnabled,
-            serverSupported: true,
-            serverEnabled,
+            ...resolveAdvertisedFeature(params.snapshot.features, featureId),
         });
     };
 
@@ -561,15 +567,13 @@ export function resolveMainSelectionFeatureDecision(params: {
                 return global;
             }
 
-            const serverEnabled = readServerEnabledBit(serverFeatures.features, featureId) === true;
             return evaluateFeatureDecision({
                 featureId,
                 scope,
                 supportsClient: true,
                 buildPolicy,
                 localPolicyEnabled,
-                serverSupported: true,
-                serverEnabled,
+                ...resolveAdvertisedFeature(serverFeatures.features, featureId),
             });
         };
 
@@ -628,6 +632,9 @@ export function resolveMainSelectionFeatureDecision(params: {
             enabledServers.push(serverId);
         } else if (decision.state === 'disabled') {
             disabledServers.push(serverId);
+        } else if (decision.state === 'unsupported') {
+            unsupportedServers.push(serverId);
+            unsupportedReasons.push(decision.blockerCode ?? 'misconfigured');
         } else {
             erroredServers.push(serverId);
             errorReasons.push('unknown');
