@@ -54,7 +54,7 @@ import {
 } from '@/sync/runtime/homeCarrierPolicy';
 import { homeTransportFields, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { startNativeLoopbackTunnelRuntimeAppStateLifecycle } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
-import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { isServerRuntimeTransportPublished, resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import type { IrohHomeTunnelRuntime, IrohHomeTunnelAcquireInput, IrohHomeRuntimeOriginLease } from '@/sync/runtime/nativeIrohTunnels/types';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { refreshDegradedHomeDescriptor } from './refreshDegradedHomeDescriptor';
@@ -795,7 +795,7 @@ async function ensureHomeTransportForActiveSwitch(
     }
     if (!token || !credentials || !profile || !descriptor) {
         if (token && credentials && profile) {
-            const runtimeOrigin = snapshot.runtimeOrigin ?? snapshot.serverUrl;
+            const runtimeOrigin = snapshot.runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(snapshot.serverUrl, snapshot.serverId) ?? snapshot.serverUrl;
             const applied = await publishFocusedHttpsEndpoint(runtimeOrigin, publicationTarget,
                 () => isPublicationTargetCurrent(publicationTarget));
             if (!applied || getActiveServerCertificateEndpoint() !== incumbentCertificate) {
@@ -1258,8 +1258,10 @@ async function restoreTransportToActiveServer(
         const expectedIdentity = descriptor?.homeServerIdentityId ?? profile?.serverIdentityId;
         // A saved Home can have a verified identity and an HTTPS address before it has
         // ever observed the exact descriptor. That first observation can also retire Sync's target.
+        const initialOrigin = initialTarget.runtimeOrigin
+            ?? resolveSavedHomeRuntimeOrigin(initialTarget.serverUrl, snapshot.serverId) ?? initialTarget.serverUrl;
         const firstHttpsDiscovery = Boolean(expectedIdentity) && !descriptor && initialTarget.carrier === undefined
-            && new URL(initialTarget.runtimeOrigin ?? initialTarget.serverUrl).protocol === 'https:';
+            && new URL(initialOrigin).protocol === 'https:';
         if (expectedIdentity && (initialTarget.carrier === 'https' || firstHttpsDiscovery) && !discovery.signal.aborted) {
             // Complete exact descriptor discovery before reading Account data on a generation it can retire.
             const retire = () => discovery.abort();
@@ -1277,7 +1279,7 @@ async function restoreTransportToActiveServer(
                 timeoutMs: SERVER_PEER_LIVENESS_WINDOW_MS,
                 scopedTransport: {
                     canonicalServerUrl: initialTarget.serverUrl,
-                    runtimeOrigin: initialTarget.runtimeOrigin ?? initialTarget.serverUrl,
+                    runtimeOrigin: initialOrigin,
                     carrier: initialTarget.carrier ?? 'https',
                     ...(initialTarget.homeCarrier ? { homeCarrier: initialTarget.homeCarrier } : {}),
                     ...(initialTarget.certificateEndpoint ? { certificateEndpoint: initialTarget.certificateEndpoint } : {}),

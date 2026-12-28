@@ -548,6 +548,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         credentials: AuthCredentials,
         enrolledIdentity: string | null,
         observedDescriptor: HomeQrInviteV2['home'],
+        reachedApplicationOrigin: string | undefined,
     ): Promise<
         | Readonly<{ kind: 'completed'; profile: ServerProfile }>
         | ScannedHomeEnrollmentPartialCommit
@@ -568,6 +569,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 descriptor,
                 source: 'qr',
                 preserveUserLabel: true,
+                reachedApplicationOrigin,
                 credentials,
             });
             return { kind: 'completed', profile };
@@ -1202,10 +1204,13 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                     }
                     // The exact Home's adoption can remount the workflow inside the signed-in pane.
                     if (holdWebArrival) releaseArrival = holdFirstArrivalStep();
+                    const destination = target.authenticatedCredentialDestination;
+                    const reachedApplicationOrigin = destination?.kind === 'https' ? destination.applicationUrl : undefined;
                     const stored = await completeEnrollment(
                         result.credentials,
                         result.homeServerIdentityId,
                         observedHomeDescriptor,
+                        reachedApplicationOrigin,
                     );
                     if (!isCurrentAttempt(attempt.id)) {
                         // Profile adoption can retire this route as it publishes the credentials.
@@ -1221,7 +1226,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                                 invite: link.invite,
                                 credentials,
                                 finish: () => finalizeRetainedHomeProfileAdoption({
-                                    descriptor: observedHomeDescriptor, source: 'qr', preserveUserLabel: true, credentials,
+                                    descriptor: observedHomeDescriptor, source: 'qr', preserveUserLabel: true, reachedApplicationOrigin, credentials,
                                 }, failure),
                             };
                         }

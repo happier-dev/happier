@@ -105,7 +105,7 @@ import { createSocketConnectionSupervisor } from '@/sync/runtime/connectivity/cr
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { createNotAuthenticatedError } from '@/sync/runtime/connectivity/authErrors';
 import { registerExternalSessionStatusDemandTransport } from '@/sync/runtime/orchestration/externalSessions/externalSessionStatusDemandCoordinator';
-import { isServerRuntimeTransportPublished, resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { isServerRuntimeTransportPublished, readPublishedServerRuntimeOrigin, requiresSelectedHomeTransport, resolveActiveServerRuntimeOrigin, resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
@@ -618,6 +618,7 @@ class ApiSocket {
         });
         const runtimeOrigin = this.config.runtimeOrigin
             || (hasCapturedServerTarget || awaitsVerifiedHomeCarrier ? null : resolveActiveServerRuntimeOrigin(snapshot))
+            || resolveSavedHomeRuntimeOrigin(serverUrl, this.config.serverId)
             || serverUrl;
 
         this.observeManagedReachability(serverUrl, token, config.certificateEndpoint);
@@ -2008,9 +2009,18 @@ class ApiSocket {
             serverId: config.serverId ?? snapshot.serverId,
             carrier,
         })) throw new ServerScopedTransportUnavailableError();
-        const transportEndpoint = config.runtimeOrigin
-            || (hasCapturedServerTarget ? null : resolveActiveServerRuntimeOrigin(snapshot))
+        const selectedOrigin = config.runtimeOrigin
+            || (!config.request && !hasCapturedServerTarget
+                && (!config.serverId || config.serverId === snapshot.serverId)
+                && canonicalizeServerUrl(config.endpoint) === canonicalizeServerUrl(snapshot.serverUrl)
+                ? readPublishedServerRuntimeOrigin(snapshot) : undefined);
+        const transportEndpoint = selectedOrigin
+            || resolveSavedHomeRuntimeOrigin(config.endpoint, config.serverId)
             || config.endpoint;
+        if (!selectedOrigin && !config.homeCarrier && !config.certificateEndpoint
+            && requiresSelectedHomeTransport(getServerProfileById(config.serverId ?? snapshot.serverId), transportEndpoint)) {
+            throw new ServerScopedTransportUnavailableError();
+        }
         // A replaced carrier is a replaced transport even when the endpoint URL
         // is unchanged — which is exactly the browser Iroh case, where the URL is
         // always the canonical Home URL — so it belongs in the identity key.

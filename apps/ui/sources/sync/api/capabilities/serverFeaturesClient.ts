@@ -18,6 +18,7 @@ import {
 import { getActiveServerCertificateEndpoint, getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     areServerProfileIdentifiersEquivalent,
+    getSavedHomeConnectionAddress,
     getServerProfileById,
     isOtherIdentifiedHomeAtLoopbackUrl,
     readActiveHomeTransport,
@@ -38,8 +39,7 @@ import { recordAccountStoredContentServerRequirements } from '@/sync/http/accoun
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import type { ResolvedServerScopedTransport } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport';
 import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
-import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import { isServerRuntimeTransportPublished, requiresSelectedTransportAtCanonicalLoopback } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
+import { isServerRuntimeTransportPublished, requiresSelectedHomeTransport } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { isAbortError } from '@/sync/http/abortError';
 import { resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 
@@ -547,7 +547,10 @@ async function getServerFeaturesSnapshotWithRetry(
     const explicitServerUrl = isExplicitServerRequest
         ? normalizeBaseUrl(explicitServerProfile?.serverUrl ?? '')
         : null;
-    const explicitRuntimeOrigin = explicitServerProfile ? resolveHomeConnectionAddress(explicitServerProfile) : null;
+    const explicitRuntimeOrigin = explicitServerProfile ? getSavedHomeConnectionAddress({
+        canonicalServerUrl: explicitServerProfile.canonicalServerUrl ?? explicitServerProfile.serverUrl,
+        serverIdentityId: explicitServerProfile.id,
+    }) : null;
     if (projection === 'public') restorePublicSnapshot(cacheKey);
 
     // A previous explicit probe can finish its feature response before its
@@ -779,7 +782,7 @@ async function getServerFeaturesSnapshotWithRetry(
                                 }
                             }
                         } else {
-                            if (explicitRuntimeOrigin && requiresSelectedTransportAtCanonicalLoopback(explicitServerProfile, explicitRuntimeOrigin)) {
+                            if (explicitRuntimeOrigin && requiresSelectedHomeTransport(explicitServerProfile, explicitRuntimeOrigin)) {
                                 return publishSnapshot({ status: 'error', reason: 'home_unreachable' });
                             }
                             response = await runtimeFetchWithServerReachability({
@@ -1409,7 +1412,7 @@ export async function probeServerFeaturesAtUrl(
             && cache.isFresh(canonicalEntry)
             && !transientRetryAtByHome.has(canonicalKey)
             && normalizeExplicitEndpointUrl(publicSnapshotServerUrl(canonicalKey) ?? '') === endpointUrl
-            && !requiresSelectedTransportAtCanonicalLoopback(getServerProfileById(canonicalKey), endpointUrl)
+            && !requiresSelectedHomeTransport(getServerProfileById(canonicalKey), endpointUrl)
         ) {
             return canonicalEntry.value;
         }

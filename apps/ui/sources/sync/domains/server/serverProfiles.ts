@@ -2,7 +2,7 @@ import { MMKV } from 'react-native-mmkv';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { isHomeApplicationTransportDowngrade, isHttpHomeApplicationUrl, isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HomeConnectionDescriptorV1Schema, StoredHomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { normalizeServerIdentityIdCapability, areServerProfileIdentifiersEquivalent as areProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { resolveHomeCertificateTarget } from '@happier-dev/cli-common/homeTarget';
@@ -2097,7 +2097,8 @@ function resolveSavedHomeConnectionProfile(target: SavedHomeConnectionTarget): S
 /** The carrier policy consumes the profile owner's one selected-address reader. */
 export function getSavedHomeConnectionAddress(target: SavedHomeConnectionTarget, fallbackAddress = target.canonicalServerUrl): string {
     const profile = resolveSavedHomeConnectionProfile(target);
-    return profile ? resolveWebServerEntryOrigin(profile) ?? resolveHomeConnectionAddress(profile) : fallbackAddress;
+    return profile ? readChosenHomeRuntimeOrigin(profile) ?? resolveLinkedHomeApplicationOrigin(profile)
+        ?? resolveHomeConnectionAddress(profile) : fallbackAddress;
 }
 
 /** The address the web app was opened with for this Home, whether or not the Home is reached there. */
@@ -2143,21 +2144,38 @@ function projectHomeRuntimeOrigin(
         ? { runtimeOrigin, carrier: 'https' } : {};
 }
 
+function resolveLinkedHomeApplicationOrigin(profile: ServerProfile): string | undefined {
+    if (!profile.homeConnectionDescriptor || readHomeAddressSelection(profile)
+        || (profile.source !== 'qr' && profile.source !== 'url' && profile.source !== 'account-directory')) return undefined;
+    const origin = resolveDescriptorApplicationOrigin(profile.homeConnectionDescriptor);
+    return origin && isHomeApplicationTransportDowngrade(origin, profile.serverUrl) ? origin : undefined;
+}
+
+function readChosenHomeRuntimeOrigin(profile: ServerProfile): string | undefined {
+    return projectHomeRuntimeOrigin(profile).runtimeOrigin
+        ?? (readHomeAddressSelection(profile) ? resolveHomeConnectionAddress(profile) : undefined);
+}
+
 /** Secondary targets consume the saved descriptor or the focused snapshot's URL-only projection. */
 export function getSavedHomeConnectionSnapshot(target: SavedHomeConnectionTarget): Readonly<{
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
     runtimeOrigin?: string;
+    chosenRuntimeOrigin?: string;
     personalHomeBootstrapCompleted?: true;
 }> | null {
     const profile = resolveSavedHomeConnectionProfile(target);
-    const homeConnectionDescriptor = profile ? resolveHomeCarrierDescriptor(profile) : null;
-    return profile ? {
+    if (!profile) return null;
+    const homeConnectionDescriptor = resolveHomeCarrierDescriptor(profile);
+    const chosenRuntimeOrigin = readChosenHomeRuntimeOrigin(profile);
+    const runtimeOrigin = chosenRuntimeOrigin ?? resolveLinkedHomeApplicationOrigin(profile);
+    return {
         ...(homeConnectionDescriptor ? { homeConnectionDescriptor } : {}),
-        ...projectHomeRuntimeOrigin(profile),
+        ...(runtimeOrigin ? { runtimeOrigin } : {}),
+        ...(chosenRuntimeOrigin ? { chosenRuntimeOrigin } : {}),
         ...(isServerProfilePersonalHomeBootstrapCompleted(profile) && profile.serverIdentityId === target.serverIdentityId
             ? { personalHomeBootstrapCompleted: true as const }
             : {}),
-    } : null;
+    };
 }
 
 export function getServerProfilesGeneration(): number {
@@ -2326,6 +2344,7 @@ type HomeProfileAdoptionParams = Readonly<{
     descriptorAuthority?: HomeProfileDescriptorAuthority;
     suggestedName?: string;
     addressSelection?: HomeAddressSelection;
+    reachedApplicationOrigin?: string;
 }>;
 
 export type HomeProfileAdoptionPreflight = Readonly<{
@@ -2459,8 +2478,13 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
     // The Home names the address it was configured with, which need not be reachable from here. The saved one
     // works, so it stays until the announced one has answered as this Home.
     const announcedOrigin = resolveHomeRequestOrigin(descriptor);
-    if (askAnnouncedAddress && !keptAddress && !params.reachedDirectly && profile.homeConnectionDescriptor
-        && (announcesAnotherAddress || announcedOrigin !== resolveHomeRequestOrigin(profile.homeConnectionDescriptor))) {
+    const previousOrigin = profile.homeConnectionDescriptor ? resolveHomeRequestOrigin(profile.homeConnectionDescriptor) : null;
+    const followedPreviousOrigin = keptAddress !== null && previousOrigin === keptAddress
+        && isHomeApplicationTransportDowngrade(keptAddress, profile.serverUrl);
+    const followsNewOrigin = followedPreviousOrigin && announcedOrigin !== keptAddress
+        && !isHomeApplicationTransportDowngrade(keptAddress, announcedOrigin);
+    if (askAnnouncedAddress && previousOrigin && (followsNewOrigin
+        || (!keptAddress && !params.reachedDirectly && (announcesAnotherAddress || announcedOrigin !== previousOrigin)))) {
         if (announcesAnotherAddress) assertOrganizationHomeSelectionAllowed(descriptor.canonicalServerUrl);
         askAnnouncedAddress(announcedOrigin, profile);
         return { kind: 'unchanged', profile };
@@ -2471,8 +2495,10 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
     const retainEnteredAddress = profile.homeConnectionDescriptor === undefined
         && !selection
         && normalizeUrl(params.serverUrl) === profile.serverUrl
-        && profile.serverUrl !== descriptor.canonicalServerUrl;
-    const addressInUse = retainEnteredAddress ? profile.serverUrl : announcesAnotherAddress ? keptAddress : null;
+        && profile.serverUrl !== descriptor.canonicalServerUrl
+        && (!isPrivateHttpHomeApplicationUrl(profile.serverUrl) || previouslyChosePrivateHttpHomeAddress(profile));
+    const addressInUse = followsNewOrigin ? announcedOrigin
+        : retainEnteredAddress ? profile.serverUrl : announcesAnotherAddress ? keptAddress : null;
     const updated = adoptHomeProfileWithOptionsUnlocked({
         descriptor,
         source: profile.source ?? 'manual',
@@ -2668,6 +2694,38 @@ export function preflightHomeProfileAdoption(
     };
 }
 
+function previouslyChosePrivateHttpHomeAddress(profile: ServerProfile): boolean {
+    return profile.lastUsedAt > 0 || profile.source === 'manual' || profile.source === 'legacy' || profile.source === 'preconfigured'
+        || resolveWebServerEntryOrigin(profile) === resolveHomeConnectionAddress(profile);
+}
+
+function retainFirstHomeApplicationAddress(params: Readonly<{
+    serverIdentityId: string;
+    canonicalServerUrl: string;
+    reachedApplicationOrigin?: string;
+    existing: ServerProfile | null;
+    applicationOrigin: string | null;
+}>): { addressSelection?: HomeAddressSelection } {
+    const savedOrigin = params.existing ? resolveHomeConnectionAddress(params.existing) : undefined;
+    // Anonymous identity discovery also writes URL-only profiles. An address the device used
+    // or the person configured can retain HTTP when its first descriptor arrives.
+    const keepsSavedHttp = params.existing && savedOrigin && (isPrivateHttpHomeApplicationUrl(savedOrigin) || isLoopbackServerUrl(savedOrigin))
+        && previouslyChosePrivateHttpHomeAddress(params.existing) && params.applicationOrigin
+        && isHomeApplicationTransportDowngrade(params.applicationOrigin, savedOrigin)
+        && !(params.reachedApplicationOrigin && isHomeApplicationTransportDowngrade(params.reachedApplicationOrigin, savedOrigin));
+    const reachedOrigin = params.reachedApplicationOrigin ?? savedOrigin;
+    const applicationOrigin = reachedOrigin && isHomeApplicationTransportDowngrade(reachedOrigin, params.canonicalServerUrl)
+        ? reachedOrigin : params.applicationOrigin;
+    const enteredUrl = normalizeUrl((keepsSavedHttp ? savedOrigin : applicationOrigin) ?? '');
+    if (!enteredUrl || (!keepsSavedHttp && !isHomeApplicationTransportDowngrade(enteredUrl, params.canonicalServerUrl))) return {};
+    return { addressSelection: {
+        serverIdentityId: params.serverIdentityId,
+        canonicalServerUrl: params.canonicalServerUrl,
+        enteredUrl,
+        useCanonical: enteredUrl === params.canonicalServerUrl,
+    } };
+}
+
 function adoptHomeProfileWithOptionsUnlocked(
     params: HomeProfileAdoptionParams,
     options: Readonly<{ completePersonalHomeBootstrap?: true; cacheObservedDescriptor?: true }> = {},
@@ -2682,7 +2740,7 @@ function adoptHomeProfileWithOptionsUnlocked(
     } = resolveHomeProfileAdoption(params);
     // A refresh of an established address only advances observed transport facts.
     // Initial authority and address changes still commit to the saved profile.
-    if (options.cacheObservedDescriptor && descriptorAdjudication === 'apply' && 'endpoints' in descriptor
+    if (options.cacheObservedDescriptor && !params.addressSelection && descriptorAdjudication === 'apply' && 'endpoints' in descriptor
         && existing?.homeConnectionDescriptor && existing.descriptorProvenance !== 'advisory-only'
         && existing.canonicalServerUrl === url && existing.serverUrl === url) {
         const previousSnapshot = getActiveServerSnapshot();
@@ -2753,6 +2811,7 @@ function adoptHomeProfileWithOptionsUnlocked(
     // An unbound configured URL still needs its first identity adoption, and a newly opened link brings its own facts.
     const selectionOnly = existing && existing.serverIdentityId === identity && params.addressSelection
         && !(params.descriptorAuthority === 'advisory' && acceptsDescriptorSnapshot)
+        && !(options.cacheObservedDescriptor && descriptorAdjudication === 'apply')
         && comparableUrlKey(existing.canonicalServerUrl ?? existing.serverUrl) === comparableUrlKey(url);
     const updated: ServerProfile = selectionOnly ? {
         ...profile, addressSelection: params.addressSelection,
@@ -2781,6 +2840,17 @@ function adoptHomeProfileWithOptionsUnlocked(
             : {}),
         ...publicEndpointFacts,
         ...transportFacts,
+        ...(!params.addressSelection && !readHomeAddressSelection(profile) && !profile.homeConnectionDescriptor
+            && identity && acceptsDescriptorSnapshot && descriptorEndpoints
+            && params.descriptorAuthority !== 'advisory' && !options.completePersonalHomeBootstrap
+            ? retainFirstHomeApplicationAddress({
+                serverIdentityId: identity,
+                canonicalServerUrl: url,
+                reachedApplicationOrigin: params.reachedApplicationOrigin,
+                existing,
+                applicationOrigin: resolveDescriptorApplicationOrigin({ endpoints: descriptorEndpoints, canonicalServerUrl: url }),
+            })
+            : {}),
         // Provenance marker: advisory authority minting a fresh placeholder records it; an establishing
         // authority clears it with the description it brings. An address alone, or the stored description
         // handed back, confirms nothing about what a link said.

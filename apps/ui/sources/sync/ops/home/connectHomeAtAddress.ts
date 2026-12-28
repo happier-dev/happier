@@ -14,6 +14,7 @@ import {
     adoptHomeProfile,
     defaultHomeNameForAddress,
     findServerProfileAwaitingIdentity,
+    getSavedHomeConnectionAddress,
     HomeProfileAdoptionConflictError,
     isActiveServerSelectionExplicit,
     resolveLinkOnlyHomeDescriptor,
@@ -224,6 +225,14 @@ async function connectAtPreparedAddress(
         const secureAddress = resolveHttpsHomeAddressForUnselectedHttp(existing, enteredUrl);
         if (secureAddress) return { kind: 'invalid_address', secureAddress };
     }
+    // A link to an HTTP address cannot replace the HTTPS address already used for this Home. Typing it can.
+    const linkedToHttpsHome = input.source === 'url' && existing && isHomeApplicationTransportDowngrade(
+        getSavedHomeConnectionAddress({
+            canonicalServerUrl: existing.canonicalServerUrl ?? existing.serverUrl,
+            serverIdentityId: existing.serverIdentityId,
+        }), enteredUrl);
+    const chosePrivateHttp = !input.advisoryDescriptor && input.source !== 'notification' && !linkedToHttpsHome
+        && isPrivateHttpHomeApplicationUrl(enteredUrl);
     const existingMainAddress = existing?.canonicalServerUrl ?? existing?.serverUrl;
     const retainsHttpsMain = existingMainAddress !== undefined
         && isHomeApplicationTransportDowngrade(existingMainAddress, enteredUrl);
@@ -319,6 +328,7 @@ async function connectAtPreparedAddress(
                 const observation = await observeAuthenticatedServerFeaturesFresh({
                     request: createServerFetchAtEndpoint({
                         endpointUrl: enteredUrl,
+                        ...(chosePrivateHttp ? { runtimeOrigin: enteredUrl } : {}),
                         serverId: learnedIdentity,
                         credentials,
                         ...(certificateEndpoint ? { certificateEndpoint } : {}),
@@ -365,7 +375,7 @@ async function connectAtPreparedAddress(
     const returnsToMain = advertisedUrl === enteredUrl && keptUrl !== undefined;
     // The address in use persists only as a selection against the Home's portable identity.
     const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl
-        && (exactLinkedAddress || differsFromMain || returnsToMain)
+        && (exactLinkedAddress || chosePrivateHttp || differsFromMain || returnsToMain)
         ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;
     const save = async (signal?: AbortSignal): Promise<ServerProfile> => {

@@ -21,8 +21,7 @@ import {
 } from '@/sync/domains/server/adoptHomeProfile';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
 import { readHomeCertificateConnectionFailure, readHomeClientCertificateFailure, type HomeClientCertificateFailure, type HomeClientCertificateRepair } from '@/sync/runtime/homeClientCertificates/types';
-import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { getSavedHomeConnectionAddress, getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { parseToken } from '@/utils/auth/parseToken';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
@@ -193,7 +192,9 @@ export function useReversePairingSession(params: Readonly<{
                 const discovery = await acquireHomeAuthenticationTransport({
                     ...(profile.descriptorProvenance === 'advisory-only' && profile.serverIdentityId
                         ? { serverIdentityId: profile.serverIdentityId, canonicalServerUrl: profile.canonicalServerUrl ?? profile.serverUrl }
-                        : { runtimeOrigin: resolveHomeConnectionAddress(profile) }),
+                        : { runtimeOrigin: getSavedHomeConnectionAddress({
+                            canonicalServerUrl: profile.canonicalServerUrl ?? profile.serverUrl, serverIdentityId: profile.id,
+                        }) }),
                     certificateScope: 'home', signal: attempt.controller.signal,
                 });
                 try {

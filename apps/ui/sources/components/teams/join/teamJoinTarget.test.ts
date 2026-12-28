@@ -22,6 +22,8 @@ import {
     buildHomeConnectionDescriptorForProfile,
     getServerProfileById,
     listServerProfiles,
+    resolveHomeCarrierDescriptor,
+    resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
     setServerProfileIdentityForUrl,
     upsertServerProfile,
@@ -383,6 +385,33 @@ describe('acquirePortableHomeLinkTarget over an Iroh-only Home', () => {
         if (resolved.kind !== 'acquisition_required') throw new Error(`unexpected ${resolved.kind}`);
         return resolved;
     }
+
+    it('keeps both ways from an advisory invitation and sends the first signed request over HTTPS', async () => {
+        const canonicalServerUrl = 'http://home.local:3010';
+        const applicationUrl = 'https://personal.example.test';
+        const descriptor = { ...JSON.parse(LOOPBACK_CARRIER).descriptor, canonicalServerUrl, endpoints: [
+            { kind: 'iroh', endpointId: ENDPOINT_ID }, { kind: 'https', url: applicationUrl },
+        ] };
+        const target = resolvePortableHomeLinkTarget(JSON.stringify({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor }));
+        if (target.kind !== 'acquisition_required') throw new Error('Expected to open the invitation');
+        acquireVerifiedLease();
+        answerFeatureProbeAs(descriptor.homeServerIdentityId);
+        const outcome = await acquirePortableHomeLinkTarget(target);
+        if (outcome.kind !== 'acquired') throw new Error('Expected the Home to be admitted');
+        const profile = getServerProfileById(outcome.serverId)!;
+        expect(resolveLinkOnlyHomeDescriptor(profile)).toEqual(descriptor);
+        expect(resolveHomeCarrierDescriptor(profile)).toEqual(descriptor);
+
+        const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const token = createAccountTokenForTests('test-account');
+        const request = createServerFetchAtEndpoint({ endpointUrl: canonicalServerUrl, serverId: profile.id, credentials: { token } });
+        homeFetch.mockClear();
+        await expect(request('/v1/auth/ping', undefined, { retry: 'none' })).resolves.toHaveProperty('ok', true);
+        expect(homeFetch.mock.calls.map(([url, init]) => ({
+            origin: new URL(String(url)).origin, signed: new Headers(init?.headers).has('Authorization'),
+        }))).toEqual([{ origin: applicationUrl, signed: true }]);
+    });
 
     it('admits an exact bound Iroh carrier before acquisition', () => {
         expect(isTeamInvitationTargetBindingValidBeforeResolution({

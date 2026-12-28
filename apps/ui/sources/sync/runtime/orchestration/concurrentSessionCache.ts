@@ -67,7 +67,7 @@ import {
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveWarmCacheAccountScope } from '@/sync/domains/state/warmCachePersistence';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
-import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { resolveSavedHomeRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { canonicalizeServerUrl, resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { invalidateCachedTransferRoutesForServer } from '@/sync/domains/transfers/runtime/transferRouteCache';
 import type { ConcurrentSessionListCacheEntry } from '@/sync/domains/session/listing/concurrentSessionListCache';
@@ -1593,12 +1593,13 @@ async function connectManagedServer(
             const createTransport = () => {
                 for (const detach of entry.detachSocketTransportListeners.splice(0)) detach();
                 entry.accountEncryptionObservation?.dispose();
+                const runtimeOrigin = entry.irohLease?.runtimeOrigin
+                    ?? resolveSavedHomeRuntimeOrigin(entry.serverUrl, entry.id) ?? undefined;
                 const { socket, transport } = createConcurrentServerSocketTransport({
                     serverUrl: normalizedServerUrl,
                     token: credentials.token,
-                    ...(entry.irohLease
-                        ? { runtimeOrigin: entry.irohLease.runtimeOrigin, carrier: entry.irohLease.carrier }
-                        : {}),
+                    ...(runtimeOrigin ? { runtimeOrigin } : {}),
+                    ...(runtimeOrigin ? { carrier: entry.irohLease?.carrier ?? 'https' } : {}),
                     ...(entry.irohLease?.homeCarrier ? { homeCarrier: entry.irohLease.homeCarrier } : {}),
                     ...(entry.irohLease?.certificateEndpoint ? { certificateEndpoint: entry.irohLease.certificateEndpoint } : {}),
                 });
@@ -1621,7 +1622,7 @@ async function connectManagedServer(
                 const accountEncryptionObservation = ingressAccountId ? createSocketAccountEncryptionObservation({
                     credentials, serverId: entry.id,
                     endpointUrl: entry.serverUrl,
-                    runtimeOrigin: entry.irohLease?.runtimeOrigin ?? entry.serverUrl,
+                    runtimeOrigin: runtimeOrigin ?? entry.serverUrl,
                     homeCarrierEndpointId: entry.irohLease?.homeCarrier?.endpointId
                         ?? entry.irohLease?.certificateEndpoint?.endpoint.leaseId ?? null,
                     request: createServerFetchAtEndpoint({ endpointUrl: entry.serverUrl, serverId: entry.id, credentials,
@@ -2305,8 +2306,7 @@ export function startConcurrentSessionCacheSync(): void {
                 if (change.kind === 'binding_reconfirmed' && entry.reachabilityState.phase === 'online') return false;
             }
             // A Home that could not connect with the old binding has only its saved address.
-            const profile = transport ? null : getServerProfileById(entry.id);
-            const address = transport?.runtimeOrigin ?? (profile ? resolveHomeConnectionAddress(profile) : entry.serverUrl);
+            const address = transport?.runtimeOrigin ?? resolveSavedHomeRuntimeOrigin(entry.serverUrl, entry.id) ?? entry.serverUrl;
             return resolveHomeClientCertificateOrigin(address) === change.origin;
         });
     });

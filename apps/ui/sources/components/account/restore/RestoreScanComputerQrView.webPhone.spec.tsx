@@ -74,6 +74,11 @@ const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/R
 const { StepWaysRow } = await import('@/components/onboarding/unauthShell/StepFormParts');
 const { FIRST_RUN_WORKFLOW_LAYER, StepMotionLayer } = await import('@/components/ui/motion/stepMotion/StepMotionLayer');
 
+const { fetchPushTokens } = await import('@/sync/api/session/apiPush');
+const { fetchSessionOrganizationSnapshot } = await import('@/sync/api/session/sessionOrganizationApi');
+
+const privateOrigin = 'http://192.168.10.11:3005';
+let observeHomeRequests: Array<{ path: string; protocol: string; signedIn: boolean }> | null = null;
 const home = HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_home_b',
     canonicalServerUrl: 'https://home-b.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home-b.test' }] });
 const homes = createHomeGovernanceHarness();
@@ -229,6 +234,14 @@ beforeEach(async () => {
     http.complete.mockReset().mockImplementation(() => Response.json({}));
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
+        if (observeHomeRequests && (url.origin === privateOrigin || url.origin === home.canonicalServerUrl)
+            && (url.pathname === '/v2/session-organization' || url.pathname === '/v1/push-tokens')) {
+            observeHomeRequests.push({ path: url.pathname, protocol: url.protocol, signedIn: new Headers(init?.headers).has('Authorization') });
+            return url.pathname === '/v1/push-tokens' ? Response.json({ tokens: [] }) : Response.json({ error: 'Not found' }, { status: 404 });
+        }
+        if (observeHomeRequests && url.origin === privateOrigin && url.pathname === '/v1/features') {
+            return Response.json(features);
+        }
         if (url.origin !== home.canonicalServerUrl && url.origin !== focusedRuntimeOrigin) return homes.request(input, init);
         const bearer = new Headers(init?.headers).get('Authorization');
         const request: HttpRequest = { url, body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {},
@@ -428,6 +441,36 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.getTextContent()).toContain('home-b.test');
         expect(screen.findByTestId('restore-enrollment-done')).not.toBeNull();
         expect(boundary.alert).not.toHaveBeenCalled();
+    });
+    it('reads session organization at the address used to add the Home', async () => {
+        await profiles.removeServerProfile(targetHomeId);
+        const descriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...home,
+            canonicalServerUrl: privateOrigin,
+            endpoints: [...home.endpoints, { kind: 'iroh', endpointId: 'a'.repeat(64) }],
+        });
+        features.capabilities.server.canonicalServerUrl = privateOrigin;
+        observeHomeRequests = [];
+        try {
+            const screen = await mount({ entryIntent: 'enter_home' });
+            await scan(screen, HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptor }));
+            const profile = profiles.getServerProfileById(descriptor.homeServerIdentityId);
+            expect(profile?.addressSelection).toMatchObject({
+                canonicalServerUrl: privateOrigin, enteredUrl: home.canonicalServerUrl, useCanonical: false,
+            });
+            expect(boundary.replace).toHaveBeenCalledWith('/');
+            const credentials = await TokenStorage.getCredentialsForServerUrl(privateOrigin, { serverId: profile!.id });
+            expect(Boolean(credentials)).toBe(true);
+            await fetchSessionOrganizationSnapshot({ credentials: credentials!, serverUrl: privateOrigin });
+            await expect(fetchPushTokens(credentials!, { apiEndpoint: privateOrigin })).resolves.toEqual([]);
+            // The App may read the organization by itself as well.
+            expect(new Set(observeHomeRequests!.map(request => JSON.stringify(request)))).toEqual(new Set([
+                JSON.stringify({ path: '/v2/session-organization', protocol: 'https:', signedIn: true }),
+                JSON.stringify({ path: '/v1/push-tokens', protocol: 'https:', signedIn: true }),
+            ]));
+        } finally {
+            observeHomeRequests = null;
+        }
     });
     it('ignores an advisory descriptor retarget and persists the exact V2 invite Home', async () => {
         http.features.mockImplementation(() => Response.json({ ...features, homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({

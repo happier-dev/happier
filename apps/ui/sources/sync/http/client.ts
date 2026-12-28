@@ -42,7 +42,8 @@ import {
 } from './accountStoredContentCompatibility';
 import {
     isServerRuntimeTransportPublished,
-    requiresSelectedTransportAtCanonicalLoopback,
+    readPublishedServerRuntimeOrigin,
+    requiresSelectedHomeTransport,
     resolveActiveServerRuntimeOrigin,
     resolveSavedHomeRuntimeOrigin,
 } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
@@ -770,7 +771,7 @@ async function requestAtEndpoint<T>(
             );
         }
         if (!context.routeSelected && !context.homeCarrier && !context.certificateEndpoint
-            && requiresSelectedTransportAtCanonicalLoopback(getServerProfileById(context.serverId), transportOrigin)) {
+            && requiresSelectedHomeTransport(getServerProfileById(context.serverId), transportOrigin)) {
             throw new ServerScopedTransportUnavailableError();
         }
     }
@@ -1265,8 +1266,9 @@ export function createServerFetchAtEndpoint(
     }>,
 ): ServerResponseRequest {
     const endpointUrl = normalizeEndpointBase(params.endpointUrl);
-    const runtimeOrigin = resolveEndpointRuntimeOrigin(endpointUrl, params.runtimeOrigin);
     const serverId = String(params.serverId ?? '').trim();
+    const runtimeOrigin = resolveEndpointRuntimeOrigin(endpointUrl, params.runtimeOrigin
+        ?? resolveSavedHomeRuntimeOrigin(endpointUrl, serverId || undefined) ?? undefined);
     const context: EndpointRequestContext = {
         endpointUrl,
         runtimeOrigin,
@@ -1441,9 +1443,11 @@ export async function serverFetch<T>(
     // and an origin can never describe different transport generations.
     const homeCarrier = getActiveServerHomeCarrier();
     const certificateEndpoint = getActiveServerCertificateEndpoint();
+    const publishedOrigin = readPublishedServerRuntimeOrigin(snapshot);
     const context: EndpointRequestContext = {
         endpointUrl: snapshot.serverUrl,
-        runtimeOrigin: resolveActiveServerRuntimeOrigin(snapshot),
+        runtimeOrigin: publishedOrigin ?? resolveActiveServerRuntimeOrigin(snapshot),
+        ...(publishedOrigin ? { routeSelected: true } : {}),
         ...(homeCarrier ? { homeCarrier } : {}),
         ...(certificateEndpoint ? { certificateEndpoint } : {}),
         serverId: snapshot.serverId,

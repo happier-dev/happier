@@ -319,14 +319,17 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     };
     try {
     // The address the person kept or entered through is the chosen route, not proof of the Home.
-    if (selected?.runtimeOrigin && (!input.directoryEnrollment
-        || HttpsOrLoopbackApplicationOriginV1Schema.safeParse(selected.runtimeOrigin).success)) {
-        return await admitApplicationOrigin(selected.runtimeOrigin);
+    const declaredApplicationOrigin = resolveDescriptorApplicationOrigin(input.descriptor);
+    if (selected?.chosenRuntimeOrigin && (!input.directoryEnrollment
+        || HttpsOrLoopbackApplicationOriginV1Schema.safeParse(selected.chosenRuntimeOrigin).success)
+        && (preferredTransport !== 'iroh' || isPlainHttpOrigin(selected.chosenRuntimeOrigin)
+            || selected.chosenRuntimeOrigin !== declaredApplicationOrigin)) {
+        return await admitApplicationOrigin(selected.chosenRuntimeOrigin);
     }
     // A Home saved at its plain-HTTP address declares no origin the policy may carry; that address is its route.
     const canonicalServerUrl = input.descriptor.canonicalServerUrl;
     if (preferredTransport !== 'iroh' && isPlainHttpOrigin(canonicalServerUrl)
-        && !resolveDescriptorApplicationOrigin(input.descriptor)) {
+        && !declaredApplicationOrigin) {
         return await admitApplicationOrigin(canonicalServerUrl.replace(/\/+$/, ''));
     }
     // The device's managed Home receipt admits this local candidate without publishing

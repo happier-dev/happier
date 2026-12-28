@@ -386,6 +386,45 @@ describe('connectHomeAtAddress', () => {
         expect(profileFacts()).toEqual(before);
     });
 
+    it('keeps a private address entered during first setup after its HTTPS endpoint is learned', async () => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const { operation, profiles } = await owner();
+        const address = 'http://192.168.10.11:3005';
+        const descriptor = { v: 1 as const, homeServerIdentityId: homeIdentity, canonicalServerUrl: address,
+            revision: 1, endpoints: [{ kind: 'https' as const, url: 'https://edge.example.test' }] };
+        advertisedFeatures = createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId: homeIdentity } },
+        });
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: address, source: 'url' })))
+            .toMatchObject({ kind: 'connected' });
+        await profiles.reconcileServerProfileHomeConnectionDescriptor({
+            descriptor, serverUrl: address, observedServerIdentityId: homeIdentity,
+        });
+        profiles.resetServerProfilesRuntimeForTests();
+        expect(profiles.getSavedHomeConnectionAddress({ canonicalServerUrl: address, serverIdentityId: homeIdentity })).toBe(address);
+    });
+
+    it.each(['url', 'manual'] as const)('moves a Home with a known HTTPS address to private HTTP only when it is typed (%s)', async (source) => {
+        vi.stubGlobal('location', { protocol: 'http:' });
+        const address = 'http://192.168.10.11:3005';
+        const secureAddress = 'https://edge.example.test';
+        const [{ MMKV }, { scopedStorageId }] = await Promise.all([import('react-native-mmkv'), import('@/utils/system/storageScope')]);
+        const savedProfiles = new MMKV({ id: scopedStorageId('server-profiles', process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE!) });
+        savedProfiles.set('server-state-v1', JSON.stringify({ activeServerId: 'saved', servers: { saved: {
+            id: 'saved', name: 'Saved Home', serverUrl: address, source: 'qr', serverIdentityId: homeIdentity,
+            homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeIdentity, canonicalServerUrl: address,
+                revision: 1, endpoints: [{ kind: 'https', url: secureAddress }] },
+        } } }));
+        advertisedFeatures = createRootLayoutFeaturesResponse({
+            capabilities: { server: { canonicalServerUrl: address }, serverIdentity: { serverIdentityId: homeIdentity } },
+        });
+        const { operation, profiles } = await owner();
+        const target = { canonicalServerUrl: address, serverIdentityId: homeIdentity };
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe(secureAddress);
+        expect(await operation.connectHomeAtAddress(input({ serverUrl: address, source }))).toMatchObject({ kind: 'connected' });
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe(source === 'url' ? secureAddress : address);
+    });
+
     it('connects to an HTTP address on a tailnet without a question', async () => {
         vi.stubGlobal('location', { protocol: 'http:' });
         const { operation } = await owner();
