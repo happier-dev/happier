@@ -95,13 +95,13 @@ import {
  */
 
 describe('GitHub preview-status registered Action', () => {
-  async function invoke(input: unknown, stub: StubGithubTransport) {
+  async function invoke(input: unknown, stub: StubGithubTransport, requestId?: string) {
     const actionId = 'github/pull-request/preview-status';
     const declaration = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === actionId);
     expect(declaration, 'own-server preview status must have one canonical Forge Action').toBeDefined();
     const testkit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
     try {
-      return await testkit.invokeAction(actionId, defineProtocolJsonValue().parse(input));
+      return await testkit.invokeAction(actionId, defineProtocolJsonValue().parse(input), { requestId });
     } finally {
       await testkit.dispose();
     }
@@ -264,10 +264,12 @@ describe('GitHub preview-status registered Action', () => {
       templateEnvironmentId: 'preview-template',
       sourceConfig: { v: 1, credentialRef: CONFIGURED_ACCOUNT, repository: { v: 1, repositoryId: '4210',
         owner: GITHUB_FIXTURE_OWNER, name: GITHUB_FIXTURE_REPOSITORY, nameWithOwner: REPOSITORY_KEY } },
-    }, stub);
+    }, stub, 'preview-publication-receipt');
     await expect(publication).rejects.toBeInstanceOf(PluginError);
     await expect(publication).rejects.toMatchObject({
-      code, details: { kind, ...(kind === 'failed' ? { failure: { code } } : {}) },
+      code, details: { kind, failure: kind === 'failed' ? { code } : {
+        code: 'github_request_failed', requestId: 'preview-publication-receipt',
+      } },
     });
     expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(attempts);
     expect(stub.completedPublication()).toBeNull();
@@ -362,6 +364,16 @@ describe('GitHub preview-status registered Action', () => {
         .toMatchObject({ kind: 'preview', previews: [{ state: 'ready', publication: { kind: 'current' } }] });
       expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(1);
     } finally { await testkit.dispose(); }
+  });
+
+  it('keeps a serving preview visible without offering publication retry after closure', async () => {
+    const stub = previewStatusTransport({ operation: 'deploy', pullRequestState: 'closed', domainState: 'active' });
+    const result = await invokeRegisteredGithubMutation('github/pull-request/preview', {
+      ...stateInput(), serverId: 'srv_preview', environmentIds: ['preview-child'],
+    }, stub);
+    expect(result).toMatchObject({ kind: 'preview', previews: [{ state: 'ready', targetUrl: 'https://pr-1284.example.test/' }] });
+    const preview = GithubPreviewResultV1Schema.parse(result);
+    expect(preview.kind === 'preview' && preview.previews[0]).not.toHaveProperty('publication.input');
   });
 
   it.each([false, true])('publishes the retained successful teardown after tombstoning only for its own child (foreign=%s)', async foreignReceipt => {
@@ -461,7 +473,9 @@ describe('GitHub preview-status registered Action', () => {
 
   it('keeps an unobserved send uncertain without reposting', async () => {
     const stub = previewStatusTransport({ loseResponse: true, publicationNotObserved: true });
-    expect(await invoke(previewStatusInput(), stub)).toMatchObject({ kind: 'uncertain' });
+    expect(await invoke(previewStatusInput(), stub, 'preview-publication-details')).toMatchObject({ kind: 'uncertain', failure: {
+      class: 'transient', code: 'github_request_failed', requestId: 'preview-publication-details',
+    } });
     expect(stub.requests.filter(request => request.method === 'POST')).toHaveLength(1);
   });
 
@@ -540,9 +554,9 @@ function mergeInput(overrides: Readonly<Record<string, unknown>> = {}) {
   };
 }
 
-async function invokeRegisteredGithubMutation(id: string, input: unknown, stub: StubGithubTransport) {
+async function invokeRegisteredGithubMutation(id: string, input: unknown, stub: StubGithubTransport, requestId?: string) {
   const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: stub.context.services });
-  try { return await kit.invokeAction(id, defineProtocolJsonValue().parse(input)); }
+  try { return await kit.invokeAction(id, defineProtocolJsonValue().parse(input), { requestId }); }
   finally { await kit.dispose(); }
 }
 

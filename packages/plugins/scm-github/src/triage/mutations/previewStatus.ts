@@ -5,7 +5,7 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { decodeGithubJsonResponse } from '../../observations/githubApiClient.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure, isGithubSuccessStatus,
   isGithubWriteResponseAmbiguous } from '../errors.js';
-import { readGithubPullRequest, type GithubGetDependenciesV1 } from '../get.js';
+import { readGithubPullRequest, type GithubGetDependenciesV1, type GithubPullRequestFactsV1 } from '../get.js';
 import { readGithubRepositoryIdFromCollisionScope } from '../identity.js';
 import { buildGithubApiUrl, type GithubRepositoryRouteV1 } from '../locator.js';
 import { toTriageFailure } from '../mapping/protocol.js';
@@ -104,6 +104,10 @@ async function readLatestStatus(input: Readonly<{
   return { ok: true, status: null };
 }
 
+export function canPublishGithubPreviewStatus(status: Publication['status'], state: GithubPullRequestFactsV1['state']): boolean {
+  return status === 'removed' || state === 'open';
+}
+
 /** One exact commit-status write. Deployment readiness and retry custody remain with their owners. */
 export async function publishGithubPullRequestPreviewStatus(input: Publication & Readonly<{
   localRef: GithubTriageEntryLocalRefV1; route: GithubRepositoryRouteV1; templateTargetLinkId: string; pullRequestId: string;
@@ -122,7 +126,7 @@ export async function publishGithubPullRequestPreviewStatus(input: Publication &
       : { class: 'unknown', code: 'github_entry_not_observed' } };
   if (current.facts.pullRequestId !== input.pullRequestId) return { kind: 'refused', reason: 'preview_context_changed' };
   if (current.facts.headRevision !== input.expectedHeadSha) return { kind: 'refused', reason: 'head_advanced' };
-  if (input.status !== 'removed' && current.facts.state !== 'open') return { kind: 'refused', reason: 'state_changed' };
+  if (!canPublishGithubPreviewStatus(input.status, current.facts.state)) return { kind: 'refused', reason: 'state_changed' };
   const fact = publicationFact(input);
   const matches = (value: Status | null) => matchesStatus(value, input, context);
   const applied = (observed: Status): GithubPullRequestPreviewStatusResultV1 => ({ kind: 'applied', publication: {
@@ -149,10 +153,12 @@ export async function publishGithubPullRequestPreviewStatus(input: Publication &
       }
     },
     mayHaveChanged: result => result.kind === 'sent',
-    confirm: async () => {
+    confirm: async dispatched => {
       const after = await read();
       if (!after.ok) return { kind: 'uncertain' as const, failure: after.failure };
-      if (after.status === null || !matches(after.status) || after.status.id === before.status?.id) return { kind: 'uncertain' as const };
+      if (after.status === null || !matches(after.status) || after.status.id === before.status?.id) {
+        return { kind: 'uncertain' as const, ...(dispatched.failure === undefined ? {} : { failure: dispatched.failure }) };
+      }
       return { kind: 'applied' as const, observation: after.status };
     },
   });
