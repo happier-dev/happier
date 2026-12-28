@@ -614,6 +614,7 @@ type DeclarativePluginSurfaceWithDocumentSourceProps = Readonly<{
     unavailableAction?: SurfaceStateAction;
     staticModel: Readonly<Record<string, unknown>>;
     documentSource: unknown;
+    renderInactiveDocument: () => React.ReactElement;
     /** The exact Registry container published through the public SDK context. */
     surfaceMount: SurfaceContext['mount'];
     surfaceTarget: PluginSurfaceTarget;
@@ -660,6 +661,11 @@ type DeclarativePluginSurfaceWithDocumentSourceProps = Readonly<{
     policyContext?: PluginUiPolicyEvaluationContext;
 }>;
 
+function isEmptyDeclarativeDocumentPlaceholder(model: Readonly<Record<string, unknown>>): boolean {
+    const root = readRecord(model.root);
+    return root?.kind === 'stack' && Array.isArray(root.children) && root.children.length === 0;
+}
+
 function resolveDeclarativeDocumentPluginSurfaceState(
     presentation: DeclarativeDocumentSourcePresentation,
 ): PluginSurfacePresentationState {
@@ -699,13 +705,20 @@ function DeclarativePluginSurfaceDocumentContent(
             ? {}
             : { preparedTargetedSurfaces: props.preparedTargetedSurfaces }),
     });
-    // Nothing can load while the host holds this surface's reads for a Machine it does not have. The widget frame's
-    // missing-Machine card then is the body's one state: claim it and draw it here, as every plugin body does, so the
-    // placeholder model is not drawn beside it.
+    // While reads are held, an empty packaged model cannot stand in for the
+    // document. Claim the frame's Machine notice when it has one to show.
     const hostNotice = React.useContext(PluginUiSurfaceNoticeContext);
-    const claimedMissingMachine = useClaimedHostFailureNotice(
-        document.presentation === 'inactive' && hostNotice?.replacement != null, false,
+    const inactivePlaceholder = document.presentation === 'inactive' && isEmptyDeclarativeDocumentPlaceholder(props.staticModel);
+    const claimedMachineNotice = useClaimedHostFailureNotice(
+        inactivePlaceholder || (document.presentation === 'inactive' && hostNotice?.replacement != null), false,
     );
+    if (claimedMachineNotice?.replacement) return <>{claimedMachineNotice.replacement}</>;
+    if (inactivePlaceholder) {
+        return claimedMachineNotice
+            ? <SurfaceStateCard kind="unavailable" size="line" title={claimedMachineNotice.sentence}
+                accessibilitySemantics="status" action={claimedMachineNotice.action} />
+            : props.renderInactiveDocument();
+    }
     const documentSurfacePresentation = resolvePluginSurfaceStatePresentation({
         state: resolveDeclarativeDocumentPluginSurfaceState(document.presentation),
         reasonCode: document.invalidDocument
@@ -716,7 +729,6 @@ function DeclarativePluginSurfaceDocumentContent(
         // LKG until a complete dynamic document is atomically adopted.
         hasRetainedContent: true,
     });
-    if (claimedMissingMachine?.replacement) return <>{claimedMissingMachine.replacement}</>;
     return (
         <DeclarativePluginSurface
             environment={props.presentationEnvironment}
@@ -865,6 +877,7 @@ function DeclarativePluginSurfaceWithDocumentSource(
         : null,
     [latestControllerLifetime, occurrenceId, props.accountLifetime, props.pluginId]);
     if (!hostApiAdapter || !documentMountScope) {
+        if (isEmptyDeclarativeDocumentPlaceholder(props.staticModel)) return props.renderInactiveDocument();
         return (
             <DeclarativePluginSurface
                 environment={presentationEnvironment}
@@ -4163,21 +4176,27 @@ function PluginSurfaceHostMount(props: Readonly<(
             />
         );
         const documentSource = readRecord(renderer.documentSource);
-        if (
-            documentSource?.kind === 'resource'
-            && readOptionalString(documentSource.resourceId)
-            && targetedContributions !== null
-        ) {
-            // A missing Account lifetime preserves the incumbent inert static
-            // snapshot. It never builds the document Host API/context; active
-            // Accounts are withheld by the mode gate above instead.
-            if (!accountEncryptionMode) return renderWithTargetedSurfaceBoundary(renderStaticModel());
+        if (documentSource?.kind === 'resource' && readOptionalString(documentSource.resourceId)) {
+            const renderInactiveDocument = (): React.ReactElement => {
+                if (mountedTargetFallback) return renderMountedTargetProjectionFallback();
+                if (machineConnectionPending) return renderUnavailable('plugin_execution_origin_pending', 'loading');
+                const recovery = readMachineResourceRecovery();
+                return recovery
+                    ? <SurfaceStateCard kind="unavailable" size="line" title={recovery.description}
+                        accessibilitySemantics="status" testID="plugin-surface-machine-required" action={recovery.action} />
+                    : renderUnavailable('plugin_resource_unavailable');
+            };
+            if (targetedContributions === null || !accountEncryptionMode) {
+                return renderWithTargetedSurfaceBoundary(isEmptyDeclarativeDocumentPlaceholder(model)
+                    ? renderInactiveDocument() : renderStaticModel());
+            }
             return renderWithTargetedSurfaceBoundary(
                 <DeclarativePluginSurfaceWithDocumentSource
                     pluginId={mountedPluginId}
                     unavailableAction={props.unavailableAction}
                     staticModel={model}
                     documentSource={documentSource}
+                    renderInactiveDocument={renderInactiveDocument}
                     surfaceMount={surfaceMount}
                     surfaceTarget={surfaceTarget}
                     accountEncryptionMode={accountEncryptionMode}
