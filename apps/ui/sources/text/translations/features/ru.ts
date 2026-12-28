@@ -296,6 +296,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'Сборщик телеметрии недоступен.',
   },
   exceptionSummary: {
+      ownerOpenEnvironment: 'Владельцу нужно открыть это окружение или заново выбрать для него коллектор.',
       openTriage: "Открыть в «PR и задачах»",
       openCount: ({ count }) => `${count} ${Shared_workflowTranslations.pluralRu(count, 'открытая задача', 'открытые задачи', 'открытых задач')} по исключениям`,
       lastSeen: ({ time }) => `Последний раз: ${time}`,

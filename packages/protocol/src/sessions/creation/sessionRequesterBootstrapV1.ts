@@ -1,3 +1,4 @@
+import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '../../deployments/deploymentTelemetryV1.js';
 import { installationKeyRefusedMessage, type INSTALLATION_KEY_REFUSAL_CODES_V1 } from './sessionMachineEncryptionAdmission.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { WorkflowRunIdV1Schema } from '../../workflows/workflowIdsV1.js';
@@ -1059,9 +1060,16 @@ export type InstallationRecipientV1 = Readonly<{
 export type InstallationXWingOpenerV1 = Readonly<{ recipient: XWingDraft11Recipient; kem: XWingDraft11Kem }>;
 
 /** One admitted Environment's private collector pin, read from its content by the reader. */
+export function refuseRuntimeLinkCollectorKeyV1(environmentId: string): never {
+  const code = TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1;
+  throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: false,
+    details: { environmentIds: [environmentId], recovery: 'owner_open_environment' } });
+}
+
 export type TelemetryCollectorKeyPinV1 = Readonly<{
   environmentId: string;
   collector?: InstallationKeyPinV1;
+  runtimeLinkPin?: InstallationKeyPinV1 & Readonly<{ installationId: string }>;
   environmentContent?: Readonly<{ reference: DeploymentArtifactContentReferenceV1; contentKey: Uint8Array | null }>;
 }>;
 export type SavedHealthWatcherKeyPinV1 = Readonly<{ environmentId: string; watcher: DeploymentSavedHealthWatcherPinV1 }>;
@@ -1136,12 +1144,18 @@ function assertEnvironmentKeyPinnedV1(binding: ExternalActionExecutionAuthorizat
     return;
   }
   const environmentIds = admission && 'telemetryCollector' in admission ? admission.telemetryCollector.environmentIds : [];
-  const byEnvironment = new Map(input.collectorKeyPins?.map(pin => [pin.environmentId, pin.collector]));
-  const unbound = environmentIds.filter(environmentId => !byEnvironment.get(environmentId));
+  const byEnvironment = new Map(input.collectorKeyPins?.map(pin => [pin.environmentId, pin]));
+  for (const environmentId of environmentIds) {
+    const pin = byEnvironment.get(environmentId)?.runtimeLinkPin;
+    if (pin && (pin.installationId !== binding.installationId || !isInstallationKeyPinnedV1(pin, binding.machineId, fingerprint)))
+      refuseRuntimeLinkCollectorKeyV1(environmentId);
+  }
+  const collectorFor = (id: string) => byEnvironment.get(id)?.runtimeLinkPin ?? byEnvironment.get(id)?.collector;
+  const unbound = environmentIds.filter(environmentId => !collectorFor(environmentId));
   if (!environmentIds.length || unbound.length)
     refuseInstallationKey('installation_key_unbound', { environmentIds: unbound, recovery: 'telemetry_setup' });
   const mismatched = environmentIds.filter(environmentId =>
-    !isInstallationKeyPinnedV1(byEnvironment.get(environmentId)!, binding.machineId, fingerprint));
+    !isInstallationKeyPinnedV1(collectorFor(environmentId)!, binding.machineId, fingerprint));
   if (mismatched.length) refuseInstallationKey('installation_key_mismatch', { environmentIds: mismatched, recovery: 'telemetry_setup' });
 }
 

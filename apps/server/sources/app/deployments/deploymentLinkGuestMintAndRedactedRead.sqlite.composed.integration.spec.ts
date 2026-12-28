@@ -28,6 +28,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { auth } from '@/app/auth/auth';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -112,6 +113,68 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
             ref: { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 },
         };
     }
+
+    it('keeps the active runtime Link reference on the owner’s sealed metadata revision', async () => {
+        const owner = await e2eeAccount();
+        const team = await db.team.create({ data: { name: 'Collector pin' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: crypto.randomUUID(), name: 'Telemetry test',
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const environmentContent = await createDeploymentArtifact(owner, team.id, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'Environment');
+        const installationId = crypto.randomUUID();
+        const collector = await db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId: owner.id, metadata: 'meta', installationId,
+        } });
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: source.source.id, createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard',
+            deployerMode: 'managers', telemetryMachineId: collector.id, ...environmentContent.ref,
+        } });
+        const content = await createDeploymentArtifact(owner, team.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+            DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'Runtime');
+        const link = await db.deploymentTargetLink.create({ data: {
+            environmentId: environment.id, createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host',
+            hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed', ...content.ref,
+            machines: { create: { machineId: collector.id, installationId, position: 0, state: 'active' } },
+        } });
+        await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+        const token = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        await withAuthenticatedTestApp(app => {
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
+        }, async app => {
+            const headers = { ...protocolHeaders, authorization: `Bearer ${token}` };
+            const url = `/v1/artifacts/${content.id}`;
+            const original = await app.inject({ method: 'GET', url, headers });
+            expect(original.statusCode, original.body).toBe(200);
+            const dataKey = openEncryptedDataKeyEnvelopeV1({
+                envelope: privacyKit.decodeBase64(original.json().dataEncryptionKey), recipientSecretKeyOrSeed: owner.secretKey,
+            });
+            if (!dataKey) throw new Error('The Link owner could not open the Artifact key');
+            const sealedHeader = await sealSessionDataKeyBundleV0({
+                v: 1, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime',
+            }, dataKey);
+            const saved = await app.inject({ method: 'POST', url, headers, payload: {
+                kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, header: privacyKit.encodeBase64(sealedHeader),
+                expectedMetadataRevision: { headerVersion: 1, bodyVersion: 1 },
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json()).toMatchObject({ success: true, headerVersion: 2, bodyVersion: 1 });
+            const active = await db.deploymentEnvironment.findUniqueOrThrow({
+                where: { id: environment.id }, include: { runtimeTargetLink: true },
+            });
+            expect(active.runtimeTargetLink).toMatchObject({ id: link.id, contentHeaderVersion: 2, contentBodyVersion: 1 });
+            const readEnvironment = await app.inject({ method: 'GET', headers,
+                url: `/v1/deployments/environments/${environment.id}?serverId=${serverId}&includeArtifacts=true`,
+            });
+            expect(readEnvironment.statusCode, readEnvironment.body).toBe(200);
+            expect(readEnvironment.json()).toMatchObject({ ok: true, artifacts: expect.arrayContaining([
+                expect.objectContaining({ id: content.id, headerVersion: 2, bodyVersion: 1 }),
+            ]) });
+        }, { authentication: 'real' });
+    });
 
     it('returns the keys of the computer at mint for a Link-only Guest, refuses unauthorized callers opaquely, and marks redacted Environments', async () => {
         const owner = await e2eeAccount();

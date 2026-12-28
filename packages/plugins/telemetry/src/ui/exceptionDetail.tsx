@@ -485,12 +485,13 @@ function ExceptionsOff(): React.ReactElement {
 
 function CollectorUnavailable({ failure, onRetry }: Readonly<{ failure: ExceptionReadFailureV1; onRetry?: () => void }>): React.ReactElement {
   const denied = isPluginUiAccessDeniedCode(failure.code);
+  const needsOwner = failure.code === 'telemetry_collector_owner_open_required';
   return (
     <ErrorState
       kind={denied ? 'denied' : 'unavailable'}
-      title={denied ? failure.message : 'The collector isn’t answering'}
-      titleKey={denied ? undefined : 'plugins.telemetry.exceptions.collectorUnavailable'}
-      description={denied ? undefined : failure.message}
+      title={denied || needsOwner ? failure.message : 'The collector isn’t answering'}
+      titleKey={denied || needsOwner ? undefined : 'plugins.telemetry.exceptions.collectorUnavailable'}
+      description={denied || needsOwner ? undefined : failure.message}
       details={failure.code}
       onRetry={onRetry}
     />

@@ -313,6 +313,11 @@ describe('who gets the key of content that belongs to a Project', () => {
   it('keeps content in its Project when a save names another one', () => {
     const before = { projectSource: { id: 'project', owner: { kind: 'account', accountId: 'owner' } } };
     const team = { kind: 'team', teamId: 'team' };
+    const telemetryCollectorPin = { environmentId: 'env', collector: {
+      machineId: 'collector', installationId: 'installation', installationKeyFingerprint: 'fingerprint',
+    } };
+    expect(keepArtifactProjectSourceV1({ ...before, telemetryCollectorPin }, { title: 'Next' }))
+      .toEqual({ title: 'Next', ...before, telemetryCollectorPin });
     expect(keepArtifactProjectSourceV1(before, { title: 'Next', projectSource: { id: 'other', owner: team } })).toEqual({ title: 'Next', ...before });
     expect(keepArtifactProjectSourceV1(before, { projectSource: { id: 'project', owner: team } })).toEqual({ projectSource: { id: 'project', owner: team } });
     expect(keepArtifactProjectSourceV1({}, { projectSource: { id: 'project' } })).toEqual({ projectSource: { id: 'project' } });

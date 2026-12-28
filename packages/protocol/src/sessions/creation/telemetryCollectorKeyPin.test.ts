@@ -170,6 +170,42 @@ describe('Environment-pinned collector key at the codec sealing owner', () => {
     ).toMatchObject({ errorCode: 'installation_key_mismatch' });
   });
 
+  it.each(['collector', 'different-machine', 'different-installation', 'different-key'] as const)(
+    'only sends a shared Environment request to the sealed Link recipient (%s)',
+    change => {
+      const basis = telemetryRoot('e2ee');
+      const machineId = change === 'different-machine' ? 'substituted' : 'collector';
+      const installationId = change === 'different-installation' ? 'substituted' : 'installation';
+      const authorization = {
+        ...basis,
+        binding: { ...basis.binding, machineId, installationId, target: { kind: 'machine' as const, machineId } },
+      };
+      const collectorKeyPins = pinned(collector.publicKey).map(pin => ({
+        environmentId: pin.environmentId,
+        runtimeLinkPin: { ...pin.collector, installationId: 'installation' },
+      }));
+      let sealed = false;
+      const run = () => {
+        const result = sealManagedControllerActionCodecV1({
+          authorization, material, collectorKeyPins,
+          ...installationRecipientFixture(change === 'different-key' ? substitute : collector),
+          randomBytes: tweetnacl.randomBytes,
+        });
+        sealed = true;
+        return result;
+      };
+      if (change === 'collector') {
+        expect(openManagedControllerActionCodecV1({ authorization: run(), machineId, installationId, serverIdentityId: 'home',
+          installationXWing: installationXWingFixture(collector.secretKey) })).toEqual(material);
+      } else {
+        expect(refusal(run)).toMatchObject({
+          errorCode: 'telemetry_collector_owner_open_required', details: { recovery: 'owner_open_environment' }, effectAttempted: false,
+        });
+        expect(sealed).toBe(false);
+      }
+    },
+  );
+
   it('refuses an E2EE read whose Environment has no bound key, naming the setup recovery', () => {
     const authorization = telemetryRoot('e2ee');
     const partly = [

@@ -288,6 +288,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'テレメトリコレクターを利用できません。',
   },
   exceptionSummary: {
+      ownerOpenEnvironment: '所有者がこの環境を開くか、この環境のコレクターを選び直す必要があります。',
       openTriage: "PR と Issue で開く",
       openCount: ({ count }) => `未解決の例外 Issue ${count} 件`,
       lastSeen: ({ time }) => `最終確認 ${time}`,

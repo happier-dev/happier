@@ -221,6 +221,7 @@ export type Copy = Readonly<{
   /** While a recorded choice has kept nothing yet (lab p7Setup-waiting): each choice's own delivery. */
   readiness: Readonly<{ title: string; description: string; addVariables: (p: Readonly<{ services: string }>) => string }>;
   exceptionSummary: Readonly<{
+    ownerOpenEnvironment: string;
     openTriage: string;
     openCount: (p: Readonly<{ count: number }>) => string;
     lastSeen: (p: Readonly<{ time: string }>) => string;
@@ -440,6 +441,7 @@ const en: Copy = {
     description: 'Each choice starts as soon as its data arrives.',
   },
   exceptionSummary: {
+    ownerOpenEnvironment: 'The owner has to open this Environment, or choose its collector again.',
     openTriage: 'Open in PRs & Issues',
     openCount: ({ count }) => count === 1 ? '1 open exception issue' : `${count} open exception issues`,
     lastSeen: ({ time }) => `Last seen ${time}`,

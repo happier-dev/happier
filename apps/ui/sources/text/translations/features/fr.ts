@@ -288,6 +288,7 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'Le collecteur de télémétrie est indisponible.',
   },
   exceptionSummary: {
+      ownerOpenEnvironment: 'Le propriétaire doit ouvrir cet environnement ou choisir de nouveau son collecteur.',
       openTriage: "Ouvrir dans PR et tickets",
       openCount: ({ count }) => count < 2 ? `${count} ticket d’exception ouvert` : `${count} tickets d’exception ouverts`,
       lastSeen: ({ time }) => `Vu pour la dernière fois ${time}`,

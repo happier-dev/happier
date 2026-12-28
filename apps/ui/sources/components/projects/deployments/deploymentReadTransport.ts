@@ -1,4 +1,10 @@
+import type { InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { prepareRuntimeLinkCollectorPinHeaderV1 } from '@happier-dev/deployments/telemetry';
+import { readActionMachineAtHome, readActiveContentRoot, readCurrentActionMachine } from '@/sync/api/externalActionAccountTransport';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { readDeploymentRuntimeLinkCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
+import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
+import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { AutomationDatabaseSubjectV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -324,9 +330,62 @@ export async function readDeploymentDatabaseTargets(
 
 type SharedDeploymentAccountHolder = Readonly<{
     acquire(signal: AbortSignal): Promise<LazyActionAccountContext>;
+    collectorPinWrites: Set<string>;
 }>;
 
 const sharedDeploymentAccountHolders = new WeakMap<ServerAccountScopeLifetime, SharedDeploymentAccountHolder>();
+
+function reconcileCollectorPin(
+    account: LazyActionAccountContext,
+    environmentId: string,
+    link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'],
+    opened: NonNullable<OpenedArtifactContent>,
+    machineId: string,
+    savedCollector: InstallationKeyPinV1 | undefined,
+    writes: Set<string>,
+): void {
+    const { serverIdentityId: homeId, accountId } = account;
+    const artifactId = link.contentArtifactId;
+    if (!homeId || !artifactId || writes.has(environmentId)) return;
+    const local = readCurrentActionMachine(account, machineId);
+    const custodian = local?.access?.custodian.accountId;
+    if (!local?.installationId || !custodian) return;
+    const ownMachine = custodian === accountId;
+    const sharedCollector = ownMachine ? undefined : savedCollector;
+    const fingerprint = ownMachine
+        ? local.installationPublicKey && computeMachineInstallationKeyFingerprintV1(local.installationPublicKey)
+        : sharedCollector?.machineId === machineId ? sharedCollector.installationKeyFingerprint : undefined;
+    if (!fingerprint) return;
+    const existing = readDeploymentRuntimeLinkCollectorPinV1(link, opened, environmentId);
+    if (existing?.machineId === machineId && existing.installationId === local.installationId
+        && existing.installationKeyFingerprint === fingerprint) return;
+
+    writes.add(environmentId);
+    // Use the live inventory to suppress redundant work. The write still needs
+    // fresh Artifact custody and the current collector's installation.
+    void (async () => {
+        try {
+            const contentRoot = readActiveContentRoot(account);
+            if (!contentRoot) return;
+            const read = await account.readArtifactPublicLinkResource(artifactId, undefined, { prepareRecipientKeys: false });
+            if (!read?.revision || read.access !== 'owner' || read.encryptionMode !== 'e2ee' || read.dataKey === null) return;
+            const { machine } = await readActionMachineAtHome(account, machineId);
+            if (!machine || machine.access?.custodian.accountId !== custodian) return;
+            const header = prepareRuntimeLinkCollectorPinHeaderV1({
+                homeId, accountId, contentRoot, machineId, environmentId, link, machine,
+                ...(sharedCollector ? { sharedCollector } : {}),
+                artifact: { ...read, revision: read.revision, body: typeof read.body === 'string' ? read.body : null },
+            });
+            if (!header) return;
+            account.assertCurrent();
+            await account.updateArtifactDocument({ artifactId, expectedRevision: read.revision, header });
+        } catch {
+            // Pin repair is best effort. A later Environment open may try again.
+        } finally {
+            writes.delete(environmentId);
+        }
+    })();
+}
 
 function raceWithAbortSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
     if (signal.aborted) {
@@ -406,7 +465,7 @@ function getSharedDeploymentAccountHolder(lifetime: ServerAccountScopeLifetime):
         return raceWithAbortSignal(pending, signal);
     };
 
-    const holder: SharedDeploymentAccountHolder = { acquire };
+    const holder: SharedDeploymentAccountHolder = { acquire, collectorPinWrites: new Set() };
     if (!retired) sharedDeploymentAccountHolders.set(lifetime, holder);
     return holder;
 }
@@ -1341,9 +1400,16 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const targetLinks: DeploymentEnvironmentDetailV1['targetLinks'] = detail.targetLinks.map(targetLink => ({ targetLink }));
             const runtime = selectDeploymentRuntimeTargetLinkV1({ environment: detail.environment, targetLinks });
             const platformLink = runtime?.source.kind === 'plugin' && runtime.contentArtifactId !== null ? runtime : undefined;
-            // Send consumes its selected platform's authored method. Open that
-            // link in the Environment batch, leaving retained link bodies closed.
-            const [artifact, linkArtifact] = await readArtifactsByRow([detail.environment.contentArtifactId, platformLink?.contentArtifactId ?? null],
+            const machineId = detail.environment.telemetryMachineId;
+            const pinLink = machineId && runtime?.contentArtifactId
+                && detail.environment.owner.kind === 'account' && detail.environment.owner.accountId === account.accountId
+                && readAccountE2eeCustody(account.credentials) === 'active'
+                && inlineArtifacts?.some(row => row.id === runtime.contentArtifactId)
+                ? runtime : undefined;
+            // Send consumes its selected platform's method. Collector repair uses
+            // the inline runtime Link in this same batch, without a fallback read.
+            const [artifact, linkArtifact] = await readArtifactsByRow([detail.environment.contentArtifactId,
+                (platformLink ?? pinLink)?.contentArtifactId ?? null],
                 ids => openOrReadAccountArtifactContents(account, ids, inlineArtifacts, { signal: options.signal,
                     ...(detail.pendingDeploy ? { includeAssociatedContentOpener: true } : {}) }));
             if (!artifact || artifact.status === 'rejected') return failure('deployment_content_unavailable');
@@ -1370,6 +1436,10 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 if (!opened.ok) return failure(opened.error);
                 const row = targetLinks.find(row => row.targetLink.id === platformLink.id);
                 if (row) row.content = opened.content;
+            }
+            if (pinLink && machineId && linkArtifact?.status === 'fulfilled' && linkArtifact.value) {
+                reconcileCollectorPin(account, environmentId, pinLink, linkArtifact.value, machineId,
+                    environment.content.telemetryCollector, getSharedDeploymentAccountHolder(lifetime).collectorPinWrites);
             }
             return { ok: true, value: { environment: detail.environment, content: environment.content, targetLinks,
                 ...(pendingDeployment === undefined ? {} : { pendingDeployment }),

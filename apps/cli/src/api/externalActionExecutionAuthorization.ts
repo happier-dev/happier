@@ -83,7 +83,8 @@ import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingP
 import { readOwnMachineExecutorKeyPinV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema,
+    DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -1374,6 +1375,18 @@ function createTelemetryCollectorKeyPinPorts(input: TelemetryEnvironmentReader &
     readSourceGrantArtifact: (artifactId, projectSourceId) => runWithServerHttpBaseUrl(input.homeUrl, () =>
       createCredentialedAccountArtifactStore(input.credentials).read(artifactId,
         { projectSourceId, signal: input.signal, prepareRecipients: false, includeSharedAudience: false })),
+    readRuntimeLink: async (environmentId, linkId) => {
+      const transport = getActionSpec('deployments.environments.get').serverTransport;
+      if (!transport) return null;
+      const { path } = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentEnvironmentGetInputV1Schema,
+        input: { serverId: input.serverIdentityId, environmentId } });
+      const response = await axios.get(`${input.homeUrl}${path}`, { headers: input.headers, maxRedirects: 0,
+        validateStatus: () => true, signal: input.signal });
+      const detail = DeploymentEnvironmentGetResultV1Schema.safeParse(response.data);
+      return response.status === 200 && detail.success && detail.data.ok && detail.data.environment.id === environmentId
+        && detail.data.environment.runtimeTargetLinkId === linkId
+        ? detail.data.targetLinks.find(link => link.id === linkId) ?? null : null;
+    },
     readArtifactWithKey: artifactId => runWithServerHttpBaseUrl(input.homeUrl, () =>
       createCredentialedAccountArtifactStore(input.credentials).readKeyholdingContent(artifactId, { signal: input.signal })),
   };

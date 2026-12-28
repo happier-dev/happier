@@ -1,3 +1,4 @@
+import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
 import type { BrowserPreviewRefusalReasonCode } from '@/sync/domains/browser/adapters/targets/localPreview';
@@ -453,6 +454,7 @@ const WIDGET_KEYS = {
  * `diagnosticCode` for QA channels.
  */
 const PLUGIN_RUNTIME_KEYS = {
+    [TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1]: 'deploymentTelemetry.exceptionSummary.ownerOpenEnvironment',
     'not-supported': 'pluginRuntime.routeUnavailable',
     'update-required': 'pluginRuntime.routeUnavailable',
     'invalid-response': 'pluginRuntime.responseInvalid',

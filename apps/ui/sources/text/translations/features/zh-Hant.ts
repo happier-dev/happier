@@ -288,6 +288,7 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: '遙測收集器無法使用。',
   },
   exceptionSummary: {
+      ownerOpenEnvironment: '擁有者需要開啟此環境，或重新選擇其收集器。',
       openTriage: "在「PR 和問題」中開啟",
       openCount: ({ count }) => `${count} 個未關閉的例外問題`,
       lastSeen: ({ time }) => `上次出現 ${time}`,

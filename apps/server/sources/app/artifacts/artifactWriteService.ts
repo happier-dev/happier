@@ -2327,6 +2327,13 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         ? await readArtifactRecipientPublicationsInTx(tx, { artifactId: params.artifactId })
         : undefined;
     const recipients = recipientPublication?.accountIds ?? await resolveArtifactAudienceInTx(tx, params.artifactId);
+    // A header-only owner edit keeps the sealed Link body and its live references together.
+    if (mode === 'e2ee' && access.level === 'owner' && current.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1
+        && params.expectedRevision && headerUpdate && !bodyUpdate && (nextKind === undefined || nextKind.kind === current.kind)
+        && await moveDeploymentContentHeadInTx(tx, current, params.expectedRevision,
+            { headerVersion: headerUpdate.version, bodyVersion: current.bodyVersion })) {
+        await publishDeploymentContentHeadChangesInTx(tx, new Set(recipients));
+    }
     const changeRecipients = previousFolderAudience ? [...new Set([...recipients, ...previousFolderAudience])] : recipients;
     if (previousFolderAudience?.some(accountId => !recipients.includes(accountId))) {
         afterTx(tx, () => notifyHumanPresenceAccessChanged({ artifactId: params.artifactId }));

@@ -1,3 +1,5 @@
+import { t } from '@/text';
+import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createUiStartToolServerReader, prepareUiWorkflowStartContentOmissions, readUiStartGitIdentity } from '@/sync/ops/actions/readUiStartContentOmissions';
 import type { RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
@@ -47,7 +49,8 @@ import { readCloudCredential } from '@/agents/registry/agentCloudDeclarationPres
 import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { createHomeDomainActionExecutorForScope } from '@/sync/api/home/homeDomainActions';
-import { DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema,
+    DeploymentEnvironmentListInputV1Schema, DeploymentEnvironmentListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readSavedHealthWatcherKeyPinV1, readTelemetryCollectorKeyPinsV1, type TelemetryCollectorKeyPinPortsV1 } from '@happier-dev/deployments/telemetry';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticationV1Schema, ExternalActionHttpErrorSchema, ExternalActionMachineBootstrapV1Schema,
     ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, projectExternalActionHttpFailureV1, ExternalActionExecutionAuthorizationV1Schema,
@@ -282,7 +285,7 @@ export function readOpenedExecutorKeyPinForScope(scope: ServerAccountScope | nul
         installationPublicKey: machine.metadata.installationPublicKey });
 }
 
-function readActiveContentRoot(account: LazyActionAccountContext): Uint8Array | undefined {
+export function readActiveContentRoot(account: LazyActionAccountContext): Uint8Array | undefined {
     return readAccountE2eeCustody(account.credentials) === 'active'
         ? resolveAccountScopedCryptoMaterialFromCredentials(account.credentials, true, true).contentRoot : undefined;
 }
@@ -363,6 +366,18 @@ function createTelemetryCollectorKeyPinPorts(account: LazyActionAccountContext, 
             .map(read => read.status === 'fulfilled' ? read.value : null),
         readSourceGrantArtifact: (artifactId, projectSourceId) =>
             account.workflowArtifacts.read(artifactId, { projectSourceId, signal, prepareRecipientKeys: false }),
+        readRuntimeLink: async (environmentId, linkId) => {
+            const transport = getActionSpec('deployments.environments.get').serverTransport;
+            if (!transport || !account.serverIdentityId) return null;
+            const { path } = bindHomeDomainHttpRequestV1({ transport, inputSchema: DeploymentEnvironmentGetInputV1Schema,
+                input: { serverId: account.serverIdentityId, environmentId } });
+            const response = await account.request(path, { method: 'GET', signal }, { includeAuth: true, retry: 'none' });
+            const detail = DeploymentEnvironmentGetResultV1Schema.safeParse(await response.json().catch(() => undefined));
+            account.assertCurrent();
+            return response.ok && detail.success && detail.data.ok && detail.data.environment.id === environmentId
+                && detail.data.environment.runtimeTargetLinkId === linkId
+                ? detail.data.targetLinks.find(link => link.id === linkId) ?? null : null;
+        },
         readArtifactWithKey: async artifactId => {
             const artifact = await account.readArtifactPublicLinkResource(artifactId, signal, { prepareRecipientKeys: false });
             return artifact?.revision
@@ -662,7 +677,7 @@ export async function readOriginalAccountActionMachine(account: LazyActionAccoun
     return (await readActionMachineAtHome(account, machineId, signal)).row;
 }
 
-export function readCurrentOwnActionMachine(account: LazyActionAccountContext, machineId: string) {
+export function readCurrentActionMachine(account: LazyActionAccountContext, machineId: string) {
     if (!account.serverIdentityId || !areServerAccountScopesEqual(storage.getState().profileScope, account.accountLifetime.scope)) return null;
     // Reuse Administration's live, settled full-row admission, never a display
     // or warm snapshot. A stopped Machine remains a valid explicit target.
@@ -670,12 +685,16 @@ export function readCurrentOwnActionMachine(account: LazyActionAccountContext, m
         intent: 'retry', accountScope: account.accountLifetime.scope,
     });
     const machine = target?.machine;
-    const row = projectActionMachine(machine ? {
+    return projectActionMachine(machine ? {
         ...machine,
         revokedAt: machine.revokedAt ?? null,
         replacedByMachineId: machine.replacedByMachineId ?? null,
         managedMachineRef: machine.managedMachineRef ?? null,
     } : null);
+}
+
+export function readCurrentOwnActionMachine(account: LazyActionAccountContext, machineId: string) {
+    const row = readCurrentActionMachine(account, machineId);
     return row?.access?.custodian.accountId === account.accountId ? row : null;
 }
 
@@ -1798,7 +1817,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (refused) return refused;
             }
             try {
-                // The sealing owner refuses a Home-delivered key its Environment content does not pin.
+                // The sealing owner compares the admitted installation to the reader’s private Environment or Link pin.
                 const requiresPin = telemetryRead && isTelemetryCollectorKeyPinRequiredV1(root);
                 const collectorKeyPins = requiresPin && 'telemetryCollector' in telemetryRead
                     ? await readAccountTelemetryCollectorKeyPins(account, telemetryRead.telemetryCollector.environmentIds, params.signal,
@@ -1824,6 +1843,9 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             } catch (error) {
                 await settleSync({ ...failure('cancelled'), effectAttempted: false });
                 const refused = parseActionExecuteFailure(error);
+                if (refused?.errorCode === TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1) {
+                    return { ...refused, error: t('deploymentTelemetry.exceptionSummary.ownerOpenEnvironment') };
+                }
                 if (refused) return refused;
                 throw error;
             }

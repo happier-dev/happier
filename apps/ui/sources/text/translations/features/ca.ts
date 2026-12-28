@@ -288,6 +288,7 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'El col·lector de telemetria no està disponible.',
   },
   exceptionSummary: {
+      ownerOpenEnvironment: 'La persona propietària ha d’obrir aquest entorn o tornar a triar-ne el col·lector.',
       openTriage: "Obre a PR i incidències",
       openCount: ({ count }) => count === 1 ? `1 incidència d’excepció oberta` : `${count} incidències d’excepció obertes`,
       lastSeen: ({ time }) => `Vist per última vegada ${time}`,

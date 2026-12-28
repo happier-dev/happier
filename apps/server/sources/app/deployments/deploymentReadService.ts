@@ -528,10 +528,15 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
     let artifacts: ReturnType<typeof projectArtifactHttpRead>[] | undefined;
     if (includeArtifacts) {
         const runtimeTargetHeader = targetLinks.find(link => link.id === loaded.row.runtimeTargetLinkId);
+        const runtimeArtifactId = runtimeTargetHeader?.contentArtifactId;
+        const includeCollectorLink = loaded.row.telemetryMachineId !== null
+            && loaded.admission.owner.kind === 'account' && loaded.admission.owner.accountId === actorAccountId
+            && runtimeArtifactId != null && admittedArtifactHeaders.get(runtimeArtifactId)?.encryptionMode === 'e2ee';
         const artifactIds = loaded.linkGrantOnly
             ? targetLinks.map(link => link.contentArtifactId)
             : [loaded.row.contentArtifactId,
-                ...(runtimeTargetHeader?.source.kind === 'plugin' ? [runtimeTargetHeader.contentArtifactId] : [])];
+                ...(runtimeArtifactId != null && (runtimeTargetHeader?.source.kind === 'plugin' || includeCollectorLink)
+                    ? [runtimeArtifactId] : [])];
         const selectedHeaders = new Map<string, ArtifactListItemForCaller>();
         for (const artifactId of artifactIds) {
             if (artifactId === null) continue;

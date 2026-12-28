@@ -288,6 +288,7 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'Kolektor telemetrii jest niedostępny.',
   },
   exceptionSummary: {
+      ownerOpenEnvironment: 'Właściciel musi otworzyć to środowisko lub ponownie wybrać jego kolektor.',
       openTriage: "Otwórz w PR-ach i zgłoszeniach",
       openCount: ({ count }) => count === 1 ? '1 otwarte zgłoszenie wyjątku' : `${count} ${Shared_workflowTranslations.pluralPl(count, 'otwarte zgłoszenie', 'otwarte zgłoszenia', 'otwartych zgłoszeń')} wyjątków`,
       lastSeen: ({ time }) => `Ostatnio: ${time}`,

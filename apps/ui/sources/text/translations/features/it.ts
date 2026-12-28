@@ -288,6 +288,7 @@ const it: Shared_deploymentTelemetryTranslations.Copy = {
     collectorUnavailable: 'Il collettore di telemetria non è disponibile.',
   },
   exceptionSummary: {
+      ownerOpenEnvironment: 'Il proprietario deve aprire questo ambiente o scegliere di nuovo il suo collector.',
       openTriage: "Apri in PR e issue",
       openCount: ({ count }) => count===1?'1 issue di eccezione aperta':`${count} issue di eccezione aperte`,
       lastSeen: ({ time }) => `Ultima volta: ${time}`,
