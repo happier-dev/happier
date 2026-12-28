@@ -228,9 +228,7 @@ function liveRun(patch: Partial<ExecutionRunPublicState> = {}) {
             kind: 'retained_agent_session.v1', capabilities: { open: ['create', 'resume'], delivery: ['newTurn', 'steer'], cancel: true },
         }, ...patch });
 }
-/** The Run's page and the Runs page send a person's Stop; the Machine's page sends one for its process alone. */
-const surfaceStopPayload = (surface: 'details' | 'runs' | 'machine') => surface === 'machine'
-    ? { sessionId: 's1' } : { sessionId: 's1', stopIntent: 'explicit_stop' };
+const explicitSessionStopPayload = { sessionId: 's1', stopIntent: 'explicit_stop' };
 function daemonRunListReply() {
     return DaemonExecutionRunListResponseSchema.parse({ runs: [{ ...runState,
         happyHomeDir: '/tmp/happier', happySessionId: 's1', pid: 123, process: { pid: 123 },
@@ -1479,7 +1477,7 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         // The popover fixture supplies measurement, not a browser URL. Install
         // the actual route at the browser boundary before the Provider reads it.
         const events = new EventTarget();
-        Object.assign(window, { location: new URL(routeBoundary.pathname, 'http://localhost:8081'),
+        Object.assign(window, { location: new URL(`${routeBoundary.pathname}?serverId=${encodeURIComponent(serverId)}`, 'http://localhost:8081'),
             history: { state: null, pushState: () => {}, replaceState: () => {} }, sessionStorage: { getItem: () => 'main' },
             addEventListener: events.addEventListener.bind(events), removeEventListener: events.removeEventListener.bind(events),
             dispatchEvent: events.dispatchEvent.bind(events) });
@@ -3566,7 +3564,7 @@ describe('Neighboring user Run Stop admission', () => {
         const method = RPC_METHODS.STOP_SESSION;
         await vi.waitFor(() => expect(calls(method)).toHaveLength(1));
         expect(boundary.requests.filter(request => request.method === method)).toEqual([
-            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method, payload: surfaceStopPayload(surface) },
+            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method, payload: explicitSessionStopPayload },
         ]);
         expect(vi.mocked(Modal.alert).mock.calls.filter(([title]) => title === 'common.error')).toEqual([]);
         expect(calls(RPC_METHODS.KILL_SESSION)).toEqual([]);
@@ -3685,7 +3683,7 @@ describe('Session Stop fallback Action policy', () => {
         expect(reviews.every(actionId => actionId === 'session.stop')).toBe(true);
         if (policy === 'Off') expect(vi.mocked(Modal.alert)).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage');
         if (stops) expect(boundary.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION)).toEqual([
-            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.STOP_SESSION, payload: surfaceStopPayload(surface) },
+            { serverUrl: home.homes.home!.serverUrl, targetId: 'm1', method: RPC_METHODS.STOP_SESSION, payload: explicitSessionStopPayload },
         ]);
         if (stops) expect(vi.mocked(Modal.alert).mock.calls.filter(([title]) => title === 'common.error')).toEqual([]);
         expect(calls(RPC_METHODS.KILL_SESSION)).toEqual([]);
