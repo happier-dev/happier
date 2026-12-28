@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
-import { Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { EnrichedMarkdownTextAdapter } from '../enriched/EnrichedMarkdownTextAdapter';
@@ -151,6 +151,10 @@ export const MarkdownSegmentView = React.memo((props: MarkdownSegmentViewProps) 
         >
             <Pressable
                 testID={testID}
+                {...(Platform.OS === 'web' ? { dataSet: {
+                    markdownSourceStart: String(props.segment.sourceRange.startLine),
+                    markdownSourceEnd: String(props.segment.sourceRange.endLine),
+                } } : {})}
                 accessibilityRole={pressable ? 'button' : undefined}
                 pointerEvents={interactive ? 'auto' : 'box-none'}
                 accessible={interactive}

@@ -4,6 +4,7 @@ import { readPierreDomLine } from './pierre/pierreDomLine';
 export type DiffDomLine = Readonly<{
   oldLine: number | null;
   newLine: number | null;
+  splitSide?: 'before' | 'after';
 }>;
 
 type DiffDomNode = Readonly<{
@@ -53,14 +54,31 @@ export function readDiffLineFromDomNode(
 export function resolveDiffSelectionLines(
   start: DiffDomLine | null,
   end: DiffDomLine | null,
+  unifiedRows?: readonly DiffDomLine[],
 ): Readonly<{
   startLine: number;
   endLine: number;
   side: 'before' | 'after';
 }> | null {
   if (!start || !end) return null;
-  const first = start.newLine ?? end.newLine;
-  const last = end.newLine ?? start.newLine;
+  let first = start.newLine ?? end.newLine;
+  let last = end.newLine ?? start.newLine;
+  if (unifiedRows && !start.splitSide && !end.splitSide && (start.newLine === null || end.newLine === null)) {
+    const rowIndex = (endpoint: DiffDomLine) => unifiedRows.findIndex((row) =>
+      endpoint.newLine !== null ? row.newLine === endpoint.newLine : endpoint.oldLine !== null && row.oldLine === endpoint.oldLine);
+    const startIndex = rowIndex(start);
+    const endIndex = rowIndex(end);
+    if (startIndex >= 0 && endIndex >= 0) {
+      first = null;
+      last = null;
+      for (let index = Math.min(startIndex, endIndex); index <= Math.max(startIndex, endIndex); index += 1) {
+        const newLine = unifiedRows[index]!.newLine;
+        if (newLine === null) continue;
+        first ??= newLine;
+        last = newLine;
+      }
+    }
+  }
   if (first !== null && last !== null)
     return {
       startLine: Math.min(first, last),

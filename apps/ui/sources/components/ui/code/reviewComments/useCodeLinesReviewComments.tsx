@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
-import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
+import type { CodeLine, CodeLineCommentTarget } from '@/components/ui/code/model/codeLineTypes';
 import { t } from '@/text';
 import type { ReviewCommentDraft, ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 
@@ -46,6 +46,7 @@ function ActiveReviewCommentComposer(props: Readonly<{
     source: ReviewCommentSource;
     lines: readonly CodeLine[];
     targetLine: CodeLine;
+    targetSide?: CodeLineCommentTarget['diffSide'];
     activeCommentRangeLines: readonly CodeLine[] | null;
     contextRadius: number;
     existing: ReviewCommentDraft | null;
@@ -61,6 +62,7 @@ function ActiveReviewCommentComposer(props: Readonly<{
         source,
         lines,
         targetLine,
+        targetSide,
         activeCommentRangeLines,
         contextRadius,
         existing,
@@ -90,38 +92,40 @@ function ActiveReviewCommentComposer(props: Readonly<{
             return;
         }
 
-        const previous = attemptedDraft.current;
-        const draft = previous?.body === body ? previous : activeCommentRangeLines && activeCommentRangeLines.length > 1
-            ? buildReviewCommentDraftFromCodeLineRange({
-                filePath,
-                source,
-                lines,
-                rangeLines: activeCommentRangeLines,
-                body,
-                contextRadius,
-                existing: existing ? { id: existing.id, createdAt: existing.createdAt } : null,
-            })
-            : buildReviewCommentDraftFromCodeLine({
-                filePath,
-                source,
-                lines,
-                targetLine,
-                body,
-                contextRadius,
-                existing: existing ? { id: existing.id, createdAt: existing.createdAt } : null,
-            });
-        const submittedDraft = {
-            ...draft,
-            ...(existing?.includeInPrompt !== undefined ? { includeInPrompt: existing.includeInPrompt } : {}),
-        };
-        attemptedDraft.current = submittedDraft;
+        let draft = attemptedDraft.current;
+        if (draft?.body !== body) {
+            if (existing) {
+                draft = { ...existing, body };
+            } else if (activeCommentRangeLines && activeCommentRangeLines.length > 1) {
+                draft = buildReviewCommentDraftFromCodeLineRange({
+                    filePath,
+                    source,
+                    lines,
+                    rangeLines: activeCommentRangeLines,
+                    side: targetSide,
+                    body,
+                    contextRadius,
+                });
+            } else {
+                draft = buildReviewCommentDraftFromCodeLine({
+                    filePath,
+                    source,
+                    lines,
+                    targetLine,
+                    side: targetSide,
+                    body,
+                    contextRadius,
+                });
+            }
+        }
+        attemptedDraft.current = draft;
         const fail = (error: unknown) => {
             savingRef.current = false;
             if (mountedRef.current) setSaving(false);
             onError?.(error instanceof Error ? error.message : t('common.error'));
         };
         try {
-            const write = onUpsertDraft?.(submittedDraft);
+            const write = onUpsertDraft?.(draft);
             if (write) {
                 savingRef.current = true;
                 setSaving(true);
@@ -149,6 +153,7 @@ function ActiveReviewCommentComposer(props: Readonly<{
         savingRef,
         source,
         targetLine,
+        targetSide,
     ]);
 
     const handleDelete = React.useMemo(() => existing ? () => {
@@ -179,10 +184,10 @@ export function useCodeLinesReviewComments(params: {
     onDeleteDraft?: (commentId: string) => void;
     onError?: (message: string) => void;
 }): {
-    onPressAddComment: (line: CodeLine) => void;
-    onPressAddCommentRange: (rangeLines: readonly CodeLine[]) => void;
+    onPressAddComment: (line: CodeLineCommentTarget) => void;
+    onPressAddCommentRange: (rangeLines: readonly CodeLine[], side?: CodeLineCommentTarget['diffSide']) => void;
     renderAfterLine: (line: CodeLine) => React.ReactNode;
-    isCommentActive: (line: CodeLine) => boolean;
+    isCommentActive: (line: CodeLine, side?: CodeLineCommentTarget['diffSide']) => boolean;
 } | null {
     const enabled = params.enabled;
     const filePath = params.filePath;
@@ -194,7 +199,7 @@ export function useCodeLinesReviewComments(params: {
     const onDeleteDraft = params.onDeleteDraft;
     const onError = params.onError;
 
-    const [activeCommentLineId, setActiveCommentLineId] = React.useState<string | null>(null);
+    const [activeTarget, setActiveTarget] = React.useState<Pick<CodeLineCommentTarget, 'id' | 'diffSide'> | null>(null);
     const [activeCommentRangeLines, setActiveCommentRangeLines] = React.useState<readonly CodeLine[] | null>(null);
     const [activeEditingDraftId, setActiveEditingDraftId] = React.useState<string | null>(null);
     const [initialCommentBody, setInitialCommentBody] = React.useState('');
@@ -202,7 +207,7 @@ export function useCodeLinesReviewComments(params: {
     const savingRef = React.useRef(false);
 
     const closeComposer = React.useCallback(() => {
-        setActiveCommentLineId(null);
+        setActiveTarget(null);
         setActiveCommentRangeLines(null);
         setActiveEditingDraftId(null);
         setInitialCommentBody('');
@@ -215,26 +220,28 @@ export function useCodeLinesReviewComments(params: {
         drafts,
     }), [drafts, filePath, lines, source]);
 
-    const isCommentActive = React.useCallback((line: CodeLine): boolean => {
+    const isCommentActive = React.useCallback((line: CodeLine, side?: CodeLineCommentTarget['diffSide']): boolean => {
         if (!enabled) return false;
         if (line.renderIsHeaderLine) return false;
+        if (side) return activeTarget?.id === line.id && activeTarget.diffSide === side;
         if (activeCommentRangeLines?.some((rangeLine) => rangeLine.id === line.id) === true) return true;
-        return activeCommentLineId === line.id;
-    }, [activeCommentLineId, activeCommentRangeLines, enabled]);
+        return activeTarget?.id === line.id;
+    }, [activeTarget, activeCommentRangeLines, enabled]);
 
-    const onPressAddComment = React.useCallback((line: CodeLine) => {
+    const onPressAddComment = React.useCallback((line: CodeLineCommentTarget) => {
         if (!enabled || savingRef.current) return;
         if (line.renderIsHeaderLine) return;
 
         const existingDraft = (draftsByLineId.get(line.id) ?? [])[0] ?? null;
-        setActiveCommentLineId((prev) => (prev === line.id ? null : line.id));
+        setActiveTarget((prev) => prev?.id === line.id && prev.diffSide === line.diffSide
+            ? null : { id: line.id, diffSide: line.diffSide });
         setActiveCommentRangeLines(null);
         setActiveEditingDraftId(existingDraft?.id ?? null);
         setInitialCommentBody(existingDraft?.body ?? '');
         setComposerSessionId((prev) => prev + 1);
     }, [draftsByLineId, enabled]);
 
-    const onPressAddCommentRange = React.useCallback((rangeLines: readonly CodeLine[]) => {
+    const onPressAddCommentRange = React.useCallback((rangeLines: readonly CodeLine[], side?: CodeLineCommentTarget['diffSide']) => {
         if (!enabled || savingRef.current) return;
         const filtered = rangeLines.filter((line) => !line.renderIsHeaderLine);
         if (resolveReviewCommentRangeSide(source, filtered) === null) {
@@ -245,7 +252,7 @@ export function useCodeLinesReviewComments(params: {
         if (!endLine) return;
 
         const existingDraft = (draftsByLineId.get(endLine.id) ?? [])[0] ?? null;
-        setActiveCommentLineId(endLine.id);
+        setActiveTarget({ id: endLine.id, diffSide: side });
         setActiveCommentRangeLines(filtered);
         setActiveEditingDraftId(existingDraft?.id ?? null);
         setInitialCommentBody(existingDraft?.body ?? '');
@@ -255,7 +262,7 @@ export function useCodeLinesReviewComments(params: {
     const startEditingDraft = React.useCallback((line: CodeLine, draft: ReviewCommentDraft) => {
         if (!enabled || savingRef.current) return;
         if (line.renderIsHeaderLine) return;
-        setActiveCommentLineId(line.id);
+        setActiveTarget({ id: line.id, diffSide: 'side' in draft.anchor ? draft.anchor.side : undefined });
         setActiveCommentRangeLines(null);
         setActiveEditingDraftId(draft.id);
         setInitialCommentBody(draft.body);
@@ -268,7 +275,7 @@ export function useCodeLinesReviewComments(params: {
 
         const drafts = draftsByLineId.get(line.id) ?? [];
 
-        const isActive = activeCommentLineId === line.id;
+        const isActive = activeTarget?.id === line.id;
         if (!isActive && drafts.length === 0) return null;
 
         const existing = activeEditingDraftId
@@ -297,6 +304,7 @@ export function useCodeLinesReviewComments(params: {
                         source={source}
                         lines={lines}
                         targetLine={line}
+                        targetSide={activeTarget?.diffSide}
                         activeCommentRangeLines={activeCommentRangeLines}
                         contextRadius={contextRadius}
                         existing={existing}
@@ -310,7 +318,7 @@ export function useCodeLinesReviewComments(params: {
             </View>
         );
     }, [
-        activeCommentLineId,
+        activeTarget,
         activeCommentRangeLines,
         activeEditingDraftId,
         closeComposer,

@@ -72,9 +72,11 @@ export function buildAskSelectionDrafts(input: Readonly<{
             const first = liveRange[0]!;
             const resolved = resolveCodeLineAnchor({ filePath: input.filePath, source: 'file', lines: savedLines,
                 anchor: { kind: 'fileLine', startLine: start, lineHash: computeLineContentHash(first.renderCodeText) } });
-            const savedStart = resolved.lines[0]?.newLine ?? start;
-            const candidate = savedLines.filter((line) => line.newLine !== null && line.newLine >= savedStart && line.newLine <= savedStart + end - start);
-            if (candidate.length === liveRange.length) { lines = savedLines; rangeLines = candidate; }
+            const savedStart = resolved.lines[0]?.newLine;
+            if (savedStart != null) {
+                const candidate = savedLines.filter((line) => line.newLine !== null && line.newLine >= savedStart && line.newLine <= savedStart + end - start);
+                if (candidate.length === liveRange.length) { lines = savedLines; rangeLines = candidate; }
+            }
         }
         const existing = input.existingDrafts?.find((draft) => draft.filePath === input.filePath && draft.anchor.kind === 'range'
             && draft.anchor.startLine === lineNumber(rangeLines[0]!) && draft.anchor.endLine === lineNumber(rangeLines[rangeLines.length - 1]!)

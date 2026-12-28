@@ -54,6 +54,8 @@ const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
 const { ModalProvider } = await import('@/modal');
 const { SelectionToolbar } = await import('@/components/ui/code/selection/SelectionToolbar');
 const { ReviewCommentInlineComposer } = await import('@/components/ui/code/reviewComments/ReviewCommentInlineComposer');
+const { resolveCodeLineAnchor } = await import('@/components/ui/code/reviewComments/resolveCodeLineAnchor');
+const { buildCodeLinesFromUnifiedDiff } = await import('@/components/ui/code/model/buildCodeLinesFromUnifiedDiff');
 const { HunkContextMenu } = await import('@/components/ui/code/diff/hunks/HunkContextMenu');
 const { DiffViewer } = await import('@/components/ui/code/diff/DiffViewer');
 beforeEach(async () => {
@@ -463,8 +465,15 @@ describe('File page View → Edit swap', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['workingTree', 'session'] as const)('opens and saves a removed-side Changes selection comment from %s', async source => {
-        const selectedDiff = '--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,2 +1,2 @@\n-old first\n-old second\n+new first\n+new second\n';
+    it.each([
+        { source: 'workingTree', direction: null },
+        { source: 'session', direction: null },
+        { source: 'workingTree', direction: 'forward' },
+        { source: 'workingTree', direction: 'backward' },
+    ] as const)('opens and saves a Changes selection from $source ($direction)', async ({ source, direction }) => {
+        const selectedDiff = direction
+            ? '--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,5 +1,4 @@\n one\n-old two\n+new two\n three\n-old four\n five\n'
+            : '--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1,2 +1,2 @@\n-old first\n-old second\n+new first\n+new second\n';
         scmDiff = source === 'workingTree' ? selectedDiff : '--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -1 +1 @@\n-other live text\n+unrelated live change\n';
         if (source === 'session') capturedComparison = ScmComparisonSchema.parse({ id: 'selection-comment-capture',
             source: { kind: 'session', sessionId: fixture.session.id }, repository: { rootPath: fixture.scope.rootPath }, endpoints: {},
@@ -478,18 +487,30 @@ describe('File page View → Edit swap', () => {
             featureToggles: { 'scm.writeOperations': true, 'files.reviewComments': true, 'files.diffSyntaxHighlighting': false, 'files.editor': false } });
         // The native renderer's DOM selection/geometry are the boundary; all page, comment and draft owners stay real.
         const root = document.createElement('div');
-        const line = document.createElement('div');
-        line.setAttribute('data-code-line-kind', 'remove');
-        line.setAttribute('data-code-line-old', '1');
-        line.append(document.createTextNode('old first'));
-        root.append(line);
+        const lines = buildCodeLinesFromUnifiedDiff({ unifiedDiff: selectedDiff, hideFilePrelude: true });
+        for (const code of lines.filter(line => !line.renderIsHeaderLine)) {
+            const line = document.createElement('div');
+            line.dataset.codeLineKind = code.kind;
+            if (code.oldLine !== null) line.dataset.codeLineOld = String(code.oldLine);
+            if (code.newLine !== null) line.dataset.codeLineNew = String(code.newLine);
+            line.append(document.createTextNode(code.renderCodeText));
+            root.append(line);
+        }
         document.body.append(root);
         const range = document.createRange();
-        range.selectNodeContents(line);
+        if (direction) {
+            range.setStart(root.children[1]!.firstChild!, 0);
+            range.setEnd(root.children[4]!.firstChild!, 'old four'.length);
+        } else range.selectNodeContents(root.firstElementChild!);
         range.getBoundingClientRect = () => new DOMRect(20, 30, 60, 20);
         range.getClientRects = () => [new DOMRect(20, 30, 60, 20)] as unknown as DOMRectList;
         window.getSelection()!.removeAllRanges();
-        window.getSelection()!.addRange(range);
+        if (direction === 'backward') {
+            window.getSelection()!.setBaseAndExtent(range.endContainer, range.endOffset, range.startContainer, range.startOffset);
+            const reversedRange = window.getSelection()!.getRangeAt(0);
+            reversedRange.getBoundingClientRect = range.getBoundingClientRect;
+            reversedRange.getClientRects = range.getClientRects;
+        } else window.getSelection()!.addRange(range);
         const screen = await fixture.render(<ModalProvider>
             <WorkspaceFileDetailsView scopeId="project:selection-comment" scope={fixture.scope} filePath={filePath}
                 initialView={{ view: 'changes' }} sessionIdForAugmentation={source === 'session' ? fixture.session.id : null} />
@@ -504,8 +525,14 @@ describe('File page View → Edit swap', () => {
             await act(async () => { screen.findByType(ReviewCommentInlineComposer).props.onChange('Explain the removal'); });
             await act(async () => { screen.findByType(ReviewCommentInlineComposer).props.onSave(); });
             const drafts = fixture.storage.getState().reviewCommentsDraftsByWorkspaceCacheKey[buildWorkspaceCacheKey(fixture.scope)];
-            expect(drafts).toEqual([expect.objectContaining({ source: 'diff', filePath, body: 'Explain the removal',
-                anchor: expect.objectContaining({ side: 'before', oldLine: 1 }), snapshot: expect.objectContaining({ selectedLines: ['old first'] }) })]);
+            expect(drafts).toHaveLength(1);
+            const draft = drafts![0]!;
+            expect(draft).toMatchObject({ source: 'diff', filePath, body: 'Explain the removal' });
+            expect(draft.anchor).toMatchObject(direction
+                ? { kind: 'range', side: 'after', startLine: 2, endLine: 3 }
+                : { kind: 'diffLine', side: 'before', oldLine: 1 });
+            const reopened = resolveCodeLineAnchor({ filePath, source: 'diff', lines, anchor: draft.anchor });
+            expect(reopened.lines.map(line => line.renderCodeText)).toEqual(direction ? ['new two', 'three'] : ['old first']);
         } finally { await screen.unmount(); root.remove(); window.getSelection()?.removeAllRanges(); }
     });
 

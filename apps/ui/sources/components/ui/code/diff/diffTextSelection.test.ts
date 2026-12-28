@@ -54,7 +54,7 @@ describe('diff text selection lines', () => {
     const additionsColumn = element({ 'data-code': '', 'data-additions': '' });
     const removed = element(
       { 'data-line': '7', 'data-line-type': 'change-deletion' },
-      additionsColumn,
+      element({ 'data-code': '', 'data-unified': '' }),
     );
     const oldContext = element(
       { 'data-line': '5', 'data-line-type': 'context' },
@@ -71,11 +71,25 @@ describe('diff text selection lines', () => {
     expect(readDiffLineFromDomNode(text(oldContext))).toEqual({
       oldLine: 5,
       newLine: null,
+      splitSide: 'before',
     });
     expect(readDiffLineFromDomNode(text(newContext))).toEqual({
       oldLine: null,
       newLine: 6,
+      splitSide: 'after',
     });
+  });
+
+  it('preserves pure deletions and an explicit split column', () => {
+    const first = { oldLine: 2, newLine: null };
+    const last = { oldLine: 4, newLine: null };
+    const deletion = { oldLine: 3, newLine: null };
+    expect(resolveDiffSelectionLines(last, first, [first, deletion, last]))
+      .toEqual({ startLine: 2, endLine: 4, side: 'before' });
+    expect(resolveDiffSelectionLines(
+      { ...first, splitSide: 'before' }, { ...last, splitSide: 'before' },
+      [first, { oldLine: null, newLine: 2 }, { oldLine: 3, newLine: 3 }, last],
+    )).toEqual({ startLine: 2, endLine: 4, side: 'before' });
   });
 
   it('asks about the new side unless the selection only covers removed lines', () => {

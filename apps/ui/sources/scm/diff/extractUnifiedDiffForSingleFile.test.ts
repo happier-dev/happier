@@ -43,6 +43,12 @@ describe('extractUnifiedDiffForSingleFile', () => {
         expect(extractUnifiedDiffForSingleFile({ patch, path: 'src/missing.txt' })).toBe(patch);
     });
 
+    it.each(['src/a.tsx', 'lib-a/src/a.ts'])('takes the named file and not %s before it', (other) => {
+        const file = (path: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new`;
+
+        expect(extractUnifiedDiffForSingleFile({ patch: `${file(other)}\n${file('src/a.ts')}\n`, path: 'src/a.ts' })).toBe(`${file('src/a.ts')}\n`);
+    });
+
     it('returns original patch when patch already contains a single diff', () => {
         const patch = [
             'diff --git a/src/a.txt b/src/a.txt',

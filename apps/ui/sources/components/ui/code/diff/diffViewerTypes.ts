@@ -112,7 +112,7 @@ export type DiffViewerBaseProps = Readonly<{
     onPressLineRange?: CodeLinesViewProps['onPressLineRange'];
     pressLineWhenNotSelectable?: CodeLinesViewProps['pressLineWhenNotSelectable'];
     onPressAddComment?: CodeLinesViewProps['onPressAddComment'];
-    isCommentActive?: CodeLinesViewProps['isCommentActive'];
+    isCommentActive?: (line: CodeLine, side?: 'before' | 'after') => boolean;
     renderAfterLine?: CodeLinesViewProps['renderAfterLine'];
     /** The code view's leading lane (Blame on the new side); removed lines get an empty cell. */
     renderLeadingLane?: CodeLinesViewProps['renderLeadingLane'];

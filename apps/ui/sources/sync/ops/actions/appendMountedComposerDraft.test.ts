@@ -42,6 +42,7 @@ const { useDraft } = await import('@/hooks/session/useDraft');
 const { useAskSelection } = await import('@/components/ui/code/selection/useAskSelection');
 const { askAboutRanges } = await import('@/components/ui/code/selection/askAboutRanges');
 const { buildAskSelectionQuote } = await import('@/components/ui/code/selection/askSelectionModel');
+const { computeLineContentHash } = await import('@/utils/text/lineContentHash');
 const { buildWorkspaceCacheKey } = await import('@/sync/domains/workspaces/workspaceScope');
 const { renderHook } = await import('@/dev/testkit/hooks/renderHook');
 const { askSelectionContext } = await import('@/components/ui/code/selection/askSelectionContext');
@@ -218,6 +219,23 @@ describe('appendMountedComposerDraft', () => {
         expect(focus).toHaveBeenCalled();
     });
 
+    it.each(['ask', 'comment'] as const)('uses the live anchor when %s selects an edited first line', async (action) => {
+        const workspaceScope = { serverId: scope.serverId, machineId: 'machine-a', rootPath: '/work' };
+        const hook = await renderHook(() => useAskSelection({
+            scopeId: 'session:source-session', workspaceScope, source: 'file', filePath: 'src/a.ts',
+            getSelection: () => ({ startLine: 2, endLine: 2, text: 'fresh value' }),
+            getLinesText: () => 'first\nfresh value\nlast', savedText: 'first\nold value\nlast',
+            sessionTarget: { sessionId: 'source-session' }, openDetailsTab: () => {},
+        }));
+        await act(async () => { expect(await hook.getCurrent()[action]()).toBe(true); });
+        const drafts = getStorage().getState().reviewCommentsDraftsByWorkspaceCacheKey[buildWorkspaceCacheKey(workspaceScope)];
+        const liveHash = computeLineContentHash('fresh value');
+        expect(drafts).toMatchObject([{ includeInPrompt: action === 'ask',
+            anchor: { kind: 'range', startLine: 2, endLine: 2, startLineHash: liveHash, endLineHash: liveHash },
+            snapshot: { selectedLines: ['fresh value'] } }]);
+        await hook.unmount();
+    });
+
     it('asks about transcript code through the actual mounted composer transaction without sending', async () => {
         const { owner, focus } = mountComposer('My unsent question');
         const text = 'const code = `quoted`;';
@@ -258,8 +276,8 @@ describe('appendMountedComposerDraft', () => {
     it('anchors mapped Markdown through the existing file draft owner and permits Comment', async () => {
         const workspaceScope = { serverId: scope.serverId, machineId: 'machine-a', rootPath: '/work' };
         const hook = await renderHook(() => useAskSelection({ scopeId: 'session:source-session', workspaceScope,
-            source: 'markdown', sourceLinesMapped: true, filePath: 'notes.md',
-            getSelection: () => ({ startLine: 3, endLine: 3, text: 'selected code' }),
+            source: 'markdown', filePath: 'notes.md',
+            getSelection: () => ({ startLine: 3, endLine: 3, sourceLinesMapped: true, text: 'selected code' }),
             getLinesText: () => '# Notes\n```ts\nselected code\n```', savedText: '# Notes\n```ts\nselected code\n```',
             sessionTarget: { sessionId: 'source-session' }, openDetailsTab: () => {},
         }));

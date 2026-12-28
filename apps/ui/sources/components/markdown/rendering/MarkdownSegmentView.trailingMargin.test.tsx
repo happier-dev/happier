@@ -35,6 +35,20 @@ describe('MarkdownSegmentView trailing margin', () => {
     expect(activations).toEqual(['Read this.']);
   });
 
+  it('publishes the selected occurrence’s source range on its web wrapper', async () => {
+    const segments = splitMarkdownRenderSegments({
+      markdown: 'Repeated paragraph.\n\nRepeated paragraph.',
+      streamingMode: 'static',
+      splitEnrichedSourceRanges: true,
+    });
+    const screen = await renderScreen(<MarkdownSegmentView segment={segments[1]!} selectable profile="document"
+      streamingReveal={false} sourceRangeInteractionsActive agentTexMath={false} />);
+    expect(screen.findByTestId('markdown-source-range-trigger:3-3')?.props.dataSet).toEqual({
+      markdownSourceStart: '3', markdownSourceEnd: '3',
+    });
+    await screen.unmount();
+  });
+
   it('keeps the bottom margin of every split run but the document’s last, so paragraphs keep their rhythm', async () => {
     const segments = splitMarkdownRenderSegments({
       markdown: '# Demo project\n\nA small project.\n\nSee the notes.',

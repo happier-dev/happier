@@ -1,6 +1,7 @@
 import React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
+import type { ReviewCommentDraft } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installCodeViewCommonModuleMocks } from '@/components/ui/code/view/codeViewTestHelpers';
 
@@ -26,6 +27,9 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { useAppPaneContext } = await import('@/components/appShell/panes/AppPaneContext');
 const { FileContentPanel } = await import('./FileContentPanel');
 const { FileReadAskControls } = await import('./FileReadAskControls');
+const { ReviewCommentInlineComposer } = await import('@/components/ui/code/reviewComments/ReviewCommentInlineComposer');
+const { resolveCodeLineAnchor } = await import('@/components/ui/code/reviewComments/resolveCodeLineAnchor');
+const { buildCodeLinesFromUnifiedDiff } = await import('@/components/ui/code/model/buildCodeLinesFromUnifiedDiff');
 const { createNativeLineRangeSelection } = await import('@/components/ui/code/selection/nativeLineRangeSelection');
 const { registerComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
 
@@ -39,16 +43,23 @@ const [EXISTING_DIFF_COMMENT] = (await import('@/components/ui/code/selection/as
         unifiedDiff: '@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three', hideFilePrelude: true }), ranges: [{ startLine: 1, endLine: 1 }] });
 const DIFF = '@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three';
 
-function Page(props: Readonly<{ displayMode: 'file' | 'diff'; store: ReturnType<typeof createNativeLineRangeSelection>; sessionId?: string | null }>) {
-    const text = props.displayMode === 'diff' ? DIFF : FILE;
+const MIXED_DIFF = '@@ -1,5 +1,4 @@\n one\n-old two\n+new two\n three\n-old four\n five';
+
+function Page(props: Readonly<{ displayMode: 'file' | 'diff'; store: ReturnType<typeof createNativeLineRangeSelection>; sessionId?: string | null;
+    diff?: string; onSave?: (draft: ReviewCommentDraft) => void }>) {
+    const diff = props.diff ?? DIFF;
+    const text = props.displayMode === 'diff' ? diff : FILE;
+    const [range, setRange] = React.useState<React.ComponentProps<typeof FileContentPanel>['commentRangeRequest']>(null);
     return (
         <AppPaneProvider>
             <FileContentPanel theme={{ colors: { text: { secondary: '#999' } } }} sessionId="s1" filePath="src/a.ts" language={null}
-                displayMode={props.displayMode} fileContent={FILE} diffContent={props.displayMode === 'diff' ? DIFF : null}
+                displayMode={props.displayMode} fileContent={FILE} diffContent={props.displayMode === 'diff' ? diff : null}
                 selectedLineKeys={new Set<string>()} lineSelectionEnabled={false} onToggleLine={vi.fn()} lineRangeAsk={props.store}
-                reviewCommentsEnabled reviewCommentDrafts={[props.displayMode === 'diff' ? EXISTING_DIFF_COMMENT! : EXISTING_COMMENT!]} />
+                reviewCommentsEnabled onUpsertReviewCommentDraft={props.onSave} commentRangeRequest={range}
+                reviewCommentDrafts={[props.displayMode === 'diff' ? EXISTING_DIFF_COMMENT! : EXISTING_COMMENT!]} />
             <FileReadAskControls rootRef={{ current: null }} mode={props.displayMode === 'diff' ? 'diff' : 'code'} scopeId="pane" scope={scope}
-                filePath="src/a.ts" text={text} sessionId={props.sessionId === undefined ? 's1' : props.sessionId} active lineRange={props.store} />
+                filePath="src/a.ts" text={text} sessionId={props.sessionId === undefined ? 's1' : props.sessionId} active lineRange={props.store}
+                onCommentRange={props.onSave ? (selection) => setRange({ ...selection, key: 1 }) : undefined} />
         </AppPaneProvider>
     );
 }
@@ -111,6 +122,26 @@ describe('native arbitrary line-range selection reaches the shared Ask controls'
             expect(store.getSelection()).toMatchObject({ startLine: 2, endLine: 2, side: 'after' });
         } finally { await screen.unmount(); }
     });
+
+    it.each([['old two', 'old four'], ['old four', 'old two']])(
+        'saves the replacement range when selecting from %s to %s', async (first, last) => {
+            const store = createNativeLineRangeSelection();
+            const save = vi.fn<(draft: ReviewCommentDraft) => void>();
+            const screen = await renderScreen(<Page displayMode="diff" store={store} diff={MIXED_DIFF} onSave={save} />);
+            try {
+                await longPress(screen, first);
+                await tap(screen, last);
+                await screen.pressByTestIdAsync('selection-bar-comment');
+                await act(async () => screen.findByType(ReviewCommentInlineComposer).props.onChange('Read this range'));
+                await screen.pressByTestIdAsync('review-comment-composer-save');
+                expect(save).toHaveBeenCalledTimes(1);
+                const draft = save.mock.calls[0]![0];
+                expect(draft.anchor).toMatchObject({ kind: 'range', side: 'after', startLine: 2, endLine: 3 });
+                const lines = buildCodeLinesFromUnifiedDiff({ unifiedDiff: MIXED_DIFF, hideFilePrelude: true });
+                const reopened = resolveCodeLineAnchor({ filePath: draft.filePath, source: 'diff', lines, anchor: draft.anchor });
+                expect(reopened.lines.map(line => line.renderCodeText)).toEqual(['new two', 'three']);
+            } finally { await screen.unmount(); }
+        });
 
     it('leaves comment mode to its own range gesture', async () => {
         const store = createNativeLineRangeSelection();

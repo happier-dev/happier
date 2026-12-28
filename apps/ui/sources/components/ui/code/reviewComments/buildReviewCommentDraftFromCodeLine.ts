@@ -1,3 +1,4 @@
+import { splitFileLines } from '@/components/ui/code/model/buildCodeLinesFromFile';
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
 import type { MarkdownSourceRange } from '@/components/markdown/MarkdownView';
 import { randomUUID } from '@/platform/randomUUID';
@@ -37,7 +38,7 @@ export function resolveReviewCommentRangeSide(source: ReviewCommentSource, lines
     return hasRemovals && hasAdditions ? null : hasRemovals ? 'before' : 'after';
 }
 
-function buildAnchor(params: { source: ReviewCommentSource; line: CodeLine }): ReviewCommentAnchor {
+function buildAnchor(params: { source: ReviewCommentSource; line: CodeLine; side?: 'before' | 'after' }): ReviewCommentAnchor {
     const lineHash = computeLineContentHash(formatReviewCommentCodeLineContent(params));
 
     if (params.source === 'file') {
@@ -47,7 +48,7 @@ function buildAnchor(params: { source: ReviewCommentSource; line: CodeLine }): R
         return { kind: 'fileLine', startLine, lineHash };
     }
 
-    const side: 'before' | 'after' = params.line.kind === 'remove' ? 'before' : 'after';
+    const side = params.side ?? (params.line.kind === 'remove' ? 'before' : 'after');
     return {
         kind: 'diffLine',
         startLine: params.line.sourceIndex + 1,
@@ -179,6 +180,7 @@ export function buildReviewCommentDraftFromCodeLine(params: {
     source: ReviewCommentSource;
     lines: readonly CodeLine[];
     targetLine: CodeLine;
+    side?: 'before' | 'after';
     body: string;
     contextRadius: number;
     existing?: Pick<ReviewCommentDraft, 'id' | 'createdAt'> | null;
@@ -188,7 +190,7 @@ export function buildReviewCommentDraftFromCodeLine(params: {
     const idx = params.lines.findIndex((l) => l.id === params.targetLine.id);
     const targetIndex = idx >= 0 ? idx : 0;
 
-    const anchor = buildAnchor({ source: params.source, line: params.targetLine });
+    const anchor = buildAnchor({ source: params.source, line: params.targetLine, side: params.side });
     const snapshot = buildSnapshot({
         source: params.source,
         lines: params.lines,
@@ -215,6 +217,7 @@ export function buildReviewCommentDraftFromCodeLineRange(params: {
     source: ReviewCommentSource;
     lines: readonly CodeLine[];
     rangeLines: readonly CodeLine[];
+    side?: 'before' | 'after';
     body: string;
     contextRadius: number;
     existing?: Pick<ReviewCommentDraft, 'id' | 'createdAt'> | null;
@@ -227,7 +230,7 @@ export function buildReviewCommentDraftFromCodeLineRange(params: {
     if (!first || !last) {
         throw new Error('review_comment_range_requires_lines');
     }
-    const side = resolveReviewCommentRangeSide(params.source, filteredRangeLines);
+    const side = params.side ?? resolveReviewCommentRangeSide(params.source, filteredRangeLines);
     if (side === null) {
         throw new Error('review_comment_range_requires_one_side');
     }
@@ -262,19 +265,12 @@ export function buildReviewCommentDraftFromCodeLineRange(params: {
     };
 }
 
-function readMarkdownSourceLines(markdown: string, range: MarkdownSourceRange): readonly string[] {
-    const lines = markdown.split('\n');
-    const start = Math.max(1, Math.floor(range.startLine));
-    const end = Math.max(start, Math.floor(range.endLine));
-    return lines.slice(start - 1, end);
-}
-
 function buildMarkdownSnapshot(params: {
-    markdown: string;
+    lines: readonly string[];
     sourceRange: MarkdownSourceRange;
     contextRadius: number;
 }): ReviewCommentSnapshot {
-    const lines = params.markdown.split('\n');
+    const { lines } = params;
     const startIndex = Math.max(0, Math.floor(params.sourceRange.startLine) - 1);
     const endIndex = Math.max(startIndex, Math.floor(params.sourceRange.endLine) - 1);
     const selectedLines = lines.slice(startIndex, endIndex + 1).filter((line) => line.trim().length > 0);
@@ -305,16 +301,18 @@ export function buildReviewCommentDraftFromMarkdownRange(params: {
     sourceRange: MarkdownSourceRange;
     body: string;
     contextRadius: number;
-    existing?: Pick<ReviewCommentDraft, 'id' | 'createdAt'> | null;
     nowMs?: number;
     id?: string;
 }): ReviewCommentDraft {
-    const selectedLines = readMarkdownSourceLines(params.markdown, params.sourceRange);
+    const lines = splitFileLines(params.markdown);
+    const start = Math.max(1, Math.floor(params.sourceRange.startLine));
+    const end = Math.max(start, Math.floor(params.sourceRange.endLine));
+    const selectedLines = lines.slice(start - 1, end);
     const firstLine = selectedLines[0] ?? '';
     const lastLine = selectedLines[selectedLines.length - 1] ?? firstLine;
     const selectedText = selectedLines.join('\n');
-    const id = params.existing?.id ?? params.id ?? randomUUID();
-    const createdAt = params.existing?.createdAt ?? params.nowMs ?? nowServerMs();
+    const id = params.id ?? randomUUID();
+    const createdAt = params.nowMs ?? nowServerMs();
 
     return {
         id,
@@ -330,7 +328,7 @@ export function buildReviewCommentDraftFromMarkdownRange(params: {
             selectedTextHash: computeLineContentHash(selectedText),
         },
         snapshot: buildMarkdownSnapshot({
-            markdown: params.markdown,
+            lines,
             sourceRange: params.sourceRange,
             contextRadius: params.contextRadius,
         }),

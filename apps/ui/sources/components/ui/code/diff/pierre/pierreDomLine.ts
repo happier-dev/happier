@@ -13,16 +13,17 @@ type PierreDomElement = Readonly<{
 
 export function readPierreDomLine(
   row: PierreDomElement,
-): Readonly<{ oldLine: number | null; newLine: number | null }> | null {
+): Readonly<{ oldLine: number | null; newLine: number | null; splitSide?: 'before' | 'after' }> | null {
   const number = Number.parseInt(row.getAttribute?.('data-line') ?? row.getAttribute?.('data-column-number') ?? '', 10);
   const type = row.getAttribute?.('data-line-type');
   if (!Number.isFinite(number) || number <= 0 || !type) return null;
-  if (type === 'change-deletion') return { oldLine: number, newLine: null };
-  if (type === 'change-addition') return { oldLine: null, newLine: number };
   let column = row.parentElement ?? null;
   while (column && !column.hasAttribute?.('data-code'))
     column = column.parentElement ?? null;
-  return column?.hasAttribute?.('data-deletions')
+  const splitSide = column?.hasAttribute?.('data-deletions') ? 'before'
+    : column?.hasAttribute?.('data-additions') ? 'after' : undefined;
+  const position = type === 'change-deletion' || (type !== 'change-addition' && splitSide === 'before')
     ? { oldLine: number, newLine: null }
     : { oldLine: null, newLine: number };
+  return splitSide ? { ...position, splitSide } : position;
 }

@@ -25,3 +25,6 @@ export type CodeLine = Readonly<{
     renderIsSeparatorLine?: true;
     selectable: boolean;
 }>;
+
+/** A diff renderer may identify which side of a shared context row was pressed. */
+export type CodeLineCommentTarget = CodeLine & Readonly<{ diffSide?: 'before' | 'after' }>;
