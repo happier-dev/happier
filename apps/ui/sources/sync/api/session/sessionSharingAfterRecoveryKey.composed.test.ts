@@ -19,7 +19,9 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { prepareMembershipHistoryEnvelopesForScope } from '@/sync/api/teams/membershipSessionDataKeyEnvelopesApi';
 import { AES256Encryption } from '@/sync/encryption/encryptor';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { executeSessionAccessHttpAction } from './sessionAccessApi';
+import { readOwnSessionKeysOnMachine } from './sessionDataKeyEnvelopesApi';
 
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -36,7 +38,11 @@ const previousRoot = deriveAccountContentRootV2(previousSecret);
 const currentRoot = deriveAccountContentRootV2(currentSecret);
 const { randomBytes } = tweetnacl;
 
-async function sessionFixture(id: string, kind: 'authored' | 'received' | 'non-authored' | 'current' | 'invalid binding') {
+async function sessionFixture(
+    id: string,
+    kind: 'authored' | 'received' | 'non-authored' | 'current' | 'invalid binding' | 'cold',
+    machineId?: string,
+) {
     const key = randomBytes(32);
     const cipher = new AES256Encryption(key);
     const plain = createPlainSessionCurrentProjectionRecordFixture({ id, active: false });
@@ -67,8 +73,9 @@ async function sessionFixture(id: string, kind: 'authored' | 'received' | 'non-a
             teamShareStatementV1: { v: 1, teamIds: [teamId], accountIds: [recipientAccountId] } }]))[0]!),
         ...(received ? {} : { ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
-            material: { type: 'contentRoot', contentRoot: currentRoot },
-            ownerMetadata: { ...ownerMetadata.v, ...nameSessionInOwnerMetadataV1(id, kind === 'invalid binding' ? randomBytes(32) : key) },
+            material: { type: 'contentRoot', contentRoot: kind === 'cold' ? previousRoot : currentRoot },
+            ownerMetadata: { ...ownerMetadata.v, ...(machineId ? { workspace: { ...ownerMetadata.v.workspace, machineId } } : {}),
+                ...nameSessionInOwnerMetadataV1(id, kind === 'invalid binding' ? randomBytes(32) : key) },
             randomBytes,
         }) }),
     };
@@ -209,6 +216,42 @@ it('prepares history only from the current or renewable own copy after recovery-
             .toEqual([['own-older', 'someone-elses', 'invalid-binding']]);
         expect(served.requests.filter(request => request.path === '/v2/sessions/own-current')).toEqual([]);
         expect(served.requests.filter(request => request.path === '/v2/sessions/someone-elses/data-key/envelopes')).toEqual([]);
+    } finally {
+        await served.dispose();
+    }
+}, 180_000);
+
+it('hands on cold and current named Session keys only for their own Machine after recovery-key replacement', async () => {
+    const current = await sessionFixture('current', 'current', 'machine-a');
+    const cold = await sessionFixture('cold', 'cold', 'machine-a');
+    const elsewhere = await sessionFixture('elsewhere', 'current', 'machine-b');
+    const shared = await sessionFixture('shared', 'received');
+    const rows = new Map([current, cold, elsewhere, shared].map(({ row }) => [row.id, row]));
+    rows.set('without-key', { ...current.row, id: 'without-key', dataEncryptionKey: '' });
+    const served = await serveRotation(request => {
+        for (const [id, row] of rows) {
+            const path = `/v2/sessions/${id}`;
+            if (request.path === path && request.method === 'GET') return Response.json({ session: row });
+            if (request.path === `${path}/data-key/envelopes` && request.method === 'PATCH') {
+                const patch = PatchSessionDataKeyEnvelopeRequestV1Schema.parse(request.body);
+                expect(patch.expectedOwnerDataEncryptionKey).toBe(row.dataEncryptionKey);
+                expect(patch.entries.map(entry => entry.recipientAccountId)).toEqual([accountId]);
+                rows.set(id, { ...row, dataEncryptionKey: patch.entries[0]!.encryptedDataKey });
+                return Response.json({ appliedCount: 1 });
+            }
+        }
+        return undefined;
+    });
+    try {
+        const keys = await runWithServerRequestAuthorityForServerAccountScope({
+            scope: served.scope, activeRequest: async () => { throw new Error('Expected the captured Account'); },
+        }, authority => readOwnSessionKeysOnMachine({ authority, sessionIds: [...rows.keys()], machineId: 'machine-a', assertCurrent: () => {} }));
+        expect(keys.map(entry => entry.sessionId)).toEqual([current.row.id, cold.row.id]);
+        expect(tweetnacl.verify(keys[0]!.dataKey, current.key)).toBe(true);
+        expect(tweetnacl.verify(keys[1]!.dataKey, cold.key)).toBe(true);
+        const copy = decodeBase64(rows.get(cold.row.id)!.dataEncryptionKey);
+        const opened = openEncryptedDataKeyEnvelopeV1({ envelope: copy, purpose: 'session', contentRoot: currentRoot });
+        expect(opened !== null && tweetnacl.verify(opened, cold.key)).toBe(true);
     } finally {
         await served.dispose();
     }

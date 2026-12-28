@@ -14,7 +14,6 @@ import {
     type CurrentSessionPreparationProgress,
 } from '@/sync/encryption/prepareCurrentSessionDataKeyEnvelopes';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
-import { readOpenedSessionKeyAuthorship, readTransferableSessionKey } from '@/sync/encryption/readTransferableSessionDataKey';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { migrateSessionForSharing } from '@/sync/ops/sessions/migrateSessionForSharing';
 import { updateSessionShareStatement } from '@/sync/ops/sessions/updateSessionShareStatement';
@@ -23,7 +22,6 @@ import { ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, type AccountApiTokensUpdateHttp
 import { verifyEmbedSessionRecipientBindingV1, type EmbedSessionTargetsV1 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV1';
 import { isEmbedStatementV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { readOwnApiTokenComputers } from '@/sync/ops/account/readOwnApiTokenComputers';
-import { sessionKeyAgreesWithOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { addRecipientsToShareStatementV1, shareStatementAdmitsAudienceAccountV1, shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import {
@@ -35,7 +33,7 @@ import { isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
 
 import type { SessionAccessRequestOptions } from './sessionAccessApi';
 import { SessionAccessApiError } from './sessionAccessHttpFailure';
-import { openOwnSessionOwnerMetadata, readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
+import { readOwnTransferableSessionKey } from './refreshOwnSessionDataKey';
 import { createEnvelopeTransport, readSessionDataKeyEnvelopeDuePage, runWithSessionEnvelopeAuthority, type SessionEnvelopeAuthorityOptions, type BoundEnvelopeAuthority, type BoundEnvelopeCollection, type SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
 import { readServedSessionKeyRow, readServedSessionKeyRows } from './servedSessionKeyRow';
 export type { SessionDataKeyEnvelopeCollectionState } from './sessionDataKeyEnvelopeTransport';
@@ -86,19 +84,15 @@ function readOwnSessionMachineId(
 export async function readOwnSessionKeysOnMachine({ authority, sessionIds, machineId, signal, assertCurrent }: Readonly<{
     authority: BoundEnvelopeAuthority['authority']; sessionIds: readonly string[]; machineId: string; signal?: AbortSignal; assertCurrent: () => void;
 }>): Promise<Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>>> {
-    const { encryption, credentials } = authority.context;
-    if (!encryption || sessionIds.length === 0) return [];
+    if (!authority.context.encryption || sessionIds.length === 0) return [];
     const rows = await readServedSessionKeyRows({ authority, sessionIds, signal, assertCurrent });
     const keys: Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>> = [];
     for (const [sessionId, { detail }] of rows) {
         if (detail?.status !== 200 || detail.body.session.encryptionMode !== 'e2ee') continue;
         const { session } = detail.body;
-        const opened = await readTransferableSessionKey({ session, encryption });
+        const opened = await readOwnTransferableSessionKey({ authority, sessionId, session, signal, check: assertCurrent });
         if (!opened) continue;
-        const ownerMetadata = await openOwnSessionOwnerMetadata({ envelope: session.ownerMetadata, credentials, encryption, signal });
-        if (sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, opened.dataKey, {
-            authoredBy: readOpenedSessionKeyAuthorship(opened.envelope), metadataLayoutVersion: session.metadataLayoutVersion,
-        }) && readOwnSessionMachineId(sessionId, ownerMetadata) === machineId) {
+        if (readOwnSessionMachineId(sessionId, opened.ownerMetadata) === machineId) {
             keys.push({ sessionId, dataKey: opened.dataKey });
         } else {
             opened.dataKey.fill(0);
@@ -396,7 +390,7 @@ export async function readSessionDataKeyEnvelopeCollectionPage(
 async function openBoundSessionKey(
     bound: BoundEnvelopeCollection,
     isCurrent: () => boolean,
-): ReturnType<typeof readTransferableSessionKey> {
+): ReturnType<typeof readOwnTransferableSessionKey> {
     const check = () => {
         if (!isCurrent()) throw new SessionAccessApiError('scope_changed');
     };
