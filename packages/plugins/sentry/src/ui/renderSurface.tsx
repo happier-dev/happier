@@ -84,6 +84,7 @@ import type {
 } from '../detail/detailProjection.js';
 import type {
   SentryEventProjectionV1,
+  SentryEventSectionV1,
   SentryFrameV1,
 } from '../privacy/sentryEventProjection.js';
 import { sentryProjectionHasTrace } from '../privacy/sentryEventProjection.js';
@@ -169,21 +170,12 @@ function selectionLabel(controller: SentrySelectedEventControllerV1, text: Plugi
  * **last** `inApp` one, not the first. A stack with no application frame at all falls
  * back to its innermost frame rather than showing nothing.
  */
-function innermostAppFrame(
-  projection: SentryEventProjectionV1,
-): SentryFrameV1 | undefined {
-  for (let index = projection.sections.length - 1; index >= 0; index -= 1) {
-    const section = projection.sections[index];
-    if (section === undefined) continue;
-    if (section.kind !== 'exception' && section.kind !== 'stacktrace') continue;
-    const { frames } = section;
-    for (let position = frames.length - 1; position >= 0; position -= 1) {
-      const frame = frames[position];
-      if (frame?.inApp === true) return frame;
-    }
-    return frames.at(-1);
+function innermostAppFrame(frames: readonly SentryFrameV1[]): SentryFrameV1 | undefined {
+  for (let position = frames.length - 1; position >= 0; position -= 1) {
+    const frame = frames[position];
+    if (frame?.inApp === true) return frame;
   }
-  return undefined;
+  return frames.at(-1);
 }
 
 function frameLabel(frame: SentryFrameV1, text: PluginTranslate): string {
@@ -192,11 +184,13 @@ function frameLabel(frame: SentryFrameV1, text: PluginTranslate): string {
   return frame.function === null ? `${where}${line}` : `${frame.function} — ${where}${line}`;
 }
 
-function firstException(
+function reportedException(
   projection: SentryEventProjectionV1,
-): Readonly<{ type: string; value: string }> | null {
-  for (const section of projection.sections) {
-    if (section.kind === 'exception') return { type: section.type, value: section.value };
+): Extract<SentryEventSectionV1, { kind: 'exception' }> | null {
+  // Sentry lists chained exceptions oldest first, with the reported exception last.
+  for (let index = projection.sections.length - 1; index >= 0; index -= 1) {
+    const section = projection.sections[index];
+    if (section?.kind === 'exception') return section;
   }
   return null;
 }
@@ -259,8 +253,8 @@ function SelectedOccurrenceSummary({
   }
 
   const { projection } = read;
-  const exception = firstException(projection);
-  const frame = innermostAppFrame(projection);
+  const exception = reportedException(projection);
+  const frame = exception === null ? undefined : innermostAppFrame(exception.frames);
   const when = projection.dateCreatedMs === null
     ? null
     : formatTimestamp(locale, projection.dateCreatedMs, 'absolute', nowMs);
@@ -277,11 +271,11 @@ function SelectedOccurrenceSummary({
           {exception === null
             ? <Text variant="code">{projection.message === '' ? projection.title : projection.message}</Text>
             : <Text variant="code">{`${exception.type}: ${exception.value}`}</Text>}
-          {(exception === null || frame === undefined) && (!sentryProjectionHasTrace(projection) || onOpenStackTrace === undefined)
+          {frame === undefined && (!sentryProjectionHasTrace(projection) || onOpenStackTrace === undefined)
             ? null
             : (
               <Row gap="small" align="center">
-                {exception === null || frame === undefined ? null : (
+                {frame === undefined ? null : (
                   <Stack style={FRAME_LINE_STYLE}>
                     <Text variant="code" tone="secondary" numberOfLines={1}>{frameLabel(frame, text)}</Text>
                   </Stack>

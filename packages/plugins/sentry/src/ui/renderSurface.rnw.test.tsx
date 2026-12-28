@@ -23,6 +23,8 @@ import { activate as activateAccount } from '../accountRuntime.js';
 import { activate } from '../activate.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { encodeSentryInstanceConfiguration } from '../instances/sentryInstanceConfiguration.js';
+import { projectSentryEventForDisplay } from '../privacy/sentryEventProjection.js';
+import { fitSentryEventResult } from '../source/detailOperations.js';
 
 import { renderSurface } from './renderSurface.js';
 import { SourcePanelActionsFixture, invokeSourcePanelFixtureAction } from '../../../triage/src/ui/sourcePanelActions.test-support.js';
@@ -601,6 +603,73 @@ describe('the mounted Sentry issue detail body', () => {
     await expect(page.queryByRole('tab')).resolves.toBeUndefined();
     expect(harness.countOf(SENTRY_ACTION_IDS.readEvent)).toBe(1);
   });
+  describe.each([
+    { layout: 'standalone', panel: undefined },
+    { layout: 'host story', panel: 'overview' },
+  ])('$layout Overview', ({ panel }) => {
+    it.each([
+      { scenario: 'an application frame', frameKind: 'app', frameLabel: 'app/checkout.ts:22' },
+      { scenario: 'only system frames', frameKind: 'system', frameLabel: 'runtime/dispatch.ts:30' },
+      { scenario: 'no stack', frameKind: 'none', frameLabel: undefined },
+    ])('pairs the reported exception with its own location when it has $scenario', async ({ frameKind, frameLabel }) => {
+      const projection = projectSentryEventForDisplay({
+        eventID: 'a'.repeat(32),
+        title: 'CheckoutError: could not submit order',
+        entries: [{
+          type: 'exception',
+          data: {
+            values: [
+              {
+                type: 'PaymentError',
+                value: 'authorization failed',
+                stacktrace: { frames: [{ filename: 'app/payment.ts', lineNo: 10, inApp: true }] },
+              },
+              {
+                type: 'CheckoutError',
+                value: 'could not submit order',
+                stacktrace: frameKind === 'none' ? null : {
+                  frames: [
+                    { filename: 'app/checkout.ts', lineNo: 22, inApp: frameKind === 'app' },
+                    { filename: 'runtime/dispatch.ts', lineNo: 30, inApp: false },
+                  ],
+                },
+              },
+            ],
+          },
+        }],
+      });
+      if (projection === null) throw new Error('Expected the event fixture to be projected');
+      const harness = createHarness({ event: fitSentryEventResult(projection) });
+      const page = await mountDetail(harness, createSurfaceContextFixture(), undefined, panel);
+
+      const overview = document.body.textContent ?? '';
+      expect.soft(overview).toContain('CheckoutError: could not submit order');
+      expect.soft(overview).not.toContain('PaymentError: authorization failed');
+      expect(overview).not.toContain('app/payment.ts');
+      for (const label of ['app/checkout.ts:22', 'runtime/dispatch.ts:30']) {
+        if (label === frameLabel) await expect(page.getByText(label)).resolves.toBeDefined();
+        else await expect(page.queryByText(label)).resolves.toBeUndefined();
+      }
+    });
+  });
+
+  it('keeps the stack trace accessible from Overview for a stack-only event', async () => {
+    const projection = projectSentryEventForDisplay({
+      eventID: 'a'.repeat(32),
+      message: 'Recorded stack',
+      entries: [{
+        type: 'stacktrace',
+        data: { frames: [{ filename: 'app/worker.ts', lineNo: 14, inApp: true }] },
+      }],
+    });
+    if (projection === null) throw new Error('Expected the event fixture to be projected');
+    const page = await mountDetail(createHarness({ event: fitSentryEventResult(projection) }));
+
+    await expect(page.getByText('Recorded stack')).resolves.toBeDefined();
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Open the stack trace' })); });
+    await expect(page.getByText('app/worker.ts:14')).resolves.toBeDefined();
+  });
+
   it('keeps What happened to one reading line while the issue and its occurrence both read (N7-S)', async () => {
     const pending = () => new Promise<JsonValue>(() => {});
     const harness = createHarness({ readSummary: pending, readEvent: pending });
