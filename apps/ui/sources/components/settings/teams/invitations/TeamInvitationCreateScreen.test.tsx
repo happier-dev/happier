@@ -6,7 +6,6 @@ import { teamErrorHttpStatusV1 } from '@happier-dev/protocol/teams';
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamInvitationRowFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installBrowserClipboardBoundary } from '@/dev/testkit/harness/browserClipboardBoundary';
-import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -38,6 +37,7 @@ vi.mock('@/utils/ui/shareText', () => ({
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 // Load real surfaces after boundary installation, outside any case's deadline.
+const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
 const { TeamInvitationForm } = await import('./TeamInvitationCreateScreen');
 const { TeamSection } = await import('../TeamSection');
 // The mocked module the surfaces above read.

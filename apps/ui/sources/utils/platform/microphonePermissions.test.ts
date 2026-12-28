@@ -110,13 +110,14 @@ describe('recovery after a refused microphone', () => {
         expect(buttons.map((button) => button.text)).toEqual([t('common.ok')]);
     });
 
-    it('lets the desktop app open only web pages and the two microphone settings', () => {
+    it('lets the desktop app open only web pages, mail addresses and the two microphone settings', () => {
         const capability: { permissions: Array<string | { identifier: string; allow?: unknown }> } = JSON.parse(
             readFileSync(new URL('../../../src-tauri/capabilities/default.json', import.meta.url), 'utf8'));
         expect(capability.permissions.filter((permission) => typeof permission === 'object'
             && permission.identifier === 'opener:allow-open-url')).toEqual([{ identifier: 'opener:allow-open-url', allow: [
             { url: 'https://*' },
             { url: 'http://*' },
+            { url: 'mailto:*' },
             { url: 'x-apple.systempreferences:com.apple.preference.security[?]Privacy_Microphone' },
             { url: 'ms-settings:privacy-microphone' },
         ] }]);
