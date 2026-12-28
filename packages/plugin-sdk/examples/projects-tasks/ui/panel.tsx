@@ -307,6 +307,7 @@ function ProjectsTasksPanel({ signal }: Readonly<{ signal: AbortSignal }>) {
     const dataClient = usePluginUiDataClient();
     const accountKv = usePluginAccountKv();
     const tasks = React.useMemo(() => dataClient.collection(Tasks), [dataClient]);
+    const projectEdited = React.useRef(false);
     const [projectDraft, setProjectDraft] = React.useState<Record<string, unknown>>({ projectId: '' });
     const [selectedProjectId, setSelectedProjectId] = React.useState('');
     const [projectIssue, setProjectIssue] = React.useState<string | undefined>();
@@ -317,7 +318,7 @@ function ProjectsTasksPanel({ signal }: Readonly<{ signal: AbortSignal }>) {
         void (async () => {
             try {
                 const entry = await accountKv.get(LAST_PROJECT_KEY, { signal });
-                if (!current || !entry || 'deleted' in entry) return;
+                if (!current || projectEdited.current || !entry || 'deleted' in entry) return;
                 if (typeof entry.value !== 'string' || entry.value.length === 0) return;
                 setProjectDraft({ projectId: entry.value });
                 setSelectedProjectId(entry.value);
@@ -351,7 +352,12 @@ function ProjectsTasksPanel({ signal }: Readonly<{ signal: AbortSignal }>) {
         }
     }, [accountKv, signal]);
 
+    const changeProjectDraft = React.useCallback((value: Record<string, unknown>) => {
+        projectEdited.current = true;
+        setProjectDraft(value);
+    }, []);
     const chooseProject = React.useCallback((value: Record<string, unknown>) => {
+        projectEdited.current = true;
         const projectId = typeof value.projectId === 'string' ? value.projectId.trim() : '';
         if (projectId.length === 0) {
             setProjectIssue('Enter an existing Project ID.');
@@ -368,7 +374,7 @@ function ProjectsTasksPanel({ signal }: Readonly<{ signal: AbortSignal }>) {
         <ProjectTasksHeader
             projectDraft={projectDraft}
             projectIssue={projectIssue}
-            onProjectDraftChange={setProjectDraft}
+            onProjectDraftChange={changeProjectDraft}
             onProjectSubmit={chooseProject}
         />
     );
