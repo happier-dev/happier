@@ -2799,7 +2799,7 @@ describe("RevenueCat billing on SQLite", () => {
         }
     });
 
-    it("settles production, transfers the number, revokes a refund, and gives sandbox no lasting grant", async () => {
+    it.each(["webhook first", "restore first", "independent Supporter", "refund first"])("settles the Store transfer and refund with %s", async orderOfDelivery => {
         const from = await db.account.create({ data: { publicKey: randomUUID() } });
         const to = await db.account.create({ data: { publicKey: randomUUID() } });
         const sandbox = await db.account.create({ data: { publicKey: randomUUID() } });
@@ -2835,6 +2835,13 @@ describe("RevenueCat billing on SQLite", () => {
                 method: "POST", url: "/v1/billing/revenuecat", headers: { authorization }, payload: { event },
             });
             vi.useFakeTimers({ toFake: ["Date"] });
+            const analysis = () => readOperatorEconomicsAnalysis(
+                { view: "byPlan", fromDay: "2026-02-01", toDay: "2026-04-01" }, env);
+            const plusPayers = (result: Awaited<ReturnType<typeof analysis>>, month: string) =>
+                result.subscriptions?.months.find(row => row.month === month)?.plans
+                    .find(row => row.subject === "account" && row.planId === "plus")?.paying ?? 0;
+            vi.setSystemTime(observedInMarch);
+            const baseline = await analysis();
             vi.setSystemTime(observedInFebruary);
             const purchaseId = randomUUID();
             const initial = { type: "INITIAL_PURCHASE", id: purchaseId, app_user_id: from.id, environment: "PRODUCTION",
@@ -2864,46 +2871,80 @@ describe("RevenueCat billing on SQLite", () => {
                 where: { accountId: from.id },
                 data: { publicName: "Previous owner", publicLink: "https://example.com", githubLogin: "previous-owner" },
             });
-            const analysis = () => readOperatorEconomicsAnalysis(
-                { view: "byPlan", fromDay: "2026-02-01", toDay: "2026-04-01" }, env);
-            const februaryPayers = (await analysis()).subscriptions?.months.find(row => row.month === "2026-02");
-            expect(februaryPayers?.plans).toMatchObject([{ planId: "plus", paying: 1 }]);
+            const beforeTransfer = await analysis();
+            const februaryPayers = beforeTransfer.subscriptions?.months.find(row => row.month === "2026-02");
+            expect(plusPayers(beforeTransfer, "2026-02")).toBe(plusPayers(baseline, "2026-02") + 1);
             const cash = () => db.billingRevenueEntry.findMany({ where: { accountId: { in: [from.id, to.id] } } });
             const recordedCash = await cash();
             expect(recordedCash).toMatchObject([{ accountId: from.id, grossCents: 400 }]);
+            const independent = orderOfDelivery === "independent Supporter" ? order(to.id, "supporter", "paid") : null;
+            if (independent) {
+                polar.state.orders.push(independent);
+                expect((await webhook({ type: "RENEWAL", app_user_id: to.id })).statusCode).toBe(200);
+                expect((await recordFor(to.id))?.number).toBeGreaterThan(original!.number!);
+            }
+            const independentRecord = independent ? await recordFor(to.id) : null;
+            const cashBeforeTransfer = await cash();
             vi.setSystemTime(observedInMarch);
             state.delete(from.id);
             state.set(to.id, subscriber());
+            const toToken = await createAccountTokenForTests(to.id, { kind: "account", authority: "present_user" });
+            const restore = async () => {
+                const result = await app.inject({
+                    method: "POST", url: "/v1/billing/refresh", headers: { authorization: "Bearer " + toToken }, payload: {},
+                });
+                expect(result.statusCode, result.body).toBe(200);
+            };
+            if (orderOfDelivery !== "webhook first") await restore();
+            if (orderOfDelivery === "refund first") {
+                state.set(to.id, subscriber(false, true));
+                expect((await webhook({ type: "CANCELLATION", app_user_id: to.id, environment: "PRODUCTION" })).statusCode).toBe(200);
+            }
             const transfer = { type: "TRANSFER", transferred_from: ["$RCAnonymousID:old", from.id], transferred_to: [to.id], environment: "PRODUCTION" };
             expect((await webhook(transfer)).statusCode).toBe(200);
             expect((await webhook(transfer)).statusCode).toBe(200);
-            expect(await recordFor(from.id)).toBeNull();
-            expect(await recordFor(to.id)).toMatchObject({
-                id: original?.id, number: original?.number,
-                publicName: null, publicLink: null, githubLogin: null,
-            });
-            expect((await recordFor(to.id))?.code).not.toBe(original?.code);
+            if (orderOfDelivery === "webhook first") await restore();
+            const settledNumber = independentRecord?.number ?? original?.number;
+            if (independentRecord) {
+                expect(await recordFor(from.id)).toMatchObject({ number: original?.number });
+                expect(await recordFor(to.id)).toMatchObject({ id: independentRecord.id, number: settledNumber });
+            } else {
+                expect(Boolean(await recordFor(from.id))).toBe(false);
+                expect(await db.supporterRecord.findUnique({
+                    where: { accountId: to.id }, select: { id: true, number: true, publicName: true, publicLink: true, githubLogin: true },
+                })).toMatchObject({
+                    id: original?.id, number: settledNumber,
+                    publicName: null, publicLink: null, githubLogin: null,
+                });
+                expect((await recordFor(to.id))?.code === original?.code).toBe(false);
+            }
 
             await db.account.update({ where: { id: to.id }, data: { supporterRing: true } });
             const transferMonth = "2026-03";
             expect(await periodsOf(from.id)).toMatchObject([{ planId: "plus", startedMonth: "2026-01", endedMonth: transferMonth }]);
-            expect(await periodsOf(to.id)).toMatchObject([{ planId: "plus", startedMonth: transferMonth, endedMonth: null }]);
+            expect(await periodsOf(to.id)).toMatchObject([{
+                planId: "plus", startedMonth: transferMonth, endedMonth: orderOfDelivery === "refund first" ? transferMonth : null,
+            }]);
             const transferred = await analysis();
             expect(transferred.subscriptions?.months.find(row => row.month === "2026-02")).toEqual(februaryPayers);
-            expect(transferred.subscriptions?.months.find(row => row.month === "2026-03")?.plans)
-                .toMatchObject([{ planId: "plus", paying: 1 }]);
-            expect(buildOperatorEconomicsGroupCsv(transferred)).toContain("2026-02,account,0,0,1");
-            expect(await cash()).toEqual(recordedCash);
+            expect(plusPayers(transferred, transferMonth)).toBe(plusPayers(baseline, transferMonth) + (orderOfDelivery === "refund first" ? 0 : 1));
+            const februaryPlus = februaryPayers?.plans.find(row => row.subject === "account" && row.planId === "plus");
+            expect(buildOperatorEconomicsGroupCsv(transferred)).toContain(
+                ["2026-02", "account", februaryPlus?.started, februaryPlus?.ended, februaryPlus?.paying].join(","),
+            );
+            expect(await cash()).toEqual(cashBeforeTransfer);
             state.set(to.id, subscriber(false, true));
-            const polarPayment = order(to.id, "supporter", "paid");
-            polar.state.orders.push(polarPayment);
+            const polarPayment = independent ?? order(to.id, "supporter", "paid");
+            if (!independent) polar.state.orders.push(polarPayment);
             expect((await webhook({ type: "CANCELLATION", app_user_id: to.id })).statusCode).toBe(200);
-            expect(await recordFor(to.id)).toMatchObject({ number: original?.number, revokedAt: null });
+            expect(await recordFor(to.id)).toMatchObject({ number: settledNumber, revokedAt: null });
             expect((await periodsOf(to.id)).map(({ endedMonth }) => endedMonth)).toEqual([expect.any(String)]);
 
             polarPayment.status = "refunded";
             expect((await webhook({ type: "CANCELLATION", app_user_id: to.id, environment: "PRODUCTION" })).statusCode).toBe(200);
-            expect((await recordFor(to.id))?.revokedAt).toBeInstanceOf(Date);
+            expect((await webhook(transfer)).statusCode).toBe(200);
+            expect(await recordFor(to.id)).toMatchObject({ number: settledNumber, revokedAt: expect.any(Date) });
+            expect((await analysis()).subscriptions?.months.find(row => row.month === "2026-02")).toEqual(februaryPayers);
             expect(await db.account.findUnique({ where: { id: to.id } })).toMatchObject({ supporterRing: false });
 
             const sandboxToken = await createAccountTokenForTests(sandbox.id, { kind: "account", authority: "present_user" });

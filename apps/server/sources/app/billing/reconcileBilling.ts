@@ -36,7 +36,7 @@ import {
 } from './customerReferralRewards';
 import { combineBillingFacts, deriveRevenueCatFacts, readSandboxSupporterRefs, isMonthlyRevenueCatPlanProduct, readStoreCoverageEnd, isStoreRenewalUnresolved, isPolarSubscriptionPastDue, readPolarPlanSubscriptionState, LIVE_SUBSCRIPTION_STATUSES, pickAccountBillingPlan, pickBillingPlan, pickPaidSubscription, qualifiesForSupporterPack, type DerivedPaidPlans, type PaidPlan } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
-import { latestDate } from "./subscriberPeriods";
+import { latestDate, settleTransferredSubscriberPeriodInTx } from "./subscriberPeriods";
 import { acceptBillingReconcileEpochInTx, issueBillingReconcileEpochInTx, supersedeBillingReconcileEpochInTx } from "./reconcileEpoch";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
@@ -428,19 +428,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         const providerPlans = [...polar.planCandidates, ...revenueCat.planCandidates];
         const queue = deriveQueueProviderFacts({ subscriptions, subscriber, plans, now,
             polarVerifiedAt: polarRead?.verifiedAt ?? null, revenueCatVerifiedAt: storeRead?.verifiedAt ?? null });
-        const paid = pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder);
-        // A Store purchase keeps its provider dates when it moves between Accounts.
-        // Count the receiving Account only from the same observation that ends the previous payer.
-        const transferred = id === first && rest.some(isAccountIdForStorageKey)
-            && paid.plan !== null && revenueCat.paid.plans.includes(paid.plan);
         const subscriberFacts = {
             terms: [...polar.subscriberTerms, ...revenueCat.subscriberTerms],
-            paid: transferred && paid.plan ? {
-                ...paid, plan: { ...paid.plan, startedAt: now, firstStartedAt: now },
-            } : paid,
+            paid: pickPaidSubscription([polar.paid, revenueCat.paid], table.planOrder),
             now,
         };
-        return { id, revenueCat, subscriberFacts, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
+        return { id, revenueCat, polarSupporter: polar.supporter, subscriberFacts, facts: combineBillingFacts([polar, revenueCat], table.planOrder), providerPlans, queue,
             addOns, backupVault, voicePackOrders, orders, subscriptions, subscriber, checkoutOrder, customer };
     };
     const [first, ...rest] = refs;
@@ -492,11 +485,40 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             if (freshEntries.length === 0) return { changed: false, recovery };
 
             let movedFrom: string | null = null;
-            if (freshIds.has(destination.id) && destination.revenueCat.supporter.earned) {
-                for (const source of sources) {
-                    if (freshIds.has(source.id) && !source.facts.supporter.earned && await transferSupporterRecordInTx(tx, source.id, destination.id)) {
-                        movedFrom = source.id;
-                        break;
+            let periodTransfer: { from: string; at: Date } | null = null;
+            if (freshIds.has(destination.id) && sources.length > 0) {
+                const { revenueCat, subscriberFacts } = destination;
+                const current = subscriberFacts.paid.plan;
+                const [refunded, otherRefund] = revenueCat.refundedPaidPlans;
+                const purchase = current ? revenueCat.paid.plans.find(plan => plan === current)
+                    : otherRefund ? undefined : refunded;
+                const verifiedSources = sources.filter(source => freshIds.has(source.id));
+                const [priorPayer, otherPriorPayer] = verifiedSources.filter(source => isAccountIdForStorageKey(source.id));
+                const from = priorPayer && !otherPriorPayer && purchase
+                    && !priorPayer.revenueCat.paid.plans.some(plan => plan.planId === purchase.planId) ? priorPayer.id : null;
+                if (from && purchase && isAccountIdForStorageKey(destination.id)) {
+                    const at = await settleTransferredSubscriberPeriodInTx(tx, destination.id, purchase, now);
+                    periodTransfer = { from, at };
+                }
+                if (revenueCat.supporter.earned || (from && revenueCat.supporter.revoked)) {
+                    const purchasedAt = purchase?.startedAt?.getTime();
+                    const firstPurchasedAt = purchase?.firstStartedAt?.getTime() ?? purchasedAt;
+                    for (const source of verifiedSources) {
+                        if (source.facts.supporter.earned) continue;
+                        const moved = await transferSupporterRecordInTx(tx, source.id, destination.id, (prior, restored) => {
+                            // The signed transfer names the predecessor. Match both grants to its Store purchase
+                            // before replacing a number assigned by an earlier Restore.
+                            const grantedAt = prior.grantedAt?.getTime();
+                            return source.id === from && !destination.polarSupporter.earned
+                                && prior.kind === "plan" && restored.kind === "plan"
+                                && grantedAt !== undefined && firstPurchasedAt !== undefined && purchasedAt !== undefined
+                                && (grantedAt === firstPurchasedAt || grantedAt === purchasedAt)
+                                && restored.grantedAt?.getTime() === purchasedAt;
+                        });
+                        if (moved) {
+                            movedFrom = source.id;
+                            break;
+                        }
                     }
                 }
             }
@@ -522,7 +544,12 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     await rememberTeamGraceInTx(tx, account.id, { planId: account.plan, endsAt: account.planEndsAt,
                         voiceBillingBlocked: false });
                 }
-                const subscriptionsChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue, subscriberFacts);
+                const paid = subscriberFacts.paid;
+                const transferred = id === destination.id && periodTransfer && paid.plan
+                    ? { ...paid, plan: { ...paid.plan, startedAt: periodTransfer.at, firstStartedAt: periodTransfer.at } }
+                    : periodTransfer && id === periodTransfer.from && !paid.plan ? { ...paid, endedAt: periodTransfer.at } : paid;
+                const subscriptionsChanged = await writeProviderPlanCandidatesInTx(tx, account.id, providerPlans, true, queue,
+                    { ...subscriberFacts, paid: transferred });
                 await recordVerifiedPolarOrdersInTx(tx, orders, account.id, deps.env, customer);
                 if (table.config) {
                     await settlePolarCustomerReferralCreditsInTx(tx, account.id, orders, now, customer);

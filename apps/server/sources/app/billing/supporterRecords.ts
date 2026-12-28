@@ -70,14 +70,22 @@ export function isSupporterCode(value: string): boolean {
     return SupporterCodeV1Schema.safeParse(value).success;
 }
 
+type SupporterGrant = Readonly<{ kind: string | null; grantedAt: Date | null }>;
+
 /** A store restore moves the number while the destination owns the resulting record. */
-export async function transferSupporterRecordInTx(tx: Tx, from: string, to: string): Promise<boolean> {
+export async function transferSupporterRecordInTx(
+    tx: Tx, from: string, to: string, replacesGrant?: (source: SupporterGrant, target: SupporterGrant) => boolean,
+): Promise<boolean> {
     const sourceWhere = isSupporterCode(from) ? { code: from } : { accountId: from };
     const toCode = isSupporterCode(to);
     const targetWhere = toCode ? { code: to } : { accountId: to };
-    const source = await tx.supporterRecord.findUnique({ where: sourceWhere, select: { id: true, number: true, kind: true } });
-    const target = await tx.supporterRecord.findUnique({ where: targetWhere, select: { id: true, number: true, code: true } });
-    if (!source || source.number === null || source.kind === "github_sponsor" || (target && target.number !== null)) return false;
+    const grant = { id: true, number: true, kind: true, grantedAt: true } as const;
+    const source = await tx.supporterRecord.findUnique({ where: sourceWhere, select: grant });
+    const target = await tx.supporterRecord.findUnique({ where: targetWhere, select: {
+        ...grant, code: true, publicName: true, publicLink: true, githubLogin: true, discordUserId: true,
+    } });
+    if (!source || source.number === null || source.kind === "github_sponsor") return false;
+    if (target?.number != null && !replacesGrant?.(source, target)) return false;
     if (!toCode && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
     if (target) await tx.supporterRecord.delete({ where: { id: target.id }, select: { id: true } });
     await tx.supporterRecord.update({
@@ -85,7 +93,10 @@ export async function transferSupporterRecordInTx(tx: Tx, from: string, to: stri
         data: {
             accountId: toCode ? null : to,
             code: toCode ? to : target?.code ?? generateSupporterCode(),
-            publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
+            publicName: target?.publicName ?? null,
+            publicLink: target?.publicLink ?? null,
+            githubLogin: target?.githubLogin ?? null,
+            discordUserId: target?.discordUserId ?? null,
         },
         select: { id: true },
     });

@@ -143,7 +143,10 @@ export function readStoreCoverageEnd(subscription: RevenueCatSubscriber['subscri
 export function deriveRevenueCatFacts(
     subscriber: RevenueCatSubscriber | null, plans: readonly BillingPlan[], now: Date,
     options: Readonly<{ sandboxEarnsSupporter?: boolean }> = {},
-): DerivedBillingFacts & { planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[]; paid: DerivedPaidPlans } {
+): DerivedBillingFacts & {
+    planCandidates: readonly DerivedPlanFacts[]; subscriberTerms: readonly SubscriberTerm[];
+    paid: DerivedPaidPlans; refundedPaidPlans: readonly PaidPlan[];
+} {
     const sandboxEarns = options.sandboxEarnsSupporter === true;
     const planOrder = plans.map(({ id }) => id);
     const facts: DerivedBillingFacts[] = [];
@@ -151,6 +154,7 @@ export function deriveRevenueCatFacts(
     const lastPeriodByStore = new Map<string, number>();
     const subscriberTerms: SubscriberTerm[] = [];
     const paidPlans: PaidPlan[] = [];
+    const refundedPaidPlans: PaidPlan[] = [];
     const paidEnds: (Date | null)[] = [];
     for (const [kind, entitlement] of Object.entries(subscriber?.entitlements ?? {})) {
         const plan = plans.find(({ id }) => id === kind);
@@ -186,10 +190,13 @@ export function deriveRevenueCatFacts(
         if (candidate && endsAt) lastPeriodByStore.set(candidate.source, Math.max(endsAt.getTime(), lastPeriodByStore.get(candidate.source) ?? 0));
         const ownPurchase = plan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared" ? subscription : null;
         if (ownPurchase && live && (expiry === null || expiry > now)) subscriberTerms.push({ planId: kind, endsAt: expiry });
-        if (ownPurchase && !live) paidEnds.push(ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : endsAt);
-        else if (ownPurchase && ownPurchase.period_type !== "trial") {
-            paidPlans.push({ planId: kind, startedAt: new Date(ownPurchase.purchase_date),
-                firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null });
+        if (ownPurchase) {
+            if (!live) paidEnds.push(ownPurchase.refunded_at ? new Date(ownPurchase.refunded_at) : endsAt);
+            if (ownPurchase.period_type !== "trial" && (live || ownPurchase.refunded_at)) {
+                const purchases = live ? paidPlans : refundedPaidPlans;
+                purchases.push({ planId: kind, startedAt: new Date(ownPurchase.purchase_date),
+                    firstStartedAt: ownPurchase.original_purchase_date ? new Date(ownPurchase.original_purchase_date) : null });
+            }
         }
         facts.push({
             plan: live ? candidate : null,
@@ -206,5 +213,5 @@ export function deriveRevenueCatFacts(
     // A plan the person left for another one in the same Store can end without a cancellation. Only the Store's last period can still renew.
     const currentCandidates = planCandidates.filter(candidate => !isStoreRenewalUnresolved(candidate, now)
         || candidate.endsAt?.getTime() === lastPeriodByStore.get(candidate.source));
-    return { ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms, paid: { plans: paidPlans, endedAt: latestDate(paidEnds) } };
+    return { ...combineBillingFacts(facts, planOrder), planCandidates: currentCandidates, subscriberTerms, paid: { plans: paidPlans, endedAt: latestDate(paidEnds) }, refundedPaidPlans };
 }

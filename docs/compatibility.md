@@ -21464,6 +21464,11 @@ has not yielded a confirmed entitlement. The optional code status is still
 present for a pending or revoked detached code. The native Action producer and
 strict result readers ship together in the unpublished 0.3 cut.
 
+A Store restore can appear on the destination Account before the authenticated
+transfer arrives. The newer Home settles the Supporter number and payer months
+when it can match the transfer to the Store purchase and existing history. This
+uses existing records and leaves recorded cash with the original purchase.
+
 When the native review displays a Store price, the App's confirmed checkout
 Action carries it as optional `expectedStorePrice`. The Store purchase owner
 compares that quote with the resolved current product before opening the Store.
