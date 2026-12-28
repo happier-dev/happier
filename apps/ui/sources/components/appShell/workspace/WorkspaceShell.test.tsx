@@ -244,7 +244,7 @@ async function measureContentSlots(screen: Awaited<ReturnType<typeof renderScree
 
 async function renderWorkspace(initial: WorkspaceState, horizontalArea?: HorizontalSafeArea, scale?: Readonly<{
     seed: (serverId: string) => void;
-}>, additionalDestinations: readonly CompactAppDestination[] = []) {
+}>, additionalDestinations: readonly CompactAppDestination[] = [], renderOptions?: Parameters<typeof renderScreen>[1]) {
     restoreLocks = installBrowserStorageLockBoundary();
     installDisconnectedServerSocketBoundary();
     fixture = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-shell.test', accountId: 'alice', currentAccount: true,
@@ -266,7 +266,7 @@ async function renderWorkspace(initial: WorkspaceState, horizontalArea?: Horizon
     window.history.replaceState(null, '', href);
     if (scale) route.pathname = new URL(href, window.location.origin).pathname;
     const element = <Harness catalog={catalog} horizontalArea={horizontalArea} sidebar={Boolean(scale)} />;
-    const screen = await renderScreen(additionalDestinations.length ? <AppPaneProvider>{element}</AppPaneProvider> : element);
+    const screen = await renderScreen(additionalDestinations.length ? <AppPaneProvider>{element}</AppPaneProvider> : element, renderOptions);
     await settle(() => { expect(Object.keys(stateOf(screen).tabs)).toEqual(Object.keys(initial.tabs)); });
     await measureContentSlots(screen);
     return screen;
@@ -322,6 +322,58 @@ describe('WorkspaceShell Machines preset entries', () => {
         await act(async () => navigation.back());
         await settle(() => expect(screen.findByTestId('machine-presets.new:header')).not.toBeNull());
         expect(screen.root.findByType('ShellColumnProbe').props.column).toEqual({ kind: 'builtin', id: 'machines' });
+    });
+});
+
+describe('WorkspaceShell title strip geometry', () => {
+    it('keeps both tab spans above their panes when the sidebar moves a minimum-width pane', async () => {
+        const { AppShellMaterialFrame } = await import('@/components/navigation/shell/AppShellMaterialFrame');
+        const { APP_SHELL_CONTENT_SHEET_TEST_ID } = await import('@/components/navigation/shell/desktopChrome/desktopChromeMetrics');
+        const { createWorkspaceBarGeometry, WorkspaceBarGeometryContext } = await import('./titleBar/workspaceBarGeometry');
+        const { WORKSPACE_VIEW_MINIMUM } = await import('./workspaceSplit');
+        const minimum = WORKSPACE_VIEW_MINIMUM.width;
+        const initial = reduceWorkspaceState(initialState(), { type: 'splitTab', tabId: 'b', sourceGroupId: 'group:1',
+            targetGroupId: 'group:1', newGroupId: 'group:2', axis: 'row', placement: 'after',
+            availableSizePx: 1200, minimumFirstSizePx: minimum, minimumSecondSizePx: minimum });
+        const geometry = createWorkspaceBarGeometry();
+        let sidebarEdge = 240;
+        let rightWidth = 640;
+        const measureFirst = vi.fn((callback: (x: number, y: number, width: number) => void) =>
+            callback(sidebarEdge, 0, minimum));
+        const screen = await renderWorkspace(initial, undefined, undefined, [], {
+            wrapper: ({ children }) => (
+                <WorkspaceBarGeometryContext.Provider value={geometry}>
+                    <AppShellMaterialFrame showChrome={false} dragEnabled={false} leftOffsetPx={0} sidebarWidth={0}
+                        titleStrip={null} rail={null} column={null} peek={null}>{children}</AppShellMaterialFrame>
+                </WorkspaceBarGeometryContext.Provider>
+            ),
+            createNodeMock: ({ props }) => {
+                if (props.testID === 'workspace-group-group_1') return { measureInWindow: measureFirst };
+                if (props.testID === 'workspace-group-group_2') {
+                    return { measureInWindow: (callback: (x: number, y: number, width: number) => void) =>
+                        callback(sidebarEdge + minimum, 0, rightWidth) };
+                }
+                return null;
+            },
+        });
+        expect(geometry.getFrames().get('group:1')).toEqual({ x: sidebarEdge, width: minimum });
+        expect(geometry.getFrames().get('group:2')).toEqual({ x: sidebarEdge + minimum, width: rightWidth });
+        measureFirst.mockClear();
+
+        sidebarEdge += 80;
+        rightWidth -= 80;
+        // The clamped pane's local layout stays equal, so only the containing sheet reports the move.
+        await act(async () => {
+            screen.findHostByTestId(APP_SHELL_CONTENT_SHEET_TEST_ID)?.props.onLayout({
+                nativeEvent: { layout: { x: 0, y: 0, width: minimum + rightWidth, height: 800 } },
+            });
+        });
+        expect(geometry.getFrames().get('group:1')).toEqual({ x: sidebarEdge, width: minimum });
+        expect(geometry.getFrames().get('group:2')).toEqual({ x: sidebarEdge + minimum, width: rightWidth });
+        expect(measureFirst).toHaveBeenCalledTimes(1);
+
+        await screen.unmount();
+        expect(geometry.getFrames().size).toBe(0);
     });
 });
 

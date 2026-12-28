@@ -35,6 +35,7 @@ import { resolveWorkspaceTopRowGroupIds, WorkspaceBarGeometryContext } from './t
 import { WorkspaceDestinationBody as DestinationBody } from './WorkspaceDestinationBody';
 import { mountedTabHoldsUnsavedWork } from '@/utils/navigation/runGuardedNavigation';
 import { readRetainedSessionLayerKeepCount, selectUnmountedHiddenSessionLayers } from '@/sync/engine/sessions/sessionTranscriptRetention';
+import { useAppShellContentPane } from '@/components/navigation/shell/appShellContentPane';
 import { HorizontalSafeAreaProvider, ScreenSafeAreaFrame, useHorizontalSafeArea, useHorizontalSafeAreaContentPadding } from '@/components/navigation/safeArea/HorizontalSafeArea';
 
 const SessionBody = retryableLazy(async () => ({
@@ -356,6 +357,7 @@ function WorkspaceGroupView(props: Readonly<{
     const safeContentPadding = useHorizontalSafeAreaContentPadding();
     const safeGroup = toTestIdSafeValue(group.id);
     const geometry = React.useContext(WorkspaceBarGeometryContext);
+    const subscribePaneLayout = useAppShellContentPane()?.subscribeLayout;
     const frameRef = React.useRef<View | null>(null);
     const usesTitleBar = props.tabsInTitleBar && !workspace.phone;
     const publishFrame = React.useCallback(() => {
@@ -367,8 +369,12 @@ function WorkspaceGroupView(props: Readonly<{
     React.useLayoutEffect(() => {
         if (!geometry || !usesTitleBar) return;
         publishFrame();
-        return () => geometry.setGroupFrame(group.id, null);
-    }, [geometry, group.id, usesTitleBar, publishFrame]);
+        const unsubscribe = subscribePaneLayout?.(publishFrame);
+        return () => {
+            unsubscribe?.();
+            geometry.setGroupFrame(group.id, null);
+        };
+    }, [geometry, group.id, usesTitleBar, publishFrame, subscribePaneLayout]);
     return <View ref={frameRef} testID={`workspace-group-${safeGroup}`} style={[styles.group, safeContentPadding]} onLayout={publishFrame}>
         {props.tabsInTitleBar || workspace.phone ? null : <View style={styles.strip}>
             <WorkspaceGroupTabs workspace={workspace} group={group} catalog={props.catalog}
