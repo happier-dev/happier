@@ -47,6 +47,7 @@ import {
 import { TRIAGE_LIST_DEFAULT_LENS_V1 } from '../projection/listWindow.js';
 import { projectTriageListWindow, refreshTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
+import { pressToolbarMenuItem } from './shell/toolbarMenus.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
 
 /**
@@ -97,7 +98,7 @@ function instanceRow(): CorpusSourceInstanceRowV1 {
     };
 }
 
-function createHarness(options: Readonly<{ withRowFacts?: boolean; entryIds?: readonly string[] }> = {}) {
+function createHarness(options: Readonly<{ withRowFacts?: boolean; entryIds?: readonly string[]; task?: boolean }> = {}) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
     control.sourceInstances.seed(toCorpusStoredValue(instanceRow()));
 
@@ -117,7 +118,7 @@ function createHarness(options: Readonly<{ withRowFacts?: boolean; entryIds?: re
             v: 1,
             purpose: 'triage-source',
             displayName: 'Example forge',
-            kinds: [{ id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request' }],
+            kinds: [{ id: 'pull-request', workflowSubject: 'pullRequest', displayName: 'Pull request', ...(options.task ? { task: true } : {}) }],
         },
         operations: { listInstances: {}, scan: scanHandle, get: {} },
         surfaces: { detail: {} },
@@ -138,7 +139,7 @@ function createHarness(options: Readonly<{ withRowFacts?: boolean; entryIds?: re
                     ...(options.withRowFacts ? { facts: [{ id: 'checks', label: 'Checks', importance: 'primary',
                         value: { kind: 'status', value: 'Checks passing', tone: 'success' } }] } : {}),
                 }),
-                viewer: testkitViewer(),
+                viewer: testkitViewer(options.task ? { involvement: ['assignee'] } : {}),
                 sourceUpdatedAtMs: 3_000,
             })) : [],
             evidence: { kind: 'walkFinished' },
@@ -229,14 +230,16 @@ async function seedPin(harness: Harness, ref: TriageEntryRefV1, display: Readonl
 
 const mounted: PluginUiTestkit[] = [];
 
-async function mountShell(harness: Harness): Promise<PluginUiTestkit> {
+async function mountShell(harness: Harness, tasks = false): Promise<PluginUiTestkit> {
     let fixture!: PluginUiTestkit;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-184', mountNonce: 'fixture-mount-184' },
             authorPlugin: { id: 'happier.triage', version: '0.0.0' },
             surface: renderShellSurface,
-            surfaceContext: createSurfaceContextFixture({ targetedContributions: harness.targetedContributions }),
+            surfaceContext: createSurfaceContextFixture({ targetedContributions: harness.targetedContributions,
+                ...(tasks ? { mount: { kind: 'destination', destination: { pluginId: 'happier.triage', localId: 'tasks' }, container: 'appPage' } } : {}),
+            }),
             adapter: {
                 async mount(input) {
                     return await createPluginUiRnwSemanticSurfaceAdapter({
@@ -412,6 +415,24 @@ describe('the mounted Pin/Unpin affordance', () => {
             await act(async () => { finishScan(); await refreshing; });
         }
         await assertFacts();
+    });
+
+    it('marks a pinned task in its Board column and clears the mark after Unpin', async () => {
+        const harness = createHarness({ task: true });
+        const title = 'Replace the duplicated normalizer';
+        await seedPin(harness, entryRef('17'), { title, scopeLabel: 'example/repository' });
+        const shell = await mountShell(harness, true);
+        await pressToolbarMenuItem(shell, 'View', 'menuitemradio', 'Board');
+        const readColumn = () => [...document.querySelectorAll<HTMLElement>('[data-testid*=":column:"]')]
+            .find(column => column.textContent?.includes(title));
+        const column = readColumn();
+        expect(column).toBeDefined();
+        expect(column?.getAttribute('data-testid')).not.toContain(':column:pinned');
+        expect(column?.querySelector('[data-testid="triage-row-pin-mark"]')).toBeTruthy();
+        await unpinFromRowMenu(shell, title);
+        expect(await liveMarkCount(harness)).toBe(0);
+        expect(readColumn()?.getAttribute('data-testid')).toBe(column?.getAttribute('data-testid'));
+        expect(readColumn()?.querySelector('[data-testid="triage-row-pin-mark"]')).toBeNull();
     });
 
     it('lists a pinned entry once, under Pinned rather than its lane', async () => {

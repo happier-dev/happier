@@ -463,7 +463,7 @@ export function readTriageRowBylinePlaceV1(
 const TriageRowWhere = React.memo(function TriageRowWhere(props: Readonly<{ source: Readonly<{ pluginId: string; localId: string }>; label: string; environmentId?: string | null; keep?: string | null; trail?: string | null; pinned?: boolean }>): React.ReactElement {
   return (
     <Row gap="xsmall" align="center" style={TRIAGE_CELL_STATE_STYLE_V1}>
-      {props.pinned ? <Icon name="pin" size="small" tone="secondary" /> : null}
+      {props.pinned ? <Icon name="pin" size="small" tone="secondary" testID="triage-row-pin-mark" /> : null}
       <TriageSourceMark source={props.source} />
       <Stack style={TRIAGE_CELL_STATE_WORD_STYLE_V1}>
         {props.environmentId == null ? <Text variant="meta" tone="secondary" value={props.label} numberOfLines={1} />
@@ -506,10 +506,10 @@ const TriageEnvironmentPlace = React.memo(function TriageEnvironmentPlace({ envi
   return <Text variant="meta" tone="secondary" value={name === undefined ? label : `${name} · ${label}`} numberOfLines={1} />;
 });
 
-function TriageTaskRowWhere({ item }: Readonly<{ item: TriageListItemV1 }>) {
+function TriageTaskRowWhere({ item, pinned }: Readonly<{ item: TriageListItemV1; pinned: boolean }>) {
   const { label } = useTriageTaskStatusLabel(item.row.entryRef, item.task?.statusLabel ?? null);
   const { place, designation } = readTriageRowBylinePartsV1(item.row);
-  return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={label} />;
+  return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={label} pinned={pinned} />;
 }
 
 function readPinnedRowHelp(row: TriageListItemV1['row']): string | null {
@@ -779,8 +779,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
       // The list says the place with the designation, and who opened it ("payments-api #2481 · Mara Oduya"); the
       // full source address stays in the peek and the detail.
       byline: (item) => {
-        if (tasks) return <TriageTaskRowWhere item={item} />;
         const { row } = item;
+        if (tasks) return <TriageTaskRowWhere item={item} pinned={pinMarks && row.pinned} />;
         const { place, designation } = readTriageRowBylinePartsV1(row);
         const where = (
           <TriageRowWhere
