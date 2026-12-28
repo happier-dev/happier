@@ -6,6 +6,7 @@ import { exceptionLocalRefV1, getTelemetryException, TELEMETRY_EXCEPTION_SOURCE_
 import { createExceptionIssuePublisher } from './publication.js';
 import { exceptionDetailDataSchema } from './contracts.js';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { createCaptureRuntime } from '../runtime.js';
 import { captureMigrations } from '../store/capture.js';
@@ -27,7 +28,7 @@ let clock = 1_700_000_100_000;
 const text = (value: string) => ({ stringValue: value });
 
 /** One OTLP span with one exception event, at a controlled time and release. */
-function failure(spanId: string, version: string, atMs: number) {
+function failure(spanId: string, version: string, atMs: number, message = 'cart 12 is undefined') {
   const nanos = `${BigInt(atMs) * 1_000_000n}`;
   return {
     resourceSpans: [
@@ -56,7 +57,7 @@ function failure(spanId: string, version: string, atMs: number) {
                       { key: 'exception.type', value: text('TypeError') },
                       {
                         key: 'exception.message',
-                        value: text('cart 12 is undefined'),
+                        value: text(message),
                       },
                       {
                         key: 'exception.stacktrace',
@@ -85,7 +86,13 @@ async function fixture(
   for (const migration of captureMigrations) await migration.up(sqlite.db);
   const capturePublications: string[] = [];
   const runtime = await createCaptureRuntime({
-    database: sqlite.db,
+    database: { ...sqlite.db, async query<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[] = []) {
+      const rows = await sqlite.db.query<T>(statement, params);
+      // The daemon worker charges serialized rows and separators, excluding array brackets.
+      if (rows.length > limits.maximumResultRows || Buffer.byteLength(JSON.stringify(rows)) - 2 > limits.maximumResultBytes)
+        throw new PluginError({ code: 'daemon_database_result_too_large' });
+      return rows;
+    } },
     normalizeStatement: createPostgresqlObservationNormalizer(),
     publish: (partitions) => { capturePublications.push(...partitions); },
   });
@@ -583,25 +590,33 @@ describe('native exception issue writer on the collector', () => {
     const f = await fixture();
     try {
       f.setRefusal('plugin_account_data_unavailable');
-      await f.post(failure('00000000000000b1', 'build-1', clock));
+      const groups = ['checkout', 'shipping', 'payment', 'inventory', 'invoices'];
+      for (const [index, group] of groups.entries()) {
+        const spanId = (index + 1).toString(16).padStart(16, '0');
+        await f.post(failure(spanId, 'build-1', clock, `${group} ${'context '.repeat(625)}`));
+      }
       expect(await f.rows()).toEqual([]);
       expect(f.writer.status()).toEqual({
         state: 'unavailable',
         code: 'plugin_account_data_unavailable',
       });
-      expect(
-        await f.runtime.store.exceptionGroups({
-          worktree: environment.partition,
-          limit: 10,
-        }),
-      ).toHaveLength(1);
+      const firstPage = await f.runtime.store.exceptionGroups({
+        worktree: environment.partition,
+        limit: limits.maximumResultRows,
+      });
+      expect(firstPage).toHaveLength(2);
 
       f.setRefusal(null);
-      await f.writer.replay(environment, 10);
-      await f.writer.replay(environment, 10);
-      expect(await f.rows()).toHaveLength(1);
+      await f.writer.replay(environment, limits.maximumResultRows);
+      const recovered = await f.rows();
+      expect(recovered.map(({ value }) => value.title.split(' ')[1]).sort()).toEqual([...groups].sort());
       expect(f.writer.status()).toEqual({ state: 'ready' });
-      expect(f.published.map((item) => item.phase)).toEqual(['open']);
+
+      const writes = f.issueWrites();
+      await f.writer.replay(environment, limits.maximumResultRows);
+      expect(await f.rows()).toEqual(recovered);
+      expect(f.issueWrites()).toBe(writes);
+      expect(f.published.map((item) => item.phase)).toEqual(groups.map(() => 'open'));
     } finally {
       await f.close();
     }

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { captureMigrations, createCaptureStore } from './capture.js';
+import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { createCaptureRuntime } from '../runtime.js';
 import { writeCaptureWorktree } from './worktrees.js';
 import { createCaptureSqliteFixture as fixture } from '../testing/sqlite.js';
 describe('capture store through SQLite', () => {
@@ -72,6 +74,37 @@ describe('capture store through SQLite', () => {
    expect(seen).toEqual(events.slice(-seen.length).reverse().map(({ id, shape }) => ({ id, shape })));
    expect(pageSizes).toHaveLength(2);
    expect(Math.max(...pageSizes)).toBeLessThanOrEqual(limits.maximumResultBytes);
+  } finally { f.close(); }
+ });
+ it('keeps an oversized quoted SQL summary and its older neighbor reachable', async () => {
+  const f = fixture();
+  try {
+   for (const migration of captureMigrations) await migration.up(f.db);
+   const database: DaemonDatabase = {
+    ...f.db,
+    async query<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[] = []) {
+     const rows = await f.db.query<T>(statement, params);
+     if (Buffer.byteLength(JSON.stringify(rows)) - 2 > limits.maximumResultBytes)
+      throw Object.assign(new Error('Host result byte limit'), { code: 'daemon_database_result_too_large' });
+     return rows;
+    },
+   };
+   const runtime = await createCaptureRuntime({ database, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+   const worktree = 'chosen';
+   const wideSql = 'SELECT ' + Array.from({ length: 270 }, () => `1 AS "${'a""'.repeat(30)}"`).join(', ');
+   const olderSql = 'SELECT id FROM orders';
+   runtime.observeWire([olderSql, wideSql].map((rawSql, at) => ({
+    kind: 'execution', id: `query:${at}`, connectionId: 'connection', protocol: 'simple', role: 'query',
+    rawSql, parameters: [], statementIndex: 0, startedAt: at, durationMs: 1, outcome: 'success',
+   })), { partition: worktree });
+   await runtime.ingest.settled();
+   const input = { worktree, kind: 'databaseActivity', limit: 10 } as const;
+   const first = await runtime.store.listPage(input);
+   expect(first.items).toMatchObject([{ id: 'query:1', shape: expect.stringMatching(/^select .*…$/i) }]);
+   expect(first.nextCursor).toEqual({ at: 1, id: 'query:1' });
+   const older = await runtime.store.listPage({ ...input, before: first.nextCursor });
+   expect(older.items).toMatchObject([{ id: 'query:0', shape: olderSql.toLowerCase() }]);
+   expect(older.nextCursor).toBeUndefined();
   } finally { f.close(); }
  });
  it('commits 1,000 wire queries in statement-sized chunks and keeps exact OTLP changes', async () => {

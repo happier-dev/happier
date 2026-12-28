@@ -107,6 +107,10 @@ export function createCaptureBackgroundOwner() {
   return {
    ...store,
    changeRevision,
+   async clear(partition: string) {
+    if (!opened && await context.services.storage.daemon.databaseExists?.('analytics', { signal: context.signal }) === false) return;
+    await store.clear(partition);
+   },
    async listPartitions(prefix: string) {
     if (!opened && await context.services.storage.daemon.databaseExists?.('analytics', { signal: context.signal }) !== true) return [];
     return store.listPartitions(prefix);

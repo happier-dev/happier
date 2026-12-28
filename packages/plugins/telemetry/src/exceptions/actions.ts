@@ -226,7 +226,7 @@ export const exceptionActions = {
           environment: selected,
           rowId: issueId,
           ...edit,
-        });
+        }, context.services.logger);
         return outcome.kind === 'absent'
           ? { status: 'absent' as const }
           : { status: outcome.kind, issue: summary(outcome.row) };

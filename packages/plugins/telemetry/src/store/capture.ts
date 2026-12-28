@@ -68,7 +68,8 @@ const summaryUpsert = captureUpsert('captureSummaries', summaryWriteFields,
  `ON CONFLICT(worktree,id) DO UPDATE SET ${changingFields.map(field => `${field}=${summaryUpdateValue(field)}`).join(',')} WHERE ${changingFields.map(field => `${field} IS NOT ${summaryUpdateValue(field)}`).join(' OR ')}`);
 const detailUpsert = captureUpsert('captureDetails', ['id', 'worktree', 'at', 'body'],
  'ON CONFLICT(worktree,id) DO UPDATE SET at=excluded.at,body=excluded.body WHERE body IS NOT excluded.body');
-const summaryFreeTextFields = ['shape', 'callsite', 'endpointRoute'] as const;
+const summaryDisplayTextFields = ['shape', 'callsite'] as const;
+const summaryFreeTextFields = [...summaryDisplayTextFields, 'endpointRoute'] as const;
 const exceptionFreeTextFields = ['message', 'type', 'topFrame'] as const;
 const captureRetentionTables = [
  ...metricRetention,
@@ -280,7 +281,7 @@ logPrefixes AS (SELECT *, substr(
  1, ?) AS bodyPrefix FROM logBodies)
 SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
  CASE WHEN length(logBody) > length(bodyPrefix) THEN 1 ELSE 0 END AS bodyPrefixTruncated FROM logPrefixes ORDER BY at DESC,id DESC`
-   : candidates + sizedCapturePage(fields, pageLimit, 'at DESC,id DESC');
+   : candidates + sizedCapturePage(fields, pageLimit, 'at DESC,id DESC', summaryDisplayTextFields);
   };
   let statement: string;
   if (input.excludeServiceNames?.size) {
