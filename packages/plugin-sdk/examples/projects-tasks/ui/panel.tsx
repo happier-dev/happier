@@ -46,15 +46,17 @@ function readText(value: unknown, fallback: string): string {
 }
 
 const EMPTY_TASK_ROWS: PluginUiCollectionQuerySnapshot['rows'] = Object.freeze([]);
-type CompletionNotice = Readonly<{ tone: 'success' | 'danger'; label: string }>;
+type CompletionNotice = Readonly<{ tone: 'success' | 'warning' | 'danger'; label: string }>;
 
 function completionFailureNotice(error: unknown): CompletionNotice {
-    if (
-        typeof error === 'object'
-        && error !== null
-        && 'code' in error
-        && error.code === 'plugin_collection_conflict'
-    ) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    if (code === 'plugin_collection_outcome_unknown') {
+        return {
+            tone: 'warning',
+            label: 'Task completion could not be confirmed. Refresh tasks to check its status.',
+        };
+    }
+    if (code === 'plugin_collection_conflict') {
         return {
             tone: 'danger',
             label: 'Task changed before it could be completed. Refresh tasks and try again.',

@@ -87,3 +87,14 @@ it('keeps the typed project and task list when the remembered project arrives la
     await fixture.getByText('Task for project-b');
   } finally { await fixture.dispose(); }
 });
+
+it('refreshes an applied completion whose reply was lost', async () => {
+  const { fixture, resolveRemembered } = await mountProjectsTasks();
+  try {
+    await act(async () => resolveRemembered('project-a'));
+    await fixture.press(await fixture.findByRole('button', { name: 'Mark Task for project-a complete' }));
+    await vi.waitFor(() => fixture.getByText('Task completion could not be confirmed. Refresh tasks to check its status.'));
+    await fixture.press(await fixture.getByRole('button', { name: 'Refresh tasks' }));
+    await vi.waitFor(() => fixture.getByText('No open tasks'));
+  } finally { await fixture.dispose(); }
+});
