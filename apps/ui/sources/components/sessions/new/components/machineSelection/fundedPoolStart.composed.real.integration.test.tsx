@@ -1,6 +1,13 @@
 import 'fake-indexeddb/auto';
 import { randomUUID } from 'node:crypto';
 import * as React from 'react';
+import tweetnacl from 'tweetnacl';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
@@ -8,7 +15,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION } from '@happier-dev/pr
 import { renderScreen } from '@/dev/testkit';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { buildManagedMachineAcquireInput } from '@/components/settings/machines/managed/managedMachineCreation';
 import { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { refreshMachinePools, resolveMachinePool } from '@/sync/ops/machinePools';
@@ -25,7 +32,12 @@ import { registerManagedMachineRoutes } from '../../../../../../../server/source
 import { homeGuestCliEnv } from '../../../../../../../server/sources/app/workers/hostedE2bWeb.testkit';
 import { db } from '../../../../../../../server/sources/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../../../server/sources/testkit/lightSqliteHarness';
-import { plainPrivateLabel } from '../../../../../../../server/sources/testkit/privateLabelFixture';
+import { plainPrivateLabel, prepareCurrentE2eePrivateLabelForAccount } from '../../../../../../../server/sources/testkit/privateLabelFixture';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../../../../server/sources/testkit/accountEncryption';
+import { inReadSnapshot } from '../../../../../../../server/sources/storage/inTx';
+import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '../../../../../../../server/sources/app/encryption/savedSecretRecipientEnvelopeCensus';
+import { registerAccountEncryptionRoutes } from '../../../../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { readManagedEnrollmentAccessInTx } from '../../../../../../../server/sources/app/machines/managed/restrictedControllerEnrollment';
 import { resolveSandboxResourceTier } from '../../../../../../../server/sources/app/sandboxes/sandboxLedger';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -111,15 +123,23 @@ it.each([true, false])('uses held Guard state only when the target Home supports
 }, 60_000);
 
 it.each([
-    { payer: 'personal', otherHome: false },
-    { payer: 'team', otherHome: false },
-    { payer: 'team', otherHome: true },
-] as const)('starts a $payer Preset through each Pool and reloads the draft (other Home: $otherHome)', async ({ payer, otherHome }) => {
-    const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain', plan: 'pro', planSource: 'admin' } });
+    { mode: 'plain', payer: 'personal', otherHome: false },
+    { mode: 'plain', payer: 'team', otherHome: false },
+    { mode: 'plain', payer: 'team', otherHome: true },
+    { mode: 'e2ee', payer: 'personal', otherHome: false },
+] as const)('starts a $payer Preset through each Pool on a $mode Account and reloads the draft (other Home: $otherHome)', async ({ mode, payer, otherHome }) => {
+    const recoverySecret = mode === 'e2ee' ? tweetnacl.randomBytes(32) : null;
+    const binding = recoverySecret ? createSignedAccountContentBinding(
+        tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey,
+        tweetnacl.sign.keyPair.fromSeed(recoverySecret),
+    ) : undefined;
+    const { id: accountId } = await db.account.create({ data: { ...binding, encryptionMode: mode, plan: 'pro', planSource: 'admin' } });
+    if (recoverySecret) await enrollE2eeFixtureAccount(accountId, recoverySecret);
     const team = payer === 'team' ? await db.team.create({ data: { name: 'Paying Team', paidSeats: 2 } }) : null;
     if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId, role: 'member' } });
     const app = createAuthenticatedTestApp();
     const online = new Set<string>();
+    registerAccountEncryptionRoutes(app);
     registerMachinePresetRoutes(app);
     registerManagedMachineRoutes(app);
     registerMachinePoolRoutes(app, { io: { in: () => ({ fetchSockets: async () => [...online].map(machineId =>
@@ -136,8 +156,9 @@ it.each([
         name: 'Same preset ID on the wrong Home', owner: { kind: 'account', accountId: otherAccountId },
         launch: { name: 'Wrong box', provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, choices: {} } });
     const home = await serveActionHomes({
-        homes: [{ key: 'pool', serverUrl, serverIdentityId: homeId, accountId, currentAccount: true,
-            settings: { managedMachineCreationEnabled: true } }, ...(otherHome ? [{ key: 'composer',
+        homes: [{ key: 'pool', serverUrl, serverIdentityId: homeId, accountId, currentAccount: true, accountMode: mode,
+            ...(recoverySecret ? { credentials: { token: createServedHomeAccountToken(accountId, true),
+                secret: encodeBase64(recoverySecret) } } : { settings: { managedMachineCreationEnabled: true } }) }, ...(otherHome ? [{ key: 'composer',
             serverUrl: 'https://composer-pool.test', serverIdentityId: otherHomeId, accountId: otherAccountId, currentAccount: true,
             settings: { managedMachineCreationEnabled: true } }] : [])],
         route: async request => {
@@ -150,7 +171,7 @@ it.each([
                 return undefined;
             }
             if (!request.accountId || (request.method !== 'GET' && request.method !== 'POST')) return undefined;
-            const response = await inject(request.method, request.path, request.accountId, request.body as object | undefined);
+            const response = await inject(request.method, request.url.pathname + request.url.search, request.accountId, request.body as object | undefined);
             return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
         },
     });
@@ -159,12 +180,27 @@ it.each([
     const selectedHomeId = otherHome ? otherHomeId : homeId;
     const scope = { accountId, serverId };
     try {
-        const funding = { kind: 'home', size: team ? 'standard' : 'small', ...(team ? { teamId: team.id } : {}) };
+        const funding = { kind: 'home', size: team ? 'standard' : 'small', ...(team ? { teamId: team.id } : {}) } as const;
+        const content = { v: 1, name: 'Cloud box', funding } as const;
+        const contentRoot = recoverySecret ? deriveAccountContentRootV2(recoverySecret) : null;
+        const stored = contentRoot
+            ? await sealManagedMachinePresetContentV1({ mode: 'e2ee', presetId, homeId, content, randomBytes: tweetnacl.randomBytes,
+                actor: { accountId, readXWingPublicKey: () => deriveAccountXWingDraft11PublicKey(contentRoot),
+                    sealOwnDataKey: async dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                        contentRoot, purpose: 'machine-preset', dataKey, randomBytes: tweetnacl.randomBytes,
+                })) },
+                recipientCensus: (await inReadSnapshot(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
+                    ownerAccountId: accountId,
+                }))).recipients })
+            : sealManagedMachinePresetContentV1({ mode: 'plain', presetId, content });
         const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId },
-            contentEncryptionMode: 'plain', content: { t: 'plain', v: { v: 1, name: 'Cloud box', funding } }, recipients: [] });
+            contentEncryptionMode: mode, ...stored });
         expect(saved.statusCode, saved.body).toBe(200);
         const createPool = async (name: string) => {
-            const result = await post('/v1/machines/pools/create', { poolId: randomUUID(), name: plainPrivateLabel(name),
+            const poolId = randomUUID();
+            const label = mode === 'e2ee' ? await prepareCurrentE2eePrivateLabelForAccount(accountId,
+                { entity: 'machine_pool', field: 'name', id: poolId }, name) : plainPrivateLabel(name);
+            const result = await post('/v1/machines/pools/create', { poolId, name: label,
                 members: [{ presetId, priorityTier: 0, enabled: true, maximumMachines: 1, sessionsPerMachine: 1 }] });
             expect(result.statusCode, result.body).toBe(200);
             return result.json<{ pool: { id: string } }>().pool.id;
@@ -177,11 +213,12 @@ it.each([
         const choose = async (poolId: string) => {
             const draftId = randomUUID();
             const chosen = vi.fn<ManagedMachineUse>();
+            const dismiss = vi.fn();
             function Picker() {
                 const pool = useMachinePoolSelection({ requestKey: draftId, onResolved: noop });
                 return <NewSessionMachineSelectionContent groups={groups} poolGroups={poolGroups} selectedMachine={null}
                     selectedServerId={selectedServerId} onSelectMachine={noop} onSelectScopedMachine={noop} recentMachines={none} favoriteMachines={none}
-                    onSelectPool={pool.selectPool} poolSelectionStatus={pool.status} onDismissPoolSelection={pool.cancelPendingSelection}
+                    onSelectPool={pool.selectPool} poolSelectionStatus={pool.status} onDismissPoolSelection={() => { dismiss(); pool.cancelPendingSelection(); }}
                     onSelectManagedMachine={chosen} testIdPrefix="funded" maxHeight={400} showSearch={false} />;
             }
             const screen = await renderScreen(<Picker />);
@@ -193,11 +230,12 @@ it.each([
                         node.props.testID === `funded-managed-machine:${homeId}:cloud:${team.id}`);
                     await vi.waitFor(() => expect(genericOffer()).not.toBeNull());
                     expect(presetRows()).toHaveLength(0);
-                } else {
+                } else if (mode === 'plain') {
                     await vi.waitFor(() => expect(presetRows().length).toBeGreaterThan(0));
                 }
                 await screen.pressByTestIdAsync(`funded-pool-option:${serverId}:${poolId}`);
-                await vi.waitFor(() => expect(chosen).toHaveBeenCalledOnce());
+                await vi.waitFor(() => expect(dismiss).toHaveBeenCalledOnce());
+                expect(chosen).toHaveBeenCalledOnce();
                 const managedMachineSelection = chosen.mock.calls[0]![0];
                 expect(chosen.mock.calls[0]![2]).toBe(serverId);
                 expect(managedMachineSelection.selection).toMatchObject({ homeId, id: presetId, poolId });
@@ -213,32 +251,45 @@ it.each([
             if (!input) throw new Error('Expected the reloaded draft to produce acquire input');
             return input;
         };
-        const start = async (input: Awaited<ReturnType<typeof choose>>) => {
+        const start = async (input: Awaited<ReturnType<typeof choose>>, pressed = true) => {
             const requestId = randomUUID();
             const originalActionEnvelope = { v: 1 as const, requestId, input: JSON.parse(JSON.stringify(input)) };
             return post('/v1/machines/managed/controller/admit', {
-                input, requestId, continuationPresent: false, originalActionEnvelope,
+                input, requestId, continuationPresent: false, ...(pressed ? { originalActionEnvelope } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
             });
         };
         const assertStart = async (reply: Awaited<ReturnType<typeof start>>, poolId: string) => {
             expect(reply.statusCode, reply.body).toBe(200);
             const { id } = reply.json<{ machine: { id: string } }>().machine;
-            expect(await db.managedMachine.findUniqueOrThrow({ where: { id } })).toMatchObject({ machinePoolId: poolId, presetId });
+            const row = await db.managedMachine.findUniqueOrThrow({ where: { id } });
+            expect(row).toMatchObject({ machinePoolId: poolId, presetId });
+            if (mode === 'e2ee') {
+                expect(await inReadSnapshot(tx => readManagedEnrollmentAccessInTx(tx, row))).toMatchObject({
+                    accessClass: 'restricted', controllerPairingAllowed: false, unattendedSignIn: null,
+                });
+            }
             const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: id } });
             expect(lease).toMatchObject({ accountId, teamId: team?.id ?? null, resourceTier: resolveSandboxResourceTier(funding.size), status: 'reserved' });
             expect(lease.includedReservedCredits).toBeGreaterThan(0);
             return id;
         };
 
-        const buildId = await assertStart(await start(await choose(buildPool)), buildPool);
+        const buildInput = await choose(buildPool);
+        if (mode === 'e2ee') {
+            expect((await start(buildInput, false)).json()).toMatchObject({ code: 'acquisition_disabled' });
+        }
+        const buildId = await assertStart(await start(buildInput), buildPool);
         // The vendor/daemon boundary reports a ready computer for Build. No hosted worker is started.
-        const ready = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}', active: true } });
+        const ready = await db.machine.create({ data: { id: randomUUID(), accountId, metadata: '{}', active: true,
+            ...(mode === 'e2ee' ? { accessClass: 'restricted' } : {}) } });
         await db.managedMachine.update({ where: { id: buildId }, data: { enrolledMachineId: ready.id, creationState: 'active', allocation: 'bound',
             observation: { observedAt: 1, availability: 'present', power: 'running', storage: 'retained' } } });
         online.add(ready.id);
         const resolve = (poolId: string) => post('/v1/machines/pools/resolve', { poolId, requestKey: randomUUID() });
-        expect((await resolve(buildPool)).json()).toMatchObject({ kind: 'resolved', machineId: ready.id });
+        expect((await resolve(buildPool)).json()).toMatchObject(mode === 'e2ee'
+            ? { kind: 'unavailable', reason: 'maximum_reached' }
+            : { kind: 'resolved', machineId: ready.id });
 
         const testInput = await choose(testPool);
         const testId = await assertStart(await start(testInput), testPool);

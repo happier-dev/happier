@@ -176,7 +176,7 @@ export function buildManagedMachineAcquireInput(
         ...(reuse ? { reuse } : {}),
     };
     if (isDeferredManagedMachineAuthorPresetDraft(draft) && draft.presetOrigin.homeFunding) {
-        if (reuse || draft.selection.poolId) return null;
+        if (reuse) return null;
         return { selection: draft.selection, homeFunding: draft.presetOrigin.homeFunding };
     }
     const candidate = isDeferredManagedMachineAuthorPresetDraft(draft)

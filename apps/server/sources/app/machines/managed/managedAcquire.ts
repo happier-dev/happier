@@ -333,7 +333,7 @@ Promise<ManagedAcquireAdmissionResult> {
                 const homeFunding = request.input.homeFunding;
                 if (homeFunding && (!params.homeCreation || params.homeCreation.required || params.hostedPreset
                     || params.homeCreation.agentStart || request.continuationPresent || request.acquisitionMode || request.reuseIdle
-                    || controller || selected.preset.controllerPoolId || request.input.selection.poolId || reuse
+                    || controller || selected.preset.controllerPoolId || reuse
                     || selected.preset.owner.kind !== 'account' || selected.custodianAccountId !== params.requesterAccountId
                     || requester?.encryptionMode !== 'e2ee' || presetContent.content.t !== 'encrypted'
                     || request.input.presetContentOverride || request.input.retention !== undefined
@@ -512,8 +512,8 @@ Promise<ManagedAcquireAdmissionResult> {
                     if (linked.count !== 1) throw new ManagedMachineError('permission_denied');
                     await bindManagedCreationScopeRetentionInTx(tx, row, { kind: 'run', source: { kind: 'workflow_run', runId: request.requestId } });
                 }
-                // Made for a Run or for a Pool's later work: a restricted one could take neither, and would still cost money.
-                if (!params.hostedPreset && (runStart || (reuse || machinePoolId) && !request.continuationPresent && !plainHomeCreation?.agentStart)
+                // A pressed Home rental can belong to a Pool, but Restricted enrollment cannot take its later work.
+                if (!params.hostedPreset && (runStart || (reuse || (machinePoolId && !homeFunding)) && !request.continuationPresent && !plainHomeCreation?.agentStart)
                     && (await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') throw new ManagedMachineError('full_access_required');
                 if (homeStart) await reserveHomeComputerInTx(tx, row.id, homeStart);
                 if (escrowCopy) {

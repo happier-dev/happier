@@ -274,7 +274,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
         throw new Error(result.kind === 'failed' ? result.code : 'preset_not_saved');
     };
     const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null, poolId?: string) => {
-        if (making.current || !binding.isCurrent() || (offer?.encrypted && poolId)) return;
+        if (making.current || !binding.isCurrent()) return;
         making.current = true;
         try {
             // Creating the first encrypted Preset requires a key too. Leave the actual rental proof to Start.
@@ -302,7 +302,7 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
             input.onUse?.(createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
                 selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision, ...(poolId ? { poolId } : {}) },
                 presetContentOverride: { content: preset.recipientProjection.content },
-                presetOrigin: { ...managedMachinePresetOrigin(preset, !poolId), name: preset.name } }));
+                presetOrigin: { ...managedMachinePresetOrigin(preset, true), name: preset.name } }));
         } catch {
             if (mounted.current) Modal.alert(t('common.error'), t('cloudComputers.makeFailed'));
         } finally { making.current = false; }
