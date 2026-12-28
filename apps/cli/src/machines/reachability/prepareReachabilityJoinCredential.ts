@@ -13,7 +13,7 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { logger } from '@/ui/logger';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
-import type { MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
+import type { MachineConnectorSecretGrantHostRequest, MachineConnectorSecretMaterializationRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 
 const refuse = (code: string): never => { throw Object.assign(new Error(code), { code }); };
 
@@ -36,7 +36,7 @@ export async function withReachabilityJoinCredential<T>(input: Readonly<{
   context: ActionExecutorContext;
   signal: AbortSignal;
   isCurrent(): Promise<boolean>;
-}>, consume: (grant: Readonly<{ grantRef: string; contentDigest: string; grantRequest: MachineConnectorSecretGrantHostRequest }>) => Promise<T>): Promise<T> {
+}>, consume: (grant: Readonly<{ grantRef: string; contentDigest: string; grantRequest: MachineConnectorSecretMaterializationRequest }>) => Promise<T>): Promise<T> {
   const selected = input.selection.credentialRefs.find(reference => reference.purpose === 'network.join');
   if (!selected) return refuse('needsAuth');
   if (selected.credentialRef.kind !== 'savedSecret') return refuse('credential_unavailable');
@@ -112,7 +112,9 @@ export async function withReachabilityJoinCredential<T>(input: Readonly<{
             installationXWingPublicKey, token: bytes });
         } finally { bytes.fill(0); }
         if (grant.grantRef !== machineSecretGrantSubjectKey(subject)) return refuse('invalid_action_output');
-        return await consume({ grantRef: grant.grantRef, contentDigest, grantRequest: admittedRequest });
+        return await consume({ grantRef: grant.grantRef, contentDigest, grantRequest: {
+          ...admittedRequest, expectedCredential: { kind: 'contentDigest', contentDigest },
+        } });
       } finally {
         try { await remove(); }
         catch (error) {

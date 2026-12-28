@@ -268,21 +268,22 @@ it.each([
     const diagnostic = 'diagnostic' in scenario ? scenario.diagnostic : undefined;
     const socketPath = join(directory, 'admin.sock');
     const configPath = join(directory, 'initial.json');
-    const domain = { ...(dns === 'mismatch'
+    const tunnelId = 'environment-tunnel';
+    const domain = { ...(connectorRetirement === 'none' ? {} : { cloudflarePreparation: { tunnelId, owned: [], dnsOwnership: [] } }), ...(dns === 'mismatch'
         ? { hostname: 'sample.93-184-216-34.sslip.io', addressKind: 'generatedCaddy' as const }
         : { hostname: 'app.example.test' }), target: repeatedOrdinaryDomain ? { service: 'collector', containerPort: 4318 }
         : collectorTopology ? { kind: 'telemetry' as const } : { service: 'web', containerPort: 8080 },
         healthCheck: { path: '/health', expectStatus: 200 } };
     const connectorSubject = { v: 1 as const, kind: 'connectorToken' as const, machineId: 'receiver',
         installationId: 'receiver-installation', provider: { kind: 'builtin' as const, id: 'cloudflareNamed' as const },
-        connectorId: 'environment-tunnel' };
+        connectorId: tunnelId };
     // Fixture Home issued this opaque reference. Native consumers must retain
     // it verbatim, not reconstruct it from caller operands.
     const connector = { tunnelId: connectorSubject.connectorId, networkName: 'environment_default',
         grantRef: machineSecretGrantSubjectKey(connectorSubject),
         connector: { imageRef: 'cloudflare/cloudflared:2026.10.0', version: '2026.10.0' } };
     const tokenPath = '/etc/cloudflared/happier-environment-tunnel.token';
-    const token = 'private-minted-connector-token', unrelated = 'another-environment-token';
+    const token = Buffer.from(JSON.stringify({ a: 'fixture-account', t: tunnelId, s: 'c2VjcmV0' })).toString('base64'), unrelated = 'another-environment-token';
     if (connectorRetirement !== 'none') {
         connectorFs.directory = join(directory, 'cloudflared');
         await mkdir(connectorFs.directory, { mode: 0o700 });

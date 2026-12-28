@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { environmentSecretMarkFixture, machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import axios, { AxiosError } from 'axios';
 import nacl from 'tweetnacl';
@@ -617,6 +618,7 @@ describe('installed Environment secret launch reader', () => {
             (await import('@happier-dev/protocol/deployments/machineSecretGrantV1')).machineSecretGrantSubjectKey(subject);
         vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mockReturnValue(fixture.installed);
         const material = await reader.materializeMachineConnectorSecretGrantForHost({ ...base, hostMachineId: 'receiver',
+            expectedCredential: { kind: 'contentDigest', contentDigest: createHash('sha256').update(bytes).digest('hex') },
             hostInstallationId: fixture.installed.installationId, context: { ...request.context, externalActionExecutionAuthorization: target }, grantRef });
         expect(material.bytes).toEqual(bytes);
         material.dispose();
@@ -716,9 +718,12 @@ describe('installed Environment secret launch reader', () => {
         const tokenBytes = new TextEncoder().encode('\uFEFFconnector-custody-sentinel');
         const written = await reader.writeMachineConnectorSecretGrantForHost({ ...connectorRequest,
             installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey, token: tokenBytes });
+        const acquisition = { ...connectorRequest, expectedCredential: {
+            kind: 'contentDigest' as const, contentDigest: createHash('sha256').update(tokenBytes).digest('hex'),
+        } };
         const beforeAcquisition = { requests: boundary.mock.calls.length, admissions,
             identities: vi.mocked(installationStore.readInstallationIdentityIfExistsSync).mock.calls.length };
-        const material = await reader.materializeMachineConnectorSecretGrantForHost({ ...connectorRequest, grantRef: written.grantRef });
+        const material = await reader.materializeMachineConnectorSecretGrantForHost({ ...acquisition, grantRef: written.grantRef });
         expect(material.bytes).toEqual(tokenBytes);
         expect(boundary.mock.calls.length - beforeAcquisition.requests).toBe(1);
         expect(admissions - beforeAcquisition.admissions).toBe(1);
@@ -734,18 +739,19 @@ describe('installed Environment secret launch reader', () => {
         expect(admissions).toBe(beforeAcquisition.admissions + 1);
         // Withdrawal does not restart admitted finite work; a new acquisition
         // still has to pass the current connector owner and HTTP admission.
-        await expect(reader.materializeMachineConnectorSecretGrantForHost({ ...connectorRequest, grantRef: written.grantRef }))
+        await expect(reader.materializeMachineConnectorSecretGrantForHost({ ...acquisition, grantRef: written.grantRef }))
             .rejects.toMatchObject({ code: 'approval_stale' });
         expect(boundary.mock.calls.length).toBe(beforeRetirement);
         material.dispose();
         expect([...material.bytes]).toEqual(new Array(material.bytes.length).fill(0));
         await expect(material.assertCurrent()).rejects.toMatchObject({ code: 'secret_missing' });
         current = true;
-        await expect(reader.materializeMachineConnectorSecretGrantForHost({ ...connectorRequest,
+        await expect(reader.materializeMachineConnectorSecretGrantForHost({ ...acquisition,
             subject: { ...subject, connectorId: 'wrong' }, grantRef: written.grantRef })).rejects.toMatchObject({ code: 'secret_missing' });
         expect(boundary.mock.calls.length).toBe(beforeRetirement);
         const local = new AbortController();
-        const rotated = await reader.materializeMachineConnectorSecretGrantForHost({ ...connectorRequest,
+        const rotated = await reader.materializeMachineConnectorSecretGrantForHost({ ...acquisition,
+            expectedCredential: { kind: 'contentDigest', contentDigest: createHash('sha256').update('rotated-connector-custody-sentinel').digest('hex') },
             signal: local.signal, grantRef: written.grantRef });
         expect(new TextDecoder().decode(rotated.bytes)).toBe('rotated-connector-custody-sentinel');
         expect(boundary.mock.calls.length).toBe(beforeRetirement + 1);
@@ -763,7 +769,7 @@ describe('installed Environment secret launch reader', () => {
         expect(admissions).toBe(beforeCleanup.admissions);
         expect(boundary.mock.calls.length - beforeCleanup.requests).toBe(1);
         current = true;
-        await expect(reader.materializeMachineConnectorSecretGrantForHost({ ...connectorRequest, grantRef: written.grantRef }))
+        await expect(reader.materializeMachineConnectorSecretGrantForHost({ ...acquisition, grantRef: written.grantRef }))
             .rejects.toMatchObject({ code: 'secret_missing' });
         const beforeRefusal = boundary.mock.calls.length;
         await expect(reader.writeMachineConnectorSecretGrantForHost({ ...connectorRequest, context: {},

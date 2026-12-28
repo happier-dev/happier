@@ -15,7 +15,7 @@ import { buildManagedAskSudoersConsoleCommand, buildManagedSudoersSteps } from '
 import { resolveNativePreauthorization } from './nativePreauthorization';
 import { createSudoPasswordResponder, passwordFrame } from './sudoPasswordResponder';
 import { MachineEffectInternalRecordSchema, type MachineEffectInternalRequest } from '../setup/effectInternalProtocol';
-import type { MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
+import type { MachineConnectorSecretMaterializationRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { nativeTailscaledProfile } from '@/daemon/local/services/launch/installedInfrastructureObservation';
 import { notifyInstalledInfrastructureDeclarationChanged } from '@/daemon/local/services/launch/installedInfrastructureDeclarationChanges';
 import { logger } from '@/ui/logger';
@@ -73,7 +73,7 @@ export type MachineElevationDependencies = MachineEffectCliInvocation & Readonly
     emit?: InteractiveSystemTaskContext['emit'];
     spawn?: MachineElevationSpawn;
     /** Exact P21/P42 admitted invocation; keys and material remain inside the elevated child. */
-    connectorSecretGrant?: MachineConnectorSecretGrantHostRequest;
+    connectorSecretGrant?: MachineConnectorSecretMaterializationRequest;
 }>;
 
 function classifyMachineElevation(policy: MachineAdminAccessV1, observation: MachineAdminAccessObservationV1) {

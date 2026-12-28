@@ -57,7 +57,7 @@ import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/p
 import { readMachineElevationReadiness, runElevatedMachineSetupIntent,
     type MachineElevationDependencies } from '@/machines/adminAccess/runElevatedEffect';
 import { resolveMachineEffectCli } from '@/machines/adminAccess/machineEffectCli';
-import type { MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
+import type { MachineConnectorSecretMaterializationRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { projectDeploymentException } from '@/deployments/deploymentFailure';
 import { logger } from '@/ui/logger';
 import type { DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
@@ -569,6 +569,8 @@ export function createOwnServerDomainNative(host: Readonly<{
             const connector = job.cloudflareConnector;
             const settleConnector = async (remove: boolean) => {
                 if (!connector) return;
+                const tunnelId = domain.cloudflarePreparation?.tunnelId;
+                if (tunnelId !== connector.tunnelId) return refuse('target_mismatch');
                 const operationId = job.actionOperationId;
                 if (!operationId) return refuse('operation_unavailable');
                 const setup = host.captureNativeSetup?.();
@@ -576,7 +578,8 @@ export function createOwnServerDomainNative(host: Readonly<{
                 const desired = await setup.readDesired();
                 if (desired.status !== 'ready') return refuse('required_fact_unavailable', { requiredFact: 'machineSetupDesired' });
                 const assertCurrent = async () => { signal.throwIfAborted(); };
-                const grant: MachineConnectorSecretGrantHostRequest = {
+                const grant: MachineConnectorSecretMaterializationRequest = {
+                    expectedCredential: { kind: 'cloudflareTunnel', tunnelId },
                     credentials: host.installedCredentials ?? host.credentials, serverId: job.input.serverId,
                     serverHttpBaseUrl: host.serverHttpBaseUrl, hostMachineId: host.machineId,
                     hostInstallationId: identity.installationId, signal, assertCurrent,

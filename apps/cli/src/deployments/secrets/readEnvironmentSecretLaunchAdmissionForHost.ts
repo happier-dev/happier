@@ -28,6 +28,7 @@ import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/
 import type { OwnServerSecretLaunchAdmission, OwnServerSecretLaunchAdmissionRequest } from '@/deployments/targets/ownServer/ownServerDeploymentHostRuntime';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { matchesConnectorCredential, type ConnectorCredentialExpectation } from './connectorCredentialExpectation';
 import { openMachineSecretGrant, sealMachineSecretGrant } from './machineSecretGrant';
 import { requireSecretsSavedForEnvironment } from './environmentSecretAnchor';
 import { createSecretRecipientProof, type SecretDeliveryContext } from './proveSecretRecipient';
@@ -453,8 +454,12 @@ export async function readMachineConnectorSecretGrantForHost(input: MachineConne
     return { grant, assertCurrent: custody.assertCurrent, release: custody.release };
 }
 
+export type MachineConnectorSecretMaterializationRequest = MachineConnectorSecretGrantHostRequest & Readonly<{
+    expectedCredential: ConnectorCredentialExpectation;
+}>;
+
 /** Host-private P20 protected-file boundary. Installed seeds never leave this owner. */
-export async function materializeMachineConnectorSecretGrantForHost(input: MachineConnectorSecretGrantHostRequest & Readonly<{ grantRef: string }>) {
+export async function materializeMachineConnectorSecretGrantForHost(input: MachineConnectorSecretMaterializationRequest & Readonly<{ grantRef: string }>) {
     const { grant, custody } = await acquireMachineConnectorSecretGrantForHost(input);
     let key: Uint8Array | undefined;
     let bytes: Uint8Array | undefined;
@@ -464,6 +469,7 @@ export async function materializeMachineConnectorSecretGrantForHost(input: Machi
             installationId: input.subject.installationId, installationXWingSeed: key });
         if (content?.kind !== 'connectorToken') return refuse('secret_missing');
         bytes = new TextEncoder().encode(content.token);
+        if (!matchesConnectorCredential(input.expectedCredential, content.token, bytes)) return refuse('secret_missing');
         await custody.assertCurrent();
         const material = bytes;
         return { bytes: material, assertCurrent: custody.assertCurrent,

@@ -775,7 +775,7 @@ describe('one operation-scoped sudo stdin hand-off', () => {
             prompt: async () => ({ password: 'one-use-password' }),
             connectorSecretGrant: { credentials: { token: 'transport-token' }, context: { operationAcceptance: { operationId: 'other-operation' } },
                 signal: new AbortController().signal, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
-                hostMachineId: 'machine-a', hostInstallationId: 'install-a', subject, async assertCurrent() {} },
+                hostMachineId: 'machine-a', hostInstallationId: 'install-a', subject, expectedCredential: { kind: 'contentDigest', contentDigest: 'a'.repeat(64) }, async assertCurrent() {} },
         });
         expect(result).toMatchObject({ outcome: 'not_applied', reasonCode: 'denied' });
         expect(f.launches).toEqual([]);
@@ -856,7 +856,7 @@ describe('one operation-scoped sudo stdin hand-off', () => {
             connectorSecretGrant: { credentials: { token }, context: { operationAcceptance: { operationId: 'operation' },
                 externalActionExecutionAuthorization: carrier },
                 signal: controller.signal, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
-                hostMachineId: 'machine-a', hostInstallationId: 'install-a', subject,
+                hostMachineId: 'machine-a', hostInstallationId: 'install-a', subject, expectedCredential: { kind: 'contentDigest', contentDigest: 'a'.repeat(64) },
                 async assertCurrent() {},
             },
         }).then(result => { finished = true; return result; });

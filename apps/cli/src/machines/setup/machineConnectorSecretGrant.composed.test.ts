@@ -81,8 +81,11 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
         await chmod(identityFile, 0o600);
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'owner' })), 'base64url')}.signature`;
         let context: ActionExecutorContext = { operationAcceptance: { operationId: 'operation', accept() {} } };
+        const tunnelId = 'c55a2b27-c531-4cfd-872c-e15746ac453c';
+        const tunnel = authority === 'teardown';
         const subject = { v: 1 as const, kind: 'connectorToken' as const, machineId: 'machine', installationId: 'installation',
-            provider: { pluginId: 'example.network', localId: 'connector' }, connectorId: 'connector' };
+            provider: tunnel ? { kind: 'builtin' as const, id: 'cloudflareNamed' as const }
+                : { pluginId: 'example.network', localId: 'connector' }, connectorId: tunnel ? tunnelId : 'connector' };
         let current = true, inChild = false, installedReads = 0, retireOnRead = false;
         let parentAdmissions = 0, connectorAdmissions = 0;
         let retirementPacket: ReturnType<typeof WorkspaceSyncSourceExecutionV1Schema.parse> | undefined;
@@ -126,7 +129,12 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
             },
         } satisfies MachineConnectorSecretGrantHostRequest;
         let stored: ReturnType<typeof sealMachineSecretGrant> | undefined;
-        const secrets = ['\uFEFFfirst-connector-secret', 'rotated-connector-secret'] as const;
+        const secrets = ['\uFEFFfirst-connector-secret', 'rotated-connector-secret'].map(secret => tunnel
+            ? Buffer.from(JSON.stringify({ a: 'fixture-account', t: tunnelId, s: Buffer.from(secret).toString('base64') })).toString('base64')
+            : secret);
+        const expectation = (secret: string) => tunnel
+            ? { kind: 'cloudflareTunnel' as const, tunnelId }
+            : { kind: 'contentDigest' as const, contentDigest: createHash('sha256').update(secret).digest('hex') };
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const { proof, ...body } = config.data;
             expect(config.url).toBe('https://home.test/v1/deployments/machines/machine/connector-secret-grant');
@@ -186,7 +194,7 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
             passwordlessSudoToRoot: 'allowed', managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } };
         const deps = { installationId: 'installation', installedCli: '/opt/happier/current/happier',
             readPolicy: async () => ({ version: 1 as const, mode: 'preauthorized' as const }), observe: async () => observation,
-            verifyCurrent: async () => { parentAdmissions += 1; return current; }, spawn, connectorSecretGrant: request,
+            verifyCurrent: async () => { parentAdmissions += 1; return current; }, spawn, connectorSecretGrant: { ...request, expectedCredential: expectation(secrets[0]!) },
             emit: event => { outward.push(event); },
         } satisfies MachineElevationDependencies;
         const path = join(parent, 'connector.token');
@@ -239,7 +247,14 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
         const removed = await lstat(path);
         await unlink(path);
         if (removed.nlink === 1) protectedFs.ownership.delete(removed.ino.toString());
+        const differentSelection = { ...deps, connectorSecretGrant: { ...request, expectedCredential: tunnel
+            ? { kind: 'cloudflareTunnel' as const, tunnelId: '029c97bd-984e-462d-bea2-398fbbc301db' }
+            : expectation(secrets[1]!) } };
+        const mismatched = await checkElevatedMachineSetupPlan({ ...input, basis, steps }, differentSelection);
+        expect(mismatched?.nativeFacts[0]).toMatchObject({ status: 'unavailable', reason: 'required_fact_unavailable' });
+        await expect(lstat(path)).rejects.toMatchObject({ code: 'ENOENT' });
         for (const [index, secret] of secrets.entries()) {
+            deps.connectorSecretGrant.expectedCredential = expectation(secret);
             if (index) await writeMachineConnectorSecretGrantForHost({ ...request, installationXWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).xWingPublicKey,
                 token: new TextEncoder().encode(secret) });
             const plan = await checkElevatedMachineSetupPlan({ ...input, basis, steps }, deps);
@@ -302,7 +317,7 @@ describe.runIf(process.platform !== 'win32')('Machine connector grant through th
                 target, installationId: job.installationId, privateKey: keys.secretKey, rootAdmitted: true,
                 forwardedDeploymentChild: job, deploymentChildExecution: retirementPacket });
             if (!carrier) throw new Error('Expected admitted final Domain retirement');
-            removalDeps = { ...deps, connectorSecretGrant: { ...request, deploymentChild: job,
+            removalDeps = { ...deps, connectorSecretGrant: { ...deps.connectorSecretGrant, deploymentChild: job,
                 context: { ...context, externalActionExecutionAuthorization: carrier } } };
         }
         const removal = await checkElevatedMachineSetupPlan({ ...input, basis, steps: removalSteps }, removalDeps);

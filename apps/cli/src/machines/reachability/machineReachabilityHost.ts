@@ -746,6 +746,9 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
               steps: [file], signal: deps.context.signal }, elevation);
             if (stagingCheck.outcome !== 'checked') return refuseMembershipElevation(stagingCheck);
             const staged = stagingCheck.plan;
+            if (staged.nativeFacts.some(fact => fact.status === 'unavailable' && fact.reason === 'required_fact_unavailable')) {
+              return refuse('credential_unavailable');
+            }
             if (staged.nativeFacts.some(fact => fact.facts.present === true && fact.status !== 'satisfied')) return refuse('foreign_effect_conflict');
             const fileAlreadyPresent = staged.nativeFacts.some(fact => fact.facts.present === true);
             let fileMayExist = fileAlreadyPresent;
