@@ -52,6 +52,25 @@ function studioFixture(width: number) {
         retry: root.querySelector<HTMLButtonElement>('#retry')! };
 }
 
+it.each(['comment', 'view', 'edit'] as const)('shows the effective Studio controls for %s access', async access => {
+    const { root, artifact, context, discussions } = studioFixture(1440);
+    await act(() => mountDesignPageFixture({
+        ...context,
+        hostApi: {
+            async executeAction(id: string) {
+                if (id === 'artifact.get') return { artifact: { ...artifact, access } };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === 'discussion.list') return discussions;
+                throw new Error(id);
+            },
+        },
+    }));
+    const canvas = root.querySelector('[aria-label="Design canvas"]');
+    expect(canvas?.hasAttribute('data-readonly')).toBe(access !== 'edit');
+    const copy = [...root.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Copy to');
+    expect(Boolean(copy)).toBe(access !== 'edit');
+});
+
 it.each(['work', 'preview', 'signed-in link'] as const)('mounts a full-height phone canvas at 390px for %s', async origin => {
     const { root, artifact, context, discussions } = studioFixture(390);
     const frozen = origin === 'preview';
