@@ -2377,8 +2377,10 @@ describe('saved queries in the Databases catalogue', () => {
     expect(await page.getByText('ready')).toBeTruthy();
   });
 
-  it('lets the rail advance using only its connection’s saved-query pages', async () => {
+  it.each([false, true])('lets the rail advance using only its connection’s saved-query pages (focus moved: %s)', async (moveFocus) => {
     const calls: unknown[] = [];
+    let finishPage!: () => void;
+    const pending = new Promise<void>(resolve => { finishPage = resolve; });
     const query = {
       ownerAccountId: owner, rowId: 'owner-query:1', queryId: 'owner-query', revision: 1,
       label: 'Matching query', connectionRef, visibility: 'private', status: 'draft', access: 'owner',
@@ -2387,20 +2389,39 @@ describe('saved queries in the Databases catalogue', () => {
     const { page, consoleReads } = await mountConsole({ sql: '', readRailPage: async (input): Promise<JsonValue> => {
       calls.push(input);
       const { cursor } = input;
-      return cursor === undefined
-        ? { queries: [], nextCursor: 'second' }
-        : { queries: [query] };
+      if (cursor === undefined) return { queries: [], nextCursor: 'second' };
+      await pending;
+      return { queries: [query] };
     } });
     expect.soft(consoleReads()).toBe(0);
     const current = [...document.querySelectorAll('[role="button"][aria-current="page"]')];
     expect.soft(current.map(row => row.getAttribute('aria-label') ?? row.textContent)).toContain('Console');
     expect(calls).toEqual([{ connectionRef }]);
     expect(await page.queryByText('Other connection')).toBeUndefined();
-    await act(async () => page.press(await page.getByRole('button', { name: 'More saved queries' })));
-    await settle();
-    expect(calls).toEqual([{ connectionRef }, { connectionRef, cursor: 'second' }]);
-    expect(await page.getByRole('button', { name: 'Matching queryDraft · revision 1' })).toBeTruthy();
-    expect(await page.queryByRole('button', { name: 'More saved queries' })).toBeUndefined();
+    const more = [...document.querySelectorAll<HTMLElement>('[role="button"]')]
+      .find(button => button.textContent === 'More saved queries')!;
+    const consoleRow = current.find(row => (row.getAttribute('aria-label') ?? row.textContent) === 'Console');
+    const outside = document.body.appendChild(document.createElement('button'));
+    try {
+      await act(async () => {
+        more.focus();
+        more.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        more.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+        // jsdom does not synthesize the browser's Enter activation on a native button.
+        if (more instanceof HTMLButtonElement) more.click();
+      });
+      await settle();
+      expect(calls).toEqual([{ connectionRef }, { connectionRef, cursor: 'second' }]);
+      expect(document.activeElement).toBe(more);
+      if (moveFocus) outside.focus();
+      await act(async () => finishPage());
+      await settle();
+      expect(await page.getByRole('button', { name: 'Matching queryDraft · revision 1' })).toBeTruthy();
+      expect(await page.queryByRole('button', { name: 'More saved queries' })).toBeUndefined();
+      expect(document.activeElement).toBe(moveFocus ? outside : consoleRow);
+    } finally {
+      outside.remove();
+    }
   });
 
   it('offers an earlier Verified revision after a newer Draft and opens its exact Console destination', async () => {
