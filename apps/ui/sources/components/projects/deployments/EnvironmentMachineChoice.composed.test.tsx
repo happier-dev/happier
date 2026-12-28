@@ -293,9 +293,9 @@ it.each(['unknown', 'unavailable', 'offline-target'] as const)('keeps unknown ho
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });
 
-it.each(['satisfied', 'drifted'] as const)('uses the reviewed Docker %s fact after a confirmed setup need', async status => {
-  const serverId = await homes.addHome({ name: 'Host facts', serverUrl: `https://deploy-host-${status}.test`,
-    accountId: 'alice', serverIdentityId: `srv_${(status === 'satisfied' ? '1' : '2').repeat(32)}`, currentAccount: true });
+it.each(['satisfied', 'drifted', 'changed elsewhere'] as const)('uses the reviewed Docker %s fact after a confirmed setup need', async status => {
+  const serverId = await homes.addHome({ name: 'Host facts', serverUrl: `https://deploy-host-${status.replace(' ', '-')}.test`,
+    accountId: 'alice', serverIdentityId: `srv_${({ satisfied: '1', drifted: '2', 'changed elsewhere': '3' }[status]).repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
   const ref = DEPLOY_HOST_DOCKER_ITEM.selection.ref;
@@ -310,6 +310,7 @@ it.each(['satisfied', 'drifted'] as const)('uses the reviewed Docker %s fact aft
   native.rpc.mockImplementation(async (request: { method: string }) => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
     ? projection : { ok: false, code: 'unsupported' });
   const modes: unknown[] = [];
+  let setupRevision = 0;
   try {
     storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0,
       nextRetryAt: null, lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
@@ -319,9 +320,11 @@ it.each(['satisfied', 'drifted'] as const)('uses the reviewed Docker %s fact aft
         if (!('targets' in input)) throw new Error('Expected the production combined Plan request');
         const target = input.targets[0]!;
         modes.push(target.mode);
+        const desiredRevision = setupRevision;
+        if (status === 'changed elsewhere') setupRevision = 1;
         return { targets: [{ homeId: target.homeId, machineId: target.machineId, plan: {
-          desiredRevision: 0, sources: target.sources ?? [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }], exclusions: [],
-          support: [{ sourceIndex: 0, itemIndex: 0, status: target.mode === 'effects' ? status : 'drifted' }],
+          desiredRevision, sources: target.sources ?? [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }], exclusions: [],
+          support: [{ sourceIndex: 0, itemIndex: 0, status: target.mode === 'effects' && status === 'satisfied' ? 'satisfied' : 'drifted' }],
           ...(target.mode === 'effects' ? { recipePlans: [] } : {}),
         } }], review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] } };
       } });
@@ -343,6 +346,18 @@ it.each(['satisfied', 'drifted'] as const)('uses the reviewed Docker %s fact aft
       await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.hostSetup.prepare')?.props.disabled).toBe(false));
       await screen.pressByTestIdAsync('project-deployments.draft.hostSetup.prepare');
       await waitForHomeGovernance(() => expect(modes).toEqual([undefined, 'effects']));
+      if (status === 'changed elsewhere') {
+        // The Machine's setup moved on since this draft read it: Retry reads it again, and the next Review holds.
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.hostSetup.failed.retry')).not.toBeNull());
+        await screen.pressByTestIdAsync('project-deployments.draft.hostSetup.failed.retry');
+        await waitForHomeGovernance(() => {
+          expect(modes).toEqual([undefined, 'effects', undefined]);
+          expect(screen.findByTestId('project-deployments.draft.hostSetup.failed')).toBeNull();
+        });
+        await act(async () => screen.findAllByType(SoftwareInputFields)[0]!.props.onPatch({ daemonConfig: {} }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.hostSetup.prepare')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('project-deployments.draft.hostSetup.prepare');
+      }
       await waitForHomeGovernance(() => {
         if (status === 'satisfied') {
           expect(screen.findByTestId('project-deployments.draft.hostSetup')).toBeNull();

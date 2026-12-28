@@ -2493,7 +2493,14 @@ export const DeploymentEnvironmentDraft = React.memo(
               onReplan={() => { void host.review(); }} />
           </> : !onPlatform && host.setup && host.prepared?.ok === false ? awayMachine ? null : (
             <AttentionBanner testID="project-deployments.draft.hostSetup.failed" tone="warning" title={t('machinePresets.setup.title')}
-              description={describeMachineSetupPlanFailure(host.prepared, machineName)} />
+              description={describeMachineSetupPlanFailure(host.prepared, machineName)}
+              action={{ label: t('common.retry'), display: 'secondary', testID: 'project-deployments.draft.hostSetup.failed.retry',
+                loading: host.reviewing, onPress: () => {
+                  // Another review of a setup that changed elsewhere needs the Machine's present one; anything else reviews again.
+                  if (host.prepared?.ok === false && host.prepared.errorCode === 'plan_changed' && props.lifetime && chosen)
+                    refreshHostReadiness(props.lifetime, chosen.id);
+                  else void host.review();
+                } }} />
           ) : null}
     </>;
     const buildOptions: readonly SegmentedChoiceOption<'compose' | 'railpack'>[] = [
