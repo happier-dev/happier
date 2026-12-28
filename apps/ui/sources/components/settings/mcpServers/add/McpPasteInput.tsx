@@ -198,9 +198,9 @@ export function McpPasteInput(props: Readonly<{
   const { execute, approval } = props.execution;
   const { store } = props.draft;
   const { text, preview, previewText, answers, rules, busy, error, added } = React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const setText = React.useCallback((next: string) => store.update(state => state.text === next ? state : ({
-    // A changed document is a new import, not a retry of the earlier Secret receipt.
-    ...state, text: next, retained: {}, added: false, error: null, ...(!next.trim() ? { preview: null, previewText: null } : {}),
+  const setText = React.useCallback((next: string, preserveAnswers = false) => store.update(state => state.text === next ? state : ({
+    ...state, text: next, answers: preserveAnswers ? state.answers : EMPTY_MCP_PASTE_ANSWERS,
+    retained: {}, added: false, error: null, ...(!next.trim() ? { preview: null, previewText: null } : {}),
   })), [store]);
   const catalog = useSavedSecretCatalog({ scope: props.draft.current ? props.scope : null });
   const secrets = useSavedSecretNames(catalog.entries);
@@ -237,7 +237,7 @@ export function McpPasteInput(props: Readonly<{
     ? state : ({ ...state, answers: { ...state.answers, fields: { ...state.answers.fields, [inputId]: value } } })), [store]);
   const flipTransport = React.useCallback((name: string, transport: 'http' | 'sse') => {
     const next = withMcpPasteServerTransport(store.getSnapshot().text, name, transport);
-    if (next !== null) setText(next);
+    if (next !== null) setText(next, true);
   }, [store, setText]);
   const projection = React.useMemo(() => projectReachOnMachines(rules, props.places.machines as readonly ReachMachine[], undefined, props.places.workspaceRefs),
     [rules, props.places.machines, props.places.workspaceRefs]);

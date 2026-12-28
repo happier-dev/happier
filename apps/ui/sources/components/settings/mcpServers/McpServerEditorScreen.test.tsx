@@ -1974,6 +1974,51 @@ describe('McpServerEditorScreen', () => {
     expect(text).toContain('2. capabilities.mcpAdd.detail.nextSignIn');
   });
 
+  it.each(['named input', 'header row'] as const)('requires a new %s answer after replacing a Paste document', async (kind) => {
+    const named = kind === 'named input';
+    const originalName = 'weather';
+    const replacementName = named ? 'observations' : originalName;
+    const document = (name: string, region: string) => JSON.stringify({
+      mcpServers: { [name]: { url: `https://${region}.example.test/mcp`,
+        headers: { 'X-Region': named ? '${input:region}' : '${REGION}' } } },
+      ...(named ? { inputs: [{ id: 'region', description: `Region for ${name}` }] } : {}),
+    });
+    const screen = await renderEditorScreen({
+      addModal: true, addMode: 'paste', installLink: document(originalName, 'first'),
+    });
+    await measureAddStage(screen);
+    const inputId = (name: string) => named ? 'mcp.add.paste.field.region' : `mcp.add.paste.server.${name}.header.row.0.value`;
+    const add = () => screen.findAllByTestId('mcp.add.paste.add')
+      .find(node => typeof node.props.action === 'function')!;
+    await waitForPasteResult(screen, inputId(originalName));
+    await typeConfig(screen, inputId(originalName), 'first-region');
+    if (!named) {
+      await leaveConfig(screen, inputId(originalName));
+      const sse = 'mcp.add.paste.server.weather.transport.transport.sse';
+      await act(async () => { screen.pressByTestId(sse); });
+      await vi.waitFor(() => {
+        expect(screen.findAllByTestId(sse).some(node => node.props.accessibilityState?.selected)).toBe(true);
+        expect(add().props.disabled).toBe(false);
+      });
+      expect(configField(screen, inputId(originalName)).props.value).toBe('first-region');
+    }
+    expect(add().props.disabled).toBe(false);
+
+    await typeConfig(screen, 'mcp.add.paste.input', document(replacementName, 'second'));
+    await vi.waitFor(() => {
+      // The preview has caught up with the replacement, even when its row ID stayed the same.
+      expect(add().props.accessibilityHint).not.toBe('capabilities.mcpAdd.paste.addFailed');
+    });
+    expect(configField(screen, inputId(replacementName)).props.value).toBe('');
+    expect(add().props.disabled).toBe(true);
+    await typeConfig(screen, inputId(replacementName), 'second-region');
+    if (!named) await leaveConfig(screen, inputId(replacementName));
+    await act(async () => { screen.pressByTestId('mcp.add.paste.add'); });
+    await vi.waitFor(() => expect(catalogRevision).toBe(4));
+    expect(McpServersSettingsV1Schema.parse(liveMcpSettings).servers.find(server => server.name === replacementName)?.remote)
+      .toMatchObject({ url: 'https://second.example.test/mcp', headers: { 'X-Region': { t: 'literal', v: 'second-region' } } });
+  });
+
   it('offers Done for a duplicate-only Paste preview without claiming one server can be added', async () => {
     const screen = await renderEditorScreen({
       addModal: true,
