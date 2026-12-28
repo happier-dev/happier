@@ -243,11 +243,11 @@ export async function reopenHomeComputerInTx(tx: Tx, input: Readonly<{ accountId
         includeUnusedHolds: true,
         suppliedByTeam,
     });
-    if (!withinDailySpend || !withinComputeProviderLimits(entry, usage.get(entry.id)!)) {
-        throw new SandboxCreditError('spend_limit_reached');
-    }
+    const providerUsage = usage.get(entry.id)!;
+    if (!withinDailySpend || !withinMonthlySpend(entry, providerUsage)) throw new SandboxCreditError('spend_limit_reached');
     return await reserveHostedSandboxLeaseInTx(tx, { ...input, provider: lease.provider,
-        resourceTier: resolveSandboxResourceTier(lease.resourceTier), allowReopenHibernated: true, suppliedByTeam, env });
+        resourceTier: resolveSandboxResourceTier(lease.resourceTier), allowReopenHibernated: true,
+        providerCountReached: !withinComputerCount(entry, providerUsage), suppliedByTeam, env });
 }
 
 /** The key of the provider a computer was made with. It leaves this process only toward that provider. */

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { formatCloudComputerHoursReset } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
 import { t } from '@/text';
 import { buildCloudComputerOffers } from './cloudComputerOffers';
+
+const nowMs = Date.UTC(2026, 11, 24);
 
 const homeId = 'srv_home-a';
 const own = { includedMillicredits: 30_000, availableMillicredits: 24_500 };
@@ -14,7 +17,7 @@ function preset(id: string, funding: { kind: 'home'; size: 'small' | 'standard';
     return createPlainManagedMachinePresetFixture({ id, homeId, revision: 2, name: id, owner: { kind: 'account', accountId: 'me' }, funding, ...over }).opened;
 }
 function build(sources: CloudComputerOffer['sources'], over: Partial<Parameters<typeof buildCloudComputerOffers>[0]> = {}) {
-    return buildCloudComputerOffers({ homeId, homeName: 'Studio', accountId: 'me', presets: [], projectTeamId: null, nowMs: Date.UTC(2026, 11, 24),
+    return buildCloudComputerOffers({ homeId, homeName: 'Studio', accountId: 'me', presets: [], projectTeamId: null, nowMs,
         offer: { sizes: ['small', 'standard'], sources, encrypted: false }, onChoose: () => {}, ...over });
 }
 
@@ -52,6 +55,15 @@ describe('cloud computer offers', () => {
         expect(first?.onSelect).toBeUndefined();
         second?.onSelect?.();
         expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small' }, null, undefined);
+    });
+
+    it.each([false, true])('keeps the Team row disabled when all its hours are held and there is no Home size (encrypted: %s)', encrypted => {
+        const source = { ...acme, includedMillicredits: 0, directTeamProviderSizes: [] };
+        const options = build([source], { offer: { sizes: [], sources: [source], encrypted, encryptedStartReady: false } });
+        expect(options).toHaveLength(1);
+        expect(options[0]).toMatchObject({ id: `managed-machine:${homeId}:cloud:acme`, disabled: true,
+            unavailableText: t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(nowMs) }) });
+        expect(options[0]?.onSelect).toBeUndefined();
     });
 
     it('says that a running computer holds hours, and leads to it where none are left', () => {

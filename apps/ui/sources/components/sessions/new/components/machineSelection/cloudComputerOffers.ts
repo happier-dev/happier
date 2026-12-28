@@ -51,11 +51,12 @@ export function buildCloudComputerOffers(params: Readonly<{
     if (!offer) return [];
     // The smallest offered size makes the hours last longest. A Team's own provider has sizes of its own.
     const sizeOf = (source: CloudComputerSource) => source.directTeamProviderSizes?.[0] ?? offer.sizes[0];
-    const sources = offer.sources.filter(source => sizeOf(source));
+    const sources = offer.sources.filter(source => sizeOf(source) || source.directTeamProviderSizes?.length === 0);
     if (sources.length === 0) return [];
     const base = { homeId, kind: 'cloud' as const, provisionerKind: 'cloud' as const };
     const countsHours = (source: CloudComputerSource) => source.availableMillicredits !== null && !cloudComputerPaidByTeamProviderOnly(source);
-    if (offer.encrypted && offer.encryptedStartReady !== true) return [{ ...base, mark: params.partsFor?.(sizeOf(sources[0]!)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
+    const firstSize = sources.find(source => sizeOf(source));
+    if (firstSize && offer.encrypted && offer.encryptedStartReady !== true) return [{ ...base, mark: params.partsFor?.(sizeOf(firstSize)!).mark, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
         disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }];
     const only = sources.length === 1;
     const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
@@ -72,7 +73,16 @@ export function buildCloudComputerOffers(params: Readonly<{
     });
     const ofProject = (source: CloudComputerSource) => source.team !== undefined && source.team.id === params.projectTeamId;
     return [...sources.filter(ofProject), ...sources.filter(source => !ofProject(source))].flatMap((source): readonly ManagedMachineSelectionOffer[] => {
-        const size = sizeOf(source)!;
+        const size = sizeOf(source);
+        const title = source.team && !only ? cloudComputerName(source) : t('managedMachines.receipt.newCloudComputer');
+        const id = `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}`;
+        const hoursUnavailable = () => t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(params.nowMs) });
+        const stop = (): readonly ManagedMachineSelectionOffer[] => {
+            const stoppable = runningOn(source).map(computer => computer.managedId);
+            return stoppable.length > 0 ? [{ ...base, id: `${id}:stop`, title: t('cloudComputers.stopRunning'),
+                subtitle: t('cloudComputers.stopRunningHint'), onSelect: () => params.onStopRunning?.(stoppable) }] : [];
+        };
+        if (!size) return [{ ...base, id, title, sectionNote: note, disabled: true, unavailableText: hoursUnavailable() }, ...stop()];
         const funding: CloudComputerFunding = { kind: 'home', size, ...(source.team ? { teamId: source.team.id } : {}) };
         const forSource = fundedPresets.filter(candidate => candidate.funding.teamId === funding.teamId);
         const defaultPreset = forSource.find(candidate => candidate.funding.size === size
@@ -87,21 +97,18 @@ export function buildCloudComputerOffers(params: Readonly<{
                 : t(params.compact || source.purchasedMillicredits ? 'cloudComputers.hoursLeftShort' : 'cloudComputers.hoursLeft', { hours: formatCloudComputerHours(source.availableMillicredits!) });
             return { ...base, ...params.partsFor?.(choice.size), title,
                 id: preset ? managedMachineSelectionOptionId({ kind: 'preset', homeId, id: preset.id, revision: preset.revision })
-                    : `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}`,
+                    : id,
                 ...(preset ? { presetId: preset.id } : {}),
                 subtitle: [whose, provider, left].filter(Boolean).join(' · ') || undefined,
                 sectionNote: note,
                 ...(cloudComputerHoursUsedUp(payingSource)
-                    ? { disabled: true, unavailableText: [whose, t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(params.nowMs) })].filter(Boolean).join(' · ') }
+                    ? { disabled: true, unavailableText: [whose, hoursUnavailable()].filter(Boolean).join(' · ') }
                     : { onSelect: options => params.onChoose(choice, preset, options?.poolId) }) };
         };
-        const standard = row(funding, defaultPreset, source.team && !only ? cloudComputerName(source) : t('managedMachines.receipt.newCloudComputer'));
+        const standard = row(funding, defaultPreset, title);
         const authored = offer.encrypted ? forSource.flatMap(({ preset, funding: choice }) => preset.setup
             && (offer.sizes.includes(choice.size) || source.directTeamProviderSizes?.includes(choice.size))
             ? [row(choice, preset, preset.name, true)] : []) : [];
-        const stoppable = standard.disabled || authored.some(option => option.disabled) ? runningOn(source).map(computer => computer.managedId) : [];
-        return [standard, ...authored,
-            ...(stoppable.length > 0 ? [{ homeId, kind: 'cloud' as const, provisionerKind: 'cloud' as const, id: `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}:stop`,
-                title: t('cloudComputers.stopRunning'), subtitle: t('cloudComputers.stopRunningHint'), onSelect: () => params.onStopRunning?.(stoppable) }] : [])];
+        return [standard, ...authored, ...(standard.disabled || authored.some(option => option.disabled) ? stop() : [])];
     });
 }

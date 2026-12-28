@@ -268,27 +268,35 @@ function teamProviderHold(maxSeconds: number = HOLD_SECONDS) {
     return { seconds: Math.min(HOLD_SECONDS, maxSeconds), reservedCredits: 0, includedReservedCredits: 0, purchasedHolds: [] };
 }
 
+type TeamProviderMemberHours = Readonly<{ limit: number | null; committed: number }>;
+
 /** Team provider time uses the same standard-hour units as the ledger, without debiting a plan wallet. */
 async function planTeamProviderHoldInTx(tx: Tx, input: Readonly<{
     teamId: string | null; accountId: string; resourceTier: SandboxResourceTier; now: Date; maxSeconds?: number;
+    teamProviderMemberHours?: TeamProviderMemberHours;
 }>) {
     if (input.teamId === null) throw new SandboxCreditError('insufficient_credits');
-    const team = await tx.team.findUniqueOrThrow({ where: { id: input.teamId }, select: { managedDefaults: true } });
-    const { standardHoursPerMemberPerMonth: limit } = readStoredTeamComputeMemberLimit(team.managedDefaults);
+    const { limit, committed } = input.teamProviderMemberHours ?? await readTeamProviderMemberHoursInTx(tx, input.teamId, input.accountId, input.now);
     const hold = teamProviderHold(input.maxSeconds);
     if (limit === null) return hold;
 
-    const usage = await readTeamComputerUsageInTx(tx, input.teamId, input.now, { accountId: input.accountId });
-    const member = usage.get(input.accountId);
-    const committed = (member?.teamProvider ?? 0) + (member?.teamProviderHeld ?? 0);
     const available = Math.floor(limit * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR - committed);
     const seconds = Math.min(hold.seconds, sandboxAwakeSecondsForCredits(available, input.resourceTier));
     if (seconds <= 0) throw new SandboxCreditError('insufficient_credits');
     return { ...hold, seconds };
 }
 
+async function readTeamProviderMemberHoursInTx(tx: Tx, teamId: string, accountId: string, now: Date): Promise<TeamProviderMemberHours> {
+    const team = await tx.team.findUniqueOrThrow({ where: { id: teamId }, select: { managedDefaults: true } });
+    const { standardHoursPerMemberPerMonth: limit } = readStoredTeamComputeMemberLimit(team.managedDefaults);
+    if (limit === null) return { limit, committed: 0 };
+    const member = (await readTeamComputerUsageInTx(tx, teamId, now, { accountId })).get(accountId);
+    return { limit, committed: (member?.teamProvider ?? 0) + (member?.teamProviderHeld ?? 0) };
+}
+
 type HostedSandboxHoldInput = Parameters<typeof planHoldInTx>[1] & Readonly<{
     suppliedByTeam?: boolean;
+    teamProviderMemberHours?: TeamProviderMemberHours;
     alreadyReserved?: boolean;
 }>;
 
@@ -351,6 +359,7 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     resourceTier: SandboxResourceTier;
     now: Date;
     allowReopenHibernated?: boolean;
+    providerCountReached?: boolean;
     suppliedByTeam?: boolean;
     maxSeconds?: number;
     env?: NodeJS.ProcessEnv;
@@ -363,6 +372,8 @@ export async function reserveHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     const resourceTier = existing ? resolveSandboxResourceTier(existing.resourceTier) : input.resourceTier;
     const teamId = existing ? existing.teamId : input.teamId ?? null;
     const reservation = await planHostedSandboxStartInTx(tx, { ...input, teamId, resourceTier, env });
+    if (reservation.kind === 'refused') throw reservation.error;
+    if (input.providerCountReached) throw new SandboxCreditError('spend_limit_reached');
     if (reservation.kind !== 'ready') throw reservation.error;
     const { hold } = reservation;
     return existing
@@ -491,6 +502,14 @@ function runningUsage(lease: Readonly<{ startedAt: Date | null; resourceTier: st
         now.getTime() - Math.max(since.getTime(), lease.startedAt.getTime())) / 1000), lease.resourceTier) : 0;
 }
 
+/** The full commitment of an open member hold counts, even the part that lies in the next month. */
+function teamProviderCommitment(lease: Readonly<{ startedAt: Date | null; resourceTier: string; expiresAt: Date }>,
+    since: Date, now: Date, used: number): number {
+    if (lease.expiresAt <= now) return used;
+    return lease.startedAt ? runningUsage(lease, since, lease.expiresAt)
+        : sandboxCreditsForAwakeSeconds(Math.ceil((lease.expiresAt.getTime() - now.getTime()) / 1000), lease.resourceTier);
+}
+
 /** Monthly usage per member, split between the Team plan and the Team's own providers. */
 export async function readTeamComputerUsageInTx(tx: Tx, teamId: string, now: Date, member?: { accountId: string }) {
     const since = utcMonthStart(now);
@@ -518,12 +537,7 @@ export async function readTeamComputerUsageInTx(tx: Tx, teamId: string, now: Dat
         const used = runningUsage(lease, since, now);
         const suppliedByTeam = providerIds.has(lease.provider);
         add(lease.accountId, suppliedByTeam ? 'teamProvider' : 'plan', used);
-        if (member && suppliedByTeam && lease.expiresAt > now) {
-            // All of an open hold counts, also what lies in the next month: nobody checks that part again.
-            const committed = lease.startedAt ? runningUsage(lease, since, lease.expiresAt)
-                : sandboxCreditsForAwakeSeconds(Math.ceil((lease.expiresAt.getTime() - now.getTime()) / 1000), lease.resourceTier);
-            add(lease.accountId, 'teamProviderHeld', committed - used);
-        }
+        if (member && suppliedByTeam) add(lease.accountId, 'teamProviderHeld', teamProviderCommitment(lease, since, now, used) - used);
     }
     return usage;
 }
@@ -547,8 +561,14 @@ export async function readTeamProviderMachineUsageInTx(tx: Tx, teamId: string, l
     return usage;
 }
 
+type TeamProviderMemberUsage = Readonly<{
+    accountId: string;
+    teamByProvider: ReadonlyMap<string, string>;
+    committedByTeam: Map<string, number>;
+}>;
+
 async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
-    scope: ({ accountId: string } | { providers: readonly string[] }) & UsageOptions) {
+    scope: ({ accountId: string } | { providers: readonly string[] }) & UsageOptions, member?: TeamProviderMemberUsage) {
     const dayStart = scope.includeDailySpend ? utcDayStart(now) : undefined;
     const dayEnd = dayStart && nextUtcDay(dayStart);
     const account = 'accountId' in scope ? { accountId: scope.accountId } : {};
@@ -560,7 +580,8 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
     const includeUnusedHolds = scope.includeUnusedHolds === true;
     const active = await tx.hostedSandboxLease.findMany({ where: { ...account, provider: providerIds, status: { in: [...activeStatuses] } },
         select: { provider: true, resourceTier: true, startedAt: true, reservedCredits: includeUnusedHolds,
-            expiresAt: includeUnusedHolds && scope.suppliedByTeam === true } });
+            expiresAt: includeUnusedHolds && scope.suppliedByTeam === true,
+            accountId: member !== undefined, teamId: member !== undefined } });
     const usage = new Map<string, ProviderUsage>();
     for (const entry of measured) {
         const own = usage.get(entry.bucket) ?? emptyProviderUsage(scope.includeDailySpend);
@@ -571,10 +592,16 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
         }
         usage.set(entry.bucket, own);
     }
+    const since = utcMonthStart(now);
     for (const lease of active) {
         const own = usage.get(lease.provider) ?? emptyProviderUsage(scope.includeDailySpend);
+        const used = runningUsage(lease, since, now);
         own.on += 1;
-        own.millicredits += runningUsage(lease, utcMonthStart(now), now);
+        own.millicredits += used;
+        if (member && lease.accountId === member.accountId && lease.teamId !== null && member.teamByProvider.get(lease.provider) === lease.teamId) {
+            const committed = teamProviderCommitment(lease, since, now, used);
+            member.committedByTeam.set(lease.teamId, (member.committedByTeam.get(lease.teamId) ?? 0) + committed);
+        }
         if (dayStart) own.dailyMillicredits = (own.dailyMillicredits ?? 0) + runningUsage(lease, dayStart, now);
         if (includeUnusedHolds) {
             own.unusedHoldMillicredits += scope.suppliedByTeam
@@ -588,7 +615,11 @@ async function readMeasuredProviderUsageInTx(tx: Tx, now: Date,
 
 /** Use of each provider entry: computers that are on or starting, and standard hours of this UTC month in millicredits. */
 export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date, options?: UsageOptions) {
-    const usage = await readMeasuredProviderUsageInTx(tx, now, { providers, ...options });
+    return await readProviderUsageInTx(tx, providers, now, options);
+}
+
+async function readProviderUsageInTx(tx: Tx, providers: readonly string[], now: Date, options?: UsageOptions, member?: TeamProviderMemberUsage) {
+    const usage = await readMeasuredProviderUsageInTx(tx, now, { providers, ...options }, member);
     const erased = await tx.simpleCache.findMany({
         where: { key: { in: providers.map(erasedProviderSpendKey) } },
         select: { key: true, value: true },
@@ -606,6 +637,32 @@ export async function readHomeProviderUsageInTx(tx: Tx, providers: readonly stri
         usage.set(provider, own);
     }
     return usage;
+}
+
+/** Read provider usage and the requester's capped Team time in one active-lease walk. */
+export async function readTeamProviderOfferUsageInTx(tx: Tx, accountId: string, now: Date, activeProviders: readonly string[],
+    teams: readonly Readonly<{ id: string; managedDefaults: unknown; providerIds: readonly string[] }>[]) {
+    const limits = new Map<string, number | null>();
+    const teamByProvider = new Map<string, string>();
+    for (const { id, managedDefaults, providerIds } of teams) {
+        const { standardHoursPerMemberPerMonth: limit } = readStoredTeamComputeMemberLimit(managedDefaults);
+        limits.set(id, limit);
+        if (limit !== null) for (const provider of providerIds) teamByProvider.set(provider, id);
+    }
+    const committedByTeam = new Map<string, number>();
+    if (teamByProvider.size > 0) {
+        const settled = await tx.sandboxCreditEntry.groupBy({
+            by: ['teamId'], where: { ...measuredThisMonth(now), accountId, kind: measuredTeamProviderSpendKind,
+                teamId: { in: [...new Set(teamByProvider.values())] } },
+            _sum: { credits: true },
+        });
+        for (const row of settled) committedByTeam.set(row.teamId!, Math.max(0, row._sum.credits ?? 0));
+    }
+    const providers = [...new Set([...activeProviders, ...teamByProvider.keys()])];
+    const usage = providers.length ? await readProviderUsageInTx(tx, providers, now, { includeUnusedHolds: true, suppliedByTeam: true },
+        teamByProvider.size ? { accountId, teamByProvider, committedByTeam } : undefined) : new Map<string, ProviderUsage>();
+    const memberHours = new Map<string, TeamProviderMemberHours>([...limits].map(([id, limit]) => [id, { limit, committed: committedByTeam.get(id) ?? 0 }]));
+    return { usage, memberHours };
 }
 
 /** Reads provider limits and the Home-wide daily limit from one usage snapshot. */

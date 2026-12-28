@@ -695,7 +695,7 @@ export async function readSeatedComputeTeamsInTx(tx: Tx, accountId: string, now:
     return await tx.teamMembership.findMany({
         where: { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE,
             team: plansDecide ? { ...paidTeamWhere(now), planVoiceBillingBlocked: false } : { archivedAt: null } },
-        select: { team: { select: { id: true, name: true, planEndsAt: true } } }, orderBy: { teamId: 'asc' },
+        select: { team: { select: { id: true, name: true, planEndsAt: true, managedDefaults: true } } }, orderBy: { teamId: 'asc' },
     });
 }
 
@@ -711,10 +711,10 @@ export async function readCloudComputerSourcesInTx(tx: Tx, accountId: string, ta
     const own = account.planVoiceBillingBlocked || account.plan !== null && !table.plans.has(account.plan) ? { kind: 'disabled' as const }
         : hours(resolveAccountPlan({ account, table, now }).limits);
     const seats = seatedTeams ?? await readSeatedComputeTeamsInTx(tx, accountId, now, true);
-    return [{ team: null, allowance: own }, ...seats.flatMap(({ team: { planEndsAt, ...team } }) => {
+    return [{ team: null, allowance: own }, ...seats.flatMap(({ team: { id, name, planEndsAt } }) => {
         const resolved = resolveTeamPlanLimits(table, planEndsAt, now);
         const allowance = resolved && hours(resolved.limits);
-        return allowance && allowance.kind !== 'disabled' ? [{ team, allowance }] : [];
+        return allowance && allowance.kind !== 'disabled' ? [{ team: { id, name }, allowance }] : [];
     })];
 }
 

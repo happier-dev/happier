@@ -68,7 +68,7 @@ export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
   sources: z.array(z.strictObject({
     /** Without a Team, the person's own hours. */
     team: z.optional(z.strictObject({ id: z.string(), name: z.string() })),
-    /** Sizes the Team's own providers can start directly, before falling back to its hours at a Home provider. */
+    /** Sizes the Team's own providers can start directly. Empty when only the member's hours prevent a Team-provider start. */
     directTeamProviderSizes: z.optional(z.array(HomeComputeSizeV1Schema)),
     /** This month's standard hours in thousandths; null where they are not counted. */
     includedMillicredits: millicredits(),

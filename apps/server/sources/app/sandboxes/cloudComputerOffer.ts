@@ -10,7 +10,7 @@ import { readSeatedComputeTeamsInTx } from '@/app/plans/accountPlanEntitlement';
 import { readComputeLeaseEntryInTx, readComputeProviderSlotsInTx, readTeamComputeProviderSlotsInTx, STANDING_COMPUTE_LEASE_STATUSES } from './homeComputeProviderStorage';
 import { resolveHomeComputerPlans } from './homeComputeSettings';
 import { readHomeComputerProvisioners, withinComputeProviderLimits } from './homeComputeProviders';
-import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readHomeProviderUsageInTx, readSandboxWalletInTx, resolveSandboxResourceTier } from './sandboxLedger';
+import { planHostedSandboxStartInTx, readHomeComputerSourcesInTx, readSandboxWalletInTx, readTeamProviderOfferUsageInTx, resolveSandboxResourceTier } from './sandboxLedger';
 
 function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSlotsInTx>>,
     allowed: (id: string, entry: NonNullable<(typeof providers)[number]['entry']>) => boolean) {
@@ -23,6 +23,7 @@ function offeredSizes(providers: Awaited<ReturnType<typeof readComputeProviderSl
 async function readExistingTeamFundingInTx(tx: Tx, input: Readonly<{
     managedMachineId: string; accountId: string; now: Date; env: NodeJS.ProcessEnv;
     seated: Awaited<ReturnType<typeof readSeatedComputeTeamsInTx>>;
+    memberHours: Awaited<ReturnType<typeof readTeamProviderOfferUsageInTx>>['memberHours'];
 }>): Promise<CloudComputerOfferV1['existingTeamFunding']> {
     const { managedMachineId, accountId, now, env, seated } = input;
     const lease = await tx.hostedSandboxLease.findUnique({
@@ -35,7 +36,7 @@ async function readExistingTeamFundingInTx(tx: Tx, input: Readonly<{
     if (!holder.entry || (holder.kind === 'team' && holder.entry.state === 'paused')) return 'gone';
     if (holder.kind !== 'team') return undefined;
     const plan = await planHostedSandboxStartInTx(tx, { accountId, teamId: lease.teamId, now, env,
-        resourceTier: resolveSandboxResourceTier(lease.resourceTier), suppliedByTeam: true });
+        resourceTier: resolveSandboxResourceTier(lease.resourceTier), suppliedByTeam: true, teamProviderMemberHours: input.memberHours.get(lease.teamId) });
     return plan.kind === 'ready' ? 'provider' : 'usedUp';
 }
 
@@ -54,9 +55,21 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
     const seated = funding === 'direct' ? await readSeatedComputeTeamsInTx(tx, accountId, now, plans.plansDecide) : undefined;
     const entries = await readTeamComputeProviderSlotsInTx(tx, seated?.map(({ team }) => team.id) ?? []);
     const ids = [...entries.values()].flatMap(slots => slots.filter(({ entry }) => entry?.state === 'active').map(({ id }) => id));
-    const usage = ids.length ? await readHomeProviderUsageInTx(tx, ids, now, { includeUnusedHolds: true, suppliedByTeam: true }) : new Map();
-    const directSizes = new Map([...entries].map(([id, slots]) => [id, offeredSizes(slots, (entryId, entry) =>
-        supportsStart(entry) && withinComputeProviderLimits(entry, usage.get(entryId)!))]));
+    const { usage, memberHours } = await readTeamProviderOfferUsageInTx(tx, accountId, now, ids,
+        (seated ?? []).map(({ team }) => ({ ...team, providerIds: entries.get(team.id)?.map(({ id }) => id) ?? [] })));
+    const directSizes = new Map<string, CloudComputerOfferV1['sizes']>();
+    for (const [teamId, slots] of entries) {
+        const candidates = offeredSizes(slots, (entryId, entry) => supportsStart(entry) && withinComputeProviderLimits(entry, usage.get(entryId)!));
+        if (candidates.length === 0) continue;
+        const eligible: CloudComputerOfferV1['sizes'] = [];
+        for (const size of candidates) {
+            const plan = await planHostedSandboxStartInTx(tx, { accountId, teamId, now, env, resourceTier: resolveSandboxResourceTier(size),
+                suppliedByTeam: true, teamProviderMemberHours: memberHours.get(teamId)! });
+            if (plan.kind === 'ready') eligible.push(size);
+        }
+        // An empty list records an exhausted member limit on a Team provider that could otherwise start.
+        directSizes.set(teamId, eligible);
+    }
 
     const sources: CloudComputerOfferV1['sources'] = [];
     for (const { team, allowance } of sizes.length ? await readHomeComputerSourcesInTx(tx, accountId, env, now, plans, seated) : []) {
@@ -64,22 +77,22 @@ export async function readCloudComputerOfferInTx(tx: Tx, accountId: string, now:
         const purchased = Math.max(0, wallet.availablePurchased);
         const available = Math.max(0, wallet.availableIncluded) + purchased;
         const teamSizes = team && directSizes.get(team.id);
-        if (allowance.kind === 'disabled' && available === 0 && !teamSizes?.length) continue;
+        if (allowance.kind === 'disabled' && available === 0 && !teamSizes) continue;
         sources.push({ ...(team ? { team } : {}),
             includedMillicredits: allowance.kind === 'unlimited' ? null
                 : allowance.kind === 'limited' ? allowance.value * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR : 0,
             availableMillicredits: Number.isFinite(available) ? available : null,
             ...(purchased > 0 ? { purchasedMillicredits: purchased } : {}),
-            ...(teamSizes?.length ? { directTeamProviderSizes: teamSizes } : {}) });
+            ...(teamSizes ? { directTeamProviderSizes: teamSizes } : {}) });
         if (team) directSizes.delete(team.id);
     }
     for (const { team: { id, name } } of seated ?? []) {
         const teamSizes = directSizes.get(id);
-        if (teamSizes?.length) sources.push({ team: { id, name }, includedMillicredits: 0, availableMillicredits: 0,
+        if (teamSizes) sources.push({ team: { id, name }, includedMillicredits: 0, availableMillicredits: 0,
             directTeamProviderSizes: teamSizes });
     }
     const existingTeamFunding = existingManagedId && seated
-        ? await readExistingTeamFundingInTx(tx, { managedMachineId: existingManagedId, accountId, now, env, seated }) : undefined;
+        ? await readExistingTeamFundingInTx(tx, { managedMachineId: existingManagedId, accountId, now, env, seated, memberHours }) : undefined;
     return { sizes, sources, ...(existingTeamFunding ? { existingTeamFunding } : {}) };
 }
 
