@@ -234,10 +234,16 @@ ones aren't offered. A round that was stopped or failed can still publish the
 findings it saved. You only need to write a summary when you comment or request changes
 without any checked finding.
 
-A comment that isn't about a line in the current change, for example one on an
-earlier commit, is still published. It goes into the review summary with its
-file and line, or onto the whole pull request when you publish without a
-verdict. The Publish step names these comments before you send anything.
+If a push arrives before a comments-only publication reaches GitLab or Azure
+DevOps, inline comments can still land on the reviewed comparison. GitLab needs
+the exact diff version, and Azure DevOps needs the exact iteration. If that
+comparison is unavailable or a comment cannot be placed on it, the attempt is
+refused. Bitbucket requires the pull request to stay on the reviewed revision.
+
+When you publish against the current comparison, a finding without a line there
+goes into the review summary with its file and line, or onto the whole pull
+request when you publish without a verdict. The Publish step names these
+comments before you send anything.
 
 On GitHub, GitLab, Azure DevOps and Bitbucket, a finding that was found again in
 a later round is posted in the thread of its first comment, when you published

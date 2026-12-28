@@ -735,6 +735,35 @@ describe('Azure DevOps Reviews publication', () => {
     });
   });
 
+  it.each(['retained', 'missing', 'verdict'] as const)('uses the reviewed iteration after a push (%s)', async mode => {
+    const movedHead = 'e'.repeat(40);
+    const priorIteration = { id: 3, sourceRefCommit: { commitId: HEAD_COMMIT },
+      targetRefCommit: { commitId: BASE_COMMIT }, commonRefCommit: { commitId: BASE_COMMIT } };
+    const { context, requests, claimedPlans } = harness({
+      pullRequests: [pullRequest({ lastMergeSourceCommit: { commitId: movedHead } })],
+      threadReads: [{ value: [] }, { value: [] }, { value: [thread(70, [{ id: 71, content: marker('A'.repeat(43)) }])] }],
+      respond: ({ method, url }) => method === 'GET' && new URL(url).pathname.endsWith('/iterations')
+        ? { body: { value: [
+          { ...priorIteration, id: 4, sourceRefCommit: { commitId: movedHead } },
+          ...(mode === 'missing' ? [] : [priorIteration]),
+        ] } } : undefined,
+    });
+    const result = await submitAzureDevOpsPullRequestReview(request(plan({
+      verdict: mode === 'verdict' ? { kind: 'approve', body: 'Ready.' } : null,
+    })), context);
+    if (mode === 'retained') {
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published' } }] } });
+      expect(threadWrites(requests)).toHaveLength(1);
+      expect(threadWrites(requests)[0]?.body).toMatchObject({ pullRequestThreadContext: {
+        changeTrackingId: 42, iterationContext: { firstComparingIteration: 3, secondComparingIteration: 3 },
+      } });
+    } else {
+      expect(result).toMatchObject({ kind: 'rejected', reason: 'head-advanced' });
+      expect(claimedPlans).toEqual([]);
+      expect(threadWrites(requests)).toEqual([]);
+    }
+  });
+
   it('anchors a before-side comment to the common base after the first iteration', async () => {
     const original = entry('comment-1');
     const landed = { value: [thread(70, [{ id: 71, content: marker('A'.repeat(43)) }])] };

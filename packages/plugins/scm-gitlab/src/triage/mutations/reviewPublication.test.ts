@@ -825,6 +825,43 @@ describe('gitlab/merge-request/submit-review', () => {
     }]);
   });
 
+  it.each(['review', 'single', 'missing', 'verdict'] as const)('uses the reviewed diff version after a push (%s)', async mode => {
+    const movedHead = 'f'.repeat(40);
+    const version = { id: 23, base_commit_sha: OBSERVED_BASE, start_commit_sha: OBSERVED_START, head_commit_sha: OBSERVED_HEAD };
+    let note = '';
+    const transport = createTransport((request) => {
+      if (request.url === ITEM_URL) return { status: 200, body: mergeRequestBody({
+        sha: movedHead, diff_refs: { base_sha: OBSERVED_BASE, head_sha: movedHead, start_sha: 'd'.repeat(40) },
+      }) };
+      if (request.url.startsWith(`${ITEM_URL}/versions?`)) return { status: 200, body: mode === 'missing' ? [] : [version] };
+      if (request.url === DRAFTS_LIST_URL || request.url === NOTES_LIST_URL) return { status: 200, body: [] };
+      if (request.url === DISCUSSIONS_LIST_URL) return { status: 200, body: note ? [discussion(91, note)] : [] };
+      if (request.method === 'POST' && request.url === DISCUSSIONS_URL) {
+        note = String(bodyOf(request).body);
+        return { status: 201, body: discussion(91, note) };
+      }
+      if (request.method === 'POST' && request.url === DRAFTS_URL) {
+        note = String(bodyOf(request).note);
+        return { status: 201, body: { id: 81 } };
+      }
+      if (request.method === 'PUT') return { status: 204 };
+      return undefined;
+    });
+    const input = actionInput({ publicationPlan: mode === 'verdict' ? plan() : plan({ verdict: null }) });
+    const result = await (mode === 'single' ? publishGitlabMergeRequestReviewComment : publishGitlabMergeRequestReview)(input, transport.context);
+    const posts = transport.requests.filter(request => request.method === 'POST');
+    if (mode === 'missing' || mode === 'verdict') {
+      expect(result).toMatchObject({ kind: 'rejected', reason: 'head_advanced' });
+      expect(transport.claimCount()).toBe(0);
+      expect(posts).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published' } }] } });
+      expect(posts).toHaveLength(1);
+      expect(bodyOf(posts[0])).toMatchObject({ position: { base_sha: OBSERVED_BASE, head_sha: OBSERVED_HEAD,
+        start_sha: OBSERVED_START, new_line: 12 } });
+    }
+  });
+
   it('rejects a moved base before claiming', async () => {
     const transport = createTransport((request) => request.method === 'GET' && request.url === ITEM_URL
       ? { status: 200, body: mergeRequestBody({ diff_refs: { base_sha: 'd'.repeat(40), head_sha: OBSERVED_HEAD, start_sha: OBSERVED_START } }) }
