@@ -36,6 +36,8 @@ function draft(id: string, includeInPrompt = true): ReviewCommentDraft {
     } as ReviewCommentDraft;
 }
 
+const prKey = 'repo:feature';
+
 describe('sendReviewForChanges', () => {
     afterEach(() => {
         submitMessageSpy.mockReset();
@@ -89,7 +91,7 @@ describe('sendReviewForChanges', () => {
             executionRunLauncher: { key: 'review', patch: { text: 'My unsent Run' } },
         });
         submitMessageSpy.mockImplementation(async (_sessionId, _text, _display, _meta, options) => {
-            write({ scmPullRequestV1: { title: 'My unsent pull request', body: '', base: 'main', draft: true } });
+            write({ scmPullRequestV1: { key: prKey, value: { title: 'My unsent pull request', body: '', base: 'main', draft: true } } });
             options?.onOutboundHandoff?.({ localId: 'local-1', persistence: 'direct' });
         });
 
@@ -99,10 +101,10 @@ describe('sendReviewForChanges', () => {
 
         const document = getSessionDraftSnapshot(SCOPE, { kind: 'session', sessionId: 's1' })?.document;
         expect(getExistingSessionDraftProjection(SCOPE, 's1')?.text ?? '').toBe('');
-        expect(readSessionScmDraftFromDraft(document)).toMatchObject({
+        expect(readSessionScmDraftFromDraft(document, prKey)).toMatchObject({
             commitMessage: 'My unsent commit', pullRequest: { title: 'My unsent pull request' },
         });
-        expect(document?.extensions.happier).toMatchObject({ 'executionRunLauncherV1:review:text': { value: 'My unsent Run' } });
+        expect(document).toMatchObject({ extensions: { happier: { 'executionRunLauncherV1:review:text': { value: 'My unsent Run' } } } });
     });
 
     it('keeps text typed while the message is on its way', async () => {

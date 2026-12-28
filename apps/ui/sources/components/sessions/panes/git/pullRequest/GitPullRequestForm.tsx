@@ -47,7 +47,7 @@ const EMPTY_DRAFT: SessionScmPullRequestDraftV1 = { title: '', body: '', draft: 
  * device keeps what was written. It shows only what the provider contract can do: Draft only when the daemon
  * creates drafts, and a hand-off to the provider page when in-app creation is not available.
  */
-export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: Readonly<{
+type GitPullRequestFormProps = Readonly<{
     sessionId: string;
     serverId?: string;
     snapshot: ScmWorkingSnapshot;
@@ -59,10 +59,17 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
     onMoveBack?: () => void;
     onClose: () => void;
     onCreated: (created: GitPullRequestCreated) => void;
-}>) {
+}>;
+
+export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: GitPullRequestFormProps) {
+    const scmDraft = useSessionScmDraft({ sessionId: props.sessionId, serverId: props.serverId, snapshot: props.snapshot });
+    return <GitPullRequestCheckoutForm key={scmDraft.pullRequestKey} {...props} scmDraft={scmDraft} />;
+});
+
+function GitPullRequestCheckoutForm(props: GitPullRequestFormProps & Readonly<{ scmDraft: ReturnType<typeof useSessionScmDraft> }>) {
+    const { scmDraft } = props;
     const { theme } = useUnistyles();
     const { openResource } = useOpenResource({ sessionId: props.sessionId, serverId: props.serverId });
-    const scmDraft = useSessionScmDraft({ sessionId: props.sessionId, serverId: props.serverId });
     const draft = scmDraft.draft.pullRequest ?? EMPTY_DRAFT;
     const model = resolveSourceControlPullRequestViewModel({ snapshot: props.snapshot, baseBranch: draft.base });
     const provider = resolveGitPullRequestProvider(props.snapshot);
@@ -73,8 +80,11 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
     const [busy, setBusy] = React.useState(false);
     const [result, setResult] = React.useState<GitPullRequestFormAfterCreate | null>(null);
 
-    const latestDraftRef = React.useRef(draft);
-    latestDraftRef.current = draft;
+    const latestDraftRef = React.useRef<SessionScmPullRequestDraftV1 | null>(draft);
+    React.useLayoutEffect(() => {
+        latestDraftRef.current = draft;
+        return () => { latestDraftRef.current = null; };
+    }, [draft]);
     const update = React.useCallback((patch: Partial<SessionScmPullRequestDraftV1>) => {
         setResult((previous) => previous?.reused ? previous : null);
         scmDraft.setPullRequest(current => ({ ...EMPTY_DRAFT, ...current, ...patch }));
@@ -91,7 +101,7 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
     }, [base, branches, head, model.baseBranch, props.snapshot.repo.defaultBranch]);
 
     const bodyDraft = useGitPullRequestBodyDraft({
-        sessionId: props.sessionId, serverId: props.serverId, head, base, body: draft.body,
+        sessionId: props.sessionId, serverId: props.serverId, scmDraft, head, base, body: draft.body,
         setBody: (body) => update({ body }),
     });
 
@@ -99,8 +109,8 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
     const uncertainDraft = bodyDraft.drafting && bodyDraft.admission === 'outcomeUnknown';
 
     const create = React.useCallback(() => {
-        if (busy || !head || !base) return;
         const current = latestDraftRef.current;
+        if (busy || !head || !base || !current) return;
         setBusy(true);
         setResult(null);
         void (async () => {
@@ -134,7 +144,7 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
                 const next = resolveGitPullRequestFormAfterCreate(outcome);
                 if (next.openedProviderPage) await openExternalUrl(next.openedProviderPage);
                 if (next.clearDraft) scmDraft.setPullRequest(null);
-                if (next.closeForm && next.created) props.onCreated(next.created);
+                if (next.closeForm && next.created && latestDraftRef.current) props.onCreated(next.created);
                 setResult(next);
             } finally {
                 setBusy(false);
@@ -317,7 +327,7 @@ export const GitPullRequestForm = React.memo(function GitPullRequestForm(props: 
             </View>
         </View>
     );
-});
+}
 
 function describeFailure(failure: NonNullable<GitPullRequestFormAfterCreate['failure']>, provider: string): string {
     if (failure.blocked) return t('sessionGitPullRequest.failure.blocked');

@@ -37,7 +37,7 @@ export function SessionScmPullRequestDetailsView(props: Readonly<{
     const snapshotError = useSessionProjectScmSnapshotError(props.sessionId, props.serverId);
     const sessionAddress = useSessionAddressForSessionId(props.sessionId, props.serverId);
     const { machineReachable } = useSessionMachineReachability(props.sessionId, props.serverId);
-    const scmDraft = useSessionScmDraft({ sessionId: props.sessionId, serverId: props.serverId });
+    const scmDraft = useSessionScmDraft({ sessionId: props.sessionId, serverId: props.serverId, snapshot });
     const chrome = useDetailsTabChrome();
     const form = useGitPullRequestFormState(props.sessionId, props.serverId);
     const pullRequestDraft = scmDraft.draft.pullRequest;

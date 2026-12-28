@@ -73,6 +73,12 @@ const { useMachinePresenceSummary } = await import('@/components/sessions/model/
 const { createScmRunActionHttpBoundary } = await import('@/dev/testkit/harness/scmActionTransport');
 const { retireScmDiffSummaryScope, getScmDiffSummaryState } = await import('@/sync/ops/scmDiffSummary/generate');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const prSnapshot = { repo: { rootPath: '/repo/exact' }, branch: { head: 'feature', detached: false } };
+function usePrDescription(params: Omit<Parameters<typeof useGitPullRequestBodyDraft>[0], 'scmDraft'>) {
+    const scmDraft = useSessionScmDraft({ sessionId: params.sessionId, serverId: params.serverId, snapshot: prSnapshot });
+    return useGitPullRequestBodyDraft({ ...params, scmDraft });
+}
+
 let serverId: string;
 let capturedScope: ServerAccountScope;
 let restorePrDraftSettings: (() => void) | undefined;
@@ -484,7 +490,7 @@ describe('saved output restoration', () => {
     it('exposes a failed PR saved-result read with Retry instead of a machine/model prerequisite', async () => {
         await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
         boundary.inventory = { success: false, errorCode: 'BACKEND_UNAVAILABLE', error: 'Read unavailable' };
-        const form = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
+        const form = await renderHook(() => usePrDescription({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
         await vi.waitFor(() => expect(form.getCurrent().restoreFailed).toBe(true));
         expect(form.getCurrent()).toMatchObject({ canDraft: false, prerequisite: null });
         inventory([]);
@@ -506,11 +512,11 @@ describe('saved output restoration', () => {
     }
     async function mountPendingDraft(resultId: string | null) {
         await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
-        const owner = await renderHook(() => useSessionScmDraft({ sessionId, serverId }));
+        const owner = await renderHook(() => useSessionScmDraft({ sessionId, serverId, snapshot: prSnapshot }));
         const key = JSON.stringify(['restore-machine', '/repo/exact', 'feature', 'main']);
         await act(async () => owner.getCurrent().setPullRequest({ title: 'Changes', body: '', draft: false, base: 'main',
             bodyDraft: { key, attempt: resultId ? { bodyAtRequest: '', baselineResultId: null, baselineRevision: null, started: true, resultId } : null, candidate: null } }));
-        const form = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
+        const form = await renderHook(() => usePrDescription({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
         return { owner, form };
     }
     async function offerPrDraftModel() {
@@ -541,7 +547,7 @@ describe('saved output restoration', () => {
             ...current, body: 'My description',
             bodyDraft: { ...current.bodyDraft, attempt: { bodyAtRequest: '', baselineResultId: null, baselineRevision: null, started: null } },
         } : current));
-        const reopened = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main',
+        const reopened = await renderHook(() => usePrDescription({ sessionId, serverId, head: 'feature', base: 'main',
             body: 'My description', setBody: () => {} }));
         await vi.waitFor(() => expect(reopened.getCurrent().canDraft).toBe(true));
         expect(reopened.getCurrent()).toMatchObject({ drafting: false, candidate: null });
@@ -569,7 +575,7 @@ describe('saved output restoration', () => {
         await act(async () => { pending = mounted.form.getCurrent().draft(); });
         await vi.waitFor(() => expect(boundary.methods).toContain(RPC_METHODS.SCM_DIFF_SUMMARY_DRAFT_PULL_REQUEST));
         await mounted.form.unmount();
-        const form = await renderHook(() => useGitPullRequestBodyDraft({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
+        const form = await renderHook(() => usePrDescription({ sessionId, serverId, head: 'feature', base: 'main', body: '', setBody: () => {} }));
         expect(form.getCurrent()).toMatchObject({ drafting: true, canDraft: false });
         boundary.results[uncertain.resultId] = { success: true, result: uncertain };
         await act(async () => { response.resolve(uncertain.output); await pending; });

@@ -1,3 +1,5 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { z } from 'zod/mini';
 import { DiscussionCommentItemModeV1Schema, type DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
@@ -226,8 +228,8 @@ export type ExistingSessionDraftPatch = Readonly<{
     sessionDiscussionSelectionSourceV1?: Omit<DiscussionSelectionSourceV1, 'draftCorrelationId'> | null;
     /** The session Git pane's commit message; `null` clears it. */
     scmCommitMessageV1?: string | null;
-    /** The session's new pull request form (sidebar or Details); `null` clears it. */
-    scmPullRequestV1?: SessionScmPullRequestDraftV1 | null;
+    /** The new pull request form for one checkout; a null value clears that checkout's draft. */
+    scmPullRequestV1?: Readonly<{ key: string; value: SessionScmPullRequestDraftV1 | null }>;
     /** Rowless Run authoring stays beside, rather than replacing, the parent composer. */
     executionRunLauncher?: Readonly<{
         key: string;
@@ -326,11 +328,18 @@ const SESSION_SCM_PULL_REQUEST_DRAFT_PATH = Object.freeze({
     pluginId: 'happier',
     fieldId: 'scmPullRequestV1',
 });
-/** Git pane drafts ride on the Session draft but are not a message draft (no session-list mark, kept on send). */
-const SESSION_SCM_DRAFT_FIELD_KEYS: ReadonlySet<string> = new Set([
-    'extensions.happier.scmCommitMessageV1',
-    'extensions.happier.scmPullRequestV1',
-]);
+export function sessionScmPullRequestDraftFieldPath(key: string) {
+    return { ...SESSION_SCM_PULL_REQUEST_DRAFT_PATH,
+        fieldId: `${SESSION_SCM_PULL_REQUEST_DRAFT_PATH.fieldId}:${bytesToHex(sha256(utf8ToBytes(key)))}` };
+}
+
+/** Git pane drafts stay in the Session document without marking the message composer. */
+function isSessionScmDraftField(pluginId: string, fieldId: string): boolean {
+    const pullRequestId = SESSION_SCM_PULL_REQUEST_DRAFT_PATH.fieldId;
+    return pluginId === SESSION_SCM_PULL_REQUEST_DRAFT_PATH.pluginId
+        && (fieldId === SESSION_SCM_COMMIT_MESSAGE_DRAFT_PATH.fieldId
+            || fieldId === pullRequestId || fieldId.startsWith(pullRequestId + ':'));
+}
 
 const SessionScmPullRequestDraftV1Schema = z.strictObject({
     title: z.string(),
@@ -351,13 +360,14 @@ const SessionScmPullRequestDraftV1Schema = z.strictObject({
 
 const EMPTY_SESSION_SCM_DRAFT: SessionScmDraft = Object.freeze({ commitMessage: '', pullRequest: null });
 
-export function readSessionScmDraftFromDraft(document: SessionDraftDocumentV2 | null | undefined): SessionScmDraft {
+export function readSessionScmDraftFromDraft(document: SessionDraftDocumentV2 | null | undefined, pullRequestKey?: string | null): SessionScmDraft {
     const commitMessage = getField(document ?? null, SESSION_SCM_COMMIT_MESSAGE_DRAFT_PATH)?.value;
-    const pullRequest = createStoredReadSchema(SessionScmPullRequestDraftV1Schema).safeParse(getField(document ?? null, SESSION_SCM_PULL_REQUEST_DRAFT_PATH)?.value);
-    if (typeof commitMessage !== 'string' && !pullRequest.success) return EMPTY_SESSION_SCM_DRAFT;
+    const pullRequest = pullRequestKey == null ? null : createStoredReadSchema(SessionScmPullRequestDraftV1Schema)
+        .safeParse(getField(document ?? null, sessionScmPullRequestDraftFieldPath(pullRequestKey))?.value);
+    if (typeof commitMessage !== 'string' && !pullRequest?.success) return EMPTY_SESSION_SCM_DRAFT;
     return {
         commitMessage: typeof commitMessage === 'string' ? commitMessage : '',
-        pullRequest: pullRequest.success ? pullRequest.data : null,
+        pullRequest: pullRequest?.success ? pullRequest.data : null,
     };
 }
 
@@ -880,7 +890,7 @@ function hasMeaningfulContent(
         const title = value({ kind: 'title' });
         return typeof title === 'string' && title.trim().length > 0;
     }
-    const counted = (pluginId: string, fieldId: string) => !(options?.excludeScmDrafts && SESSION_SCM_DRAFT_FIELD_KEYS.has(`extensions.${pluginId}.${fieldId}`));
+    const counted = (pluginId: string, fieldId: string) => !(options?.excludeScmDrafts && isSessionScmDraftField(pluginId, fieldId));
     const extensions = isRecord(raw?.extensions) ? raw.extensions : {};
     if (Object.entries(extensions).some(([pluginId, fields]) => isRecord(fields) && Object.keys(fields).some((fieldId) => counted(pluginId, fieldId)))) return true;
     if (targetKind === 'newSession') {
@@ -1862,11 +1872,12 @@ export class SessionDraftRepository {
             });
         }
         if (params.patch.scmPullRequestV1 !== undefined) {
+            const { key, value } = params.patch.scmPullRequestV1;
             writes.push({
-                path: SESSION_SCM_PULL_REQUEST_DRAFT_PATH,
-                value: params.patch.scmPullRequestV1 === null
+                path: sessionScmPullRequestDraftFieldPath(key),
+                value: value === null
                     ? undefined
-                    : StrictJsonValueSchema.parse(SessionScmPullRequestDraftV1Schema.parse(params.patch.scmPullRequestV1)),
+                    : StrictJsonValueSchema.parse(SessionScmPullRequestDraftV1Schema.parse(value)),
             });
         }
         if (params.patch.executionRunLauncher) {

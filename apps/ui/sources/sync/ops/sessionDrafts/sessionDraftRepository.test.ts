@@ -31,6 +31,7 @@ import {
     readSessionNextPromptPermissionModeFromDraft,
     readSessionMessagingFromDraft,
     readSessionScmDraftFromDraft,
+    sessionScmPullRequestDraftFieldPath,
     type SessionDraftRepositoryCipher,
     type SessionDraftRepositoryTransport,
     type NewSessionDraftPatch,
@@ -42,6 +43,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 const scope = { serverId: 'server-a', accountId: 'account-a' } as const;
+const prKey = 'repo:feature';
 const targetScope = { serverId: 'server-b', accountId: 'account-b' } as const;
 const sessionAddress = { kind: 'session', sessionId: 'session-a' } as const;
 type ExistingSessionDraftDocument = SessionDraftDocumentV1 & {
@@ -507,17 +509,17 @@ describe('sessionDraftRepository', () => {
         const storage = createMemoryStorage();
         const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false, randomUUID: () => uuid(990) });
         const pullRequest = { title: 'Keep draft', body: 'Review', draft: true, base: null };
-        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: pullRequest } });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: { key: prKey, value: pullRequest } } });
         const [key, raw] = [...storage.values.entries()][0]!;
-        const replica = JSON.parse(raw) as { localRawDocument: { extensions: { happier: { scmPullRequestV1: { value: Record<string, unknown> } } } } };
-        replica.localRawDocument.extensions.happier.scmPullRequestV1.value.retired = true;
+        const replica = JSON.parse(raw) as { localRawDocument: { extensions: { happier: Record<string, { value: Record<string, unknown> }> } } };
+        replica.localRawDocument.extensions.happier[sessionScmPullRequestDraftFieldPath(prKey).fieldId].value.retired = true;
         storage.values.set(key, JSON.stringify(replica));
         const restored = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
-        expect(readSessionScmDraftFromDraft(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document).pullRequest)
+        expect(readSessionScmDraftFromDraft(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document, prKey).pullRequest)
             .toEqual(pullRequest);
         const newPullRequestWithRetiredField = { ...pullRequest, retired: true };
         expect(() => restored.writeExistingSessionDraft({ scope, sessionId: 'session-a',
-            patch: { scmPullRequestV1: newPullRequestWithRetiredField } })).toThrow();
+            patch: { scmPullRequestV1: { key: prKey, value: newPullRequestWithRetiredField } } })).toThrow();
     });
     it('preserves unreadable retained Open custody instead of seeding over it', () => {
         const storage = createMemoryStorage();
@@ -900,11 +902,12 @@ describe('sessionDraftRepository', () => {
             sessionId: 'session-a',
             patch: {
                 scmCommitMessageV1: 'Key the settings modal by route',
-                scmPullRequestV1: { title: 'Key the settings modal by route', body: 'Fixes the remount.', draft: true, base: 'dev' },
+                scmPullRequestV1: { key: prKey, value: { title: 'Key the settings modal by route', body: 'Fixes the remount.', draft: true, base: 'dev' } },
             },
         });
         const read = () => readSessionScmDraftFromDraft(
             repository.getSessionDraftSnapshot(scope, { kind: 'session', sessionId: 'session-a' })?.document,
+            prKey,
         );
         expect(read()).toEqual({
             commitMessage: 'Key the settings modal by route',
@@ -924,7 +927,7 @@ describe('sessionDraftRepository', () => {
         });
         expect(read().commitMessage).toBe('Key the settings modal by route');
 
-        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmCommitMessageV1: null, scmPullRequestV1: null } });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmCommitMessageV1: null, scmPullRequestV1: { key: prKey, value: null } } });
         expect(read()).toEqual({ commitMessage: '', pullRequest: null });
     });
 
@@ -934,18 +937,18 @@ describe('sessionDraftRepository', () => {
         const bodyDraft = { key: JSON.stringify(['/repo', 'feature', 'dev']),
             attempt: { bodyAtRequest: '', baselineResultId: 'earlier-result', baselineRevision: 3, started: null }, candidate: null };
         const pullRequest = { title: 'Describe the changes', body: '', draft: true, base: 'dev', bodyDraft };
-        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: pullRequest } });
-        const read = () => readSessionScmDraftFromDraft(repository.getSessionDraftSnapshot(scope, sessionAddress)?.document).pullRequest;
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: { key: prKey, value: pullRequest } } });
+        const read = () => readSessionScmDraftFromDraft(repository.getSessionDraftSnapshot(scope, sessionAddress)?.document, prKey).pullRequest;
         expect(read()).toEqual(pullRequest);
         repository.writeExistingSessionDraft({ scope, sessionId: 'session-a',
-            patch: { scmPullRequestV1: { ...read()!, body: 'My notes' } } });
+            patch: { scmPullRequestV1: { key: prKey, value: { ...read()!, body: 'My notes' } } } });
         const restored = createSessionDraftRepository({ storage: persisted, cipher: plainCipher(), syncEnabled: false });
-        const remounted = readSessionScmDraftFromDraft(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document).pullRequest;
+        const remounted = readSessionScmDraftFromDraft(restored.getSessionDraftSnapshot(scope, sessionAddress)?.document, prKey).pullRequest;
         expect(remounted).toEqual({ ...pullRequest, body: 'My notes' });
         const arrived = { ...remounted!, bodyDraft: { ...bodyDraft, attempt: null, candidate: 'Generated description' } };
-        restored.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: arrived } });
+        restored.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { scmPullRequestV1: { key: prKey, value: arrived } } });
         const movedBack = createSessionDraftRepository({ storage: persisted, cipher: plainCipher(), syncEnabled: false });
-        expect(readSessionScmDraftFromDraft(movedBack.getSessionDraftSnapshot(scope, sessionAddress)?.document).pullRequest).toEqual(arrived);
+        expect(readSessionScmDraftFromDraft(movedBack.getSessionDraftSnapshot(scope, sessionAddress)?.document, prKey).pullRequest).toEqual(arrived);
         expect(movedBack.getSessionDraftSnapshot(targetScope, sessionAddress)).toBeNull();
     });
 

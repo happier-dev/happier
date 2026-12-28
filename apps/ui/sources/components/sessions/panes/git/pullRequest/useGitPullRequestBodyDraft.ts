@@ -4,7 +4,7 @@ import { scmDiffSummaryPrerequisiteOf, useOpenExplainChangesSetting, useSummaryM
 import { useSessionScmDiffSummaryBinding } from '@/components/sessions/files/comparison/useSessionScmDiffSummaryBinding';
 import { t } from '@/text';
 import { SCM_DIFF_SUMMARY_GENERIC_FAILURE, type ScmDiffSummaryFailurePresentation } from '@/sync/domains/scm/diffSummary/state';
-import { useSessionScmDraft } from '@/hooks/session/sourceControl/useSessionScmDraft';
+import type { useSessionScmDraft } from '@/hooks/session/sourceControl/useSessionScmDraft';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionScmPullRequestBodyDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
@@ -22,16 +22,16 @@ type Report = Readonly<{ failure: ScmDiffSummaryFailurePresentation | null; mess
  */
 export function useGitPullRequestBodyDraft(params: Readonly<{
     sessionId: string;
+    scmDraft: ReturnType<typeof useSessionScmDraft>;
     serverId?: string;
     head: string | null;
     base: string | null;
     body: string;
     setBody: (body: string) => void;
 }>) {
-    const { head, base } = params;
+    const { head, base, scmDraft } = params;
     const comparison = React.useMemo(() => head && base ? { kind: 'branch' as const, head, base } : null, [head, base]);
     const bound = useSessionScmDiffSummaryBinding({ sessionId: params.sessionId, serverId: params.serverId, comparison, output: 'summary' });
-    const scmDraft = useSessionScmDraft({ sessionId: params.sessionId, serverId: params.serverId });
     const key = bound.machine && comparison ? JSON.stringify([bound.machine.machineId, bound.machine.basePath, head, base]) : null;
     const retained = scmDraft.draft.pullRequest?.bodyDraft;
     const bodyDraft = retained?.key === key ? retained : null;

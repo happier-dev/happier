@@ -17,6 +17,8 @@ function jsonResponse(body: unknown, status = 200): Response {
     return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 }
 
+const prKey = 'repo:feature';
+
 describe('apiSessionDrafts', () => {
     beforeEach(() => { request.mockReset(); });
 
@@ -142,7 +144,7 @@ describe('apiSessionDrafts', () => {
             scope, syncEnabled: false, cipher,
         });
         repository.writeExistingSessionDraft({ scope, sessionId: address.sessionId,
-            patch: { scmPullRequestV1: { title: 'Keep my title', body: 'Keep my description', base: 'main', draft: true } } });
+            patch: { scmPullRequestV1: { key: prKey, value: { title: 'Keep my title', body: 'Keep my description', base: 'main', draft: true } } } });
         request.mockResolvedValueOnce(jsonResponse({ error: 'session_unavailable' }, 404));
 
         await expect(repository.deleteSessionDraftWithScopedRuntime({ scope, address,
@@ -151,7 +153,7 @@ describe('apiSessionDrafts', () => {
         })).rejects.toMatchObject({ code: 'session_unavailable' });
         const retained = repository.getSessionDraftSnapshot(scope, address);
         expect(retained?.status).toBe('offline');
-        expect(readSessionScmDraftFromDraft(retained?.document).pullRequest)
+        expect(readSessionScmDraftFromDraft(retained?.document, prKey).pullRequest)
             .toMatchObject({ title: 'Keep my title', body: 'Keep my description' });
     });
 });

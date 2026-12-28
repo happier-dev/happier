@@ -171,7 +171,7 @@ describe('Session Git opens resources through the host decision', () => {
         expect(reopened.findByTestId('git-pull-request-form-body')?.props.value).toBe('Unpublished body');
     });
 
-    it('opens a new form on the next branch while PR Details stays mounted', async () => {
+    it('clears only the published branch draft while PR Details stays mounted', async () => {
         const { GitPullRequestSection } = await import('./pullRequest/GitPullRequestSection');
         const { SessionScmPullRequestDetailsView } = await import('./pullRequest/SessionScmPullRequestDetailsView');
         const { requestGitPullRequestForm } = await import('./pullRequest/gitPullRequestFormState');
@@ -183,19 +183,30 @@ describe('Session Git opens resources through the host decision', () => {
             <SessionScmPullRequestDetailsView sessionId="s1" serverId={runtime.serverId} onCloseTab={() => {}} />
         </runtime.Wrapper>;
         const screen = await renderScreen(view());
+        const switchTo = async (head: string) => {
+            snapshot = { ...snapshot, branch: { ...snapshot.branch, head },
+                pullRequestStatus: { ...snapshot.pullRequestStatus!, headBranch: head } };
+            await act(async () => {
+                storage.getState().updateSessionProjectScmSnapshot('s1', snapshot, runtime.serverId);
+                requestGitPullRequestForm('s1', runtime.serverId);
+            });
+            await screen.update(view());
+        };
+        const description = () => screen.findByTestId('git-pull-request-form-body')?.props.value;
         await act(async () => screen.changeTextByTestId('git-pull-request-form-body', 'Published description'));
+        await switchTo('next-topic');
+        await act(async () => screen.changeTextByTestId('git-pull-request-form-body', 'Other draft'));
+
+        await switchTo('topic');
+        expect.soft(description()).toBe('Published description');
         await screen.pressByTestIdAsync('git-pull-request-form-create');
         await vi.waitFor(() => expect(screen.findByTestId('git-pull-request-form:details')).toBeNull());
-        snapshot = { ...snapshot, branch: { ...snapshot.branch, head: 'next-topic' },
-            pullRequestStatus: { ...snapshot.pullRequestStatus!, headBranch: 'next-topic' } };
-        await act(async () => {
-            storage.getState().updateSessionProjectScmSnapshot('s1', snapshot, runtime.serverId);
-            requestGitPullRequestForm('s1', runtime.serverId);
-        });
-        await screen.update(view());
+
+        await switchTo('next-topic');
         expect(screen.findByTestId('git-pull-request-pointer')).not.toBeNull();
-        expect(screen.findByTestId('git-pull-request-form:details')).not.toBeNull();
-        expect(screen.findByTestId('git-pull-request-form-body')?.props.value).toBe('');
+        expect.soft(description()).toBe('Other draft');
+        await switchTo('topic');
+        expect(description()).toBe('');
     });
 
     it('keeps the PR section out of unrelated pane publications and still opens Details', async () => {
