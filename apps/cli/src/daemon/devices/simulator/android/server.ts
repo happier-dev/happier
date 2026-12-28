@@ -415,9 +415,13 @@ export function createDefaultAndroidScrcpyServerTunnelSocketConnector(input: Rea
                 clearTimers();
                 removeAbortListener();
                 socket.off('connect', onConnect);
-                socket.off('error', onError);
                 socket.off('close', onClose);
-                if (!keepSocket) socket.destroy();
+                // A connected socket keeps its error listener: a reset before anyone reads it must not
+                // reach the process. Node keeps the error, so the reader still gets it.
+                if (!keepSocket) {
+                    socket.off('error', onError);
+                    socket.destroy();
+                }
                 resolve(result);
             };
             const onConnect = (): void => {
