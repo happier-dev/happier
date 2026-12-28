@@ -12,7 +12,7 @@ type CrewDraftSeed = Readonly<{
     kind: 'crew-draft';
     crew: CrewArtifactV1;
     lifetime: ServerAccountScopeLifetime;
-}> & Partial<Pick<PreparedPortableCrewDraft, 'save' | 'roles' | 'presets' | 'storeCopy'>>;
+}> & Partial<Pick<PreparedPortableCrewDraft, 'save' | 'roles' | 'presets' | 'storeCopy' | 'readSavedDestination'>>;
 
 /** Hands an unsaved copy to the ordinary Crew editor for the source Home. */
 export function useOpenCrewDraft() {

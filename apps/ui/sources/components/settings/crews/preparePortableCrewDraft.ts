@@ -23,6 +23,7 @@ export type PreparedPortableCrewDraft = Readonly<{
     presets: readonly LaunchProfileV2[];
     storeCopy?: CrewStoreCopyV1;
     save: CrewDraftSave;
+    readSavedDestination: () => Readonly<{ owner?: ArtifactTeamOwner }> | null;
 }>;
 
 /** The copied Roles and Presets still used by the edited Crew. */
@@ -55,7 +56,10 @@ export function preparePortableCrewDraft(
     const execute = scopedHomeActionExecutor(scope);
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
 
-    async function save(editedCrew: CrewArtifactV1, owner?: ArtifactTeamOwner): Promise<ActionExecuteResult> {
+    let savedDestination: ReturnType<PreparedPortableCrewDraft['readSavedDestination']> = null;
+
+    async function save(editedCrew: CrewArtifactV1, selectedOwner?: ArtifactTeamOwner): Promise<ActionExecuteResult> {
+        const owner = savedDestination ? savedDestination.owner : selectedOwner;
         // What the crew points at belongs to the same Team, or its members could not open it.
         const ownedBy = owner ? { owner } : {};
         // The page the draft was opened from is usually closed by now; only the Account has to be the same.
@@ -66,6 +70,7 @@ export function preparePortableCrewDraft(
             const result = await execute.confirmed('roles.create', { ...entry, ...ownedBy }, context);
             if (!result.ok) return result;
             if (RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId !== entry.roleId) return failure('invalid_action_output');
+            savedDestination ??= { owner };
             rolesToSave.delete(entry.roleId);
             return null;
         }));
@@ -79,6 +84,7 @@ export function preparePortableCrewDraft(
             const result = await savePreset(profile, owner);
             if (!result.ok) return result;
             presetsById.set(id, result.profile);
+            savedDestination ??= { owner };
             savedPresetIds.add(id);
         }
         const useSavedPresetName = (row: CrewRowV1): CrewRowV1 => {
@@ -110,7 +116,8 @@ export function preparePortableCrewDraft(
             return { ok: true as const, profile };
         }
     }
-    return { crew, crewId, roles, presets, ...(prepared ? { storeCopy: prepared.storeCopy } : {}), save };
+    return { crew, crewId, roles, presets, ...(prepared ? { storeCopy: prepared.storeCopy } : {}), save,
+        readSavedDestination: () => savedDestination };
 }
 
 function failure(code: string): Extract<ActionExecuteResult, { ok: false }> {

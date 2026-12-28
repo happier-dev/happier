@@ -8,8 +8,8 @@ import { PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema } from '@happie
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION, type LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { CREW_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/sessions/crews/crewActionIdsV1';
-import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema, type CrewArtifactV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { RegistryShelf } from '@/components/capabilities/add/RegistryShelf';
@@ -69,6 +69,7 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
     const promptLibrary = createPromptLibraryCatalogBoundary();
     const locked = lockedItem && createLockedArtifactHttpHandler(lockedItem);
     let waitingForKey = Boolean(locked);
+    let refuseCrewCreate = false;
     // While `held`, the Home does not answer a list of documents: the App only knows what it read or wrote before.
     let release = () => {};
     const lists: { held: Promise<void> | null } = { held: null };
@@ -105,6 +106,13 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
                 const answer = locked.handle(request.path, init);
                 if (answer) return answer;
             }
+            if (refuseCrewCreate && request.method === 'POST' && request.path === '/v1/artifacts'
+                && request.body && typeof request.body === 'object' && 'header' in request.body && typeof request.body.header === 'string') {
+                const header = decodePlainArtifactStoredContent(request.body.header);
+                if (header && typeof header === 'object' && 'kind' in header && header.kind === CREW_ARTIFACT_KIND_V1) {
+                    return Response.json({ error: 'artifact_owner_forbidden' }, { status: 403 });
+                }
+            }
             const response = await (createEmptyActionAutomationIndexHttpResponse(request.path) ?? store.handle(request.path + request.url.search, init));
             if (!teams || !response?.ok || request.method !== 'POST' || request.path !== '/v1/artifacts') return response ?? undefined;
             const requestedOwner = request.body && typeof request.body === 'object' && 'owner' in request.body
@@ -123,7 +131,7 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
     const serverId = served.homes.home!.id;
     const screen = await renderScreen(<Crews serverId={serverId}><CrewSettingsHome /><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={onNew} /></Crews>);
     return { screen, serverId, store, requests: served.requests, holdLists,
-        receiveKey: () => { waitingForKey = false; } };
+        receiveKey: () => { waitingForKey = false; }, setRefuseCrewCreate: (refuse: boolean) => { refuseCrewCreate = refuse; } };
 }
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
@@ -306,6 +314,48 @@ it('makes a starter a Team’s own when the Team is chosen, with the Roles it br
     await vi.waitFor(() => expect(store.list()).toHaveLength(4), { timeout: 20_000 });
     expect(store.list().map(row => row.owner)).toEqual(Array.from({ length: 4 }, () => ({ kind: 'team', teamId: team.id })));
 });
+it('keeps the starter’s destination and edits when retrying after its Roles were saved', async () => {
+    const { screen, serverId, store, requests, setRefuseCrewCreate } = await openCrews([], undefined, true);
+    await measureMountedCollections(screen);
+    const makeOwn = await vi.waitFor(() => {
+        const button = screen.findAll(node => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('settings.crews.starter.') && node.props.testID.endsWith('/dev-crew.own'))[0];
+        expect(button).toBeTruthy();
+        return button!;
+    });
+    await screen.pressByTestIdAsync(makeOwn.props.testID);
+    const { params } = navigation.push.mock.calls.at(-1)![0];
+    const draft = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} crewDraftId={params.crewDraftId} />);
+    await vi.waitFor(() => expect(draft.findByTestId('crew.name')?.props.value).toBe('Dev crew'));
+    await vi.waitFor(() => expect(draft.findAllByType(CrewRosterRow)[0]!.props.rolesStatus).toBe('ready'));
+    await draft.pressByTestIdAsync('crew.owner.trigger');
+    const teamOption = `crew.owner:${team.id}`;
+    await vi.waitFor(() => expect(draft.findHostByTestId(teamOption)).not.toBeNull());
+    await draft.pressByTestIdAsync(teamOption);
+    await vi.waitFor(() => expect(draft.findByTestId('crew.owner.trigger')?.props.accessibilityLabel).toContain(team.name));
+    setRefuseCrewCreate(true);
+    const create = () => act(() => { void draft.findByTestId('crew.create')!.props.onPress(); });
+    create();
+    await vi.waitFor(() => {
+        expect(store.list()).toHaveLength(3);
+        expect(draft.findHostByTestId('crew.identity.failure')).toBeTruthy();
+    }, { timeout: 20_000 });
+    const roleIds = new Set(store.list().map(row => row.id));
+
+    expect(draft.findByTestId('crew.owner.trigger')?.props.disabled).toBe(true);
+    await act(async () => draft.changeTextByTestId('crew.name', 'Edited Dev crew'));
+    setRefuseCrewCreate(false);
+    create();
+    await vi.waitFor(() => expect(store.list()).toHaveLength(4), { timeout: 20_000 });
+    const copied = store.list().find(row => !roleIds.has(row.id))!;
+    expect(store.list().map(row => row.owner)).toEqual(Array.from({ length: 4 }, () => ({ kind: 'team', teamId: team.id })));
+    const saved = CrewArtifactV1Schema.parse(JSON.parse(store.readPlainBody(copied.id)!));
+    expect(saved.name).toBe('Edited Dev crew');
+    expect(new Set([saved.lead?.roleId, ...saved.members.map(row => row.roleId)])).toEqual(roleIds);
+    const writes = requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts');
+    expect(writes).toHaveLength(5);
+});
+
 it('opens a starter as an unsaved crew of your own, and writes its Roles and the crew only on Create', async () => {
     const { screen, serverId, store, requests, holdLists } = await openCrews([]);
     const starter = 'settings.crews.starter.';

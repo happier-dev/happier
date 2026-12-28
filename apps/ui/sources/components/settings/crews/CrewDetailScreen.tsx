@@ -94,6 +94,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     </ItemList>;
     if (initial && (!serverId || binding)) return <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
         initialOwner={fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined}
+        readSavedDestination={seed?.readSavedDestination}
         prepareCreate={(body, owner) => prepareTeamArtifactDraft({
             body, owner, scope, collect: collectCrewTeamReferencesV1, parse: value => CrewArtifactV1Schema.parse(value),
             isCurrent: () => Boolean(binding?.isCurrent()),

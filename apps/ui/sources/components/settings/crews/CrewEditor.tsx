@@ -54,7 +54,7 @@ import { readCrewOwnership } from './crewOwnerGroups';
 import { crewRowTitle } from './crewRowPresentation';
 import { CrewSaveNotice } from './CrewSaveNotice';
 import { CrewSetupNeeds } from './CrewSetupNeeds';
-import { crewCopiesInUse } from './preparePortableCrewDraft';
+import { crewCopiesInUse, type PreparedPortableCrewDraft } from './preparePortableCrewDraft';
 import type { CrewEditorActions } from './crewEditorActions';
 import { acceptsCrewChildren, crewBranch, deleteCrewBranch, moveCrewBranch, projectCrewRows, crewRowStarters, updateCrewRow } from './crewRows';
 import type { useCrewRowEngines } from './useCrewRowEngines';
@@ -84,6 +84,7 @@ type CrewEditorProps = Readonly<{
     onCreated: (crewId: string) => void;
     onClose: () => void;
     initialOwner?: ArtifactTeamOwner;
+    readSavedDestination?: PreparedPortableCrewDraft['readSavedDestination'];
     prepareCreate?: Parameters<typeof useCrewEditor>[4];
     onOpenRole?: (roleId: string) => void;
     /** Opens the Store listing a copied crew came from. */
@@ -122,7 +123,9 @@ export function CrewEditor(props: CrewEditorProps) {
     const { offline, since: offlineSince } = useMemoryOffline(props.scope?.serverId ?? '');
     const viewOnly = !creating && !hasResourceAccessLevelV1(saved.access, 'edit');
     const editable = !offline && !viewOnly;
-    const [owner, setOwner] = React.useState(props.initialOwner);
+    const [selectedOwner, setOwner] = React.useState(props.initialOwner);
+    const savedDestination = props.readSavedDestination?.();
+    const owner = savedDestination ? savedDestination.owner : selectedOwner;
     const editorId = React.useId();
     const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(() => new Set());
     // Adding a row chooses who does it, then asks for a name only when the Role does not give one.
@@ -356,7 +359,7 @@ export function CrewEditor(props: CrewEditorProps) {
                     }} />} /> : mark}
             actions={share} start={start} menu={menu} onClose={props.onClose} owner={owner} />}
         {creating && props.scope && !props.initial.storeCopy && !defaultSubagents ? <ArtifactCreateOwnerField testID="crew.owner"
-            serverId={props.scope.serverId} owner={owner} onChange={setOwner} disabled={!editable} /> : null}
+            serverId={props.scope.serverId} owner={owner} onChange={setOwner} disabled={!editable || Boolean(savedDestination) || (props.readSavedDestination !== undefined && model.pending === 'identity')} /> : null}
         {offline ? <SurfaceFreshnessLine testID="crew.offline" glyph="cloud-slash" asOf={offlineSince}
             reason={t('memoryContext.memory.offlineHeld')} /> : null}
         <View style={styles.notice}>
