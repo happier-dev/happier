@@ -401,12 +401,15 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
     'peer.on("message", bytes => process.stdout.write(bytes.toString() + "\\n"));',
     'peer.on("close", () => process.exit(0)); peer.on("error", () => process.exit(1));',
   ].join(' ');
+  // Without a native socket (always so on Windows) the client process itself is the native Codex.
+  const clientExitStderr = options.nativeProxyStderr
+    ?? (options.nativeProcessResult && new TextDecoder().decode(options.nativeProcessResult.stderr));
   const connectClient = (request?: { maxFrameBytes?: number; requestTimeoutMs?: number }) => createManagedJsonRpcTestClient({
-    cwd: root, command: process.execPath, args: options.stdioMaxFrameBytes !== undefined
+    cwd: root, command: process.execPath, args: clientExitStderr !== undefined
+      ? ['-e', 'process.stderr.write(process.argv[1], () => process.exit(23))', clientExitStderr]
+      : options.stdioMaxFrameBytes !== undefined
       ? ['-e', stdioRelay, socketPath, createRequire(import.meta.url).resolve('ws')]
-      : options.nativeProxyStderr === undefined
-      ? ['-e', CODEX_RAW_PROXY_FIXTURE_SCRIPT, socketPath]
-      : ['-e', 'process.stderr.write(process.argv[1], () => process.exit(23))', options.nativeProxyStderr],
+      : ['-e', CODEX_RAW_PROXY_FIXTURE_SCRIPT, socketPath],
     framing: options.stdioMaxFrameBytes !== undefined ? 'jsonLines' : 'webSocket',
     maxFrameBytes: options.stdioMaxFrameBytes ?? request?.maxFrameBytes, requestTimeoutMs: request?.requestTimeoutMs,
   });

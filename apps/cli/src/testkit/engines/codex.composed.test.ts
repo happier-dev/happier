@@ -1147,7 +1147,10 @@ it.each(['Session', 'Run'] as const)('shows a failed Codex image tool with its r
   } finally { await conversation.dispose(); }
 }));
 
-it('shows the cleaned native launch refusal when Codex exits before startup', () => withCodexEngine(async engine => {
+it.each([
+  ['its own socket', undefined],
+  ['standard input and output, as on Windows', 1024 * 1024],
+] as const)('shows the cleaned native launch refusal when Codex exits before startup over %s', (_route, stdioMaxFrameBytes) => withCodexEngine(async engine => {
   const run = await startRun(engine, 'First message');
   try {
     expect((await run.outcome()).status).toBe('failed');
@@ -1156,11 +1159,11 @@ it('shows the cleaned native launch refusal when Codex exits before startup', ()
       .toContain('refusing to launch: no account has room under the 95% threshold');
     const message = presentExecutionRunFailureSummary(error)?.summary;
     expect(message).toContain('refusing to launch: no account has room under the 95% threshold');
-    expect(message).toContain('[REDACTED_PATH]');
+    expect(message).toMatch(/\[REDACTED_(?:LOCAL_)?PATH\]/);
     expect(message).not.toContain('private-config.toml');
     expect(message).not.toContain('fake-starter-secret');
   } finally { await run.dispose(); }
-}, undefined, undefined, false, { nativeProcessResult: {
+}, undefined, stdioMaxFrameBytes, false, { nativeProcessResult: {
   termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
   stdout: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
   stderr: new TextEncoder().encode('refusing to launch: no account has room under the 95% threshold, usage limit reached, resets at 2027-01-01T10:00:00Z (/home/person/private-config.toml); Bearer fake-starter-secret'),
