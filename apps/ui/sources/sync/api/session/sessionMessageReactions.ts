@@ -41,6 +41,7 @@ const EMPTY_STATE: SessionMessageReactionState = Object.freeze({ reactions: EMPT
 
 type Listener = () => void;
 const listenersByKey = new Map<string, Set<Listener>>();
+const pendingOpenings = new Map<string, symbol>();
 const reactionsByScope = new Map<string, Readonly<{
     lifetime: ServerAccountScopeLifetime;
     values: Map<string, SessionMessageReactionState>;
@@ -94,6 +95,7 @@ export function setSessionMessageReactions(
     if (!lifetime?.isCurrent()) return;
     const scopeKey = serverAccountScopeKeySuffix(lifetime.scope);
     const key = serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId);
+    pendingOpenings.delete(key);
     const values = reactionsByScope.get(scopeKey)?.values;
     if (reactions.length === 0 && availability === 'ready') {
         if (!values?.delete(key)) return;
@@ -116,6 +118,7 @@ export function setSessionMessageReactions(
 export function clearSessionMessageReactions(): void {
     for (const entry of reactionsByScope.values()) entry.dispose();
     reactionsByScope.clear();
+    pendingOpenings.clear();
     for (const key of listenersByKey.keys()) notifyKey(key);
 }
 
@@ -171,6 +174,38 @@ async function openSessionFacts(
     );
 }
 
+async function openAndPublishSessionFacts(
+    lifetime: ServerAccountScopeLifetime | null,
+    sessionId: string,
+    messageId: string,
+    facts: readonly ReactionFactV1[],
+    encryption: SessionReactionEncryption | null,
+    keepUnavailable: boolean,
+): Promise<readonly OpenedMessageReactionV1[]> {
+    if (facts.length === 0) {
+        setSessionMessageReactions(lifetime, sessionId, messageId, EMPTY_REACTIONS);
+        return EMPTY_REACTIONS;
+    }
+
+    const key = lifetime?.isCurrent() ? serverAccountScopedResourceKey(lifetime.scope, sessionId, messageId) : null;
+    const opening = Symbol();
+    if (key !== null) pendingOpenings.set(key, opening);
+    let availability: SessionMessageReactionState['availability'] = 'ready';
+    try {
+        const opened = await openSessionFacts(messageId, facts, encryption).catch((error: unknown) => {
+            if (!keepUnavailable || !(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
+            availability = 'encrypted_content_unavailable';
+            return readOwnedSessionMessageReactions(lifetime, sessionId, messageId);
+        });
+        if (key !== null && pendingOpenings.get(key) === opening) {
+            setSessionMessageReactions(lifetime, sessionId, messageId, opened, availability);
+        }
+        return opened;
+    } finally {
+        if (key !== null && pendingOpenings.get(key) === opening) pendingOpenings.delete(key);
+    }
+}
+
 /** Opens and publishes server-projected reaction facts from a fetched Session messages page. */
 export async function publishSessionMessagePageReactions(
     lifetime: ServerAccountScopeLifetime,
@@ -178,22 +213,9 @@ export async function publishSessionMessagePageReactions(
     messages: readonly Readonly<{ id: string; reactions?: readonly ReactionFactV1[] }>[],
     encryption: SessionReactionEncryption | null,
 ): Promise<void> {
-    await Promise.all(
-        messages.map(async (message) => {
-            if (!message.reactions || message.reactions.length === 0) {
-                setSessionMessageReactions(lifetime, sessionId, message.id, EMPTY_REACTIONS);
-                return;
-            }
-            try {
-                const opened = await openSessionFacts(message.id, message.reactions, encryption);
-                setSessionMessageReactions(lifetime, sessionId, message.id, opened);
-            } catch (error) {
-                if (!(error instanceof AccountEncryptionMaterialUnavailableError)) throw error;
-                setSessionMessageReactions(lifetime, sessionId, message.id,
-                    readOwnedSessionMessageReactions(lifetime, sessionId, message.id), 'encrypted_content_unavailable');
-            }
-        }),
-    );
+    await Promise.all(messages.map((message) =>
+        openAndPublishSessionFacts(lifetime, sessionId, message.id, message.reactions ?? [], encryption, true),
+    ));
 }
 
 export type SessionReactionRequest = (path: string, init: RequestInit) => Promise<Response>;
@@ -277,8 +299,9 @@ export async function mutateSessionMessageReaction(input: Readonly<{
         }
         const parsed = MessageReactionMutationResponseV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'failed', errorCode: 'outcome_unknown' };
-        const opened = await openSessionFacts(messageId, parsed.data.facts, encryptionMode === 'e2ee' ? encryption : null);
-        setSessionMessageReactions(accountLifetime, sessionId, messageId, opened);
+        const opened = await openAndPublishSessionFacts(
+            accountLifetime, sessionId, messageId, parsed.data.facts, encryptionMode === 'e2ee' ? encryption : null, false,
+        );
         return {
             kind: 'succeeded',
             value: opened,
