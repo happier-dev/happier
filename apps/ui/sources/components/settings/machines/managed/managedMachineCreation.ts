@@ -983,7 +983,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     const guest = name ? resolveServerScopedMachine(storage.getState(), input.scope.serverId, enrolledMachineId) : null;
     if (name && guest?.metadata && !guest.metadata.displayName?.trim()) {
         void machineUpdateMetadata(enrolledMachineId, { displayName: name }, guest.metadataVersion,
-            { expectedFields: { displayName: null } }).catch(() => undefined);
+            { expectedScope: input.scope, expectedFields: { displayName: null } }).catch(() => undefined);
     }
     input.onProgress({ kind: 'ready', managedId: machine.id, machineId: enrolledMachineId });
     const projectFiles = readManagedMachinePresetProjectFiles(machine);

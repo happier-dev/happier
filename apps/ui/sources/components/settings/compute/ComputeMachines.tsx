@@ -44,24 +44,30 @@ export function ComputeMachines(props: Readonly<{
     ...(owner.lifetime === undefined ? {} : { lifetime: owner.lifetime }),
     read: owner.listMachines,
   });
-  const { reload } = list;
+  const { refresh } = list;
   const focus = useDestinationFocusSignal();
+  const visibility = useDestinationVisibilitySignal();
   React.useEffect(() => {
     let focused = focus.get();
-    return focus.subscribe(() => {
-      const next = focus.get();
-      if (next === focused) return;
-      focused = next;
-      if (focused) reload();
-    });
-  }, [focus, reload]);
-  const visibility = useDestinationVisibilitySignal();
+    let visible = visibility.get();
+    const onPresentationChange = () => {
+      const nextFocused = focus.get();
+      const nextVisible = visibility.get();
+      const returned = nextVisible && (!visible || (nextFocused && !focused));
+      focused = nextFocused;
+      visible = nextVisible;
+      if (returned) refresh();
+    };
+    const stopFocus = focus.subscribe(onPresentationChange);
+    const stopVisibility = visibility.subscribe(onPresentationChange);
+    return () => { stopFocus(); stopVisibility(); };
+  }, [focus, refresh, visibility]);
   React.useEffect(() => {
     if (!subscribeMachineChanges) return;
     return subscribeMachineChanges(() => {
-      if (visibility.get()) reload();
+      if (visibility.get()) refresh();
     });
-  }, [reload, subscribeMachineChanges, visibility]);
+  }, [refresh, subscribeMachineChanges, visibility]);
   const [ending, setEnding] = React.useState<ReadonlySet<string>>(() => new Set());
   const end = async (machine: ComputeMachine, send: (managedId: string) => Promise<ComputeOutcome<unknown>>) => {
     setEnding((current) => new Set(current).add(machine.managedId));
@@ -69,7 +75,7 @@ export function ComputeMachines(props: Readonly<{
     setEnding((current) => new Set([...current].filter((id) => id !== machine.managedId)));
     if (outcome.kind === 'waiting') return;
     // Also after a refusal: the computer may have changed in the meantime.
-    reload();
+    refresh();
     owner.state.refresh();
     await alertComputeFailure(outcome);
   };
@@ -86,7 +92,7 @@ export function ComputeMachines(props: Readonly<{
     return (
       <ItemGroup {...title}>
         {list.failure ? (
-          owner.machinesReadFailure.render({ testID: `${testID}-running-failed`, failure: list.failure, reload })
+          owner.machinesReadFailure.render({ testID: `${testID}-running-failed`, failure: list.failure, reload: refresh })
         ) : list.status !== 'ready' ? (
           <ItemLoadStateRows testID={`${testID}-running-loading`} state={{ kind: 'loading' }} rows={3} accessibilityLabel={t('homeGovernance.loading')} />
         ) : (
@@ -102,7 +108,7 @@ export function ComputeMachines(props: Readonly<{
         <ItemGroup surface="none">
           <SurfaceFreshnessLine testID={`${testID}-running-stale`} asOf={list.readAt}
             reason={owner.machinesReadFailure.label(list.failure)} busy={list.status === 'refreshing'}
-            action={{ label: t('homeGovernance.retry'), onPress: reload }} />
+            action={{ label: t('homeGovernance.retry'), onPress: refresh }} />
         </ItemGroup>
       ) : null}
       <ItemGroup {...title}>
@@ -119,7 +125,7 @@ export function ComputeMachines(props: Readonly<{
         <ItemGroup surface="none">
           <SectionButtonRow>
             <RoundButton testID={`${testID}-running-more`} size="small" display="inverted" title={t('homeGovernance.loadMore')}
-              loading={list.status === 'loading_more'} disabled={list.status === 'loading_more'} onPress={list.loadMore} />
+              loading={list.status === 'loading_more'} disabled={list.status === 'loading_more' || list.status === 'refreshing'} onPress={list.loadMore} />
           </SectionButtonRow>
         </ItemGroup>
       ) : null}

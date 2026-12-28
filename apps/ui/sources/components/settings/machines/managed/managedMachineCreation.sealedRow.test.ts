@@ -9,6 +9,8 @@ import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEnc
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -65,13 +67,13 @@ type ForegroundContent = Omit<ManagedMachinePresetContentV1, 'v' | 'name' | 'fun
 
 /** A Start on the Home's computer from this Account's saved Preset. `row` is what the Home answers after the rental. */
 async function startForeground(name: string, row: Readonly<{ content?: ForegroundContent; presetId?: string; byAccount?: false; sameContent?: false; made?: true }> = {},
-    machineChange: Readonly<Record<string, unknown>> = {}, setupRecovery?: 'retry') {
+    machineChange: Readonly<Record<string, unknown>> = {}, setupRecovery?: 'retry', active = true) {
     const homeId = `srv_sealed_foreground_${name}`;
     const accountId = 'foreground-owner';
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
         secret: encodeBase64(new Uint8Array(32).fill(62), 'base64url') };
     const { serverId, currentness } = await addSealingAccountHomeForTests(homes, { name: 'Encrypted computer',
-        serverUrl: `https://sealed-foreground-${name}.test`, serverIdentityId: homeId, accountId, currentAccount: true, credentials });
+        serverUrl: `https://sealed-foreground-${name}.test`, serverIdentityId: homeId, accountId, currentAccount: true, credentials, active });
     const encryption = await createEncryptionFromAuthCredentials(credentials);
     const selection = { kind: 'preset', homeId, id: 'foreground-preset', revision: 3 } as const;
     const seal = async (presetId: string, content: ForegroundContent, provesAccount: boolean) => await sealManagedPresetForFixtureAccount({
@@ -166,6 +168,49 @@ it.each([
         await expect(result).resolves.toMatchObject({ kind: 'enrolled' });
         await vi.waitFor(() => expect(getMachineDisplayName(storage.getState().machines[machineId])).toBe(shown));
         expect(names).toEqual(sent);
+    } finally { cancel.abort(); await result.catch(() => {}); }
+});
+
+it.each([false, true])('leaves the encrypted guest on its chosen Home alone when a different Home is active (same id: %s)', async (sameId) => {
+    await loadSyncSingletonForTests();
+    const accountId = 'active-owner';
+    const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(37), 'base64url') };
+    await addSealingAccountHomeForTests(homes, { name: 'Active Home', serverUrl: 'https://active-home.test',
+        serverIdentityId: 'srv_active_foreground_home', accountId, credentials });
+    const { serverId } = getActiveServerSnapshot();
+    const { result, cancel, machine, encryption: guestEncryption, scope } =
+        await startForeground(`other-home-${sameId}`, {}, {}, undefined, false);
+    const machineId = machine.enrolledMachineId;
+    const activeId = sameId ? machineId : 'active-only';
+    const sync = getSyncSingleton();
+    const before = { encryption: sync.encryption, state: storage.getState() };
+    const emit = vi.spyOn(apiSocket, 'emitWithAck').mockResolvedValue({ result: 'success', version: 5 });
+    onTestFinished(() => { emit.mockRestore(); sync.encryption = before.encryption; storage.setState(before.state, true); });
+    try {
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        const seedMachine = async (target: typeof scope, id: string, host: string, cipher: typeof encryption, fill: number) => {
+            const dataKey = new Uint8Array(32).fill(fill);
+            const dataEncryptionKey = encodeBase64(await cipher.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+            cipher.captureMachineEncryptionContext(id, { dataEncryptionKey, expectedDataEncryptionKey: dataEncryptionKey });
+            await cipher.initializeMachines(new Map([[id, dataKey]]));
+            const fixture = createMachineFixture({ id, activeAt: Date.now(), daemonStateVersion: 3, storageMode: 'e2ee', dataEncryptionKey });
+            storage.getState().applyMachines([{ ...fixture, metadata: { ...fixture.metadata!, host } }],
+                true, { sourceServerId: target.serverId, sourceAccountId: target.accountId });
+        };
+        sync.encryption = encryption;
+        storage.setState({ profileScope: { serverId, accountId } });
+        await seedMachine({ serverId, accountId }, activeId, 'active-host', encryption, 24);
+        const seal = vi.spyOn(encryption.getMachineEncryption(activeId)!, 'encryptRaw');
+        onTestFinished(() => { seal.mockRestore(); });
+        await seedMachine(scope, machineId, 'guest-host', guestEncryption, 25);
+        await expect(result).resolves.toMatchObject({ kind: 'enrolled', machine: { enrolledMachineId: machineId } });
+        expect(getActiveServerSnapshot().serverId).toBe(serverId);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await Promise.all(seal.mock.results.map(({ value }) => value));
+        expect(emit).not.toHaveBeenCalled();
+        expect(getMachineDisplayName(storage.getState().machines[activeId])).toBe('active-host');
+        expect(getMachineDisplayName(resolveServerScopedMachine(storage.getState(), scope.serverId, machineId)!)).toBe('guest-host');
     } finally { cancel.abort(); await result.catch(() => {}); }
 });
 

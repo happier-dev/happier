@@ -17,7 +17,8 @@ import type { z } from 'zod/mini';
 import { parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
 import { apiSocket } from '../api/session/apiSocket';
-import { getActiveServerSnapshot } from '../domains/server/serverRuntime';
+import type { ServerAccountScope } from '../domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent, getActiveServerSnapshot } from '../domains/server/serverRuntime';
 import { storage } from '../domains/state/storage';
 import { MachineMetadataSchema } from '../domains/state/storageTypes';
 import { serverFetch } from '../http/client';
@@ -179,10 +180,16 @@ export async function machineUpdateMetadata(
     machineId: string,
     patch: MachineMetadataUpdateInput['patch'],
     expectedVersion: number,
-    options?: Readonly<{ signal?: AbortSignal; expectedFields?: MachineMetadataUpdateInput['expectedFields'] }>,
+    options?: Readonly<{ signal?: AbortSignal; expectedFields?: MachineMetadataUpdateInput['expectedFields']; expectedScope?: ServerAccountScope }>,
 ): Promise<{ version: number }> {
-    const { expectedFields, signal } = options ?? {};
-    const observed = storage.getState().machines[machineId];
+    const { expectedFields, expectedScope, signal } = options ?? {};
+    const { machines, profileScope } = storage.getState();
+    if (expectedScope && (profileScope?.accountId !== expectedScope.accountId
+        || !areServerProfileIdentifiersEquivalent(profileScope.serverId, expectedScope.serverId)
+        || !areServerProfileIdentifiersEquivalent(getActiveServerSnapshot().serverId, expectedScope.serverId))) {
+        throw Object.assign(new Error('Machine metadata unavailable'), { code: 'machine_metadata_unavailable' });
+    }
+    const observed = machines[machineId];
     if (!observed?.metadata) throw Object.assign(new Error('Machine metadata unavailable'), { code: 'machine_metadata_unavailable' });
     const editsDisplayName = patch.displayName !== undefined;
     const editsLaunchMode = patch.windowsRemoteSessionLaunchMode !== undefined;

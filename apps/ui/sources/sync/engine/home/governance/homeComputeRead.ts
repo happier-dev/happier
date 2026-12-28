@@ -7,6 +7,7 @@ import {
 } from '@/sync/runtime/orchestration/homeAccountChange';
 
 function isHomeComputeAccountChange(event: HomeAccountChangeEvent): boolean {
+    if (event.settingsDocumentChange === 'only') return false;
     // An owner who also owns the computer already receives its managed Machine change.
     return isHomeAdministrationAccountChange(event) || event.managedMachineInventoryAffect === true;
 }

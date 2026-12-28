@@ -8,10 +8,11 @@ import { DestinationInstanceContext } from '@/components/appShell/workspace/dest
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { accountDisplayProfileFixture, homeGovernanceProjectionFixture, homePlansFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createModalModuleMock } from '@/dev/testkit/mocks/modal';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
+import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
 
@@ -372,6 +373,87 @@ describe('Cloud computers', () => {
         expect(sent('machines/list')).toHaveLength(2);
         await waitForHomeGovernance(() => expect(sent('get')).toHaveLength(summaryReads + 1));
         expect(sent('machines/stop')).toEqual([]);
+    });
+
+    it.each(['settlement', 'return', 'in-flight More'] as const)('keeps the requested Running pages on %s', async (scenario) => {
+        const first: HomeComputeMachineV1 = { managedId: 'first', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'first', size: 'small', status: 'starting', canStop: false, since: Date.now() };
+        const second = { ...first, managedId: 'second', status: 'running' as const, canStop: true };
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const oldMore = createDeferred<void>();
+        const refreshedMore = createDeferred<void>();
+        let settled = false;
+        harness.answer(home.serverId, `${PATH}/machines/list`, { select: async input => {
+            const { cursor } = input as { cursor: string | null };
+            if (!cursor) {
+                const current = settled ? { ...first, status: 'running', canStop: true } : first;
+                return { body: { items: [current], nextCursor: settled ? 'after-first-fresh' : 'after-first' } };
+            }
+            if (cursor === 'after-first-fresh') {
+                await refreshedMore.promise;
+                return { body: { items: [second], nextCursor: null } };
+            }
+            if (scenario === 'in-flight More') {
+                await oldMore.promise;
+                return { body: { items: [{ ...second, managedId: 'stale' }], nextCursor: null } };
+            }
+            return { body: { items: [second], nextCursor: null } };
+        } });
+        const tree = (visible: boolean) => <DestinationInstanceContext.Provider value={{
+            tabId: 'compute', ref: { kind: 'settings', params: {} }, pathname: '/settings/home/compute',
+            focused: false, visible, isFocused: () => false, stackOwned: true,
+        }}><HomeAdministrationComputeScreen serverId={home.serverId} /></DestinationInstanceContext.Provider>;
+        const page = await renderScreen(tree(true));
+        try {
+            await appears(page, 'home-compute-tab:running');
+            await page.pressByTestIdAsync('home-compute-tab:running');
+            await appears(page, 'home-compute-running-more');
+            await page.pressByTestIdAsync('home-compute-running-more');
+            if (scenario !== 'in-flight More') await appears(page, 'home-compute-machine:second');
+            expect(sent('machines/list').map(input => input.cursor ?? null)).toEqual([null, 'after-first']);
+
+            if (scenario === 'return') await page.update(tree(false));
+            settled = true;
+            await act(async () => {
+                publishHomeAccountChangeWake(home.serverId, {
+                    t: 'account-change', changeKinds: ['account'], entityIds: [HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1],
+                }, 'socket');
+            });
+            if (scenario === 'return') {
+                expect(sent('machines/list')).toHaveLength(2);
+                await page.update(tree(true));
+            }
+            await waitForHomeGovernance(() => expect(sent('machines/list').map(input => input.cursor ?? null))
+                .toEqual([null, 'after-first', null, 'after-first-fresh']));
+            if (scenario !== 'in-flight More') expect(ids(page)).toContain('home-compute-machine:second');
+            await act(async () => { refreshedMore.resolve(); });
+            await appears(page, 'home-compute-stop:first');
+            if (scenario === 'in-flight More') await act(async () => { oldMore.resolve(); });
+            expect(ids(page)).toContain('home-compute-machine:second');
+            expect(ids(page)).not.toContain('home-compute-machine:stale');
+            expect(ids(page)).not.toContain('home-compute-running-more');
+        } finally {
+            oldMore.resolve();
+            refreshedMore.resolve();
+            await page.unmount();
+        }
+    });
+
+    it('skips a Running list read for an unrelated Account settings document update', async () => {
+        const home = await openHome({ read: { providers: twoProviders() } });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:running');
+        await page.pressByTestIdAsync('home-compute-tab:running');
+        await appears(page, 'home-compute-running-empty');
+        await act(async () => {
+            publishHomeAccountChangeWake(home.serverId, { t: 'account-settings-changed', settingsVersion: 4 }, 'socket',
+                undefined, undefined, { changedAccountSettingsKeys: ['tabBarSize'] });
+            publishHomeAccountChange(home.serverId, ['self'], {
+                changeKinds: ['account'], feedPageConsumed: true, settingsDocumentChange: 'only',
+                managedMachineInventoryAffect: false,
+            });
+        });
+        expect(sent('machines/list')).toHaveLength(1);
     });
 
     it('appends the paying Team to the Running row subtitle', async () => {
