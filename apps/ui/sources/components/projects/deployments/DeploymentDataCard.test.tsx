@@ -228,7 +228,7 @@ it('does not claim an app has no database while its repository Compose file is s
   } finally { await screen.unmount(); }
 });
 
-it('keeps Compose databases unknown for a View guest until the serving images can be read', async () => {
+it('shows a View guest no Data card until the serving images name a database', async () => {
   const runtimeTargetLink = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'serving-deployment' });
   const header = createDeploymentEnvironmentHeaderV1({
     id: runtimeTargetLink.environmentId, runtimeTargetLinkId: runtimeTargetLink.id, contentRedacted: true,
@@ -243,11 +243,10 @@ it('keeps Compose databases unknown for a View guest until the serving images ca
   const screen = await renderScreen(page());
   const digest = `sha256:${'c'.repeat(64)}`;
   try {
-    expect(screen.getTextContent()).not.toContain(t('projects.deployments.dataEmptyShort'));
-    expect(screen.getTextContent()).toContain(t('common.unavailable'));
+    expect(screen.findByTestId('project-deployments.environment.data')).toBeNull();
     await act(async () => screen.update(page([{ service: 'web', requestedReference: 'nginx:1-alpine',
       platform: 'linux/amd64', configDigest: digest, manifestDigest: digest }])));
-    expect(screen.getTextContent()).toContain(t('common.unavailable'));
+    expect(screen.findByTestId('project-deployments.environment.data')).toBeNull();
     await act(async () => screen.update(page([{ service: 'db', requestedReference: 'postgres:16-alpine',
       platform: 'linux/amd64', configDigest: digest, manifestDigest: digest }])));
     expect(screen.findAllByType(Item).map(row => row.props)).toEqual([expect.objectContaining({

@@ -127,6 +127,9 @@ export function DeploymentDataCard(props: Readonly<{
   const loading = (targets.length > 0 && choices.kind === 'loading') || props.discoveredState?.kind === 'loading'
     || referenced?.status === 'loading';
   const discoveredFailed = props.discoveredState?.kind === 'failed' ? props.discoveredState : null;
+  // A guest who can't read what the app runs is told nothing about databases rather than that they are unavailable.
+  if (redacted && !hasRows && composePending && !loading && !discoveredFailed && referenced?.status !== 'unavailable'
+    && (targets.length === 0 || choices.kind === 'ready')) return null;
   return (
     <ItemGroup testID={id} title={t('projects.deployments.dataTitle')}
       description={redacted ? undefined : t('projects.deployments.overviewStatus.dataDescription')}
@@ -181,9 +184,7 @@ export function DeploymentDataCard(props: Readonly<{
         action={referenced.retryable ? { label: t('common.retry'), onPress: referenced.retry } : undefined} /> : null}
       {!hasRows && !(composePending && props.detail.content?.definition.kind === 'stored') && (targets.length === 0 || choices.kind === 'ready')
         && !loading && !discoveredFailed && referenced?.status !== 'unavailable' ? <SurfaceStateCard testID={`${id}.empty`} size="line" kind="empty"
-        title={t(composePending
-          ? (redacted ? 'common.unavailable' : 'projects.deployments.overviewStatus.dataComposePending')
-          : 'projects.deployments.dataEmptyShort')}
+        title={t(composePending ? 'projects.deployments.overviewStatus.dataComposePending' : 'projects.deployments.dataEmptyShort')}
         {...(props.onAdd ? { action: { label: t('projects.deployments.dataAdd'), onPress: props.onAdd } } : {})} /> : null}
       {hasData && props.detail.content?.backup && props.onBackups ? <Item testID={`${id}.backups`}
         title={t('projects.deployments.dataBackups')} onPress={props.onBackups} /> : null}
