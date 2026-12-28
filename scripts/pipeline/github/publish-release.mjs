@@ -7,6 +7,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { buildRollingReleaseEditArgs } from './lib/gh-release-commands.mjs';
 import {
@@ -15,6 +16,8 @@ import {
   isAlreadyUploadedReleaseAssetError,
   isTransientReleaseTransferError,
   resolveReleaseAssetTransferPolicy,
+  runReleaseAssetTransfer,
+  transferReleaseAssets,
 } from './lib/release-asset-transfer.mjs';
 
 function fail(message) {
@@ -71,14 +74,6 @@ function parseBool(value, name) {
   if (raw === 'true') return true;
   if (raw === 'false') return false;
   fail(`${name} must be 'true' or 'false' (got: ${value})`);
-}
-
-/**
- * @param {number} ms
- */
-function sleepSync(ms) {
-  const buf = new SharedArrayBuffer(4);
-  Atomics.wait(new Int32Array(buf), 0, 0, ms);
 }
 
 /**
@@ -145,25 +140,42 @@ async function assertRemoteAssetMatches({ tag, repo, name, expectedPath, env, po
     await downloadReleaseAssetWithRetry({
       name,
       policy,
-      download: (timeoutMs) => {
-        run('gh', [
-          'release', 'download', tag,
-          '--repo', repo,
-          '--pattern', name,
-          '--dir', scratch,
-          '--clobber',
-        ], { env, timeoutMs });
-      },
+      download: (timeoutMs) => runReleaseAssetTransfer([
+        'release', 'download', tag,
+        '--repo', repo,
+        '--pattern', name,
+        '--dir', scratch,
+        '--clobber',
+      ], { env, timeoutMs }),
     });
     const downloadedPath = path.join(scratch, name);
-    if (!fs.existsSync(downloadedPath)) fail(`Immutable release audit did not download expected asset: ${name}`);
+    if (!fs.existsSync(downloadedPath)) throw new Error(`Immutable release audit did not download expected asset: ${name}`);
     const [expectedSha, downloadedSha] = await Promise.all([
       fileSha256(expectedPath),
       fileSha256(downloadedPath),
     ]);
-    if (expectedSha !== downloadedSha) fail(`Immutable release asset differs from the authorized bytes: ${name}`);
+    if (expectedSha !== downloadedSha) throw new Error(`Immutable release asset differs from the authorized bytes: ${name}`);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/** @param {{ args: string[]; env: Record<string, string>; dryRun: boolean; policy: import('./lib/release-asset-transfer.mjs').ReleaseAssetTransferPolicy; auditedAfterwards?: boolean }} input */
+async function uploadReleaseAsset({ args, env, dryRun, policy, auditedAfterwards = false }) {
+  if (dryRun) {
+    run('gh', args, { env, dryRun });
+    return;
+  }
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await runReleaseAssetTransfer(args, { env, timeoutMs: policy.timeoutMs });
+      return;
+    } catch (error) {
+      // A timed-out attempt may have reached GitHub; the byte audit then proves the stored asset matches.
+      if (auditedAfterwards && attempt > 1 && isAlreadyUploadedReleaseAssetError(error)) return;
+      if (!isTransientReleaseTransferError(error) || attempt >= policy.retries) throw error;
+      await delay(policy.retryDelayMs);
+    }
   }
 }
 
@@ -381,7 +393,6 @@ async function main() {
 
   const ghToken = String(process.env.GH_TOKEN ?? '').trim();
   const transferPolicy = resolveReleaseAssetTransferPolicy();
-  const { retries: uploadRetries, retryDelayMs: uploadRetryDelayMs, timeoutMs: transferTimeoutMs } = transferPolicy;
   /** @type {Record<string, string>} */
   const ghEnv = {};
   if (repo) ghEnv.GH_REPO = repo;
@@ -591,55 +602,15 @@ async function main() {
       }
     }
     if (!dryRun) {
-      for (const name of existingAssetNames) {
-        await assertRemoteAssetMatches({
-          tag,
-          repo,
-          name,
-          expectedPath: /** @type {string} */ (localByName.get(name)),
-          env: ghEnv,
-          policy: transferPolicy,
-        });
-      }
+      await transferReleaseAssets(existingAssetNames, (name) => assertRemoteAssetMatches({
+        tag, repo, name, expectedPath: /** @type {string} */ (localByName.get(name)), env: ghEnv, policy: transferPolicy,
+      }));
     }
-    for (const [name, spec] of localByName) {
-      if (existing.has(name)) continue;
-      let uploaded = false;
-      for (let attempt = 1; attempt <= uploadRetries; attempt += 1) {
-        try {
-          run('gh', ['release', 'upload', tag, spec], {
-            env: ghEnv,
-            dryRun,
-            timeoutMs: transferTimeoutMs,
-          });
-          uploaded = true;
-          break;
-        } catch (err) {
-          // A timed-out attempt reached GitHub; the byte audit below proves the stored asset matches.
-          if (!dryRun && attempt > 1 && isAlreadyUploadedReleaseAssetError(err)) {
-            uploaded = true;
-            break;
-          }
-          if (!dryRun && isTransientReleaseTransferError(err) && attempt < uploadRetries) {
-            sleepSync(uploadRetryDelayMs);
-            continue;
-          }
-          throw err;
-        }
-      }
-      if (!uploaded) fail(`Failed to upload immutable release asset: ${name}`);
-    }
+    await transferReleaseAssets([...localByName].filter(([name]) => !existing.has(name)), ([, spec]) =>
+      uploadReleaseAsset({ args: ['release', 'upload', tag, spec], env: ghEnv, dryRun, policy: transferPolicy, auditedAfterwards: true }));
     if (!dryRun) {
-      for (const [name, expectedPath] of localByName) {
-        await assertRemoteAssetMatches({
-          tag,
-          repo,
-          name,
-          expectedPath,
-          env: ghEnv,
-          policy: transferPolicy,
-        });
-      }
+      await transferReleaseAssets(localByName, ([name, expectedPath]) =>
+        assertRemoteAssetMatches({ tag, repo, name, expectedPath, env: ghEnv, policy: transferPolicy }));
     }
     // The complete asset set stays private until every remote byte has passed the audit.
     if (immutableDraft) {
@@ -648,29 +619,8 @@ async function main() {
     return;
   }
 
-  for (const spec of uploadSpecs) {
-    let uploaded = false;
-    for (let attempt = 1; attempt <= uploadRetries; attempt += 1) {
-      try {
-        run('gh', ['release', 'upload', tag, spec, ...clobberFlag], {
-          env: ghEnv,
-          dryRun,
-          timeoutMs: transferTimeoutMs,
-        });
-        uploaded = true;
-        break;
-      } catch (err) {
-        if (!dryRun && isTransientReleaseTransferError(err) && attempt < uploadRetries) {
-          sleepSync(uploadRetryDelayMs);
-          continue;
-        }
-        throw err;
-      }
-    }
-    if (!uploaded) {
-      fail(`Failed to upload release asset after ${uploadRetries} attempts: ${spec}`);
-    }
-  }
+  await transferReleaseAssets(uploadSpecs, (spec) =>
+    uploadReleaseAsset({ args: ['release', 'upload', tag, spec, ...clobberFlag], env: ghEnv, dryRun, policy: transferPolicy }));
 }
 
 main().catch((error) => {

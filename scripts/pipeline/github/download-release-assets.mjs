@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
-import { downloadReleaseAssetWithRetry } from './lib/release-asset-transfer.mjs';
+import { downloadReleaseAssetWithRetry, runReleaseAssetTransfer, transferReleaseAssets } from './lib/release-asset-transfer.mjs';
 
 // Keep the candidate verifier's immutable snapshot and asset-ID binding here;
 // every network read uses the shared transfer retry owner.
@@ -41,20 +41,14 @@ const snapshot = await readSnapshot(`repos/${repository}/releases/tags/${encodeU
 fs.mkdirSync(directory, { recursive: true });
 const scratch = fs.mkdtempSync(path.join(path.dirname(directory), '.happier-asset-'));
 try {
-  for (const asset of snapshot.assets) {
+  await transferReleaseAssets(snapshot.assets, async (/** @type {{ id: number; name: string }} */ asset) => {
     const partial = path.join(scratch, String(asset.id));
-    await downloadReleaseAssetWithRetry({ name: asset.name, download(timeoutMs) {
-      const descriptor = fs.openSync(partial, 'w');
-      try {
-        execFileSync('gh', ['api', `repos/${repository}/releases/assets/${asset.id}`, '-H', 'Accept: application/octet-stream'], {
-          stdio: ['ignore', descriptor, 'pipe'], timeout: timeoutMs,
-        });
-      } finally {
-        fs.closeSync(descriptor);
-      }
-    } });
+    await downloadReleaseAssetWithRetry({ name: asset.name, download: (timeoutMs) => runReleaseAssetTransfer(
+      ['api', `repos/${repository}/releases/assets/${asset.id}`, '-H', 'Accept: application/octet-stream'],
+      { timeoutMs, destination: partial },
+    ) });
     fs.renameSync(partial, path.join(directory, asset.name));
-  }
+  });
   const current = await readSnapshot(`repos/${repository}/releases/${snapshot.id}`);
   if (JSON.stringify(current) !== JSON.stringify(snapshot)) {
     throw new Error(`Immutable release ${tag} changed while its assets were being downloaded`);
