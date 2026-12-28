@@ -1067,9 +1067,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     return true;
   };
 
-  const onToggleLayerHidden = (frameId: string, layerId: string, hidden: boolean) => {
-    if (!editable) return;
-    onEdit(frameId, [{ op: 'set_styles', nodeId: layerId, styles: { visibility: hidden ? null : 'hidden' } }]);
+  const onToggleLayerHidden = (frameId: string, layerId: string) => {
+    const frame = work.frames[frameId];
+    if (!editable || !frame) return;
+    const operations = designHiddenEdits(frame, [layerId], stylesOf(frameId));
+    if (operations.length) onEdit(frameId, operations);
   };
 
   const onMoveLayer = (move: DesignLayerMove) => {
@@ -1133,7 +1135,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     }
     const operations = command.kind === 'arrange' ? designArrangeEdits(measure(), command.arrange)
       : command.kind === 'order' ? designLayerOrderEdits(tree, selected, command.direction)
-        : command.kind === 'hide' ? designHiddenEdits(tree, selected)
+        : command.kind === 'hide' ? designHiddenEdits(frame, selected, stylesOf(frameId))
           : command.kind === 'nudge' ? designNudgeEdits(measure(), command.dx, command.dy) : [];
     if (operations.length) onEdit(frameId, operations);
     return true;
@@ -3870,7 +3872,7 @@ type LayersBodyProps = {
   onSelect: (frameId: string, layerId: string, viewportId: string, additive: boolean) => void;
   onMoveLayer?: (move: DesignLayerMove) => void;
   /** A layer row's eye: `hidden` is the layer's current state; absent when the viewer cannot edit. */
-  onToggleHidden?: (frameId: string, layerId: string, hidden: boolean) => void;
+  onToggleHidden?: (frameId: string, layerId: string) => void;
   /** Layer menu actions are absent when the viewer cannot edit. */
   layerActions?: Readonly<{
     open: (frameId: string, layerId: string, viewportId: string) => void;
@@ -4125,7 +4127,7 @@ function LayerRows(props: LayersBodyProps & { query: string }) {
             agent={row.id !== null && row.id === props.agentLayerId}
             libraryUpdate={behind.has(`${row.frameId}:${row.id}`)}
             onToggle={() => props.onToggle(row.id ?? row.key, row.expanded)}
-            onToggleHidden={props.onToggleHidden && row.id ? () => props.onToggleHidden!(row.frameId, row.id!, row.hidden) : undefined}
+            onToggleHidden={props.onToggleHidden && row.id ? () => props.onToggleHidden!(row.frameId, row.id!) : undefined}
             actions={props.layerActions && props.onMoveLayer && row.id ? (() => {
               const { layerActions, onMoveLayer } = props;
               const layerId = row.id;

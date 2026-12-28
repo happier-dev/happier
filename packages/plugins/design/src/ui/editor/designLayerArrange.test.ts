@@ -238,9 +238,9 @@ describe('keyboard layer commands', () => {
     expect(() => editDesignWorkLayers(locked.work, frameId, locked.inverse, 4)).toThrow(/locked/u);
     expect(editDesignWorkLayers(locked.work, frameId, locked.inverse, 4, { allowLocked: true }).work.frames[frameId]!.layerTree)
       .toEqual(tree);
-    const hidden = roundTrip(work, designHiddenEdits(tree, ids));
+    const hidden = roundTrip(work, designHiddenEdits(work.frames[frameId]!, ids, (_id, layer) => layer.styles));
     expect(styles(hidden, 'Step 2').visibility).toBe('hidden');
-    expect(designHiddenEdits(hidden.frames[frameId]!.layerTree, ids)).toEqual(
+    expect(designHiddenEdits(hidden.frames[frameId]!, ids, (_id, layer) => layer.styles)).toEqual(
       ids.map((nodeId) => ({
         op: 'set_styles',
         nodeId,

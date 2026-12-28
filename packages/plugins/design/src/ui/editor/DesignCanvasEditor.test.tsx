@@ -2634,6 +2634,33 @@ describe('Studio visible controls', () => {
     try { expect(elsewhere.button('Draw')).toBeUndefined(); } finally { await elsewhere.unmount(); }
   });
 
+  it('reveals stylesheet-hidden layers with the Layers eye and the shortcut', async () => {
+    const work = createPricingWork();
+    const frame = work.frames[frameId]!;
+    frame.stylesheet = '.concealed { visibility: hidden; color: red; }';
+    frame.layerTree = { roots: ['a', 'b'], nodes: Object.fromEntries(['a', 'b'].map(id => [id, {
+      kind: 'element', namespace: 'html', tag: 'div', styles: id === 'b' ? { visibility: 'hidden' } : {},
+      attributes: { class: 'concealed', 'data-name': id }, children: [],
+    }])) };
+    const studio = await live({ work, initialSelection: { frameId, layerId: 'b' } });
+    try {
+      const row = (name: string) => [...studio.element.querySelectorAll<HTMLElement>('[role=treeitem]')]
+        .find(element => element.querySelector('.t')?.textContent === name)!;
+      const eye = (name: string) => row(name).querySelector<HTMLButtonElement>('button.eye')!;
+      expect(eye('a').getAttribute('aria-pressed')).toBe('true');
+      expect(eye('b').getAttribute('aria-pressed')).toBe('true');
+      await act(async () => eye('a').click());
+      await act(async () => studio.element.querySelector('.dce')!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'H', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      ));
+      expect(eye('a').getAttribute('aria-pressed')).toBe('false');
+      expect(eye('b').getAttribute('aria-pressed')).toBe('false');
+      const saved = studio.work().frames[frameId]!;
+      expect(saved.stylesheet).toBe(frame.stylesheet);
+      expect(saved.layerTree.nodes.b).toMatchObject({ styles: { visibility: 'visible' } });
+    } finally { await studio.unmount(); }
+  });
+
   it('a Layers row eye hides and shows its layer through set_styles without selecting it; a hidden row dims and keeps its eye', async () => {
     const work = createPricingWork();
     work.frames[frameId]!.layerTree = { roots: ['a', 'b'], nodes: Object.fromEntries(['a', 'b'].map(id => [id, {

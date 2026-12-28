@@ -5,10 +5,13 @@ import {
   designLayerLockFor,
   designLayerLocks,
   remapDesignLayerCopy,
+  type DesignFrameV1,
   type DesignLayerEditV1,
   type DesignLayerTreeV1,
   type DesignLayerV1,
 } from '../../artifacts/designWorkV1.js';
+import { inlineDesignCascade } from '../../artifacts/designCode.js';
+import type { DesignStylesOf } from './designWorkProjection.js';
 import { DESIGN_MASK_BOX_ATTRIBUTE } from '../../artifacts/designMaskProjection.js';
 import { designLayerCanContainChildren, DesignLayerTreeV1Schema, importDesignHtml } from '../../artifacts/designMarkup.js';
 import {
@@ -485,14 +488,29 @@ export function designLockEdits(selected: readonly string[], lock: DesignBrandLo
 }
 
 /** Hide the selection, or show it when every selected layer is already hidden. */
-export function designHiddenEdits(tree: DesignLayerTreeV1, selected: readonly string[]): DesignLayerEditV1[] {
-  const elements = selected.filter(id => tree.nodes[id]?.kind === 'element');
-  const hidden = (id: string) => {
+export function designHiddenEdits(frame: DesignFrameV1, selected: readonly string[], stylesOf: DesignStylesOf): DesignLayerEditV1[] {
+  const tree = frame.layerTree;
+  const elements = selected.flatMap(id => {
     const layer = tree.nodes[id];
-    return layer?.kind === 'element' && layer.styles.visibility === 'hidden';
-  };
-  const show = elements.length > 0 && elements.every(hidden);
-  return elements.map(nodeId => ({ op: 'set_styles', nodeId, styles: { visibility: show ? null : 'hidden' } }));
+    return layer?.kind === 'element' ? [[id, layer] as const] : [];
+  });
+  const show = elements.every(([id, layer]) => stylesOf(id, layer).visibility === 'hidden');
+  if (!show) return elements.map(([nodeId]) => ({ op: 'set_styles', nodeId, styles: { visibility: 'hidden' } }));
+
+  // Clearing an inline hide should only leave an override when the stylesheet still hides the layer.
+  const cleared = !frame.stylesheet ? [] : elements.flatMap(([id, layer]) => {
+    if (layer.styles.visibility === undefined) return [];
+    const styles = { ...layer.styles };
+    delete styles.visibility;
+    return [[id, { ...layer, styles }] as const];
+  });
+  const withoutInline = cleared.length
+    ? inlineDesignCascade({ ...frame, layerTree: { ...tree, nodes: { ...tree.nodes, ...Object.fromEntries(cleared) } } })
+    : undefined;
+  return elements.map(([nodeId, layer]) => ({
+    op: 'set_styles', nodeId,
+    styles: { visibility: layer.styles.visibility === undefined || withoutInline?.get(nodeId)?.visibility === 'hidden' ? 'visible' : null },
+  }));
 }
 
 const NON_CONTAINER_HTML_TAGS = new Set([
