@@ -14,6 +14,6 @@ it('has every chapter a jump link or a saved link points to', () => {
 
 it('reads completely before a script runs', () => {
     document.body.innerHTML = renderEditorialHtml('sessions', sessions);
-    for (const text of ['Let people pick up their order on Sundays.', 'Run the checkout e2e suite when you are done.', 'Two fields. It fits on a small phone.', 'happier attach 8f2c', 'Here are 2 messages from Checkout retry.', '6.2k of 8k', '90 sessions, sorted by project']) expect(document.body.textContent).toContain(text);
+    for (const text of ['Let people pick up their order on Sundays.', 'Run the checkout e2e suite when you are done.', 'Two fields. It fits on a small phone.', 'happier attach 8f2c', 'Here are 2 messages from Checkout retry.', '5 sessions in one studio.', 'Two didn’t arrive.', '6.2k of 8k', '90 sessions, sorted by project']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
 });
