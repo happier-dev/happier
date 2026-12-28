@@ -607,7 +607,13 @@ The Happier Vault recovery phrase uses the same confidential path
 Machine's own Account, and is not an Action, so no agent can call it. `status`
 says whether a key exists and whether its person saved the phrase; `show` returns
 the phrase, but only after that key opened the Account's real Vault, as the
-terminal's `vault-recovery export` does; `saved` records that they kept it. The first backup makes the key and
+terminal's `vault-recovery export` does; `saved` records that they kept it.
+On encrypted Machine RPC, `show` and `saved` require the existing Account
+key proof bound to the request and its destination Machine. Older Apps can
+still read `status` and receive the existing unavailable response for
+`show` and `saved`. Apps sending proof need a daemon that accepts the proof
+field. Plain Accounts continue to use verified loopback or the local CLI.
+The first backup makes the key and
 never waits for the export. None of the three makes a key, so a new Machine whose
 Vault already holds backups still refuses to back up until the phrase is imported.
 

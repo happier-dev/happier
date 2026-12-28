@@ -1,9 +1,11 @@
+import { RequesterAccountKeyProofV1Schema } from '../crypto/accountKeyProofCreationV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
 /** `show` answers the phrase; `saved` is the person's word that they kept it, so a window closed by accident marks nothing. */
 export const DeploymentVaultRecoveryRequestV1Schema = lazyZodSchema(() => z.strictObject({
   intent: z.enum(['status', 'show', 'saved']),
+  accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
 }));
 export type DeploymentVaultRecoveryRequestV1 = z.infer<typeof DeploymentVaultRecoveryRequestV1Schema>;
 

@@ -2776,6 +2776,8 @@ export class ApiMachineClient {
         });
         registerMachineVaultRecoveryRpcHandler({
             rpcHandlerManager: this.rpcHandlerManager,
+            machineId: this.machine.id,
+            installedCredentials: this.lifecycleDependencies.installedCredentials,
             getCustody: () => createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
                 keyFile: configuration.deviceLocalSecretKeyFile }),
             verifyRepository: async input => {
