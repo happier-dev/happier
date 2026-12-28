@@ -25,25 +25,32 @@ function readEnrollmentFailureCode(error: unknown): string | undefined {
 
 /** The returned promise settles once this run is over, whatever came of it. */
 export function scheduleCreatedAccountPqEnrollment(
-    home: CreatedAccountHome,
+    target: CreatedAccountHome | Readonly<{
+        serverId: string;
+        resolveHome: () => Promise<CreatedAccountHome | null>;
+        recipientAlreadyAvailable?: true;
+    }>,
     token: string,
     acquireTransport?: () => Promise<EnrollmentTransportLease>,
 ): Promise<void> {
-    // This device enrolls the Account by itself; a Session waiting on that setup reads it here.
-    const scope = createServerAccountScope(home.serverId, readTokenAccountId({ token }));
+    const scope = createServerAccountScope(target.serverId, readTokenAccountId({ token }));
     const publish = (state: Parameters<typeof publishAccountPqSelfEnrollment>[1]) => {
         if (scope) publishAccountPqSelfEnrollment(scope, state);
     };
-    publish({ status: 'enrolling' });
-    const run = whenLaunchUsable().then(async () => {
-        if (home.isCurrent?.() === false) {
-            publish(null);
-            return;
-        }
-        const isActiveSignIn = () => home.isCurrent?.() !== false
-            && areServerProfileIdentifiersEquivalent(home.serverId, getActiveServerSnapshot().serverId);
+    // Publish before resolving the transport. An available recipient only needs background verification.
+    publish('recipientAlreadyAvailable' in target && target.recipientAlreadyAvailable ? null : { status: 'enrolling' });
+    const run = (async () => {
+        let home: CreatedAccountHome | null = null;
+        const isActiveSignIn = () => home?.isCurrent?.() !== false
+            && areServerProfileIdentifiersEquivalent(target.serverId, getActiveServerSnapshot().serverId);
         let acquired: EnrollmentTransportLease | undefined;
         try {
+            home = 'resolveHome' in target ? await target.resolveHome() : target;
+            if (home) await whenLaunchUsable();
+            if (!home || home.isCurrent?.() === false) {
+                publish(null);
+                return;
+            }
             const { enrollCreatedAccountPq } = await import('./enrollCreatedAccountPq');
             acquired = await acquireTransport?.();
             const enrolled = await enrollCreatedAccountPq({ ...home, ...acquired?.transport }, token);
@@ -54,8 +61,8 @@ export function scheduleCreatedAccountPqEnrollment(
         } catch (error) {
             const code = readEnrollmentFailureCode(error);
             // A sign-in that changed meanwhile owns its own enrollment; this run no longer speaks for the device.
-            publish(home.isCurrent?.() === false ? null : { status: 'failed' });
-            if (code && isActiveSignIn()) {
+            publish(!home || home.isCurrent?.() === false ? null : { status: 'failed' });
+            if (code && home && isActiveSignIn()) {
                 publishPresentationNotice({
                     key: ENROLLMENT_NOTICE_KEY,
                     severity: 'warning',
@@ -67,7 +74,7 @@ export function scheduleCreatedAccountPqEnrollment(
         } finally {
             await acquired?.close();
         }
-    });
+    })();
     fireAndForget(run, {
         onError: (error) => {
             // Report only codes owned by enrollment. Transport errors may contain sensitive details.

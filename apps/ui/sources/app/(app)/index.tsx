@@ -29,6 +29,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useAskHappierStarter } from '@/components/sessions/bots/useAskHappierOffer';
+import { useAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { resolveTerminalConnectPostAuthResume } from '@/auth/terminal/terminalConnectContinuation';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { useArrivalOnAnotherPage } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -67,6 +68,9 @@ export function Home() {
     const { serverId } = home;
     const scope = useActiveServerAccountScope(serverId);
     const pendingSetup = usePendingSetupIntent();
+    const askHappierEnrollmentPending = useAccountPqSelfEnrollment(
+        isAuthenticated && pendingSetup?.branch === 'askHappier' ? scope : null,
+    )?.status === 'enrolling';
     const firstRun = useFirstRunPersonalHome();
     const mcpConsent = useMcpOAuthConsent({
         enabled: focused && !firstRun && !signedOutHosted,
@@ -113,7 +117,7 @@ export function Home() {
             return;
         }
         if (applying.current) return;
-        const apply = (continuation?: Parameters<typeof resolvePostAuthLanding>[0]['continuation'], afterReveal?: () => void) => {
+        const apply = (continuation?: Parameters<typeof resolvePostAuthLanding>[0]['continuation']) => {
             applying.current = true;
             resolvePostAuthLanding({
                 replace: router.replace, continuation,
@@ -121,7 +125,6 @@ export function Home() {
                     interactive.current = false;
                     applying.current = false;
                     setHomeVisible(true);
-                    afterReveal?.();
                 },
             });
         };
@@ -146,13 +149,18 @@ export function Home() {
 
         if (pendingSetup && (pendingSetup.phase === 'awaiting_auth' || pendingSetup.phase === 'post_auth')) {
             if (pendingSetup.branch === 'askHappier') {
-                // The credentials can arrive before the Action binding.
+                // Enrollment begins after Home can appear. Keep the wish until the Account can seal its guide.
+                if (askHappierEnrollmentPending) {
+                    if (!homeVisible) apply('/');
+                    return;
+                }
                 const lifetime = captureActiveServerAccountScopeLifetime();
                 if (!askHappierReady || !lifetime) return;
                 clearPendingSetupIntent();
-                apply('/', () => fireAndForget(startAskHappier({
+                if (!homeVisible) apply('/');
+                fireAndForget(startAskHappier({
                     lifetime, context: pendingSetup.context, currentUiContext: pendingSetup.currentUiContext,
-                }), { tag: 'Home.askHappierAuthContinuation' }));
+                }), { tag: 'Home.askHappierAuthContinuation' });
                 return;
             }
             // Discard the old implicit Machine Add written by the wizard.
@@ -167,7 +175,7 @@ export function Home() {
             if (interactive.current) apply();
             else setHomeVisible(true);
         }
-    }, [askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, mcpConsentKind, params, pendingSetup,
+    }, [askHappierEnrollmentPending, askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, mcpConsentKind, params, pendingSetup,
         router, scope, serverId, startAskHappier]);
 
     if (signedOutHosted) return null;

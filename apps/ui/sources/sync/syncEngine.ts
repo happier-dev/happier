@@ -3442,25 +3442,28 @@ class Sync {
         const enrollmentCredentialScope = resolveAuthCredentialsScopeKey(credentials);
         const isCredentialCurrent = () => this.credentials != null
             && resolveAuthCredentialsScopeKey(this.credentials) === enrollmentCredentialScope;
-        const schedule = (serverIdentityId: string | null | undefined) => {
-            if (!serverIdentityId || !isScopeCurrent() || !isCredentialCurrent()) return;
-            return scheduleCreatedAccountPqEnrollment({
-                canonicalServerUrl: serverUrl, endpointUrl: serverUrl, serverId, serverIdentityId,
-                ...(runtimeOrigin ? { runtimeOrigin } : {}),
-                ...(homeCarrier ? { homeCarrier } : {}),
-                ...(certificateEndpoint ? { certificateEndpoint } : {}),
-                ...(verifyExistingRecipient ? { verifyExistingRecipient: true as const } : {}),
-                isCurrent: () => isScopeCurrent() && isCredentialCurrent()
-                    && getServerProfileById(serverId)?.serverIdentityId === serverIdentityId,
-            }, credentials.token);
-        };
-        // The signed Features read can replace this transport by publishing the
-        // exact Home descriptor, even when the stable Home identity is known.
-        fireAndForget(features.then(snapshot => {
-            if (!isFocusedSyncServerTargetCurrent(appliedServerTarget)) return;
-            const pinnedHomeId = getServerProfileById(serverId)?.serverIdentityId;
-            return schedule(snapshot.status === 'ready' ? snapshot.serverIdentityId ?? pinnedHomeId : pinnedHomeId);
-        }).finally(settle), { tag: 'Sync.scheduleAppliedAccountPqEnrollment' });
+        fireAndForget(scheduleCreatedAccountPqEnrollment({
+            serverId,
+            ...(verifyExistingRecipient && identity.recipientEnvelopeReadiness?.status === 'available'
+                ? { recipientAlreadyAvailable: true as const } : {}),
+            resolveHome: async () => {
+                // Signed Features can replace the transport even when the Home identity is already pinned.
+                const snapshot = await features;
+                if (!isFocusedSyncServerTargetCurrent(appliedServerTarget)) return null;
+                const pinnedHomeId = getServerProfileById(serverId)?.serverIdentityId;
+                const serverIdentityId = snapshot.status === 'ready' ? snapshot.serverIdentityId ?? pinnedHomeId : pinnedHomeId;
+                if (!serverIdentityId || !isScopeCurrent() || !isCredentialCurrent()) return null;
+                return {
+                    canonicalServerUrl: serverUrl, endpointUrl: serverUrl, serverId, serverIdentityId,
+                    ...(runtimeOrigin ? { runtimeOrigin } : {}),
+                    ...(homeCarrier ? { homeCarrier } : {}),
+                    ...(certificateEndpoint ? { certificateEndpoint } : {}),
+                    ...(verifyExistingRecipient ? { verifyExistingRecipient: true as const } : {}),
+                    isCurrent: () => isScopeCurrent() && isCredentialCurrent()
+                        && getServerProfileById(serverId)?.serverIdentityId === serverIdentityId,
+                };
+            },
+        }, credentials.token).finally(settle), { tag: 'Sync.scheduleAppliedAccountPqEnrollment' });
     }
 
     /**
