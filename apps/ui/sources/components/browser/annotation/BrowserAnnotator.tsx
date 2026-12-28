@@ -34,6 +34,8 @@ import { shadowLevelStyle } from '@/shadowElevation';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { createBrowserAnnotationElementPicker } from '@/sync/domains/browser/context/elementPickerAnnotationBridge';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useVoiceVisualFeature } from '@/components/voice/presence/useVoiceVisualFeature';
 
 import { createBrowserAnnotatorElementTool } from './browserAnnotatorElementTool';
 import type { BrowserAnnotationController } from './useBrowserAnnotationController';
@@ -49,17 +51,35 @@ export type BrowserAnnotatorSession = Readonly<{
     comment: string;
     pageLabel: string;
     element?: ElementPicker;
-    onDocumentChange: (document: ImageMarksDocumentV1) => void;
-    onCommentChange: (comment: string) => Promise<Readonly<{ ok: boolean }>>;
+    onDocumentChange?: (document: ImageMarksDocumentV1) => void;
+    onCommentChange?: (comment: string) => Promise<Readonly<{ ok: boolean }>>;
     /** Flattens once and lands the picture, its badge and the comment in the composer (MIS §8b.5). */
-    onAttach: () => Promise<Readonly<{ ok: boolean }>>;
+    onAttach?: () => Promise<Readonly<{ ok: boolean }>>;
     onCancel: () => void;
+    draftId?: string;
+    heldPictureId?: string;
+    guidance?: ImageMarksDocumentV1;
+    onGuidanceChange?: (document: ImageMarksDocumentV1) => void;
 }>;
 
+const noSubscription = () => () => {};
+
 /** The controller's frozen draft as the annotator's session; null until the capture exists. */
-export function useBrowserAnnotatorSession(annotation: BrowserAnnotationController): BrowserAnnotatorSession | null {
+export function useBrowserAnnotatorSession(
+    annotation: BrowserAnnotationController,
+    scope: ServerAccountScope | null,
+    view: Readonly<{ browserSessionId: string; viewId: string }> | null,
+): BrowserAnnotatorSession | null {
     const { draft, queryElementAtPoint, changeDocument, changeComment, recordElement, attachDraft, cancel } = annotation;
     const source = draft?.source ?? null;
+    const voice = useVoiceVisualFeature(view ? scope : null);
+    // Sharing may begin after the Browser mounted, before any picture has been sent.
+    const readPictures = () => voice && scope && view ? voice.readBrowserPictures(scope, view) : null;
+    const selectedPictures = React.useSyncExternalStore(voice?.subscribeShare ?? noSubscription, readPictures, readPictures);
+    const readGuidance = () => selectedPictures?.readGuidance(draft ?? null) ?? null;
+    const held = React.useSyncExternalStore(selectedPictures?.subscribe ?? noSubscription, readGuidance, readGuidance);
+    const picture = held?.picture;
+    const heldSource = React.useMemo(() => picture && { uri: picture.uri, ...picture.image }, [picture]);
     const element = React.useMemo(() => {
         if (!source || !queryElementAtPoint) return undefined;
         return createBrowserAnnotatorElementTool({
@@ -68,7 +88,12 @@ export function useBrowserAnnotatorSession(annotation: BrowserAnnotationControll
             recordElement,
         });
     }, [queryElementAtPoint, recordElement, source]);
-    return React.useMemo(() => (draft && source ? {
+    const guidance = held ? {
+        guidance: held.voice,
+        onGuidanceChange: (next: ImageMarksDocumentV1) => selectedPictures?.editGuidance(held.picture, next.marks),
+    } : {};
+    if (draft && source) return {
+        draftId: draft.annotationId,
         source,
         document: draft.document,
         comment: draft.comment ?? '',
@@ -76,9 +101,21 @@ export function useBrowserAnnotatorSession(annotation: BrowserAnnotationControll
         ...(element ? { element } : {}),
         onDocumentChange: changeDocument,
         onCommentChange: changeComment,
-        onAttach: attachDraft,
-        onCancel: cancel,
-    } : null), [attachDraft, cancel, changeComment, changeDocument, draft, element, source]);
+        onAttach: async () => {
+            const result = await attachDraft();
+            if (result.ok) selectedPictures?.dismiss();
+            return result;
+        },
+        onCancel: () => { selectedPictures?.dismiss(); cancel(); },
+        ...guidance,
+    };
+    if (!held || !heldSource) return null;
+    return {
+        heldPictureId: held.picture.id,
+        source: heldSource, document: held.person, comment: '', pageLabel: '',
+        onCancel: () => selectedPictures?.dismiss(),
+        ...guidance,
+    };
 }
 
 function readPageOrigin(pageUrl: string | undefined): string | null {
@@ -103,12 +140,17 @@ export function BrowserAnnotatorMount(props: Readonly<{
     const annotator = useImageAnnotator({
         source: session.source,
         initial: session.document,
-        tools: { ...(session.element ? { element: session.element } : {}) },
+        tools: { ...(session.element ? { element: session.element } : {}), ...(session.heldPictureId ? { crop: false } : {}) },
         onDocumentChange: session.onDocumentChange,
+        guidance: session.guidance,
+        onGuidanceChange: session.onGuidanceChange,
     });
     React.useEffect(() => {
         annotator.receiveDocument(session.document);
     }, [annotator, session.document]);
+    React.useLayoutEffect(() => {
+        annotator.receiveGuidance(session.guidance ?? { v: 1, image: session.document.image, marks: [] });
+    }, [annotator, session.document.image, session.guidance]);
     React.useLayoutEffect(() => {
         // The page tool leads: Annotate page is mostly "this thing here" (lab `an · BR`).
         if (session.element) annotator.setTool('element');
@@ -126,6 +168,7 @@ export function BrowserAnnotatorBar(props: Readonly<{
     phone: boolean;
     onClose: () => void;
     attach: BrowserAnnotatorAttachControl;
+    heldPicture?: boolean;
     /** The stage control's Escape scope: the palette's popover answers Esc before Cancel. */
     escapeScope: EscapeLayerScope;
 }>) {
@@ -139,6 +182,15 @@ export function BrowserAnnotatorBar(props: Readonly<{
                 testID="browser-annotator-close"
             />
         </AnnotatorPaperCapsule>
+    );
+    if (props.heldPicture) return (
+        <EscapeLayerProvider layer={props.escapeScope}>
+            <AnnotatorPaperCapsule>
+                <RoundButton size="small" display="ghost" capsuleHeight={ACTION_HEIGHT} title={t('voicePresence.heldPicture.interact')}
+                    onPress={props.onClose} testID="browser-annotator-close" />
+            </AnnotatorPaperCapsule>
+            <AnnotatorPaperCapsule><AnnotatorHistoryButtons annotator={props.annotator} /></AnnotatorPaperCapsule>
+        </EscapeLayerProvider>
     );
     if (props.phone) {
         return (
@@ -235,19 +287,21 @@ export function BrowserAnnotatorStage(props: Readonly<{
                     >
                         <AnnotatorPictureFrame annotator={annotator} size={picture} style={picture}>
                             <Image source={{ uri: annotator.source.uri }} style={StyleSheet.absoluteFill} resizeMode="stretch" />
-                            <AnnotatorCanvas annotator={annotator} />
+                            <View pointerEvents={session.heldPictureId ? 'none' : 'auto'} style={StyleSheet.absoluteFill}>
+                                <AnnotatorCanvas annotator={annotator} guidance={session.guidance} />
+                            </View>
                         </AnnotatorPictureFrame>
                     </View>
                 ) : null}
             </View>
-            <View ref={control.cardRef} collapsable={false} style={[styles.caption, { width: cardWidth, minHeight: cardHeight || undefined }]}>
+            {session.onAttach ? <View ref={control.cardRef} collapsable={false} style={[styles.caption, { width: cardWidth, minHeight: cardHeight || undefined }]}>
                 <AnnotatorCaptionSlot annotator={annotator} surface="paper">
                     <View onLayout={onCardLayout}>
                         <BrowserAnnotatorCommentCard annotator={annotator} session={session} phone={phone} control={control} />
                     </View>
                 </AnnotatorCaptionSlot>
-            </View>
-            {phone ? <AnnotatorPalette annotator={annotator} layout="phone" surface="paper" /> : null}
+            </View> : null}
+            {phone && session.onAttach ? <AnnotatorPalette annotator={annotator} layout="phone" surface="paper" /> : null}
         </View>
         </EscapeLayerProvider>
     );
@@ -429,6 +483,7 @@ export function useBrowserAnnotatorStageControl(input: Readonly<{
     }, [reducedMotion]);
 
     const close = React.useCallback(() => {
+        if (sessionRef.current?.heldPictureId) return sessionRef.current.onCancel();
         if (hasChanges()) setConfirming(true);
         else leave();
     }, [hasChanges, leave]);
@@ -446,14 +501,15 @@ export function useBrowserAnnotatorStageControl(input: Readonly<{
 
     const attach = React.useCallback(() => {
         const current = sessionRef.current;
-        if (!current || busy) return;
+        if (!current?.onAttach || busy) return;
+        const { onAttach, onCommentChange } = current;
         setBusy(true);
         const picture = pictureRef.current as unknown as HTMLElement | null;
         const ghost = !reducedMotion && Platform.OS === 'web' && picture ? createAttachGhost(picture) : null;
         void (async () => {
             try {
-                if (commentRef.current !== current.comment && !(await current.onCommentChange(commentRef.current)).ok) return;
-                const { ok } = await current.onAttach();
+                if (onCommentChange && commentRef.current !== current.comment && !(await onCommentChange(commentRef.current)).ok) return;
+                const { ok } = await onAttach();
                 if (ok) ghost?.fly();
             } finally {
                 ghost?.dispose();
@@ -466,7 +522,7 @@ export function useBrowserAnnotatorStageControl(input: Readonly<{
         regionRef, pictureRef, cardRef, comment, onCommentChange: setComment, confirming,
         onCommentBlur: () => {
             const current = sessionRef.current;
-            if (current && commentRef.current !== current.comment) void current.onCommentChange(commentRef.current);
+            if (current && commentRef.current !== current.comment) void current.onCommentChange?.(commentRef.current);
         },
         onKeepEditing: () => setConfirming(false),
         onDiscard: leave,

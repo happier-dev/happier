@@ -26,6 +26,11 @@ export type VoiceVisualFeatureHost = Readonly<{
     accountScopesEqual(a: AccountScope | null, b: AccountScope): boolean;
     createBrowserViewId(): string;
     hasConcealedBrowserDraft?(selection: VoiceVisualSelection): boolean;
+    browserPictures?: Readonly<{
+        readNavigation(selection: VoiceVisualSelection): number | undefined;
+        readDraft(selection: VoiceVisualSelection): VoiceVisualBrowserPictureDraft | null;
+        subscribe(listener: () => void): () => void;
+    }>;
     /** @deprecated Browser tool bindings are read from the Action catalog. */
     readBrowserAction?(actionId: string): Readonly<{
         id: VoiceVisualBrowserActionId;
@@ -153,6 +158,21 @@ export type VoiceVisualPictureMarksController = Readonly<{
     update(picture: VoiceVisualHeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean;
 }>;
 
+export type VoiceVisualBrowserPictureDraft = Readonly<{
+    source: ImageMarksImageV1 & Readonly<{ uri: string }>;
+    document: ImageMarksDocumentV1;
+}>;
+export type VoiceVisualBrowserPicture = VoiceVisualHeldPicture & Readonly<{ uri: string }>;
+type BrowserPictureMarks = PictureMarks & { picture: VoiceVisualBrowserPicture };
+export type VoiceVisualBrowserPictures = Readonly<{
+    present(picture: VoiceVisualBrowserPicture, navigationGeneration: number): boolean;
+    readGuidance(draft: VoiceVisualBrowserPictureDraft | null): BrowserPictureMarks | null;
+    subscribe(listener: () => void): () => void;
+    /** Leave Voice's marks for the live page, also when a draft covers them. */
+    dismiss(): void;
+    editGuidance(picture: VoiceVisualBrowserPicture, marks: ImageMarksDocumentV1['marks']): void;
+}>;
+
 export type VoiceVisualComputerBinding = VoiceVisualComputerShare & Readonly<{
     accountScope: AccountScope;
     sourceId: string;
@@ -174,7 +194,7 @@ export type VoiceMediaImagePart = Readonly<{
     /** Pixels prepared for disclosure by the source, including any redaction. */
     bytes: Uint8Array;
     marks?: ImageMarksDocumentV1;
-    /** The Computer capture these pixels come from, so input can address this picture. */
+    /** The held capture these pixels come from, so actions can address this picture. */
     captureId?: string;
 }>;
 type ImagePart = VoiceMediaImagePart;
@@ -314,6 +334,7 @@ export type VoiceVisualFeatureModule = Readonly<{
     available: true;
     readVoiceBrowserPicker(input: VoiceVisualBrowserPickerInput): VoiceVisualBrowserPicker | null;
     readVoiceVisualSelection(attemptId: string | null): VoiceVisualSelection | null;
+    readBrowserPictures(scope: AccountScope, target: Pick<BrowserTarget, 'browserSessionId' | 'viewId'>): VoiceVisualBrowserPictures | null;
     clearVoiceVisualTarget(selection: VoiceVisualSelection): void;
     executeBrowserAction<Result extends { ok: boolean }>(
         call: VoiceVisualBrowserCall,

@@ -33,6 +33,7 @@ import type {
     BrowserViewLifecycleTarget,
 } from '@/sync/domains/browser/control';
 import type { ImageAnnotator } from '@/components/ui/media/annotation';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     BrowserAnnotatorBar,
     BrowserAnnotatorMount,
@@ -325,6 +326,7 @@ export function BrowserShell(props: Readonly<{
     viewId?: string | null;
     platform: BrowserPlatformV1;
     state: BrowserControlState;
+    accountScope?: ServerAccountScope | null;
     interactionEnabled?: boolean;
     onCommand: (command: BrowserCommandV1) => void | Promise<ActionExecuteResult>;
     onCheckAgain?: (view: Readonly<{ browserSessionId: string; viewId: string }>) => Promise<ActionExecuteResult>;
@@ -554,10 +556,10 @@ export function BrowserShell(props: Readonly<{
         desktopWebViewAvailability: props.desktopWebViewAvailability,
     });
 
-    const annotatorSession = useBrowserAnnotatorSession(annotation);
+    const annotatorSession = useBrowserAnnotatorSession(annotation, props.accountScope ?? props.browserContext?.accountScope ?? null, activeView);
     const [annotator, setAnnotator] = React.useState<ImageAnnotator | null>(null);
     const annotatorControl = useBrowserAnnotatorStageControl({ annotator, session: annotatorSession });
-    const annotating = annotator !== null && annotatorSession !== null;
+    const annotating = annotator !== null && annotator.source === annotatorSession?.source;
 
     const recordingModel = props.browserRecording ?? null;
     const onRecordingViewAttached = recordingModel?.onViewAttached;
@@ -965,13 +967,14 @@ export function BrowserShell(props: Readonly<{
         <SurfaceStateSizeProvider size={phone ? 'phone' : 'details'}>
         <RemoteViewerHandBackScope>
         <View ref={browserRootRef} testID={testID} style={stylesheet.root} onLayout={chromeDensity.onLayout}>
-            {annotatorSession ? <BrowserAnnotatorMount session={annotatorSession} onAnnotator={setAnnotator} /> : null}
+            {annotatorSession ? <BrowserAnnotatorMount key={annotatorSession.heldPictureId ?? annotatorSession.draftId} session={annotatorSession} onAnnotator={setAnnotator} /> : null}
             {annotating ? (
                 <View
                     testID={`${testID}-annotator-bar`}
                     style={phone ? stylesheet.phoneTopBar : [stylesheet.toolbarRow, { height: controlMetrics.size + controlMetrics.rowPaddingVerticalPx * 2, paddingVertical: 0 }]}
                 >
-                    <BrowserAnnotatorBar annotator={annotator} phone={phone} onClose={annotatorControl.close} attach={annotatorControl.attach} escapeScope={annotatorControl.escapeScope} />
+                    <BrowserAnnotatorBar annotator={annotator} phone={phone} onClose={annotatorControl.close} attach={annotatorControl.attach}
+                        heldPicture={Boolean(annotatorSession?.heldPictureId)} escapeScope={annotatorControl.escapeScope} />
                 </View>
             ) : inViewer ? null : phone ? (showPhoneChrome ? (
                 <View testID={`${testID}-top-bar`} style={stylesheet.phoneTopBar}>

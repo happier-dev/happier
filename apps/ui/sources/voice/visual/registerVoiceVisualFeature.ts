@@ -13,12 +13,12 @@ import { readRegisteredBrowserContextAnnotationAdapter } from '@/sync/domains/br
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { VoiceBrowserAutomationOperandsV1 } from '@happier-dev/protocol/browser/automation/v1';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import type { ComputerActionResultV1, ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
-import type { ImageMarksDocumentV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import {
     connectDesktopNativeOverlayPort,
     createDesktopNativeOverlayPort,
@@ -31,6 +31,7 @@ import type {
     DesktopOverlayPort,
     VoiceVisualFeatureHost,
     VoiceVisualFeatureModule,
+    VoiceVisualBrowserPictures,
     VoiceVisualComputerBinding,
     VoiceVisualBrowserActionDispatch,
     VoiceVisualBrowserCall,
@@ -174,6 +175,7 @@ function readSharedBrowserObservation(
     readPictureConcealment: OptionalVoiceVisualModule['readComputerPictureConcealment'],
     sentDrawings?: WeakSet<ImageMarksDocumentV1>,
     sessionAttachment = false,
+    held?: VoiceVisualBrowserPictures | null,
 ): SharedVoiceObservation | null {
     const { accountScope, machineId, signal: shareSignal } = selection;
     const privateEntry = readPrivateEntryMediaSignal();
@@ -186,6 +188,14 @@ function readSharedBrowserObservation(
     const isCurrent = () => !privateEntry.aborted && !shareSignal.aborted
         && (isCapturedPageCurrent?.() ?? true)
         && (readSharedBrowserDraft(selection)?.document ?? null) === (draft?.document ?? null);
+    async function preparePicture(image: VoiceMediaImagePart, size: ImageMarksImageV1, navigation: number, signal: AbortSignal) {
+        const picture = await prepareVoicePicture(image);
+        if (signal.aborted || !isCurrent()) return null;
+        // The person sees the page's own pixels. Voice counts in thousandths, so a smaller encoding names the same places.
+        const uri = `data:${image.mimeType};base64,${encodeBase64(image.bytes)}`;
+        const id = randomUUID();
+        return held?.present({ id, uri, image: size }, navigation) ? { ...picture, captureId: id } : picture;
+    }
     return {
         label,
         signal: shareSignal,
@@ -213,8 +223,15 @@ function readSharedBrowserObservation(
                 if (!result.ok || signal.aborted || !isCurrent()) return null;
                 const image = { kind: 'image', mimeType: 'image/png', bytes: result.png } as const;
                 if (sessionAttachment) return image;
-                const picture = await prepareVoicePicture(image);
-                return signal.aborted || !isCurrent() ? null : picture;
+                return preparePicture(image, { width: result.width, height: result.height, scale: marked.source.scale },
+                    target.navigationGeneration, signal);
+            }
+            const prefix = 'data:image/png;base64,';
+            if (!sessionAttachment && draft?.navigationGeneration === view.navigationGeneration
+                && !draft.document.crop && !draft.document.marks.length && draft.source.uri.startsWith(prefix)) {
+                const { width, height, scale } = draft.source;
+                const image = { kind: 'image', mimeType: 'image/png', bytes: decodeBase64(draft.source.uri.slice(prefix.length)) } as const;
+                return preparePicture(image, { width, height, scale }, target.navigationGeneration, signal);
             }
             const [{ createManagedChromiumBrowserAnnotationCaptureProvider }, { storage }] = await Promise.all([
                 import('@/sync/domains/browser/context/managedChromiumAnnotationProvider'),
@@ -231,13 +248,11 @@ function readSharedBrowserObservation(
             const outcome = await provider.captureViewport({ ...target, capturedAtMs: Date.now(),
                 adapterKind: view.adapterKind, browserTarget: view.target });
             if (signal.aborted || !isCurrent() || outcome.status !== 'captured') return null;
-            const prefix = 'data:image/png;base64,';
-            const { uri } = outcome.source;
+            const { uri, ...size } = outcome.source;
             if (!uri.startsWith(prefix)) return null;
             const image = { kind: 'image', mimeType: 'image/png', bytes: decodeBase64(uri.slice(prefix.length)) } as const;
             if (sessionAttachment) return image.bytes.length ? image : null;
-            const picture = await prepareVoicePicture(image);
-            return signal.aborted || !isCurrent() ? null : picture;
+            return image.bytes.length ? preparePicture(image, size, target.navigationGeneration, signal) : null;
         },
     };
 }
@@ -390,6 +405,11 @@ export async function registerVoiceVisualFeature(
         accountScopesEqual: areServerAccountScopesEqual,
         createBrowserViewId: randomUUID,
         hasConcealedBrowserDraft,
+        browserPictures: {
+            readNavigation: selection => readSharedBrowserView(selection)?.navigationGeneration,
+            readDraft: selection => readSharedBrowserDraft(selection) ?? null,
+            subscribe: subscribeRegisteredBrowserViews,
+        },
         mergeSignals: mergeAbortSignals,
     });
     const createReportingWatch: typeof registered.createVoiceWatch = (publish, reportCleanupError, signal) =>
@@ -832,6 +852,7 @@ export async function registerVoiceVisualFeature(
         stopComputerRecording,
         readSharedContext(mode) {
             const textOnly = mode === 'text_only';
+            const draw = textOnly ? '' : ' To point something out or draw on the picture, call media.annotation.apply through action_execute, never a mouse drag: {"target":{"kind":"capture","captureRef":"<captureId>"},"operations":[{"kind":"mark.add","mark":{"id":"1","kind":"arrow","from":{"x":500,"y":500},"to":{"x":640,"y":900},"color":"blue","size":"m"}}]}, or kind ellipse with rect {x,y,width,height}. Positions are 0..1000 of the picture.';
             const seeOnly = ' If asked to change something, or if you need to change it, explain in one plain sentence that you can only look and offer to have the person share it again with See and use. Do not attempt changes in See. A share_use_required result means you made no change. Do not repeat the offer for the same share. After the person shares with Use, look again and resume the requested work.';
             const computer = registered.readComputerShare();
             if (!computer) {
@@ -839,7 +860,8 @@ export async function registerVoiceVisualFeature(
                 if (!browser) return 'Nothing is shared with Voice now, so there is no window, display or Browser tab to look at, click, type or send a form in, no marked picture and no recording to send. When asked for one, also as "this page" or "this form", say so and that it can be shared from the Voice card; ask for no Session and start none for it. Never send a message about a picture or recording without it.';
                 const input = browser.access === 'see' ? seeOnly
                     : ' Use browser.automation.tap for links and ordinary buttons. Fill fields one at a time with browser.automation.setValue and report success only after it succeeds. To send a form, call browser.automation.click with {"payload":{"reviewedClick":{"locator":"<send button>","field":{"locator":"<filled field>","value":"<its value>"}}}}. The person reviews it before Send. Re-sharing ends the review. Repeat the call to ask again.';
-                return `A Browser tab is shared in ${browser.access} mode. Through action_execute, read field and button names and selectors with browser.automation.semanticSnapshot. getActionSpec gives each Action's payload.${input} Use these Actions for this tab without delegating to a coding session.`;
+                const held = draw ? `${draw} Use the captureId supplied with the shared Browser image. The person sees the exact held picture when you draw. A new image comes only with the person's next words. If a mark is refused, ask them to say it again.` : '';
+                return `A Browser tab is shared in ${browser.access} mode. Through action_execute, read field and button names and selectors with browser.automation.semanticSnapshot. getActionSpec gives each Action's payload.${input}${held} Use these Actions for this tab without delegating to a coding session.`;
             }
             const source = computer.source.target.kind === 'window' ? 'Computer window' : 'Computer display';
             const observe = textOnly
@@ -848,7 +870,6 @@ export async function registerVoiceVisualFeature(
             const input = computer.access === 'use'
                 ? ` Use computer.input through action_execute for requested input${textOnly ? '' : ' against the current capture'}.`
                 : seeOnly;
-            const draw = textOnly ? '' : ' To point something out or draw on the picture, call media.annotation.apply through action_execute, never a mouse drag: {"target":{"kind":"capture","captureRef":"<captureId>"},"operations":[{"kind":"mark.add","mark":{"id":"1","kind":"arrow","from":{"x":500,"y":500},"to":{"x":640,"y":900},"color":"blue","size":"m"}}]}, or kind ellipse with rect {x,y,width,height}. Positions are 0..1000 of the picture.';
             const record = ' When asked to record, use computer.recording.start through action_execute, with durationMs only for a requested length, and computer.recording.stop to stop it.';
             const send = ` Only when the person asks to send ${textOnly ? '' : 'the marked picture or '}the recording, send a message to the existing Session they name, with heldItem. ${textOnly ? 'No' : 'Words about the picture do not send it, and no'} new Session is needed. Every other message goes without heldItem.`;
             return `A ${source} is shared in ${computer.access} mode. ${observe}${input}${draw}${record}${send} Handle requests about this source here without delegating to a coding session.`;
@@ -868,7 +889,7 @@ export async function registerVoiceVisualFeature(
             const snapshot = observationMode === 'turn_snapshot' || observationMode === 'auto';
             if (!computer) return browser ? readSharedBrowserObservation(
                 browser, label, snapshot, feature.readComputerPictureConcealment, sessionAttachment ? undefined : sentBrowserDrawings,
-                sessionAttachment,
+                sessionAttachment, sessionAttachment ? null : registered.readBrowserPictures(browser.accountScope, browser.target),
             ) : null;
             return mounted.readHeldComputerObservation(label, snapshot ? async (selection, signal) => {
                 const result = await registered.executeComputerAction('computer.capture', {}, scope,

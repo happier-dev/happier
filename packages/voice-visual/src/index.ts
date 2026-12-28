@@ -17,6 +17,7 @@ import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1'
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { mountVoiceBrowserPicker } from './browserPicker.js';
+import { createBrowserPictures } from './browserPictures.js';
 import { computerCaptureReceipt, createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation, presentComputerCapture, readComputerPictureConcealment } from './computerSharing.js';
 import { showDesktopGuidance } from './desktopGuidance.js';
 import { prepareMountedVoiceVisualTurn } from './multimodalClient.js';
@@ -38,7 +39,7 @@ function requireUse(access: VoiceVisualAccess): VoiceVisualRefusal | undefined {
 
 export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVisualFeatureModule {
     type Selection = Readonly<
-        | { kind: 'browser'; binding: VoiceVisualSelection; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; release(): void }
+        | { kind: 'browser'; binding: VoiceVisualSelection; picture: ReturnType<typeof createBrowserPictures>; platform: NonNullable<ReturnType<VoiceVisualBrowserPickerInput['readView']>>['platform']; release(): void }
         | { kind: 'computer'; binding: VoiceVisualComputerBinding; release(): void }
     > | null;
     let selected: Selection = null;
@@ -80,6 +81,7 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         setSelected({
             kind: 'browser',
             binding,
+            picture: createBrowserPictures(binding, host.browserPictures),
             platform,
             release: () => {
                 if (selected?.binding === binding) setSelected(null);
@@ -183,9 +185,16 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
             }
         },
         executeComputerAnnotation(request) {
-            const binding = selected?.kind === 'computer' ? selected.binding : null;
-            return executeComputerAnnotation(binding && host.accountScopesEqual(binding.accountScope, request.input.scope)
-                ? binding.marks : undefined, request);
+            const current = selected;
+            const marks = current && host.accountScopesEqual(current.binding.accountScope, request.input.scope)
+                ? (current.kind === 'computer' ? current.binding.marks : current.picture.readAnnotationTarget()) : undefined;
+            return executeComputerAnnotation(marks, request);
+        },
+        readBrowserPictures(scope, target) {
+            if (selected?.kind !== 'browser') return null;
+            const binding = selected.binding;
+            return host.accountScopesEqual(binding.accountScope, scope) && binding.target.browserSessionId === target.browserSessionId
+                && binding.target.viewId === target.viewId ? selected.picture.viewer : null;
         },
         presentComputerCapture,
         prepareMountedTurn: (input, ports) => prepareMountedVoiceVisualTurn(host, input, ports),

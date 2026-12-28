@@ -44,10 +44,11 @@ export function readComputerPictureConcealment(document: ImageMarksDocumentV1): 
 }
 
 /** Holds transient marks on the actual presented picture. Coordinates come from the viewer and provider codec. */
-export function createVoicePictureMarks(selectionSignal: AbortSignal) {
-    let current: PictureMarks | null = null;
+export function createVoicePictureMarks<Picture extends HeldPicture = HeldPicture>(selectionSignal: AbortSignal) {
+    type Current = PictureMarks & { picture: Picture };
+    let current: Current | null = null;
     const listeners = new Set<() => void>();
-    const publish = (next: PictureMarks | null) => {
+    const publish = (next: Current | null) => {
         if (next === current) return;
         current = next;
         for (const listener of listeners) listener();
@@ -55,7 +56,7 @@ export function createVoicePictureMarks(selectionSignal: AbortSignal) {
     selectionSignal.addEventListener('abort', () => publish(null), { once: true });
 
     return {
-        present(picture: HeldPicture | null) {
+        present(picture: Picture | null) {
             if (selectionSignal.aborted || (picture && current?.picture.id === picture.id)) return;
             publish(picture && {
                 picture,
@@ -68,7 +69,7 @@ export function createVoicePictureMarks(selectionSignal: AbortSignal) {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        update(picture: HeldPicture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean {
+        update(picture: Picture, author: 'person' | 'voice', marks: ImageMarksDocumentV1['marks']): boolean {
             if (current?.picture.id !== picture.id) return false;
             if (current[author].marks !== marks) publish({ ...current, [author]: { ...current[author], marks } });
             return true;

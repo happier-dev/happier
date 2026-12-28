@@ -1130,6 +1130,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 viewId={focusedView?.viewId ?? null}
                 platform={props.platform}
                 state={surfaceState.browserState}
+                accountScope={browserOperationScope}
                 interactionEnabled={interactionEnabled}
                 onCommand={onCommand}
                 onCheckAgain={onCheckAgain}

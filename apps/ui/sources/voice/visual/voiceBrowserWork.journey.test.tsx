@@ -28,6 +28,8 @@ import { createRealtimeBargeInCoordinator } from '../runtime/realtime/createReal
 import type { BrowserRuntimeControlAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { createReviewedFormPage } from '../../../../cli/src/daemon/browser/automation/adapters/reviewedForm.testkit';
 
+vi.mock('@/components/ui/media/annotation/AnnotatorCanvas', async () => await import('@/components/ui/media/annotation/AnnotatorCanvas.web'));
+
 const machineEffect = vi.fn<(input: unknown, signal?: AbortSignal, context?: ActionExecutorContext) => Promise<unknown>>();
 
 const home = createHomeGovernanceHarness();
@@ -168,15 +170,17 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     expect(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())).not.toBeNull();
     // The mounted Browser holds the tab, which has moved on since it was shared.
     let view: typeof row & Readonly<{ target: unknown; adapterKind: string; currentUrl: string; automationController?: unknown }> = {
-        ...row, target: { kind: 'externalUrl' }, adapterKind: 'streamedBrowserSurface', currentUrl: 'https://mail.example.test/compose' };
+        ...row, target: { kind: 'externalUrl', targetId: page.viewId, url: 'https://mail.example.test/compose' },
+        adapterKind: 'chromiumSidecar', currentUrl: 'https://mail.example.test/compose' };
     machine.service.subscribeBrowserEvents(event => {
         if (event.kind !== 'controllerChanged') return;
         view = { ...view, automationController: event.state };
         publishRegisteredBrowserViews();
     });
-    const unmountBrowser = registerBrowserRuntimeControlAdapter({ browserSessionId: page.browserSessionId, managedAutomationMachineId: machineId,
+    const mountBrowser = () => registerBrowserRuntimeControlAdapter({ browserSessionId: page.browserSessionId, managedAutomationMachineId: machineId,
         control: { accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             readState: () => ({ viewsById: { [page.viewId]: view } }) } as unknown as BrowserRuntimeControlAdapter }); // The card only reads the view.
+    let unmountBrowser = mountBrowser();
 
     const heard: { text: string; continues: boolean }[] = []; // What the call's model hears after its tool call was answered.
     const announcements: string[] = [];
@@ -245,11 +249,15 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         startsReading: () => ledger.markReadoutBegun(ledger.snapshotPendingReadout()),
         personSpeaks,
         /** The tab goes to another page, as its mounted Browser shows it. */
-        shows(change: Readonly<{ title: string; currentUrl: string }>) {
+        shows(change: Partial<Pick<typeof view, 'title' | 'currentUrl' | 'navigationGeneration'>>) {
             view = { ...view, ...change };
             publishRegisteredBrowserViews();
         },
-        closeTab: unmountBrowser,
+        closeTab: () => unmountBrowser(),
+        registersBrowserAgain() {
+            unmountBrowser();
+            unmountBrowser = mountBrowser();
+        },
         interruptReply,
         startSpeaking() {
             setVoiceSessionSnapshot({ ...snapshot, status: 'connected', mode: 'speaking' });
@@ -292,6 +300,235 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         await home.reset();
     });
     afterAll(() => vi.restoreAllMocks());
+
+    it('marks the Browser picture sent to Voice', async () => {
+        const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machineRpc = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc');
+        const transfers = await import('@/sync/domains/transfers/runtime/transferRuntime');
+        const record = createMachineFixture({ id: draft.machineId,
+            metadata: createMachineMetadataFixture({ happyHomeDir: '/machine-home' }) });
+        const priorMachines = storage.getState().machineRecordsByServerId;
+        storage.setState({ machineRecordsByServerId: { ...priorMachines, [draft.scope.serverId]: { [draft.machineId]: record } } });
+        const pixels = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=', 'base64'));
+        const screenshot = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockResolvedValue({
+            protocolVersion: 1, result: { v: 1, kind: 'browserScreenshot', contextId: 'viewport', sourceViewId: draft.page.viewId,
+                sourceAdapterKind: 'chromiumSidecar', fidelity: 'cdp', navigationGeneration: draft.page.readGeneration(),
+                lifecycleState: 'available', redactionLevel: 'none', capturedAtMs: 1, viewport: { width: 1, height: 1 },
+                media: { mediaId: 'source', mediaKind: 'image', width: 1, height: 1, sizeBytes: pixels.length,
+                    file: { sessionId: draft.page.browserSessionId, storage: 'daemon', path: '/machine-home/viewport.png',
+                        mimeType: 'image/png', sha256: 'a'.repeat(64) } } },
+        });
+        const download = vi.spyOn(transfers, 'downloadDaemonWorkspaceFileToDestination').mockImplementation(async ({ destination }) => {
+            await destination.writeBytes(pixels);
+            await destination.close();
+            return { ok: true };
+        });
+        const createUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:browser-picture');
+        const revokeUrl = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+        onTestFinished(() => {
+            screenshot.mockRestore();
+            download.mockRestore();
+            createUrl.mockRestore();
+            revokeUrl.mockRestore();
+            storage.setState({ machineRecordsByServerId: priorMachines });
+        });
+        const { BrowserShell } = await import('@/components/browser/BrowserShell');
+        const { applyBrowserControlEvent, createBrowserControlState } = await import('@/sync/domains/browser/control');
+        const { buildBrowserAdapterCapabilities } = await import('@/sync/domains/browser/adapters/capabilities');
+        const { executeMediaAnnotationAction } = await import('@/sync/ops/actions/mediaAnnotationActionRuntime');
+        const { createBrowserContextState } = await import('@/sync/domains/browser/context');
+        const { startBrowserAnnotationDraft, updateBrowserAnnotationDocument } = await import('@/sync/domains/browser/context/annotationDraft');
+        const { createManagedChromiumBrowserAnnotationCaptureProvider } = await import('@/sync/domains/browser/context/managedChromiumAnnotationProvider');
+        const { browserSessionId, viewId } = draft.page;
+        const url = 'https://mail.example.test/';
+        const browser = async (session: string, view: string, scope: typeof draft.scope) => {
+            const key = { browserSessionId: session, viewId: view, occurredAt: 1 };
+            const state = ([
+                { ...key, kind: 'sessionCreated', eventId: 'created', profileId: 'profile' },
+                { ...key, kind: 'viewOpened', eventId: 'opened', platform: 'web', currentUrl: url,
+                    target: { kind: 'externalUrl', targetId: 'mail', url }, adapterKind: 'chromiumSidecar', engineKind: 'streamedSurface',
+                    adapterCapabilities: buildBrowserAdapterCapabilities({
+                        adapterKind: 'chromiumSidecar', supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'],
+                    }) },
+                { ...key, kind: 'viewFocused', eventId: 'focused' },
+            ] as const).reduce(applyBrowserControlEvent, createBrowserControlState());
+            const render = (context?: React.ComponentProps<typeof BrowserShell>['browserContext']) =>
+                <BrowserShell browserSessionId={session} viewId={view} accountScope={scope}
+                    state={state} platform="web" onCommand={() => {}} browserContext={context} />;
+            const screen = await renderScreen(render());
+            onTestFinished(() => screen.unmount());
+            return { screen, render };
+        };
+        const { screen: shared, render } = await browser(browserSessionId, viewId, draft.scope);
+        const { screen: otherTab } = await browser('another-session', 'another-tab', draft.scope);
+        const otherAccount = { ...draft.scope, accountId: 'another-account' };
+        const { screen: otherPerson } = await browser(browserSessionId, viewId, otherAccount);
+        const uri = `data:image/png;base64,${Buffer.from(pixels).toString('base64')}`;
+        const signal = new AbortController().signal;
+        let turn = 0;
+        const getPicture = async () => {
+            const result = await draft.feature.prepareSharedSpokenTurn(`picture-${++turn}`, 'Voice', signal);
+            expect(result?.status).toBe('sent');
+            const picture = result?.status === 'sent' ? result.result.images[0] : null;
+            expect(picture?.bytes).toEqual(pixels);
+            expect(picture?.captureId).toBeTruthy();
+            return picture!.captureId!;
+        };
+        const target = (captureRef: string) => ({ kind: 'capture' as const, captureRef });
+        const operations = [{ kind: 'mark.add' as const, mark: {
+            id: 'arrow', kind: 'arrow' as const, from: { x: 0, y: 0 }, to: { x: 1000, y: 1000 }, color: 'blue' as const, size: 'm' as const,
+        } }];
+        const draw = async (captureRef: string) => {
+            let result: Awaited<ReturnType<typeof draft.call>> | undefined;
+            await act(async () => { result = await draft.call('media.annotation.apply', { target: target(captureRef), operations }); });
+            return result;
+        };
+        const stage = () => shared.findByTestId('browser-annotator-stage');
+        const first = await getPicture();
+        expect(stage()).toBeNull();
+        expect(await draft.call('media.annotation.read', { target: target(first) })).toMatchObject({
+            ok: true, image: { width: 1000, height: 1000 },
+        });
+        expect(await draw(first)).toMatchObject({ ok: true, status: 'replaced' });
+        expect(stage()).toBeTruthy();
+        expect(shared.getTextContent()).toContain(t('voicePresence.heldPicture.interact'));
+        expect(otherTab.findByTestId('browser-annotator-stage')).toBeNull();
+        expect(otherPerson.findByTestId('browser-annotator-stage')).toBeNull();
+        expect(await executeMediaAnnotationAction({
+            actionId: 'media.annotation.apply', input: { scope: otherAccount, target: target(first), operations },
+            context: { surface: 'voice', serverId: otherAccount.serverId, runtimeAccountId: otherAccount.accountId },
+        })).toMatchObject({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
+        const layout = stage()!.findAll(node => typeof node.props.onLayout === 'function')[0]!;
+        await act(async () => layout.props.onLayout({ nativeEvent: { layout: { width: 480, height: 360 } } }));
+        const picture = shared.findByTestId('browser-annotator-picture')!;
+        expect(picture.findAll(node => node.props.source?.uri === uri).length).toBeGreaterThan(0);
+        expect(picture.findAll(node => node.props.guidance?.marks[0]?.to?.x === 1
+            && node.props.guidance?.marks[0]?.to?.y === 1).length).toBeGreaterThan(0);
+        await act(async () => draft.shows({ title: 'Updated on the same page' }));
+        expect(shared.findByTestId('browser-annotator-picture')).toBeTruthy();
+        const attachment = await draft.feature.readSharedObservation('Shared tab', 'session_attachment')?.readImage(signal);
+        expect(attachment?.bytes).toEqual(pixels);
+        expect(attachment?.captureId).toBeUndefined();
+        await shared.pressByTestIdAsync('annotator-undo');
+        expect(stage()).toBeNull();
+        expect(await draw(first)).toMatchObject({ ok: false });
+
+        const second = await getPicture();
+        expect(await draw(second)).toMatchObject({ ok: true });
+        let newest!: string;
+        await act(async () => { newest = await getPicture(); });
+        expect(newest).not.toBe(second);
+        expect(stage()).toBeNull();
+        expect(await draw(second)).toMatchObject({ ok: false });
+        expect(await draw(newest)).toMatchObject({ ok: true });
+        await shared.pressByTestIdAsync('browser-annotator-close');
+        expect(stage()).toBeNull();
+        expect(await draw(newest)).toMatchObject({ ok: false });
+
+        const provider = createManagedChromiumBrowserAnnotationCaptureProvider({
+            machineId: draft.machineId, serverId: draft.scope.serverId, machineHappyHomeDir: '/machine-home',
+        });
+        const heldBeforeDraft = await getPicture();
+        const key = { browserSessionId, viewId, navigationGeneration: draft.page.readGeneration() };
+        const takeDraft = async () => {
+            const capture = await provider.captureViewport({ ...key, capturedAtMs: 1, adapterKind: 'chromiumSidecar',
+                browserTarget: { kind: 'externalUrl', targetId: 'mail', url } });
+            if (capture.status !== 'captured') throw new Error('Expected a frozen draft capture');
+            return startBrowserAnnotationDraft(createBrowserContextState(), { ...key, ...capture, nowMs: 1 });
+        };
+        const different = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+        const writeCapture = (bytes: Uint8Array) => async (request: Parameters<typeof transfers.downloadDaemonWorkspaceFileToDestination>[0]) => {
+            await request.destination.writeBytes(bytes);
+            await request.destination.close();
+            return { ok: true as const };
+        };
+        download.mockImplementationOnce(writeCapture(different));
+        const showDraft = async (state: Awaited<ReturnType<typeof takeDraft>>) => {
+            const onStateChange = vi.fn();
+            await shared.update(render({ state, accountScope: draft.scope, enabled: true, onStateChange,
+                contextCapabilities: { enabled: true, available: true, supportedContextKinds: ['browserAnnotation'],
+                    supportedAdapterKinds: ['chromiumSidecar'], screenshot: { supported: true, requiresAttachmentUploads: true },
+                    text: { maxSelectionChars: 2048, maxSummaryChars: 8192 }, disabledReasons: [], policyDeniedReasons: [] } }));
+            return onStateChange;
+        };
+        const otherDraft = await takeDraft();
+        expect(otherDraft.annotationDraftByViewId[viewId]?.source.uri).not.toBe(uri);
+        const changeOtherDraft = await showDraft(otherDraft);
+        expect(shared.findByTestId('browser-annotator-comment')).toBeTruthy();
+        expect(await draw(heldBeforeDraft)).toMatchObject({ ok: false });
+        expect(changeOtherDraft).not.toHaveBeenCalled();
+        await shared.pressByTestIdAsync('browser-annotator-close');
+        expect(changeOtherDraft).toHaveBeenCalledWith(expect.objectContaining({ annotationDraftByViewId: {} }));
+        await shared.update(render());
+        expect(stage()).toBeNull();
+        const matchingDraft = await takeDraft();
+        expect(matchingDraft.annotationDraftByViewId[viewId]?.source.uri).toBe(uri);
+        const changeMatchingDraft = await showDraft(matchingDraft);
+        expect(stage()).toBeTruthy();
+        const draftPicture = await getPicture();
+        expect(await draw(draftPicture)).toMatchObject({ ok: true });
+        expect(shared.findByTestId('browser-annotator-comment')).toBeTruthy();
+        const draftLayout = stage()!.findAll(node => typeof node.props.onLayout === 'function')[0]!;
+        await act(async () => draftLayout.props.onLayout({ nativeEvent: { layout: { width: 480, height: 360 } } }));
+        const markedDraft = shared.findByTestId('browser-annotator-picture')!;
+        expect(markedDraft.findAll(node => node.props.guidance?.marks[0]?.id === 'arrow').length).toBeGreaterThan(0);
+        expect(changeMatchingDraft).not.toHaveBeenCalled();
+        await shared.pressByTestIdAsync('annotator-undo');
+        expect(stage()).toBeTruthy();
+        expect(changeMatchingDraft).not.toHaveBeenCalled();
+        expect(await draw(draftPicture)).toMatchObject({ ok: false });
+
+        // The person covers something on the still, then leaves: the uncovered one must not come up behind it.
+        await showDraft(matchingDraft);
+        expect(await draw(await getPicture())).toMatchObject({ ok: true });
+        const { document } = matchingDraft.annotationDraftByViewId[viewId]!;
+        await showDraft(updateBrowserAnnotationDocument(matchingDraft, { viewId, document: { ...document,
+            marks: [{ id: 'cover', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 } }] } }));
+        await shared.pressByTestIdAsync('browser-annotator-close');
+        await shared.pressByTestIdAsync('browser-annotator-discard');
+        await shared.update(render());
+        expect(stage()).toBeNull();
+
+        // A new still while one is open, as an Agent takes it after the page moved on.
+        await showDraft(await takeDraft());
+        await showDraft(await takeDraft());
+        expect(stage()).toBeTruthy();
+        await shared.update(render());
+
+        // A screenshot of a real page is larger than one message to the service holds, so Voice gets it encoded smaller.
+        const large = new Uint8Array(200_000);
+        large.set(pixels);
+        const encode = vi.spyOn(await import('@/components/ui/media/encodeImageToFit'), 'encodeImageToFit')
+            .mockResolvedValue({ mimeType: 'image/webp', bytes: pixels });
+        onTestFinished(() => encode.mockRestore());
+        download.mockImplementationOnce(writeCapture(large));
+        await showDraft(await takeDraft());
+        expect(await draw(await getPicture())).toMatchObject({ ok: true });
+        expect(encode).toHaveBeenCalled();
+        await shared.update(render());
+
+        // The tab's host renders again and registers the same mounted Browser anew.
+        const kept = await getPicture();
+        expect(await draw(kept)).toMatchObject({ ok: true });
+        await act(async () => { draft.registersBrowserAgain(); });
+        expect(stage()).toBeTruthy();
+        // Nobody sees marks on a tab that is closed.
+        await act(async () => { draft.closeTab(); });
+        expect(await draw(kept)).toMatchObject({ ok: false });
+        draft.registersBrowserAgain();
+
+        const leave = async (retire: () => void) => {
+            const captureId = await getPicture();
+            expect(await draw(captureId)).toMatchObject({ ok: true });
+            await act(async () => { retire(); });
+            expect(stage()).toBeNull();
+            expect(await draw(captureId)).toMatchObject({ ok: false });
+        };
+        await leave(() => draft.shows({ navigationGeneration: draft.page.readGeneration() + 1 }));
+        await leave(draft.stopSharing);
+        await act(async () => { await draft.shareAgain('see'); await draft.personSpeaks(); });
+        await leave(draft.disconnectVoice);
+    });
 
     it.each(['tap', 'tap after a changed draft', 'tap after a spoken question', 'spoken yes', 'spoken no', 'take control', 'share ends', 'call ends', 'saved Ask edit'] as const)(
         'answers a daemon Browser review once through its owner after %s', async decision => {
