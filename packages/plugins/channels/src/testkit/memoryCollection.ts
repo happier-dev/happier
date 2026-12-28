@@ -85,9 +85,9 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
     return { dispose: () => { this.listeners.delete(listener); } };
   }
 
-  resetObservation() {
-    this.changeCursor += 1;
-    for (const listener of [...this.listeners]) listener.next({ kind: 'reset', changeCursor: this.changeCursor });
+  resetObservation(changeCursor = this.changeCursor + 1) {
+    this.changeCursor = changeCursor;
+    for (const listener of [...this.listeners]) listener.next({ kind: 'reset', changeCursor });
   }
 
   private changed(previous: readonly StoredRow[], current: readonly StoredRow[]) {

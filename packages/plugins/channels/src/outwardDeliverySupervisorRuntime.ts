@@ -134,6 +134,8 @@ export function createConversationOutwardDeliverySupervisorRuntime(
       }
     };
     const isOwnDeliveryNotice = (notice: Readonly<{ kind: string; changeCursor?: number }> | undefined): boolean => {
+      // A Collection reset can rebase cursors, making old batch numbers reusable.
+      if (notice?.kind === 'reset') ownDeliveryChangeCursors.clear();
       if (notice?.kind === 'changed' && typeof notice.changeCursor === 'number' && ownDeliveryChangeCursors.has(notice.changeCursor)) {
         ownDeliveryChangeCursors.delete(notice.changeCursor);
         return true;
