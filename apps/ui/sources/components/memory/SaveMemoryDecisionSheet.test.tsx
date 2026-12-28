@@ -57,7 +57,7 @@ describe('Save as decision from a Discussion message', () => {
     const first = await mount(f);
     await save(first.screen);
     await first.screen.unmount();
-    const { screen } = await mount(f);
+    const { screen, onSaved } = await mount(f);
     try {
       await act(async () => { screen.changeTextByTestId('save-memory-decision.text', 'Retry cap stays at 6'); });
       await save(screen);
@@ -72,7 +72,7 @@ describe('Save as decision from a Discussion message', () => {
         expect(await memoryDocumentActions.update({ ref: { kind: 'doc', serverId: f.serverId, artifactId: row.id },
           serverId: f.serverId, accountId: ownerAccountId, isCurrent: () => true,
           expectedRevision: { headerVersion: row.headerVersion, bodyVersion } },
-        { factId: body.index[0]!.id, text: 'Concurrent decision' })).toMatchObject({ ok: true });
+        { factId: body.index[0]!.id, text: 'Retry cap stays at 7' })).toMatchObject({ ok: true });
       });
       await save(screen);
       expect(screen.findByTestId('save-memory-decision.conflict'), screen.getTextContent()).toBeTruthy();
@@ -83,6 +83,18 @@ describe('Save as decision from a Discussion message', () => {
         artifactId: row.id, compareFromBodyVersion: row.bodyVersion, canRestore: false,
       }) }));
       expect(screen.findByTestId('save-memory-decision.text')?.props.value).toBe('Retry cap stays at 6');
+      expect(screen.findByTestId('save-memory-decision.reason')?.props.value).toBe('Backoff ran out too early.');
+
+      const current = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(row.id)!));
+      const replacement = current.index[0]!;
+      await save(screen);
+      expect(screen.findByTestId(`save-memory-decision.duplicate.candidate.${replacement.id}`)).toBeTruthy();
+      expect(onSaved).not.toHaveBeenCalled();
+      await screen.pressByTestIdAsync('save-memory-decision.duplicate.choice:replace');
+      await save(screen);
+      expect(onSaved).toHaveBeenCalledOnce();
+      const saved = MemoryDocBodyV1Schema.parse(JSON.parse(f.home.boundary.readPlainBody(row.id)!));
+      expect(saved.index[0]).toMatchObject({ text: 'Retry cap stays at 6', supersedes: replacement.id });
     } finally { await screen.unmount(); await f.home.dispose(); }
   });
 

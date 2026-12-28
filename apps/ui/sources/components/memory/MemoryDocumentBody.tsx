@@ -300,7 +300,12 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
         }
         // A refusal is said in place, beside what it did not change, until the next attempt.
         if (outcome === 'pending' || outcome === 'conflict' || outcome === 'refused') setNotice(outcome);
-        if (outcome === 'conflict') setConflictTarget(source.target);
+        if (outcome === 'conflict') {
+          setConflictTarget(source.target);
+          setReview(null);
+          setCandidateId(null);
+          setViewingFactId(null);
+        }
         // A saved-but-unattached result is not an unsaved revision conflict. Keep its exact document reachable,
         // and close its draft so retrying cannot create a second copy of that fact.
         if (receipt) onCreatedMemory?.(receipt);
@@ -420,19 +425,22 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
     topic,
   ]);
 
-  // Resubmits the exact Undo with the chosen effect; the archived fact's own text comes back unchanged.
+  // Retry the same archived fact. Only a current comparison supplies a duplicate choice.
   const saveRestore = React.useCallback(() => {
-    if (!restoring || !review || !draftCustody?.isCurrent()) return;
+    if (!restoring || !draftCustody?.isCurrent()) return;
     if (!restoring.target.isCurrent()) {
       setNotice('refused');
       return;
     }
-    const duplicateChoice = reviewedDuplicateChoice(review, choiceKind, candidateId);
+    const duplicateChoice = review ? reviewedDuplicateChoice(review, choiceKind, candidateId) : undefined;
     fireAndForget(
       (async () => {
-        const { applied } = await settle(() => memoryDocumentActions.restore(
+        const { applied, outcome, target: refreshedTarget } = await settle(() => memoryDocumentActions.restore(
           restoring.target, restoring.fact.id, restoring.topic, undefined, duplicateChoice));
         if (applied) closeDraft();
+        else if (outcome === 'conflict' && refreshedTarget) {
+          setRestoring({ ...restoring, target: refreshedTarget });
+        }
       })(),
       { tag: 'MemoryDocumentBody.restoreWithChoice' },
     );
@@ -686,7 +694,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
     </InlineAddExpander>
   );
 
-  const restoreForm = restoring && review ? (
+  const restoreForm = draftCurrent && restoring ? (
     <InlineAddExpander
       isOpen
       onOpenChange={() => {}}
@@ -696,11 +704,11 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
       onSave={saveRestore}
       saveDisabled={busy}
       cancelLabel={t('common.cancel')}
-      saveLabel={duplicateSaveLabel(choiceKind)}
+      saveLabel={review ? duplicateSaveLabel(choiceKind) : t('common.retry')}
       saveTestID={`${testID}.restore.save`}
       cancelTestID={`${testID}.restore.cancel`}
     >
-      <MemoryDuplicateChoice
+      {review ? <MemoryDuplicateChoice
         testID={`${testID}.restore.duplicate`}
         review={review}
         newText={restoring.fact.text}
@@ -709,7 +717,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
         choice={choiceKind}
         onChoiceChange={setChoiceKind}
         disabled={busy}
-      />
+      /> : null}
     </InlineAddExpander>
   ) : null;
 
@@ -927,7 +935,7 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
   }
   // The index page: decisions, then notes, each its own counted section; expired facts fold away.
   const leadingForm = (props.composing && !editingId && !restoring && writable && Boolean(target || canCreate))
-    || (restoring !== null && review !== null)
+    || restoreForm !== null
     || (editingId !== null && view !== null && !rows.some(({ fact }) => fact.id === editingId));
   // A fact being renewed stays in place while its form is open, even with expired facts folded away.
   const live = rows.filter(({ fact, leaving }) => leaving || !isExpiredFact(fact, now) || showExpired || fact.id === editingId);

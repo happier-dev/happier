@@ -2943,13 +2943,31 @@ describe('MemoryDocumentBody', () => {
         'Prefer PostgreSQL for storage',
       );
     });
+    const target = screen.findByType(MemoryDocumentBody).props.source.target!;
+    homes.artifacts(serverId).beforeNextUpdate(async () => {
+      expect(await memoryDocumentActions.update(target, {
+        factId: 'existing', text: 'Use PostgreSQL 16 for storage',
+      })).toMatchObject({ ok: true });
+    });
+    await screen.pressByTestIdAsync('memory.draft.save');
+    await settled(() => expect(screen.findByTestId('memory.conflict')).toBeTruthy());
+    const replacement = storedBody(ref).index[0]!;
+    expect(replacement.text).toBe('Use PostgreSQL 16 for storage');
+    expect(screen.findByTestId('memory.draft')?.props.value).toBe('Prefer PostgreSQL for storage');
+
+    await screen.pressByTestIdAsync('memory.draft.save');
+    await settled(() => expect(
+      screen.findByTestId(`memory.draft.duplicate.candidate.${replacement.id}`),
+    ).toBeTruthy());
+    expect(storedBody(ref).index).toEqual([replacement]);
+    await screen.pressByTestIdAsync('memory.draft.duplicate.choice:replace');
     await screen.pressByTestIdAsync('memory.draft.save');
     await savedDraft(screen);
     const after = storedBody(ref);
     expect(after.index.map((entry) => entry.text)).toEqual([
       'Prefer PostgreSQL for storage',
     ]);
-    expect(after.index[0]?.supersedes).toBe('existing');
+    expect(after.index[0]?.supersedes).toBe(replacement.id);
   });
 
   it('with no document yet, the first fact reaches the Session target and its Account attachment', async () => {
@@ -3255,20 +3273,29 @@ describe('MemoryDocumentBody', () => {
       Boolean(screen.findByTestId('memory.restore.duplicate.candidate.kept')),
     ).toBe(true);
     expect(storedBody(ref).index.map((entry) => entry.id)).toEqual(['kept']);
-    await screen.pressByTestIdAsync(
-      'memory.restore.duplicate.choice:keep_both',
-    );
+    const target = screen.findByType(MemoryDocumentBody).props.source.target!;
+    homes.artifacts(serverId).beforeNextUpdate(async () => {
+      expect(await memoryDocumentActions.update(target, {
+        factId: 'kept', text: 'Use PostgreSQL 16 for storage',
+      })).toMatchObject({ ok: true });
+    });
+    await screen.pressByTestIdAsync('memory.restore.duplicate.choice:keep_both');
     await screen.pressByTestIdAsync('memory.restore.save');
-    await settled(() =>
-      expect(Boolean(screen.findByTestId('memory.restore.duplicate'))).toBe(
-        false,
-      ),
-    );
-    expect(
-      storedBody(ref)
-        .index.map((entry) => entry.id)
-        .sort(),
-    ).toEqual(['gone', 'kept']);
+    await settled(() => expect(screen.findByTestId('memory.conflict')).toBeTruthy());
+    const replacement = storedBody(ref).index[0]!;
+    expect(replacement.text).toBe('Use PostgreSQL 16 for storage');
+
+    await screen.pressByTestIdAsync('memory.restore.save');
+    await settled(() => expect(
+      screen.findByTestId(`memory.restore.duplicate.candidate.${replacement.id}`),
+    ).toBeTruthy());
+    expect(storedBody(ref).index).toEqual([replacement]);
+    await screen.pressByTestIdAsync('memory.restore.duplicate.choice:keep_both');
+    await screen.pressByTestIdAsync('memory.restore.save');
+    await settled(() => expect(screen.findByTestId('memory.restore.save')).toBeNull());
+    expect(storedBody(ref).index).toEqual(expect.arrayContaining([
+      replacement, expect.objectContaining({ id: 'gone', text: 'Prefer PostgreSQL for storage' }),
+    ]));
   });
 
   it.each([undefined, 'Checkout'])('renews an expired fact with an explicit date through memory.update, keeping its placement and history (%s)', async (topic) => {
