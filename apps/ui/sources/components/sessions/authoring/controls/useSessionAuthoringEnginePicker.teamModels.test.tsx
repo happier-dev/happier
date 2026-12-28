@@ -38,6 +38,7 @@ function renderScreen(element: React.ReactElement) {
 const { useSessionAuthoringEnginePicker } = await import('./useSessionAuthoringEnginePicker');
 const { useBulkSessionComposer } = await import('../bulk/useBulkSessionComposer');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
+const { applySetupAuthoringSelection, EMPTY_SESSION_SETUP, readSetupAuthoringSelection } = await import('../customAgent/setupAuthoringSelection');
 afterEach(async () => { await standardCleanup(); await account.reset(); });
 
 async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 'team_context_required' = 'personal_allowed',
@@ -314,6 +315,38 @@ it('offers a Team model for a cloud preset with no computer awake, and ties the 
     expect(saved.teamCredentialBindings).toEqual([{ v: 1, slot: { kind: 'provider_model' }, resourceId: resource.id,
         teamId: 'team-b', expectedResourceRevision: 1, deliveryMode: 'brokered',
         providerModelSelection: { agentTargetKey, modelId: 'muse-spark-1.3-contributor' } }]);
+});
+
+it('keeps a Setup’s Team model when editing effort and replaces it on an explicit model choice', async () => {
+    const { resource, serverId, entry, values } = await restoreTeamModelContext();
+    const { kind: _kind, ...ref } = resource.providerModels[0]!.selection;
+    const teamModel = SessionModelSelectionSchema.parse({ v: 2, updatedAt: 1, ref: { source: 'team_resource', ...ref } });
+    let saved = applySetupAuthoringSelection(EMPTY_SESSION_SETUP, { ...values, modelSelection: teamModel }, 2);
+    const hook = await renderHook((authored: WorkflowStepExecutionSelection) => useSessionAuthoringEnginePicker({
+        values: authored,
+        onChangeFields: fields => { saved = applySetupAuthoringSelection(saved, fields, 3); },
+        facts: {
+            agentPickerContext: { machineId: 'machine-a', serverId, directory: '/repo' },
+            agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: values.agentTarget!, agentId: 'codex', pickerEntry: entry }],
+        },
+    }), { initialProps: readSetupAuthoringSelection(saved) });
+    const open = async () => {
+        const detail = hook.getCurrent().options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
+        if (!React.isValidElement(detail)) throw new Error('Missing engine details');
+        return renderScreen(detail);
+    };
+    const screen = await open();
+    const effort = 'model-picker-overlay-selected-option-control-option:reasoning_effort:max';
+    await vi.waitFor(() => expect(screen.findByTestId(effort)).not.toBeNull());
+    await screen.pressByTestIdAsync(effort);
+    expect(saved.configuration?.options.reasoning_effort?.value).toBe('max');
+    expect(saved.preferredModelSelection).toEqual(teamModel);
+
+    await screen.unmount();
+    await hook.rerender(readSetupAuthoringSelection(saved));
+    const reopened = await open();
+    await reopened.pressByTestIdAsync('model-picker-native-source');
+    expect(saved.preferredModelSelection?.ref.source).not.toBe('team_resource');
 });
 
 it.each(['native', 'team_resource'] as const)('keeps a %s model when reselected in a Workflow Run override', async source => {

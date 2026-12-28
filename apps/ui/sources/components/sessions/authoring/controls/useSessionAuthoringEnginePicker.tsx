@@ -176,9 +176,6 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                     latest.current.onChangeFields({
                         agentTarget: option.target,
                         ...authoredFields,
-                        // Only a split Team binding stores the source outside modelSelection.
-                        ...(matches && values.modelSelection?.v !== 2 && sourceFields?.teamCredentialBindings === undefined
-                            && readTeamCredentialProviderModelSelection(values) ? { modelSelection: null } : {}),
                         ...(!matches && values.teamCredentialBindings?.some(binding => binding.slot.kind === 'provider_model')
                             ? { teamCredentialBindings: replaceProviderModelCredentialBinding(values.teamCredentialBindings,
                                 { v: 1, slot: { kind: 'provider_model' }, resourceId: null }) } : {}),
@@ -189,7 +186,13 @@ export function useSessionAuthoringEnginePicker(params: Readonly<{
                 return {
                     closeOnSelectImmediate: false,
                     onSelectImmediate: () => {
-                        if (!fieldOption) return apply(readSelection());
+                        if (!fieldOption) {
+                            const selection = readSelection();
+                            const values = latest.current.values;
+                            const teamModel = readTeamCredentialProviderModelSelection(values);
+                            return apply(selection, teamModel?.agentTargetKey === option.id
+                                ? { modelSelection: values.modelSelection ?? null } : undefined);
+                        }
                         const target = latest.current.values.agentTarget;
                         if (target && buildBackendTargetKeyV2(target) === option.id) return;
                         apply(undefined);
