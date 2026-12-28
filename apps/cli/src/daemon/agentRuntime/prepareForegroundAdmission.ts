@@ -993,6 +993,14 @@ export async function prepareForegroundAgentRuntimeAdmission(
         : providerLaunch.error);
     }
     const activeProviderLaunch = providerLaunch?.ok && providerLaunch.kind !== 'native' ? providerLaunch : null;
+    const providerModelId = activeProviderLaunch?.kind === 'managedPurpose'
+      ? activeProviderLaunch.selection.modelId
+      : activeProviderLaunch?.kind === 'runnerManagedPurpose'
+        ? activeProviderLaunch.admission.selection.modelId
+        : activeProviderLaunch?.bindingMetadata.model?.id;
+    const providerBindingContext = activeProviderLaunch && providerModelId
+      ? { v: 1 as const, agentTargetKey: activeProviderLaunch.agentTargetKey, modelId: providerModelId }
+      : undefined;
     if (activeProviderLaunch) {
       providerCleanup = activeProviderLaunch.cleanupOnExit;
       if (activeProviderLaunch.kind === 'provider') transferProviderLaunchMaterializationCleanupOwnership =
@@ -1314,6 +1322,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
       materializedConnectedServices = connectedServiceAuth?.connectedServicesBindings
         ?? effectiveConnectedServices;
       const childEnvironment = await resolveSpawnChildEnvironment({
+        providerBindingContext,
         memberAgentCliLaunch: createMemberAgentCliLaunchContext({ material: agentLaunchMaterials,
           managedHappierBinaryPath: selectManagedHappierBinaryPath(dependencies.agentIsolation,
               agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: dependencies.signal }),
@@ -1879,9 +1888,6 @@ export async function prepareForegroundAgentRuntimeAdmission(
             const memberAgentCliLaunch = createMemberAgentCliLaunchContext({ material: agentLaunchMaterials,
               managedHappierBinaryPath: selectManagedHappierBinaryPath(dependencies.agentIsolation,
                 agentLaunchMaterials?.memberIdentity, dependencies.agentIsolation?.managedHappierBinaryPath), signal: registration.retirementSignal });
-            const providerModel = activeProviderLaunch?.kind === 'managedPurpose'
-              ? activeProviderLaunch.selection
-              : activeProviderLaunch?.kind === 'runnerManagedPurpose' ? activeProviderLaunch.admission.selection : request.selection?.ref;
             let admittedConfiguredAcp: AdmittedConfiguredAcpLaunch | undefined;
             let configuredAcpLaunchSpec: AgentCliLaunchSpec | undefined;
             if (configuredAcp) {
@@ -1909,9 +1915,7 @@ export async function prepareForegroundAgentRuntimeAdmission(
               memberAgentCliLaunch,
               ...(memberAgentCliLaunch ? { admittedAgentCliLaunchSpec: admittedAgentCliLaunchSpec }
                 : configuredAcpLaunchSpec ? { admittedAgentCliLaunchSpec: configuredAcpLaunchSpec } : {}),
-              ...(memberAgentCliLaunch && activeProviderLaunch && providerModel ? {
-                providerBindingContext: { v: 1, agentTargetKey: activeProviderLaunch.agentTargetKey, modelId: providerModel.modelId },
-              } : {}),
+              providerBindingContext: memberAgentCliLaunch ? providerBindingContext : undefined,
               happyHomeDir: configuration.happyHomeDir,
               pluginRuntimeRegistry: lease.registry,
               resolvedAgentId: request.agentId,
