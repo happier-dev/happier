@@ -51,7 +51,7 @@ import {
     type BoardCardFacts,
     type BoardWorkflowFacts,
 } from './boardCards';
-import { NO_UNDETERMINED_BOARD_MEMBERSHIP, createBoardMembershipProjection, type BoardFilterRunRead, type BoardMembership, type BoardMembershipSources, type BoardUndeterminedMembership } from './boardMembership';
+import { NO_UNDETERMINED_BOARD_MEMBERSHIP, createBoardMembershipProjection, readBoardCountQualifier, type BoardFilterRunRead, type BoardMembership, type BoardMembershipSources, type BoardUndeterminedMembership } from './boardMembership';
 import { fromStoredSessionListFilter } from '@/components/sessions/shell/search/storedSessionListFilter';
 import { isExactSessionListQueryApplied, isSessionListHomeOpening } from '@/sync/domains/session/listing/sessionListHomeObservation';
 import { createBoardSessionSourceProjection, readBoardMachineSourceState, readBoardPagedEntitySourceState, shouldLoadNextBoardEntityPage } from './boardEntityBinding';
@@ -195,7 +195,7 @@ function useNeedsYouRefs(enabled: boolean, activeServerId: string | null) {
             : activeServerId ? [runRef(activeServerId, ref.runId)] : []);
     }, [activeServerId, work]);
     const stable = useStableRefs(refs, refs !== null, scope);
-    return { refs: stable, complete: work?.isComplete === true };
+    return { refs: stable, complete: work?.isComplete === true, runRead: work?.failedRunRead };
 }
 
 const ACTIVE_WORKFLOW_RUN_STATES = new Set(buildWorkflowRunListFilter('active').states ?? []);
@@ -237,7 +237,11 @@ function useRunningRefs(enabled: boolean, activeServerId: string | null, needsYo
     }, [activeServerId, enabled, needsYouOnly, window.hasMore, window.rows, window.status]);
     const complete = ready && !window.hasMore && answer.undetermined.count === 0;
     const stable = useStableRefs(answer.refs, ready, scope);
+    const runRead = React.useMemo<BoardFilterRunRead | undefined>(() => enabled && window.status === 'failed'
+        ? { status: window.status, failure: window.failure, retry: window.retry } : undefined,
+    [enabled, window.status, window.failure, window.retry]);
     return {
+        runRead,
         refs: stable,
         complete,
         settled: stable !== null,
@@ -583,6 +587,7 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
     const running = useRunningRefs(readsSources && sections.has('running'), homes.activeServerId, needsYouOnly);
     const myMachines = useMachineRefs(readsSources && sections.has('my_machines'), homes, machineLists);
     const filtered = useFilteredWorkRefs(board, homes, readsSources, needsYouOnly);
+    const runRead = filtered.runRead ?? running.runRead ?? needsYou.runRead;
     const tasks = useBoardTaskItems(homes.activeServerId, board.source.picked, filtered.refs, readsSources);
     const sources = React.useMemo<BoardMembershipSources>(() => ({
         isHomeMounted: homes.isHomeMounted,
@@ -603,8 +608,8 @@ export function useBoardMembership(board: WorkBoardV1, homes: BoardHomes, enable
     }), [filtered.complete, filtered.refs, filtered.settled, filtered.undetermined, homes.activeServerId, homes.isHomeMounted, myMachines.complete, myMachines.refs, myMachines.settled, needsYou.complete, needsYou.refs, running.complete, running.refs, running.settled, running.undetermined, tasks]);
     React.useLayoutEffect(() => {
         if (readsSources) shared.state.publish(shared.reader, board, sources,
-            { taskItems: tasks.items, refreshTaskItems: tasks.refresh, filterRunRead: filtered.runRead }, filtered.withdrawn);
-    }, [board, filtered.runRead, filtered.withdrawn, readsSources, shared.reader, shared.state, sources, tasks.items, tasks.refresh]);
+            { taskItems: tasks.items, refreshTaskItems: tasks.refresh, filterRunRead: runRead }, filtered.withdrawn);
+    }, [board, runRead, filtered.withdrawn, readsSources, shared.reader, shared.state, sources, tasks.items, tasks.refresh]);
     return shared.membership;
 }
 
@@ -921,8 +926,9 @@ export function useBoardLiveSummary(board: WorkBoardV1, options?: Readonly<{ nee
     const membership = useBoardMembership(board, homes, true, options);
     const facts = useBoardFacts(membership, homes, membership.settled, false);
     const project = React.useMemo(() => createBoardSummaryProjection(), []);
-    return React.useMemo(() => project(membership.members, facts, board.widgets?.length ?? 0, membership.settled, membership.undetermined),
-        [board.widgets?.length, facts, membership.members, membership.settled, membership.undetermined, project]);
+    const undetermined = readBoardCountQualifier(membership);
+    return React.useMemo(() => project(membership.members, facts, board.widgets?.length ?? 0, membership.settled, undetermined),
+        [board.widgets?.length, facts, membership.members, membership.settled, undetermined, project]);
 }
 
 /** The open board's live cards: homes → membership → cards, the one chain every Boards surface mounts. */

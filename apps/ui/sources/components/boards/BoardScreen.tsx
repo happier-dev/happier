@@ -57,7 +57,7 @@ import { BoardSettingsButton } from './header/BoardSettingsPopover';
 import { BoardWidgetFilters } from './header/BoardWidgetFilters';
 import { countBoardCardsNeedingYou, describeBoardItemCount, describeBoardNeedYouCount, hasWorkBoardContent, type BoardCard } from './model/boardCards';
 import { describeBoardSources } from './model/boardSourcePresentation';
-import { resolveBoardPruneMembership, type BoardUndeterminedMembership } from './model/boardMembership';
+import { readBoardCountQualifier, resolveBoardPruneMembership, type BoardUndeterminedMembership } from './model/boardMembership';
 import { resolveWorkBoardAdd, resolveWorkBoardEntityDrop } from './model/workBoardEntityDrop';
 import { useWorkBoardEntityBinding } from './model/workBoardEntityBinding';
 import { widgetMovementRefused } from '@/sync/ops/actions/widgetEntityMovement';
@@ -465,6 +465,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     }, [board, dispatch, homes.isHomeMounted, membership]);
 
     const hasSource = hasWorkBoardContent(board);
+    const countQualifier = readBoardCountQualifier(membership);
     // A board with nothing on it: no source at all, or a source that matches nothing (now: what arrives later replaces this).
     const empty = membership.settled && cards.length === 0 && widgets.length === 0;
     const pending = !membership.settled && cards.length === 0 && widgets.length === 0;
@@ -489,7 +490,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                         board={board}
                         itemCount={membership.settled ? cards.length + widgets.length : null}
                         needYou={membership.settled ? needYou : null}
-                        undetermined={membership.settled ? membership.undetermined : undefined}
+                        undetermined={membership.settled ? countQualifier : undefined}
                         onPress={canEdit ? () => setSettingsOpen(true) : undefined}
                     />
                 )}
@@ -551,7 +552,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             {/* The Board's state lines stand on the cards' edge, one inset for all of them (F9). */}
             <View style={styles.lines}>
                 <BoardReadState boardId={board.id} retained />
-                {membership.settled ? <BoardUndeterminedLine undetermined={membership.undetermined}
+                {membership.settled || membership.filterRunRead?.status === 'failed' ? <BoardUndeterminedLine undetermined={membership.undetermined} runRead={membership.filterRunRead}
                     taskItemsComplete={membership.taskItemsComplete} onRetryTasks={membership.refreshTaskItems} /> : null}
                 {failure ? (
                     <View style={styles.failure}>
@@ -578,7 +579,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                         layout="centered"
                         size={phone ? 'phone' : 'page'}
                         scene="emptyBoard"
-                        title={t(!hasSource ? canEdit ? 'boards.empty.title' : 'boards.settings.addedByHandNone' : membership.undetermined.count > 0 || membership.taskItemsComplete === false ? 'boards.empty.uncheckedTitle' : 'boards.empty.sourcedTitle')}
+                        title={t(!hasSource ? canEdit ? 'boards.empty.title' : 'boards.settings.addedByHandNone' : countQualifier.count > 0 || membership.taskItemsComplete === false ? 'boards.empty.uncheckedTitle' : 'boards.empty.sourcedTitle')}
                         subtitle={!canEdit ? undefined : t(hasSource ? 'boards.empty.sourcedBody' : 'boards.empty.body')}
                         action={!canEdit ? undefined : <RoundButton testID="board-empty.add" size="normal" title={t('boards.empty.action')}
                             leading={<Icon name="plus" color={theme.colors.button.primary.tint} />}

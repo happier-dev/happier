@@ -31,6 +31,7 @@ import { useInboxSessionSource } from './useInboxSessionSource';
 import { InboxPluginDeclarationDemand } from './InboxPluginDeclarationDemand';
 import { InboxExecutionRunSourceBoundary, useInboxExecutionRunSource } from './useInboxExecutionRunSource';
 import { InboxArtifactSourceBoundary, useInboxOtherHomeApprovals, useInboxArtifactRowDemand, useInboxArtifactSource } from './useInboxArtifactSource';
+import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { useFullWorkflowAttentionSource, useAutomationAttentionSource, useInboxWorkflowOccurrenceRunIds, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
 
 /**
@@ -303,6 +304,9 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         && artifactSource.phase === 'current' && !executionRuns.failed && !pluginSessionInbox.failed
         && [workflowAttention, automationAttention].every(attention => !attention.available
             || (attention.phase === 'loaded' && !attention.refreshFailed && !attention.hasMore));
+    const { refreshFailed: runReadFailed, failure: runFailure, retry: retryRuns } = workflowAttention;
+    const failedRunRead = React.useMemo(() => runReadFailed
+        ? { status: 'failed' as const, failure: runFailure ?? null, retry: retryRuns } : undefined, [runReadFailed, runFailure, retryRuns]);
     const previousMembership = React.useRef<InboxWorkMembership | null>(null);
     const membership = React.useMemo(() => {
         const refs: InboxWorkMembership['refs'][number][] = [];
@@ -337,11 +341,11 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         const stableRefs = previous && retained.length === previous.refs.length
             && retained.every((ref, index) => ref === previous.refs[index]) ? previous.refs : retained;
         const next = previous && stableRefs === previous.refs && membershipLoading === previous.isLoading
-            && membershipComplete === previous.isComplete
-            ? previous : { refs: stableRefs, isLoading: membershipLoading, isComplete: membershipComplete };
+            && membershipComplete === previous.isComplete && failedRunRead === previous.failedRunRead
+            ? previous : { refs: stableRefs, isLoading: membershipLoading, isComplete: membershipComplete, failedRunRead };
         previousMembership.current = next;
         return next;
-    }, [workGroups, membershipLoading, membershipComplete, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
+    }, [workGroups, membershipLoading, membershipComplete, failedRunRead, workflowRunIdsWithOccurrence, workflowRunIdsWithApproval]);
     return React.useMemo(() => ({ source, overview, openApprovalEntries, artifactSource, profileScope,
         pluginSessionInbox, executionRuns, workflowAttention, workflowRunOnceDeliveries, automationAttention,
         automationRuns, attentionStandings, sessionsById, sessionPresentation, workGroups, membership, sessionListLoading, retrySessionList, sessionListHasMore }),
@@ -355,6 +359,8 @@ export type InboxWorkMembership = Readonly<{
     isLoading: boolean;
     /** Every source answered in full: work missing from `refs` does not need the person. */
     isComplete: boolean;
+    /** The Runs' last read failed: `refs` can miss Runs that need the person. */
+    failedRunRead?: Readonly<{ status: 'failed'; failure: WorkflowRunWindow['failure']; retry: () => void }>;
 }>;
 type InboxWorkProjection = ReturnType<typeof useCreateInboxWorkProjection>;
 type ProjectionStore = StoreApi<InboxWorkProjection | null>;

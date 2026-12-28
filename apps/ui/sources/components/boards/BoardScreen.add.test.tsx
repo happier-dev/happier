@@ -721,6 +721,39 @@ it('keeps the filtered Board Session visible while the Run read fails and retrie
     }
 });
 
+it.each(['needs_you', 'running'] as const)('says a saved Board could not read its Runs (%s), not that nothing is here, until a Retry succeeds', async section => {
+    let failing = true;
+    let runReads = 0;
+    const request = createCompactSessionListFetchBoundary(async (path, init) => {
+        if (path === '/v2/account/settings' && init.method !== 'POST') {
+            return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+        }
+        if (path === '/v3/automations/runs/workflow-storage') {
+            runReads += 1;
+            return failing ? Response.json({ error: 'storage_unavailable' }, { status: 503 })
+                : Response.json({ runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} });
+        }
+        if (path.split('?')[0] === '/v2/sessions/query') return Response.json(createSessionListSourceFixture({
+            sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+        }));
+        return createEmptyAccountBootstrapHttpResponse(path, init);
+    });
+    const screen = await mountBoard({ picked: [], sections: [section] }, undefined, request, true, undefined, 'edit', undefined, undefined, true);
+    const retry = 'board-undetermined-run-action';
+    try {
+        await screen.measure();
+        await waitForHomeGovernance(() => expect(runReads).toBeGreaterThan(0));
+        await screen.expectReady(retry);
+        expect(document.body.textContent).not.toContain(t('boards.empty.sourcedTitle'));
+
+        failing = false;
+        await screen.press(retry);
+        await screen.expectReady('board-undetermined', false);
+        await screen.expectReady('board-empty');
+        expect(document.body.textContent).toContain(t('boards.empty.sourcedTitle'));
+    } finally { await screen.dispose(); }
+});
+
 it('names a Board of everything under a coordinator after that coordinator', async () => {
     home = await createPlainArtifactHomeFixture('https://board-phone.test', { accountId: 'owner' });
     const serverId = home.home.id;

@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
-import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import { useInboxSourceReadsAdmitted } from './useInboxArtifactSource';
@@ -30,6 +30,8 @@ export type WorkflowAttentionSource = Readonly<{
     /** Those of `runIds` that only report an unseen failure: an update to read, nothing to answer. */
     failureNewsRunIds?: readonly string[];
     refreshFailed: boolean;
+    /** Why the last read failed, in the window reader's own words. */
+    failure?: WorkflowRunWindow['failure'];
     /** Epoch ms of the last successful read, for "Showing what was known at …". */
     knownAt: number | null;
     hasMore: boolean;
@@ -62,10 +64,10 @@ function useAttentionSource(windowId: WorkflowRunListWindowId, available: boolea
     const phase = !available ? 'idle' : window.knownAt !== null ? 'loaded' : window.status;
     return React.useMemo(() => available ? {
         serverId: window.serverId, available, phase, runIds: window.runIds, failureNewsRunIds: window.failureNewsRunIds,
-        refreshFailed: window.status === 'failed', knownAt: window.knownAt,
+        refreshFailed: window.status === 'failed', failure: window.failure, knownAt: window.knownAt,
         hasMore: window.hasMore, loadingMore: window.loadingMore, loadMoreFailed: window.loadMoreFailed,
         retry: window.retry, loadMore: window.loadMore,
-    } : EMPTY_WORKFLOW_ATTENTION_SOURCE, [available, phase, window.serverId, window.runIds, window.failureNewsRunIds, window.status, window.knownAt,
+    } : EMPTY_WORKFLOW_ATTENTION_SOURCE, [available, phase, window.serverId, window.runIds, window.failureNewsRunIds, window.status, window.failure, window.knownAt,
         window.hasMore, window.loadingMore, window.loadMoreFailed, window.retry, window.loadMore]);
 }
 
