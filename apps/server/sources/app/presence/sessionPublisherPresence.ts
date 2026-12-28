@@ -1,5 +1,5 @@
 import type { RetainedPendingContextV1 } from '@happier-dev/protocol/sessions/pending/retainedPendingContextV1';
-import { blockUnprovenPendingClaimsInTx, moveWaitingInputsToMachineInTx, readInheritedUndispatchedPendingInTx, settleEndedRunnerPendingClaims } from '@/app/session/pending/retainedPendingContext';
+import { blockUnprovenPendingClaimsInTx, moveWaitingInputsToMachineInTx, readInheritedUndispatchedPendingInTx, releaseUndispatchedPendingInputsInTx, settleEndedRunnerPendingClaims } from '@/app/session/pending/retainedPendingContext';
 import { readPendingQueueCountsInTx } from '@/app/session/pending/pendingQueueVisibility';
 import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import type { Prisma } from '@prisma/client';
@@ -1000,24 +1000,23 @@ export function createSessionPublisherPresence(options: Readonly<{
         const retainedLocalIds = await readInheritedUndispatchedPendingInTx(tx, binding.sessionId, retainedContext?.localIds ?? []);
         const inheritedCount = await blockUnprovenPendingClaimsInTx(tx, binding.sessionId, retainedLocalIds,
             "kind" in binding && binding.uncertainInputIssueV1 ? projectSessionRuntimeIssueMetadataV1(binding.uncertainInputIssueV1) : undefined);
-        // Only exact pre-dispatch proof permits reuse of this input. Release
-        // it before placement changes so a move can also readdress its receipt.
-        const undispatched = await tx.sessionPendingMessage.updateMany({
-            where: {
-                sessionId: binding.sessionId,
-                targetExecutionRunId: null,
-                status: "queued",
-                deliveryState: "blocked",
-                deliveryBlockedReason: "host_retired_before_dispatch",
-            },
-            data: { deliveryState: null, deliveryBlockedReason: null, providerAction: null },
-        });
+        const runtimeMachineTarget: SessionRuntimePlacement | undefined = "kind" in binding
+            ? homePlacement
+            // Registration was admitted above. Record where the Session runs; who may write to it is asked at each message.
+            : await readCurrentSessionInputMachineTargetInTx(tx, binding, { admittedWork: true });
+        const machineTarget = runtimeMachineTarget && "machineId" in runtimeMachineTarget ? runtimeMachineTarget : undefined;
+        const movesWaitingInputs = retainedPlacement && "machineId" in retainedPlacement && machineTarget
+            && retainedPlacement.machineId !== machineTarget.machineId;
+        // A signed move can publish placement before the successor registers.
+        // In that case only the inputs being released still need readdressing.
+        const undispatchedCount = await releaseUndispatchedPendingInputsInTx(tx, binding.sessionId,
+            movesWaitingInputs ? undefined : machineTarget);
         let pendingState: Readonly<{
             pendingCount: number;
             pendingBlockedCount: number;
             pendingVersion: number;
         }> | undefined;
-        if (inheritedCount > 0 || undispatched.count > 0) {
+        if (inheritedCount > 0 || undispatchedCount > 0) {
             const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(tx, {
                 sessionId: binding.sessionId, targetExecutionRunId: null,
             });
@@ -1036,10 +1035,6 @@ export function createSessionPublisherPresence(options: Readonly<{
         if (activity.status === "rejected") return activity;
 
         const committedFence = new Date(Math.max((observedAt ?? now()).getTime(), session.lastActiveAt.getTime() + 1));
-        const runtimeMachineTarget: SessionRuntimePlacement | undefined = "kind" in binding
-            ? homePlacement
-            // Registration was admitted above. Record where the Session runs; who may write to it is asked at each message.
-            : await readCurrentSessionInputMachineTargetInTx(tx, binding, { admittedWork: true });
         const publisherGeneration = session.publisherGeneration + 1n;
         const updated = await writeSessionRuntimeMachineTargetInTx(tx, {
             id: binding.sessionId,
@@ -1056,10 +1051,9 @@ export function createSessionPublisherPresence(options: Readonly<{
             && runtimeMachineTarget && ("kind" in runtimeMachineTarget || !sameMachineTarget(retainedPlacement, runtimeMachineTarget))) {
             await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: binding.sessionId, accountId: session.accountId });
         }
-        if (retainedPlacement && "machineId" in retainedPlacement && runtimeMachineTarget && "machineId" in runtimeMachineTarget
-            && retainedPlacement.machineId !== runtimeMachineTarget.machineId) {
-            await moveWaitingInputsToMachineInTx(tx, runtimeMachineTarget);
-            await deleteLeftMachineSessionSecretGrantsInTx(tx, runtimeMachineTarget);
+        if (movesWaitingInputs) {
+            await moveWaitingInputsToMachineInTx(tx, machineTarget);
+            await deleteLeftMachineSessionSecretGrantsInTx(tx, machineTarget);
         }
         afterTx(tx, () => {
             if (homePlacement) {

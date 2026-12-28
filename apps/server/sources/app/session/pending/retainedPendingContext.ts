@@ -99,6 +99,37 @@ export async function settleEndedRunnerPendingClaims(binding: SessionPublisherBi
     if (settled) await emitPendingChanged({ sessionId, changedByAccountId: binding.accountId, ...settled });
 }
 
+/** Release only inputs the retiring publisher never dispatched. */
+export async function releaseUndispatchedPendingInputsInTx(
+    tx: Tx,
+    sessionId: string,
+    target?: SessionInputMachineTargetV1,
+): Promise<number> {
+    const where = {
+        sessionId,
+        targetExecutionRunId: null,
+        status: 'queued',
+        deliveryState: 'blocked',
+        deliveryBlockedReason: 'host_retired_before_dispatch',
+    } as const;
+    const data = { deliveryState: null, deliveryBlockedReason: null, providerAction: null };
+    if (!target) return (await tx.sessionPendingMessage.updateMany({ where, data })).count;
+
+    const held = await tx.sessionPendingMessage.findMany({
+        where,
+        select: { id: true, inputAdmissionReceipt: true },
+    });
+    for (const row of held) {
+        const receipt = placeInputAdmissionReceipt(row.inputAdmissionReceipt, target);
+        await tx.sessionPendingMessage.update({
+            where: { id: row.id },
+            data: { ...data, ...(receipt ? { inputAdmissionReceipt: receipt } : {}) },
+            select: { id: true },
+        });
+    }
+    return held.length;
+}
+
 /**
  * Messages nobody took yet belong to their Session and go with it when it moves to another computer. Without this
  * the new computer may not take them, and they hold up everything behind them. A message a runner took stays with

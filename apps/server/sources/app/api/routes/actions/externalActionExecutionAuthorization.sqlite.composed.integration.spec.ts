@@ -5200,6 +5200,56 @@ describe("external Action execution authorization", () => {
             } finally { await move.app.close(); }
         });
 
+        it.each(['ready', 'held before dispatch'] as const)('delivers once after a committed move loses its response (%s)', async outcome => {
+            const { materializeNextPendingMessageInTx } = await import('@/app/session/pending/materializeNextPendingMessage');
+            const { resolveAcceptedPendingDelivery } = await import('@/app/session/pending/pendingMessageService');
+            const move = await movableSession();
+            const { requester, own, there } = move;
+            try {
+                await db.machine.updateMany({ where: { id: { in: [own.machineId, there.machineId] } },
+                    data: { operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] },
+                        sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 2 } });
+                const sessionId = await move.sessionOn(own);
+                const signed = await move.start(sessionId);
+                const localId = crypto.randomUUID();
+                const input = await move.app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                    headers: { authorization: `Bearer ${signed.bearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { localId, targetMachineId: own.machineId, messageRole: 'user', ciphertext: encodeBase64(randomBytes(64)) } });
+                expect(input.statusCode, input.body).toBe(200);
+                const readReceipt = () => db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } },
+                    select: { inputAdmissionReceipt: true, deliveryState: true, deliveryBlockedReason: true } });
+                expect(await readReceipt()).toMatchObject({ inputAdmissionReceipt: { admittedTarget: own } });
+
+                if (outcome === 'held before dispatch') {
+                    // Start from the pre-dispatch hold observed in the live withdrawn-access journey.
+                    await db.sessionPendingMessage.update({ where: { sessionId_localId: { sessionId, localId } },
+                        data: { deliveryState: 'blocked', deliveryBlockedReason: 'host_retired_before_dispatch' } });
+                }
+                // Home executes publication. Simulate the caller losing this response.
+                expect((await move.deliver(sessionId, signed)).statusCode).toBe(200);
+                const destination = there;
+                expect(await move.placement(sessionId)).toMatchObject(destination);
+                const retry = await move.start(sessionId);
+                expect(retry.authorization.binding.movesSession).toMatchObject({ sessionId, fromMachineId: there.machineId,
+                    fromInstallationId: there.installationId });
+
+                const socket = { data: {} };
+                const accountId = requester.accountId;
+                expect((await move.presence.registerPublisher({ socket, binding: { accountId, sessionId, machineId: destination.machineId },
+                    completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).status).toBe('registered');
+                const claim = () => move.presence.runAsCurrentPublisherInTx({ socket, operation: (publisherAuthority, tx) =>
+                    materializeNextPendingMessageInTx({ tx, actorUserId: accountId, sessionId, publisherAuthority,
+                        targetExecutionRunId: null, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }) });
+                expect.soft(await readReceipt()).toMatchObject({ deliveryState: null, deliveryBlockedReason: null,
+                    inputAdmissionReceipt: { admittedTarget: destination } });
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+                expect(await move.presence.runAsCurrentPublisher({ socket, operation: publisherAuthority =>
+                    resolveAcceptedPendingDelivery({ actorUserId: accountId, sessionId, localId, publisherAuthority }) })).toMatchObject({ ok: true });
+                expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+                expect(await db.sessionMessage.count({ where: { sessionId, localId } })).toBe(1);
+            } finally { await move.app.close(); }
+        });
+
         it('opens the member’s direct Team model key before a signed move publishes grants', async () => {
             const { registerTeamCredentialResourceRoutes } = await import('@/app/teams/credentials/registerTeamCredentialResourceRoutes');
             const { readTeamCredentialRecipientBindingsInTx } = await import('@/app/teams/credentials/recipientMaterialCurrentness');
