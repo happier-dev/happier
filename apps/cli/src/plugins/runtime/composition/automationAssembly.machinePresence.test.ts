@@ -214,6 +214,15 @@ it.each([true, false, 'any-machine'] as const)('uses Home-authenticated Account 
         return;
     }
     expect(admissions).toHaveLength(1);
+    // The Home offers this trigger for every Machine: only the private definition names the chosen one.
+    const observe = (machineId: string, revision: number) => assembly.admitMachinePresenceOccurrences([{ v: 1, serverId: 'home', machineId,
+        transition: 'offline', revision, occurredAt: revision, definitions: [{ automationId: binding.automationId, triggerId: binding.triggerId,
+            triggerRevision: binding.triggerRevision, sourceSelectorId: binding.sourceSelectorId }] }]);
+    await observe('another-machine', 3);
+    await observe('producer', 1);
+    expect(admissions).toHaveLength(1);
+    await observe('producer', 3);
+    expect(admissions).toHaveLength(2);
     const profileCalls = getSpy.mock.calls.filter(([url]) => String(url).endsWith('/v1/account/profile'));
     expect(profileCalls.length > 0).toBe(!hasOwner);
 });

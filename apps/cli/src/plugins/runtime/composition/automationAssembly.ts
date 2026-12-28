@@ -84,6 +84,24 @@ async function runBoundedConcurrent<T>(
     if (failed) throw firstError;
 }
 
+function readChosenPresenceMachine(definition: AutomationEventSourceDefinitionV1): Readonly<{ serverId: string; machineId: string }> | null {
+    if (definition.subject?.kind === 'machine') return definition.subject;
+    const config = definition.sourceConfig;
+    return config && typeof config === 'object' && !Array.isArray(config)
+        && typeof config.serverId === 'string' && typeof config.machineId === 'string'
+        ? { serverId: config.serverId, machineId: config.machineId } : null;
+}
+
+/** The Home can't read a choice kept in the private definition, so it offers every Machine's change. The change comes
+ * from the definition's own Home; the saved Home may be a local profile name and is not compared. */
+function acceptsMachinePresence(definition: AutomationEventSourceDefinitionV1, fact: MachinePresenceAutomationOccurrenceV1): boolean {
+    const chosen = readChosenPresenceMachine(definition);
+    if (chosen && chosen.machineId !== fact.machineId) return false;
+    const config = definition.sourceConfig;
+    return !(config && typeof config === 'object' && !Array.isArray(config)
+        && typeof config.afterRevision === 'number' && fact.revision <= config.afterRevision);
+}
+
 export function assembleAutomationRuntime(input: Readonly<{
     credentials: StoredCredentials | null;
     activationTargets: ResolvedContributionRegistry['activationTargets'];
@@ -500,11 +518,7 @@ export function assembleAutomationRuntime(input: Readonly<{
                 if (projection.kind !== 'available') continue;
                 for (const definition of projection.definitions) {
                     if (definition.eventRef.localId !== 'machine-offline' && definition.eventRef.localId !== 'machine-online') continue;
-                    const config = definition.sourceConfig;
-                    const selected = definition.subject?.kind === 'machine' ? definition.subject
-                        : config && typeof config === 'object' && !Array.isArray(config)
-                            && typeof config.serverId === 'string' && typeof config.machineId === 'string'
-                            ? { serverId: config.serverId, machineId: config.machineId } : null;
+                    const selected = readChosenPresenceMachine(definition);
                     if (!selected) continue;
                     const target = { serverId: selected.serverId, machineId: selected.machineId };
                     const key = JSON.stringify([target.serverId, target.machineId]);
@@ -525,11 +539,8 @@ export function assembleAutomationRuntime(input: Readonly<{
                     if (result.kind !== 'present') return;
                     const collected: MachinePresenceAutomationOccurrenceV1[] = [];
                     for (const fact of result.occurrences ?? []) {
-                        const eligible = new Set(read.definitions.filter(definition => {
-                            const config = definition.sourceConfig;
-                            return !(config && typeof config === 'object' && !Array.isArray(config)
-                                && typeof config.afterRevision === 'number' && fact.revision <= config.afterRevision);
-                        }).map(definition => definition.triggerId));
+                        const eligible = new Set(read.definitions.filter(definition => acceptsMachinePresence(definition, fact))
+                            .map(definition => definition.triggerId));
                         const definitions = fact.definitions.filter(selector => eligible.has(selector.triggerId));
                         if (definitions.length) collected.push({ ...fact, definitions });
                     }
@@ -562,7 +573,8 @@ export function assembleAutomationRuntime(input: Readonly<{
                     }
                     if (projection.kind !== 'available') return;
                     const definitions = projection.definitions.filter(definition =>
-                        definition.eventRef.pluginId === eventRef.pluginId && definition.eventRef.localId === eventRef.localId);
+                        definition.eventRef.pluginId === eventRef.pluginId && definition.eventRef.localId === eventRef.localId
+                        && acceptsMachinePresence(definition, fact));
                     if (!definitions.length) return;
                     const observationReceivedAt = Date.now();
                     const scope = {
