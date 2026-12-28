@@ -7,6 +7,7 @@ import { readSessionMruOrder } from '@/sync/domains/session/navigation/recentSes
 import { storage } from '@/sync/domains/state/storage';
 import type { WorkspaceState } from './workspaceState';
 import type { RecentPlace } from './recentPlaces';
+import { resolvePaneTabParentDestination } from '../panes/paneTabWindowTransfer';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { resolveDisplayMachineIdForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
@@ -75,7 +76,17 @@ export function readRecentPlaces(state: WorkspaceState, catalog: readonly Compac
     const layouts = getDesktopAppWindowWorkspaceLayouts(scope);
     for (const { windowId, layout } of layouts) {
         for (const tab of layout.tabs) {
-            if (!('target' in tab) || !tab.address || !isVisible(tab.target) || (tab.address.kind === 'workspaceTab' && tab.address.layoutId === layoutId && state.tabs[tab.id])) continue;
+            if (!tab.address) continue;
+            if (tab.address.kind === 'paneTab' && 'kind' in tab && tab.kind === 'paneTab') {
+                const parent = resolvePaneTabParentDestination(tab.address);
+                if (parent && !isVisible(parent)) continue;
+                const context = parent ? describe(parent, tab.title) : null;
+                places.push({ id: `window:${windowId}:${tab.id}`, title: tab.title, lead: [],
+                    home: context?.home ?? null, machine: context?.machine ?? null, mark: { kind: 'icon', icon: 'file' },
+                    trail: [windowId], request: { actionId: 'workspace.tabs.activate', input: { address: tab.address } } });
+                continue;
+            }
+            if (!('target' in tab) || !isVisible(tab.target) || (tab.address.kind === 'workspaceTab' && tab.address.layoutId === layoutId && state.tabs[tab.id])) continue;
             addSession(tab.target);
             const title = readDestinationInstanceTitle(catalog, tab.target) ?? tab.target.kind;
             places.push({ id: `window:${windowId}:${tab.id}`, title, ...describe(tab.target, title),
