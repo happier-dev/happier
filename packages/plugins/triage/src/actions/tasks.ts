@@ -78,7 +78,8 @@ async function writeTask(request: TaskWriteRequest, context: TriageDataActionCon
         const kind = source.descriptor.kinds.find((candidate) => candidate.id === address.kindId);
         if (kind?.task !== true) return { kind: 'refused', reason: 'unsupportedKind' };
         if (request.role !== 'create'
-            && (request.input.expectedVersion !== undefined || request.role === 'transition' && request.input.claim !== undefined)
+            && (request.input.expectedVersion !== undefined && !(request.role === 'edit' && kind.versionedEdits === true)
+                || request.role === 'transition' && request.input.claim !== undefined)
             && !isInternalTaskReferenceV1(request.input.entryRef)) {
             return { kind: 'refused', reason: 'unsupportedField' };
         }

@@ -818,7 +818,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   fields?: readonly TriageTaskFieldV1[]; values?: TriageTaskFieldsV1; transitions?: NonNullable<TriageTaskCapabilitiesV1['transitions']>;
   nativeLabel?: string; accountData?: boolean; relationRows?: readonly ReturnType<typeof foldTriageListWindow>['rows'][number][];
   relationRowsLoading?: boolean;
-  refuse?: boolean; viewerAccountId?: string; assigneeLabel?: string | null;
+  refuse?: boolean | string; viewerAccountId?: string; assigneeLabel?: string | null;
   peopleDirectory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null;
   internal?: true;
   labelOutcome?: 'refused' | 'uncertain';
@@ -947,7 +947,8 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
               sourceVersion++;
             }
           }
-          if (options.refuse) return { kind: 'refused', reason: 'unsupportedField' };
+          if (options.refuse) return { kind: 'refused',
+            reason: typeof options.refuse === 'string' ? options.refuse : 'unsupportedField' };
           return options.uncertain ? { kind: 'uncertain' } : { kind: 'applied', observation: {
             ...sourceFixture.getResult, kind: 'present', localRef: { kindId: entryRef.kindId, collisionScope: entryRef.collisionScope, entryId: entryRef.entryId },
             locator: row.content!.outcome.locator, snapshot: row.content!.outcome.snapshot,
@@ -1248,6 +1249,30 @@ it('edits the full body independently of truncated display facts and sends only 
   expect(saved[0]).not.toHaveProperty('expectedVersion');
 });
 
+it('keeps Notes readable while the exact issue exposes only title editing', async () => {
+  const { fixture } = await mountEditor({ values: { title: 'Current title', body: 'Runbook' },
+    snapshotCapabilities: { editFields: ['title'] } });
+  expect(document.body.textContent).toContain('Runbook');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Edit title' })); });
+  expect(document.querySelector('input[aria-label="Title"]')).not.toBeNull();
+  expect(document.querySelector('textarea[aria-label="Notes"]')).toBeNull();
+});
+
+it('keeps a refused Notes draft open and directs the person to edit in Jira', async () => {
+  const { fixture, saved } = await mountEditor({ refuse: 'jira/descriptionRequiresJira', version: 5 });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Edit title and notes' })); });
+  const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, 'My Notes draft');
+    input!.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save changes' })); });
+  expect(saved).toMatchObject([{ expectedVersion: 5, fields: { body: 'My Notes draft' } }]);
+  expect(document.body.textContent).toContain('Edit these Notes in Jira');
+  expect(input?.isConnected).toBe(true);
+  expect(input?.value).toBe('My Notes draft');
+});
+
 it('does not open an edit form with fabricated values when the full read fails', async () => {
   const { fixture, saved } = await mountEditor({ readFailed: true });
   await expect(fixture.queryByRole('button', { name: 'Edit title and notes' })).resolves.toBeUndefined();
@@ -1257,7 +1282,7 @@ it('does not open an edit form with fabricated values when the full read fails',
 
 it('supports body-only sources and does not offer a field whose current value is unavailable', async () => {
   const { fixture, saved } = await mountEditor({ fields: ['body', 'labelIds'], values: { body: 'Current notes' } });
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Edit title and notes' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Edit notes' })); });
   expect(document.querySelector('input[aria-label="Title"]')).toBeNull();
   expect(document.querySelector('textarea[aria-label="Labels"]')).toBeNull();
   expect(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')?.value).toBe('Current notes');

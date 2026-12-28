@@ -811,7 +811,7 @@ export type TriageEditTaskPlacementV1 = Readonly<{
   /** Blocked by and Sub-tasks, as the story's numbered chapters; `null` when the source did not read that relation. */
   relations: Readonly<{ blockedBy: TriageTaskRelationChapterV1 | null; subTasks: TriageTaskRelationChapterV1 | null }>;
   /** Opens the title-and-notes editor (held while a write or read is in flight); `null` when this source cannot edit them. */
-  edit: Readonly<{ open(): void; disabled: boolean }> | null;
+  edit: Readonly<{ open(): void; disabled: boolean; label: string }> | null;
   /** The open title-and-notes editor, shown where the notes are until it is saved or cancelled. */
   form: React.ReactElement | null;
   /**
@@ -1126,7 +1126,12 @@ export function TriageEditTaskScope(props: Readonly<{
     sourceUrl={selected.observation.locator.webUrl}
     onClose={() => setEditingDraft(null)}
   />;
-  const edit = canEditText ? { open: () => { void openEditor(); }, disabled } : null;
+  const edit = canEditText ? {
+    open: () => { void openEditor(); }, disabled,
+    label: textFields.length === 2 ? text('plugins.triage.tasks.editText', 'Edit title and notes')
+      : textFields.includes('title') ? text('plugins.triage.tasks.editTitle', 'Edit title')
+        : text('plugins.triage.tasks.editNotes', 'Edit notes'),
+  } : null;
   const completeTransition = currentCategory === 'completed' ? undefined : transitions.find(transition => transition.state !== undefined
     && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0);
   const complete = completeTransition === undefined ? null

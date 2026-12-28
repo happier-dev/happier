@@ -722,7 +722,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         overflowItems={[
           ...(props.editTask === undefined || props.editTask === null ? [] : [{
             id: 'edit-task',
-            label: text('plugins.triage.tasks.editText', 'Edit title and notes'),
+            label: props.editTask.label,
             disabled: props.editTask.disabled,
             onPress: props.editTask.open,
           }]),

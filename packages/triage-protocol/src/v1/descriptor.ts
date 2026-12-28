@@ -88,6 +88,8 @@ export const TriageSourceKindDescriptorV1ProtocolSchema = defineProtocolObject({
     pluralDisplayName: TriageTextV1ProtocolSchema.optional(),
     pluralDisplayNameKey: TriageTextV1ProtocolSchema.optional(),
     task: defineProtocolLiteral(true).optional(),
+    /** The source Edit Action accepts expectedVersion from its exact Get. */
+    versionedEdits: defineProtocolLiteral(true).optional(),
     taskCapabilities: TriageTaskCapabilitiesV1Schema.optional(),
     /**
      * The detail tabs this kind supports (r0.42). Absent: the source keeps its

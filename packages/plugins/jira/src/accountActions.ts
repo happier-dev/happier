@@ -2,7 +2,7 @@ import { listJiraCreationPlaces } from './source/creationPlaces.js';
 /** Finite Account HTTP operations; shared by declarations and portable activation. */
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PluginSubjectKindListInputV1Schema, PluginSubjectKindListResultV1Schema, type PluginSubjectProjectionV1 } from '@happier-dev/plugin-sdk/automations';
-import { TriageSourceConnectedAccountInputsV1, TriageSourcesContributionProtocolV1, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageSourceConnectedAccountInputsV1, TriageSourcesContributionProtocolV1, TriageTaskVersionedEditConnectedAccountInputV1Schema, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { listTriageIssueSubjectPageV1 } from '@happier-dev/triage-sources/runtime';
 import { JIRA_ACCOUNT_PURPOSE, JIRA_ACTIONS, JIRA_PLUGIN_ID, JIRA_SOURCE_ID } from './contracts.js';
 import { getJiraEntry, listJiraInstances, listJiraScopeUnits, scanJiraSource } from './source/operations.js';
@@ -89,7 +89,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
           ],
         },
         dangerLevel: 'writesRemote', hostAccess: access, connectedAccountPurposeBindings: bindings,
-        inputSchema: TriageSourceConnectedAccountInputsV1.edit.jsonSchema,
+        inputSchema: TriageTaskVersionedEditConnectedAccountInputV1Schema.jsonSchema,
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema, run: editJiraIssue,
     },
     [JIRA_ACTIONS.transition]: {

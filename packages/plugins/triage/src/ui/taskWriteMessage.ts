@@ -21,6 +21,8 @@ export function taskWriteMessage(text: PluginTranslate, result: TaskWritePresent
   let headline: string;
   if (isTaskVersionConflict(result)) {
     headline = text('plugins.triage.tasks.write.versionConflict', 'This task changed while you were editing.');
+  } else if (result.kind === 'refused' && result.reason === 'jira/descriptionRequiresJira') {
+    headline = text('plugins.triage.tasks.write.jiraRichNotes', 'Edit these Notes in Jira to preserve their formatting.');
   } else if (result.kind === 'uncertain' && context?.sourceName !== undefined) {
     if (context.target != null) headline = text('plugins.triage.tasks.write.uncertainMove',
       '{source} may have moved this task to {target}. Check it before moving it again.', { source: context.sourceName, target: context.target });

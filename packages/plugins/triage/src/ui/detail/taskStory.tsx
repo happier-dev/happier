@@ -58,10 +58,6 @@ export function TriageTaskStory(
   if (task.relations.subTasks !== null) {
     relations.push(['subTasks', task.relations.subTasks]);
   }
-  const editLabel = text(
-    'plugins.triage.tasks.editText',
-    'Edit title and notes',
-  );
   const agent = props.renderAgentStep();
   // Ready for review (work-loop R3 detail:A): the agent's finished report leads the story, and completing the task is
   // the view's one primary step, through the source's own completed transition.
@@ -90,10 +86,10 @@ export function TriageTaskStory(
     ['notes', (
       <Step
         testID={`${TRIAGE_TASK_STORY_TEST_ID_V1}:notes`}
-        title={task.form === null ? text('plugins.triage.tasks.body', 'Notes') : editLabel}
+        title={task.form === null ? text('plugins.triage.tasks.body', 'Notes') : task.edit?.label ?? text('plugins.triage.tasks.editShort', 'Edit')}
         trailing={
           task.edit === null || task.form !== null ? undefined : (
-            <IconButton icon={<Icon name="edit" tone="secondary" size="small" />} accessibilityLabel={editLabel} disabled={task.edit.disabled} onPress={task.edit.open} />
+            <IconButton icon={<Icon name="edit" tone="secondary" size="small" />} accessibilityLabel={task.edit.label} disabled={task.edit.disabled} onPress={task.edit.open} />
           )
         }
       >

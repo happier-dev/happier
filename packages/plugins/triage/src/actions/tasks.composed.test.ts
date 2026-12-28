@@ -58,7 +58,7 @@ async function withExternalTaskSource(
         withContext: (run: (context: PluginAccountActionContext) => Promise<void>) => Promise<void>;
     }>) => Promise<void>,
     options: Readonly<{ readOnly?: boolean; retired?: boolean; secondInstance?: boolean; initialTaskPage?: boolean; firstInstanceKeepsPaging?: boolean; scopeSelection?: boolean; completedScan?: boolean; completedScanSupport?: boolean; unboundedCompleted?: boolean; machineUnavailable?: boolean; accountSource?: boolean; findings?: boolean;
-        linkTransport?: 'failed' | 'lost' | 'malformed' | 'notStarted'; originLinkTransport?: 'failed' | 'lost'; reviewLinkConflict?: boolean; reviewReadApproval?: boolean; sourceWriteTransport?: 'notStarted' | 'responseLost' | 'denied' | 'cancelled'; setupReadFailure?: boolean; sourceWriteGate?: () => Promise<void>; accountEncryptionMode?: 'plain' | 'e2ee'; taskParent?: typeof entryRef; accountTasksAvailable?: boolean; accountTasksUnavailable?: boolean }> = {},
+        linkTransport?: 'failed' | 'lost' | 'malformed' | 'notStarted'; originLinkTransport?: 'failed' | 'lost'; reviewLinkConflict?: boolean; reviewReadApproval?: boolean; sourceWriteTransport?: 'notStarted' | 'responseLost' | 'denied' | 'cancelled'; setupReadFailure?: boolean; versionedEdits?: boolean; sourceWriteGate?: () => Promise<void>; accountEncryptionMode?: 'plain' | 'e2ee'; taskParent?: typeof entryRef; accountTasksAvailable?: boolean; accountTasksUnavailable?: boolean }> = {},
 ) {
     const configured = options.accountSource ? TriageConfiguredSourceInstanceV1Schema.parse({
         ...fixture.configuredInstance, binding: { purpose: fixture.descriptor.purpose, source: 'accountData' },
@@ -71,6 +71,7 @@ async function withExternalTaskSource(
         ...(options.scopeSelection ? { scopeUnit: { singularLabel: 'Team', pluralLabel: 'teams' } } : {}),
         kinds: [fixture.descriptor.kinds[0], {
             id: 'issue', workflowSubject: 'issue', displayName: 'Issue', task: true,
+            ...(options.versionedEdits ? { versionedEdits: true } : {}),
             taskCapabilities: {
                 ...(options.completedScanSupport === false ? {} : { completedScan: true }),
                 createFields: ['title'], editFields: ['title'],
@@ -394,6 +395,17 @@ describe('Tasks through a separately authored source and registered aggregate Ac
                 .toEqual({ kind: 'refused', reason: 'unsupportedField' });
             expect(writes).toEqual([]);
         });
+    });
+
+    it('passes the exact read revision to an opted-in source and keeps its conflict result', async () => {
+        await withExternalTaskSource(async ({ aggregate, writes, setWriteResult }) => {
+            const conflict = { kind: 'refused', reason: 'task_version_conflict' } as const;
+            setWriteResult(conflict);
+            expect(await aggregate.invokeAction('tasks/edit-v1', { v: 1, sourceInstanceId: instanceId, entryRef,
+                expectedVersion: 2, fields: { title: 'Edited title' },
+            }, { surface: 'agent' })).toEqual(conflict);
+            expect(writes).toMatchObject([{ role: 'edit', input: { expectedVersion: 2, fields: { title: 'Edited title' } } }]);
+        }, { versionedEdits: true });
     });
 
     it.each(['create', 'edit', 'transition'] as const)('keeps admitted source observation alive until a deferred %s write settles', async role => {

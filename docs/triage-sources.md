@@ -1769,6 +1769,20 @@ write/recovery certification remain release checks, not a claim of loaded Jira
 validation. The implementing owners are [Jira's source package](../packages/plugins/jira/src/manifest.ts)
 and the shared [write settlement](../packages/triage-sources/src/invocation/writeSettlement.ts).
 
+Jira's exact issue read supplies its update timestamp as the edit revision.
+The existing Edit Action accepts that revision as `expectedVersion` for direct
+calls, Triage and Workflow steps. A write that changes plain Notes needs the
+revision. If it differs on Jira's pre-write read, Happier refuses the edit and
+Triage can reread the issue with the draft still open. Unchanged Notes are
+omitted. If the current description has rich content or cannot be read as
+plain ADF, Triage keeps Notes readable and leaves them out of the editor.
+Attempting a direct replacement returns `jira/descriptionRequiresJira` without any
+write. The same restriction applies when a Jira transition explicitly sets the
+description. Title-only edits can still save on issues with rich Notes. Jira Cloud's
+[Edit issue contract](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issues/#api-rest-api-3-issue-issueidorkey-put)
+does not document a conditional issue update, so the revision comparison covers
+changes visible in the preflight GET.
+
 The Linear and Jira manifests in unreleased 0.3 declare owner-only Automation
 issue subjects. Each list Action reads active configured sources through Triage
 and requests one native issue page through the source's existing Connected

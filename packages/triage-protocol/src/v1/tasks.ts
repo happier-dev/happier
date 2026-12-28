@@ -92,6 +92,7 @@ export const TriageTaskTransitionInputV1Schema = transitionInput(TriageConfigure
 });
 export const TriageTaskCreateConnectedAccountInputV1Schema = createInput(TriageConfiguredSourceConnectedAccountInstanceV1Schema);
 export const TriageTaskEditConnectedAccountInputV1Schema = editInput(TriageConfiguredSourceConnectedAccountInstanceV1Schema, {});
+export const TriageTaskVersionedEditConnectedAccountInputV1Schema = editInput(TriageConfiguredSourceConnectedAccountInstanceV1Schema, taskVersionPrecondition);
 export const TriageTaskTransitionConnectedAccountInputV1Schema = transitionInput(TriageConfiguredSourceConnectedAccountInstanceV1Schema, {});
 export const TriageTaskCreateCredentialInputV1Schema = createInput(TriageConfiguredSourceCredentialInstanceV1Schema);
 export const TriageTaskEditCredentialInputV1Schema = editInput(TriageConfiguredSourceCredentialInstanceV1Schema, {});

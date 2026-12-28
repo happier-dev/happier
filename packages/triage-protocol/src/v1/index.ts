@@ -56,6 +56,7 @@ export {
     TriageAssigneeIdsV1Schema, TriageTaskFieldChoicesV1Schema, TriageTaskFieldsV1Schema, TriageTaskCreateFieldsV1Schema,
     TriageTaskCreateInputV1Schema, TriageTaskEditInputV1Schema, TriageTaskTransitionInputV1Schema,
     TriageTaskCreateConnectedAccountInputV1Schema, TriageTaskEditConnectedAccountInputV1Schema,
+    TriageTaskVersionedEditConnectedAccountInputV1Schema,
     TriageTaskTransitionConnectedAccountInputV1Schema, TriageTaskWriteResultV1Schema, TriageTaskWriteInvocationFailureV1Schema,
     TriageTaskTransitionFieldValuesV1Schema, TriageTaskVersionV1Schema,
 } from './tasks.js';

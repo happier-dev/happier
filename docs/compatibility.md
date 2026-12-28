@@ -14269,6 +14269,13 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the closed Triage source kind can declare `versionedEdits`.
+Jira uses it to forward the existing optional `expectedVersion` to its
+closed Connected Account Edit Action. The exact Get uses the existing optional
+snapshot revision. Earlier strict development readers need matching source
+for the new descriptor and Jira Action input. Other source Action inputs
+retain their existing shapes. No storage format or wire epoch changes.
+
 In unreleased 0.3, `SessionHandle.watch` takes an optional in-process
 `includeMessages` option. Omission retains message replay and live message
 events. Setting it to false opts into activity and invalidation events.

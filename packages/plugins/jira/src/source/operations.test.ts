@@ -541,6 +541,7 @@ describe('Jira source through provider HTTP', () => {
         let edited = false;
         const h = host((url, body) => {
             if (url.pathname.endsWith('/editmeta')) return { body: { fields: { summary: { operations: ['set'] }, description: { operations: ['set'] } } } };
+            if (url.pathname.endsWith('/transitions')) return { body: { transitions: [] } };
             if (body) { edited = true; return { status: 204, body: null }; }
             return { body: url.pathname === '/rest/api/3/myself' ? { accountId: 'person-1' }
                 : { ...issue, fields: { ...issue.fields, ...(edited ? { summary: 'New title', description: { type: 'doc', version: 1, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'New body' }] }] } } : {}) } } };
@@ -548,7 +549,11 @@ describe('Jira source through provider HTTP', () => {
         const kit = await createPluginTestkit({ manifest: JIRA_PLUGIN.manifest,
             module: { activate: JIRA_PLUGIN.activate, activateAccount }, services: h.context.services });
         try {
-            expect(await kit.invokeAction(JIRA_ACTIONS.edit, { v: 1, instance, localRef: ref, fields: { title: 'New title', body: 'New body' } }))
+            const address = { v: 1, instance, localRef: ref };
+            const read = TriageGetResultV1Schema.parse(await kit.invokeAction(JIRA_ACTIONS.get, address));
+            if (read.kind !== 'present' || read.snapshot.version === undefined) throw new Error('Expected the exact issue revision');
+            expect(await kit.invokeAction(JIRA_ACTIONS.edit, { ...address, expectedVersion: read.snapshot.version,
+                fields: { title: 'New title', body: 'New body' } }))
                 .toMatchObject({ kind: 'applied', observation: { snapshot: { title: 'New title' } } });
             expect(h.request.mock.calls.filter(([r]) => r.body)).toHaveLength(1);
             h.request.mockClear();
@@ -557,6 +562,107 @@ describe('Jira source through provider HTTP', () => {
                 .toMatchObject({ kind: 'failed', failure: { class: 'authentication' } });
             expect(h.request).not.toHaveBeenCalled();
         } finally { await kit.dispose(); }
+    });
+
+    it('keeps rich Jira Notes readable and offers editing only for fields the editor can preserve', async () => {
+        const rich = { type: 'doc', version: 1, content: [{ type: 'paragraph',
+            content: [{ type: 'text', text: 'Runbook', marks: [{ type: 'link', attrs: { href: 'https://work.example/runbook' } }] }] }] };
+        for (const [description, editFields] of [[rich, ['title']], [issue.fields.description, ['title', 'body']]] as const) {
+            const h = host(url => ({ body: url.pathname.endsWith('/editmeta') ? { fields: {
+                summary: { operations: ['set'] }, description: { operations: ['set'] },
+            } } : url.pathname.endsWith('/transitions') ? { transitions: [] }
+                : url.pathname.endsWith('/myself') ? { accountId: 'person-1' }
+                    : { ...issue, fields: { ...issue.fields, description } } }));
+            const address = { v: 1, instance, localRef: ref };
+            const text = description === rich ? 'Runbook\n' : 'Keep queued work.\n';
+            expect(await readJiraDetail(address, h.context)).toMatchObject({ kind: 'detail', body: text });
+            expect(await getJiraEntry(address, h.context)).toMatchObject({
+                kind: 'present', taskFields: { body: text }, snapshot: { taskCapabilities: { editFields } },
+            });
+        }
+    });
+
+    describe('editing Jira Notes', () => {
+        const richDescription = { type: 'doc', version: 1, content: [
+            { type: 'paragraph', content: [{ type: 'text', text: 'Runbook', marks: [
+                { type: 'link', attrs: { href: 'https://work.example/runbook' } },
+            ] }] },
+            { type: 'bulletList', content: [{ type: 'listItem', content: [{ type: 'paragraph', content: [
+                { type: 'text', text: 'Ask ' }, { type: 'mention', attrs: { id: 'person-1', text: '@Amina' } },
+            ] }] }] },
+        ] };
+
+        it.each(['title only', 'unchanged Notes', 'unchanged Notes only', 'changed Notes'] as const)(
+            'preserves links, lists and mentions when editing %s', async (edit) => {
+                let current = { ...issue.fields, description: richDescription };
+                const sent: unknown[] = [];
+                const h = host((url, body) => {
+                    if (url.pathname.endsWith('/editmeta')) return { body: { fields: {
+                        summary: { operations: ['set'] },
+                        ...(edit === 'changed Notes' ? { description: { operations: ['set'] } } : {}),
+                    } } };
+                    if (url.pathname.endsWith('/transitions')) return { body: { transitions: [] } };
+                    if (url.pathname.endsWith('/myself')) return { body: { accountId: 'person-1' } };
+                    if (body !== undefined) {
+                        sent.push(body);
+                        current = { ...current, ...(body as { fields: Partial<typeof current> }).fields };
+                        return { status: 204, body: null };
+                    }
+                    return { body: { ...issue, fields: current } };
+                });
+                const kit = await createPluginTestkit({ manifest: JIRA_PLUGIN.manifest,
+                    module: { activate: JIRA_PLUGIN.activate, activateAccount }, services: h.context.services });
+                try {
+                    const address = { v: 1, instance, localRef: ref };
+                    const read = TriageGetResultV1Schema.parse(await kit.invokeAction(JIRA_ACTIONS.get, address));
+                    if (read.kind !== 'present' || read.taskFields?.body === undefined) throw new Error('Expected the projected Notes');
+                    const title = { title: 'Updated title' };
+                    const fields = edit === 'title only' ? title : {
+                        ...(edit === 'unchanged Notes only' ? {} : title),
+                        body: edit === 'changed Notes' ? read.taskFields.body + 'Follow up' : read.taskFields.body,
+                    };
+                    const result = await kit.invokeAction(JIRA_ACTIONS.edit, { ...address, fields, expectedVersion: read.snapshot.version });
+                    expect(sent).toEqual(edit === 'title only' || edit === 'unchanged Notes' ? [{ fields: { summary: title.title } }] : []);
+                    expect(current.description).toEqual(richDescription);
+                    expect(result).toMatchObject(edit === 'changed Notes' ? { kind: 'refused', reason: 'jira/descriptionRequiresJira' }
+                        : { kind: 'applied', observation: { snapshot: { title: edit === 'unchanged Notes only'
+                            ? read.snapshot.title : title.title } } });
+                } finally { await kit.dispose(); }
+            },
+        );
+
+        it.each(['changed in Jira', 'no exact read revision'] as const)(
+            'leaves Jira Notes intact when the Notes %s', async (scenario) => {
+                let current = issue.fields;
+                const h = host((url, body) => {
+                    if (url.pathname.endsWith('/editmeta')) return { body: { fields: { description: { operations: ['set'] } } } };
+                    if (url.pathname.endsWith('/transitions')) return { body: { transitions: [] } };
+                    if (url.pathname.endsWith('/myself')) return { body: { accountId: 'person-1' } };
+                    if (body !== undefined) {
+                        current = { ...current, ...(body as { fields: Partial<typeof current> }).fields };
+                        return { status: 204, body: null };
+                    }
+                    return { body: { ...issue, fields: current } };
+                });
+                const kit = await createPluginTestkit({ manifest: JIRA_PLUGIN.manifest,
+                    module: { activate: JIRA_PLUGIN.activate, activateAccount }, services: h.context.services });
+                try {
+                    const address = { v: 1, instance, localRef: ref };
+                    const read = TriageGetResultV1Schema.parse(await kit.invokeAction(JIRA_ACTIONS.get, address));
+                    if (read.kind !== 'present' || read.snapshot.version === undefined) throw new Error('Expected the exact issue revision');
+                    if (scenario === 'changed in Jira') current = { ...current, updated: '2026-10-19T13:00:00.000+0000',
+                        description: { type: 'doc', version: 1, content: [
+                            { type: 'paragraph', content: [{ type: 'text', text: 'A teammate updated the Notes.' }] },
+                        ] } };
+                    const before = current;
+                    const result = await kit.invokeAction(JIRA_ACTIONS.edit, { ...address,
+                        ...(scenario === 'changed in Jira' ? { expectedVersion: read.snapshot.version } : {}),
+                        fields: { body: 'My draft' } });
+                    expect(h.request.mock.calls.filter(([request]) => request.method === 'PUT')).toHaveLength(0);
+                    expect(current).toEqual(before);
+                    expect(result).toEqual({ kind: 'refused', reason: 'task_version_conflict' });
+                } finally { await kit.dispose(); }
+        });
     });
 
     it('keeps an Account Jira edit cancelled after dispatch uncertain without replay', async () => {
@@ -646,12 +752,19 @@ describe('Jira source through provider HTTP', () => {
                 const native: Record<string, unknown> = { ...issue.fields };
                 delete native[nativeKey];
                 if (evidence === 'missing-after-write' && writes === 0) native[nativeKey] = nativeKey === 'duedate' ? '2026-10-20' : issue.fields[nativeKey as keyof typeof issue.fields];
+                if (evidence === 'cleared' && nativeKey === 'description' && writes === 0) native[nativeKey] = issue.fields.description;
                 if (evidence === 'already-empty' || (evidence === 'cleared' && writes > 0)) native[nativeKey] = empty;
                 return { body: { ...issue, fields: native } };
             });
-            const result = TriageTaskWriteResultV1Schema.parse(await editJiraIssue({ v: 1, instance, localRef: ref, fields }, h.context));
-            expect(result.kind, evidence).toBe(evidence === 'missing' || evidence === 'missing-after-write' ? 'uncertain' : 'applied');
-            expect(writes, evidence).toBe(evidence === 'already-empty' ? 0 : 1);
+            const result = TriageTaskWriteResultV1Schema.parse(await editJiraIssue({ v: 1, instance, localRef: ref, fields,
+                ...(nativeKey === 'description' ? { expectedVersion: Date.parse(issue.fields.updated) } : {}) }, h.context));
+            if (nativeKey === 'description' && evidence === 'missing') {
+                expect(result).toEqual({ kind: 'refused', reason: 'jira/descriptionRequiresJira' });
+                expect(writes).toBe(0);
+            } else {
+                expect(result.kind, evidence).toBe(evidence === 'missing' || evidence === 'missing-after-write' ? 'uncertain' : 'applied');
+                expect(writes, evidence).toBe(evidence === 'already-empty' ? 0 : 1);
+            }
         }
     });
 
@@ -739,6 +852,24 @@ describe('Jira source through provider HTTP', () => {
             { fieldId: 'description', value: 'Verified' }, { fieldId: 'customfield_12000', value: 3 }, { fieldId: 'fixVersions', value: ['11', '12'] },
         ] }, h.context)).toMatchObject({ kind: changedOptions ? 'uncertain' : 'applied' });
         expect(h.request.mock.calls.filter(([request]) => request.method === 'POST')).toHaveLength(1);
+    });
+
+    it('refuses rich Jira Notes in a native transition without posting', async () => {
+        const description = { type: 'doc', version: 1, content: [{ type: 'paragraph',
+            content: [{ type: 'text', text: 'Runbook', marks: [{ type: 'link', attrs: { href: 'https://work.example/runbook' } }] }] }] };
+        const h = host((url, body) => {
+            if (url.pathname.endsWith('/transitions')) return body ? { status: 204, body: null } : {
+                body: { transitions: [{ id: '31', name: 'Done', to: { id: '5' }, fields: {
+                    description: { name: 'Notes', operations: ['set'], schema: { type: 'string' } },
+                } }] },
+            };
+            return { body: url.pathname.endsWith('/myself') ? { accountId: 'person-1' }
+                : { ...issue, fields: { ...issue.fields, description } } };
+        });
+        expect(await transitionJiraIssue({ v: 1, instance, localRef: ref, transitionId: '31',
+            fieldValues: [{ fieldId: 'description', value: 'Replacement' }],
+        }, h.context)).toEqual({ kind: 'refused', reason: 'jira/descriptionRequiresJira' });
+        expect(h.request.mock.calls.filter(([request]) => request.method === 'POST')).toHaveLength(0);
     });
 
     it('accepts the canonical string priority id and confirms the native transition outcome', async () => {

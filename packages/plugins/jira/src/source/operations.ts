@@ -229,6 +229,8 @@ export async function getJiraEntry(raw: unknown, context: JiraSourceContext): Pr
         const issue = issueResult.value;
         const observation = projectJiraIssue(issue, client.origin, viewerResult.value);
         return { ...observation, taskFields: jiraTaskFields(issue, client.origin),
-            snapshot: { ...observation.snapshot, taskCapabilities: projectJiraTaskCapabilities(issue, editResult, transitionsResult) } };
+            snapshot: { ...observation.snapshot,
+                ...(observation.sourceUpdatedAtMs === undefined ? {} : { version: observation.sourceUpdatedAtMs }),
+                taskCapabilities: projectJiraTaskCapabilities(issue, editResult, transitionsResult) } };
     } catch (error) { return { kind: 'unresolved', localRef: input.localRef, failure: jiraFailure(error) }; }
 }

@@ -1,7 +1,7 @@
 import { projectTriageDisplayTextV1, TriageTaskCapabilitiesV1Schema, type TriageTaskCapabilitiesV1,
     type TriageTaskTransitionRequiredFieldV1 } from '@happier-dev/triage-protocol/v1';
 import { invalidJira, object, string, type JiraClient } from '../api.js';
-import { jiraState, type JiraIssue } from './model.js';
+import { isPlainJiraDescription, jiraState, type JiraIssue } from './model.js';
 
 export const JIRA_FIELD_IDS = { title: 'summary', body: 'description', assigneeIds: 'assignee', labelIds: 'labels',
     priority: 'priority', dueDate: 'duedate', parent: 'parent' } as const;
@@ -59,7 +59,8 @@ export function projectJiraTaskCapabilities(
     return TriageTaskCapabilitiesV1Schema.parse({
         editFields: JIRA_TASK_FIELDS.filter((id) => {
             const operations = object(fields[JIRA_FIELD_IDS[id]]).operations;
-            return Array.isArray(operations) && operations.includes('set');
+            return Array.isArray(operations) && operations.includes('set')
+                && (id !== 'body' || isPlainJiraDescription(issue.fields.description));
         }),
         transitions: transitions.status !== 'fulfilled' ? [] : transitions.value.flatMap((transition) => {
             if (!string(transition.id) || !string(transition.name) || !string(object(transition.to).id)) return [];
