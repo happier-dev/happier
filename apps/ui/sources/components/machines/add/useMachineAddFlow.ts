@@ -50,7 +50,7 @@ import { buildMachineAddCommand, describeMachineAddCommandUnavailable, detectCli
 import { useMachineAddHomeTarget } from './machineAddHomeTarget';
 import { discardMachineAddFlowDraft, readMachineAddFlowDraft, updateMachineAddFlowDraft, useMachineAddFlowDraft, useMachineAddFlowDraftSelector, type MachineAddTaskHandle, type MachineAddSshDraft } from './machineAddFlowStore';
 import { beginMachineAddWatch, hasRunningMachineAddTask as hasRunningTask } from './machineAddTaskLifetime';
-import { getMachineAddSshSupportedAuthModes } from './machineAddSshTask';
+import { getMachineAddSshSupportedAuthModes, readMachineAddSshResultMachineId } from './machineAddSshTask';
 
 export type MachineAddDraftRow = Readonly<{ title: string; entityTitle: string | null; status: string | null; tone: 'draft' | 'waiting' | 'running' | 'failed' | 'arrived' }>;
 export type MachineAddStep = Readonly<{ id: string; label: string; state: 'done' | 'running' | 'pending' | 'failed'; elapsedMs: number | null }>;
@@ -106,10 +106,15 @@ function useMachineAddProgress() {
         updateMachineAddFlowDraft((current) => current.serverId === selected.serverId && current.startedAtMs === selected.startedAtMs
             && current.startedAtMs !== null && current.baseline !== baseline ? { ...current, baseline } : current);
     }, [selected.serverId, selected.startedAtMs]);
-    const arrival = useAwaitedMachineArrival({ enabled: selected.startedAtMs !== null && selected.serverId !== null,
-        serverId: selected.serverId, serverUrl: profile?.serverUrl, baseline: selected.baseline, onBaselineCaptured: setBaseline });
-    const machine = selected.startedAtMs !== null && arrival.status === 'arrived' ? arrival.machine : null;
     const watching = selected.startedAtMs !== null;
+    const taskSsh = selected.path === 'ssh' && selected.handle !== null;
+    const machineId = taskSsh ? readMachineAddSshResultMachineId(snapshot?.result) : null;
+    const arrival = useAwaitedMachineArrival({
+        enabled: watching && selected.serverId !== null && (!taskSsh || machineId !== null),
+        machineId: machineId ?? undefined,
+        serverId: selected.serverId, serverUrl: profile?.serverUrl, baseline: selected.baseline, onBaselineCaptured: setBaseline,
+    });
+    const machine = arrival.status === 'arrived' ? arrival.machine : null;
     const row = React.useMemo(() => makeDraftRow(selected.path, selected.creating, selected.host, selected.handle, snapshot, machine !== null, watching), [selected.path, selected.creating, selected.host, selected.handle, snapshot, machine, watching]);
     return { selected, profile, snapshot, machine, row };
 }

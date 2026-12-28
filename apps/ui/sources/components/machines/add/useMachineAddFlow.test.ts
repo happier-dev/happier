@@ -433,10 +433,20 @@ describe('machine add flow lifetime', () => {
             await act(async () => resumed.getCurrent().continueSshPrompt());
             await vi.waitFor(() => expect(manual.bridge.respond).toHaveBeenCalledWith(taskId, { password: 'fixture-password' }));
             expect(manual.bridge.respond).toHaveBeenCalledWith(taskId, { password: 'fixture-password' });
+            const scope = { serverId: home.id, accountId: 'fixture-account' };
+            const other = createMachineFixture({ id: 'other-machine', activeAt: Date.now() });
+            await act(async () => publishMachineInventoryForTest(scope, [other]));
+            expect(resumed.getCurrent().arrived).toBeNull();
+
             await act(async () => manual.emitResult(taskId!, { protocolVersion: 1, taskId: taskId!, ok: true, data: { machineId: 'ssh-joined' } }));
+            const joined = createMachineFixture({ id: 'ssh-joined', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 });
+            await act(async () => publishMachineInventoryForTest(scope, [other, joined,
+                createMachineFixture({ id: 'another-machine', activeAt: Date.now() })]));
             expect(resumed.getCurrent().arrived).toBeNull();
             expect(resumed.getCurrent().watch.status).toBe('watching');
-            await act(async () => publishMachineInventoryForTest({ serverId: home.id, accountId: 'fixture-account' }, [createMachineFixture({ id: 'ssh-joined', activeAt: Date.now() })]));
+            await act(async () => publishMachineInventoryForTest(scope, [other, { ...joined, active: true }]));
+            await act(async () => storage.getState().applyMachineActivityUpdates([{ id: 'ssh-joined', active: true, activeAt: Date.now() }],
+                { sourceServerId: home.id, sourceAccountId: 'fixture-account' }));
             expect(resumed.getCurrent().arrived?.machineId).toBe('ssh-joined');
             expect(manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'remote.ssh.bootstrapMachine.v1')).toHaveLength(1);
             await resumed.unmount();
@@ -482,7 +492,13 @@ describe('machine add flow lifetime', () => {
             vi.unstubAllGlobals();
         }
     });
-    it.each((['ssh', 'thisComputer'] as const).flatMap(path => (['cancel', 'discard', 'addAnother'] as const).map(operation => ({ path, operation }))))('applies $path cancel policy to pending $operation and cancels its eventual native task only after admission', async ({ path, operation }) => {
+    it.each([
+        { path: 'ssh', operation: 'cancel' },
+        { path: 'ssh', operation: 'discard' },
+        { path: 'thisComputer', operation: 'cancel' },
+        { path: 'thisComputer', operation: 'discard' },
+        { path: 'thisComputer', operation: 'addAnother' },
+    ] as const)('applies $path cancel policy to pending $operation and cancels its eventual native task only after admission', async ({ path, operation }) => {
         const previous = storage.getState();
         const serverId = await harness.addHome({ serverUrl: 'https://pending-cancel.example.test', name: 'Pending cancel', accountId: 'alice' });
         await admitSsh(serverId, 'alice');

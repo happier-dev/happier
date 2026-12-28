@@ -228,6 +228,80 @@ describe('Add machine Connect and Create entry', () => {
             viewport.mockRestore();
         }
     });
+    it.each(['sheet', 'composer draft'] as const)('finishes SSH setup only with the Machine the task reports in the %s', async surface => {
+        const { createMachineAddSshTaskAction } = await import('./machineAddSshTaskAction');
+        const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+        const { MachineAddSheetContent } = await import('./MachineAddSheetContent');
+        const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
+        const fixture = surface === 'sheet' ? 'ssh-sheet' : 'ssh-composer';
+        const serverId = await harness.addHome({ name: 'SSH Home', serverUrl: `https://${fixture}.example`, accountId: 'owner' });
+        const scope = { serverId, accountId: 'owner' };
+        storage.setState({ settingsScope: scope });
+        const manual = createManualSystemTaskRunner('tauri');
+        const machineA = createMachineFixture({ id: `${fixture}-target-a`, active: false, activeAt: 1, presenceProtocolVersion: 1 });
+        const machineB = createMachineFixture({ id: `${fixture}-unrelated-b`, active: false, activeAt: 1, presenceProtocolVersion: 1 });
+        await publishMachineInventoryForTest(scope, [machineA, machineB]);
+
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        const onUseMachine = vi.fn();
+        try {
+            // Call the real Action handler, with the desktop process behind its real runner.
+            const start = createMachineAddSshTaskAction(manual.runner);
+            const started = await start('machines.add.ssh.start', { serverId, host: 'target-a', authMode: 'password' },
+                { surface: 'ui', authority: 'present_user', serverId });
+            expect(started).toMatchObject({ taskId: expect.any(String) });
+            if (!started || typeof started !== 'object' || !('taskId' in started) || typeof started.taskId !== 'string') {
+                throw new Error('SSH bootstrap did not start');
+            }
+            const { taskId } = started;
+            routeBoundary.params = { draftId: 'original-draft', path: 'ssh' };
+            screen = await renderScreen(
+                <NavigationContext.Provider value={createNavigationPropMock({ isFocused: () => true })}>
+                    <InjectedAuthProvider credentials={null}>
+                        {surface === 'sheet'
+                            ? <ModalChromeHost>{setChrome => <MachineAddSheetContent purpose="session" serverId={serverId}
+                                setChrome={setChrome} onClose={vi.fn()} onUseMachine={onUseMachine} />}</ModalChromeHost>
+                            : <MachineAddDraftScreen />}
+                    </InjectedAuthProvider>
+                </NavigationContext.Provider>,
+            );
+            const mounted = screen;
+            const expectWaiting = () => {
+                if (surface === 'sheet') expect(mounted.findAllByTestId('machine-add-sheet.addAnother')).toHaveLength(0);
+                else expect(routeBoundary.dispatch).not.toHaveBeenCalled();
+            };
+            const bringOnline = (id: string) => act(async () => {
+                storage.getState().applyMachineActivityUpdates([{ id, active: true, activeAt: Date.now() }],
+                    { sourceServerId: serverId, sourceAccountId: scope.accountId });
+            });
+            await bringOnline(machineB.id);
+            expectWaiting();
+
+            await act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: { machineId: machineA.id } }));
+            expectWaiting();
+
+            await bringOnline(machineA.id);
+            const scopedServerId = resolveServerProfileScopeIdForIdentifier(serverId);
+            if (surface === 'sheet') {
+                await waitForHomeGovernance(() => expect(mounted.findAllByTestId('machine-add-sheet.addAnother').length).toBeGreaterThan(0));
+                await mounted.pressByTestIdAsync('machine-add-sheet.primary');
+                expect(onUseMachine).toHaveBeenCalledExactlyOnceWith({ machineId: machineA.id, serverId: scopedServerId });
+            } else {
+                await waitForHomeGovernance(() => expect(routeBoundary.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+                    type: 'SET_PARAMS', source: 'original-composer',
+                    payload: { params: expect.objectContaining({ machineId: machineA.id, spawnServerId: scopedServerId }) },
+                })));
+                expect(routeBoundary.dispatch.mock.calls.filter(([action]) => action.type === 'SET_PARAMS')).toHaveLength(1);
+            }
+        } finally {
+            await screen?.unmount();
+        }
+    });
     it.each([true, false])('returns an arrived machine to its original draft once and leaves a later Add open (focused initially: %s)', async focused => {
         const target = await harness.addHome({ name: 'Build', serverUrl: 'https://composer-return.example', serverIdentityId: 'srv_composer_return', accountId: 'owner' });
         harness.answer(target, '/v2/account/settings', { body: { content: { t: 'plain', v: { managedMachineCreationEnabled: false } }, version: 1 } });

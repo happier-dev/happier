@@ -27,7 +27,7 @@ import { resolveRemoteSshBootstrapPrompt, type RemoteSshBootstrapFormState } fro
 import { startRemoteSshBootstrapTask, continueRemoteSshBootstrapTask } from '@/components/systemTasks/remoteSshBootstrap/remoteSshBootstrapTask';
 import { readMachineAddFlowDraft, updateMachineAddFlowDraft, type MachineAddTaskHandle, type MachineAddSshDraft } from './machineAddFlowStore';
 import { beginMachineAddWatch, startMachineAddTask } from './machineAddTaskLifetime';
-import { getMachineAddSshSupportedAuthModes } from './machineAddSshTask';
+import { getMachineAddSshSupportedAuthModes, readMachineAddSshResultMachineId } from './machineAddSshTask';
 import { answerManagedCreationEstablish } from '@/components/settings/machines/managed/managedCreationPrompt';
 
 const ResolutionSchema = z.object({
@@ -145,8 +145,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
                     release();
                     if (!result.ok || !lifetime?.isCurrent() || expectedRevision === null
                         || !areAccountSettingsScopesEqual(storage.getState().settingsScope, scope)) return;
-                    const data: unknown = result.data;
-                    const machineId = data && typeof data === 'object' && !Array.isArray(data) && 'machineId' in data && typeof data.machineId === 'string' ? data.machineId : null;
+                    const machineId = readMachineAddSshResultMachineId(result);
                     void persistRemoteHostAfterRemoteSshCompletion({ managementEnabled, secretMaterialEnabled,
                         scope, expectedRevision, host: submittedHost,
                         assertCurrent: () => { assertCurrent(); if (!lifetime.isCurrent()) throw new Error('action_account_scope_changed'); },
@@ -213,8 +212,7 @@ export function createMachineAddSshTaskAction(runnerOverride?: SystemTaskRunner)
         const prompt = resolveRemoteSshBootstrapPrompt(snapshot);
         if (actionId === 'machines.add.ssh.status') {
             const result = snapshot.result;
-            const data = result?.ok ? result.data : null;
-            const machineId = data && typeof data === 'object' && !Array.isArray(data) && 'machineId' in data && typeof data.machineId === 'string' ? data.machineId : null;
+            const machineId = readMachineAddSshResultMachineId(result);
             return { taskId, status: snapshot.status, currentStepId: snapshot.currentStepId, awaitingInput: prompt !== null && !snapshot.cancelRequested,
                 prompt: snapshot.cancelRequested || !prompt ? null : {
                     kind: prompt.kind, message: prompt.message,
