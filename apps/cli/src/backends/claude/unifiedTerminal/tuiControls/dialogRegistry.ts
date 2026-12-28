@@ -437,6 +437,10 @@ export function buildClaudeUnifiedDialogQuestionInput(
       questions: dialog.questions,
     };
   }
+  // Offering part of a dialog would hide what is missing, so send the user to the terminal for all of it.
+  if (dialog.options.some((entryOption) => entryOption.answer.kind === 'unavailable')) {
+    return buildClaudeUnifiedDialogQuestionInput(CLAUDE_UNIFIED_UNRECOGNIZED_DIALOG_NOTICE);
+  }
   const feedback = dialog.kind === 'native' ? dialog.permissionPresentation?.feedback : undefined;
   const options = dialog.options.filter((_, index) => index !== feedback?.optionIndex).map((entryOption) => ({
     choice: entryOption.choice,
