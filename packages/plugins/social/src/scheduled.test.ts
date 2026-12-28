@@ -1856,6 +1856,31 @@ describe('Social scheduled publication', () => {
         } finally { await host.dispose(); }
     });
 
+    it('publishes an interrupted Machine edit only once when Run now and its due run overlap', async () => {
+        const fixture = harness();
+        const { scheduledPostId, automationId } = await schedulePost(fixture);
+        fixture.collection.put.mockImplementationOnce(fixture.store.put)
+            .mockRejectedValueOnce(new PluginError({ code: 'outcome_unknown' }));
+        const parts = [{ text: 'Approved edit' }];
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledUpdate].run({
+            account, scheduledPostId, scheduledAt: 3000, parts,
+        }, fixture.context(1500))).rejects.toMatchObject({ code: 'outcome_unknown' });
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(2500)))
+            .resolves.toMatchObject({ items: [{ id: scheduledPostId, scheduledAt: 3000, parts }] });
+        const revision = fixture.automations.get(automationId)?.triggers[0]?.revision;
+        expect(revision).toBe(1);
+
+        const starts = await Promise.allSettled([
+            social.actions[SOCIAL_ACTIONS.publish].run({ account, scheduledPostId, parts }, fixture.context(3001)),
+            social.actions['post-scheduled-publish'].run({ account, scheduledPostId }, fixture.context(3001, true, revision, 3000)),
+        ]);
+        expect(starts.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+        const sent = fixture.calls.filter(request => request.url.endsWith('/tweets'));
+        expect(sent.map(request => JSON.parse(Buffer.from(request.body!).toString()).text)).toEqual(['Approved edit']);
+        await expect(social.actions[SOCIAL_ACTIONS.scheduledList].run({}, fixture.context(3002)))
+            .resolves.toMatchObject({ items: [{ id: scheduledPostId, outcome: { status: 'published' } }] });
+    });
+
     it('publishes the admitted hashless legacy copy and the edited copy from their own revisions', async () => {
         const fixture = harness(() => ({ data: { id: String(fixture.calls.length) } }));
         const { scheduledPostId, automationId } = await schedulePost(fixture);

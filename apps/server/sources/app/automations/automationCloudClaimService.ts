@@ -406,6 +406,11 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                 && run.triggerId === null && run.occurrenceKey !== null;
             const manualSocialRow = manualSocial && run.cloudScheduledPostId
                 ? await readScheduledSocialPostInTx(tx, run.accountId, run.cloudScheduledPostId) : null;
+            const manualDraftRevision = manualSocialRow?.value.activeDraftRevision;
+            const manualOutcome = manualSocialRow?.value.outcome;
+            const cancelled = !!manualOutcome && typeof manualOutcome === 'object' && 'status' in manualOutcome
+                && manualOutcome.status === 'cancelled';
+            const socialDraftRevision = scheduledCause?.causeTriggerRevision ?? (!cancelled ? manualDraftRevision : undefined);
             const socialCause = scheduledCause ?? (manualSocialRow && run?.occurrenceKey
                 ? { causeScheduledFor: manualSocialRow.value.scheduledAt, occurrenceKey: run.occurrenceKey, manual: true as const }
                 : null);
@@ -453,12 +458,12 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     catch { /* An unreadable receipt cannot prove the provider outcome. */ }
                 }
                 const saved = receipt?.value;
-                const selected = saved && scheduledCause ? selectedScheduledDraft(saved, scheduledCause.causeTriggerRevision) : saved;
+                const selected = saved && socialDraftRevision !== undefined ? selectedScheduledDraft(saved, socialDraftRevision) : saved;
                 const matching = selected != null && saved?.automationId === run.automationId && saved.siteId === run.cloudSiteId
                     && (saved.teamId ?? null) === run.cloudTeamId
                     && selected.scheduledAt === socialCause?.causeScheduledFor;
                 const outcome = matching && saved
-                    ? selectedScheduledOutcome(saved, scheduledCause?.causeTriggerRevision) : null;
+                    ? selectedScheduledOutcome(saved, socialDraftRevision) : null;
                 const status = outcome && typeof outcome === 'object' && !Array.isArray(outcome)
                     && 'status' in outcome ? outcome.status : null;
                 const errorCode = status === 'failed' && outcome && typeof outcome === 'object'
@@ -565,7 +570,7 @@ export async function claimNextCloudAutomationRun(params: { workerId: string }):
                     placementRevision: seoPlacement.revision, schedule: scheduledCause, deployment: deployedSeo }
                 : run.cloudJobKind === 'social_publish'
                     ? { ...base, ...socialCause!, jobKind: 'social_publish', siteId: run.cloudSiteId!,
-                        ...(scheduledCause ? { triggerRevision: scheduledCause.causeTriggerRevision } : {}),
+                        ...(socialDraftRevision === undefined ? {} : { triggerRevision: socialDraftRevision }),
                         scheduledPostId: run.cloudScheduledPostId, teamId: run.cloudTeamId,
                         mediaHandoffs: handoffs.data!, ...(recoveryOnly ? { recoveryOnly: true as const } : {}),
                         ...(groupedSocial ? { additionalScheduledPostIds: socialPostIds.slice(1) } : {}) }

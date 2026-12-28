@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
 import { readCloudSocialScheduledPostIds } from '@/app/automations/automationCloudSocialTarget';
-import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, SOCIAL_PLUGIN_ID, withScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
+import { canEditFailedScheduledPost, canReconcileScheduledPostOutcome, scheduledPosts, selectedScheduledDraft, selectedScheduledOutcome, SOCIAL_PLUGIN_ID, withScheduledOutcome } from '@happier-dev/plugins-social/scheduled-posts';
 
 import { ACCOUNT_SCOPED_KV_RESERVED_PREFIX } from '@/app/kv/accountScopedKv';
 import { acquireUserKvRowLockInTx } from '@/app/kv/kvMutate';
@@ -215,6 +215,31 @@ function didSocialPublicationSettle(
     return outcome != null && !isSocialPublicationInProgress(outcome) && !isDeepStrictEqual(outcome, previous);
 }
 
+/** Finish projecting a draft whose one-shot was activated before its history write completed. */
+export async function projectActivatedScheduledSocialDraftInTx(
+    tx: Tx, accountId: string, automationId: string, id: string,
+): Promise<boolean> {
+    const row = await readScheduledSocialPostInTx(tx, accountId, id);
+    if (!row?.value.approvedDrafts || row.value.automationId !== automationId) return true;
+    const schedule = await tx.automationTrigger.findFirst({
+        where: { automationId, kind: 'schedule', scheduleKind: 'once', deletedAt: null },
+        select: { revision: true },
+    });
+    if (!schedule || (row.value.activeDraftRevision !== undefined && schedule.revision <= row.value.activeDraftRevision)
+        || !selectedScheduledDraft(row.value, schedule.revision)) return true;
+    const outcome = row.value.outcome;
+    if (outcome && typeof outcome === 'object' && 'status' in outcome && outcome.status === 'cancelled') return true;
+    const next = withScheduledOutcome(row.value, selectedScheduledOutcome(row.value, schedule.revision), schedule.revision);
+    const key = scheduledSocialKey(id);
+    const updated = await tx.userKVStore.updateMany({
+        where: { accountId, key, version: row.revision },
+        data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } },
+    });
+    if (updated.count !== 1) return false;
+    await signalGrowthHistoryChanged(tx, accountId, SOCIAL_PLUGIN_ID);
+    return true;
+}
+
 /** Restore the already published outcome while settling the admitted Cloud Run. */
 export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: string, input: Readonly<{
     id: string; automationId: string; siteId: string; teamId: string | null;
@@ -224,13 +249,14 @@ export async function repairScheduledSocialPostReceiptInTx(tx: Tx, accountId: st
     if (!current || current.value.automationId !== input.automationId || current.value.siteId !== input.siteId
         || (current.value.teamId ?? null) !== input.teamId) return false;
     const row = current.value;
-    const selected = input.triggerRevision !== null && row.approvedDrafts
-        ? row.approvedDrafts.find(draft => draft.triggerRevision === input.triggerRevision) : null;
+    const revision = input.triggerRevision ?? row.activeDraftRevision;
+    const selected = revision === undefined ? undefined : row.approvedDrafts?.find(draft => draft.triggerRevision === revision);
     if (input.triggerRevision !== null && row.approvedDrafts && !selected) return false;
-    const prior = selected ? selected.outcome : row.outcome;
+    // Older manual workers recorded their claim on the current projection only.
+    const prior = input.triggerRevision === null ? row.outcome : selected ? selected.outcome : row.outcome;
     if (isDeepStrictEqual(prior, input.outcome)) return true;
     if (!isSocialPublicationInProgress(prior)) return false;
-    const next = scheduledPosts.schema.parse(withScheduledOutcome(row, input.outcome, input.triggerRevision ?? undefined));
+    const next = scheduledPosts.schema.parse(withScheduledOutcome(row, input.outcome, selected ? revision : undefined));
     const key = scheduledSocialKey(input.id);
     const updated = await tx.userKVStore.updateMany({ where: { accountId, key, version: current.revision },
         data: { value: encryptString(keyPath(accountId, key), JSON.stringify(next)), version: { increment: 1 } } });

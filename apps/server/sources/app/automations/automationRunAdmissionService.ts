@@ -38,7 +38,7 @@ import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError }
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
-import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
+import { projectActivatedScheduledSocialDraftInTx, readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { preparePlainCloudWorkflowRun } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
 import { freezeCloudGrowthLearningOccurrence } from '@/app/growth/verifiedCloudGrowthJobs';
@@ -975,6 +975,10 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
     const sourceArtifactId = workflowDefinitionEnvelope !== null && workflowSource?.kind === "artifact"
         ? workflowSource.artifactId
         : null;
+    if (cause.kind === 'manual' && automation.cloudJobKind === 'social_publish' && automation.cloudScheduledPostId
+        && !await projectActivatedScheduledSocialDraftInTx(params.tx, params.accountId, automation.id, automation.cloudScheduledPostId)) {
+        return { kind: 'ineligible', reason: 'target_unavailable' };
+    }
     const inserted = await params.tx.automationRun.create({
         data: {
             ...(runId !== null ? { id: runId } : {}),

@@ -22,7 +22,7 @@ import { cloudCrawlRows, createCrawlRecord } from '@happier-dev/plugins-seo/host
 import type { GrowthRow } from '@happier-dev/protocol/growth/growthPlacementV1';
 import { SOCIAL_SCHEDULED_POST_BODY_PATH_V1, SocialScheduledPostActionInputSchemasV1 } from '@happier-dev/protocol/growth/socialScheduledPostActionsV1';
 import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
-import { WorkflowTriggerUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowTriggerRunNowRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { openWorkflowFinalResultStoredEnvelopeV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
@@ -528,7 +528,7 @@ describe('Growth worker SQLite execution', () => {
                         { kind: 'channel', channel: 'social', entries: 13, actors: 10 },
                         { kind: 'post', postKey, event: '$pageview', entries: 7, actors: 5 },
                         { kind: 'post', postKey, event: 'signup', entries: 2, actors: 2 },
-                    ].map(row => JSON.stringify(row)).join('\n'));
+                    ].map(row => JSON.stringify({ ...row, lastEntryAt: now.getTime() })).join('\n'));
                 }
                 throw new Error('Unexpected provider request');
             });
@@ -1637,8 +1637,13 @@ describe('Growth worker SQLite execution', () => {
         }
     }, 60_000);
 
-    it.each(['final row write', 'activation'] as const)(
-        'reopens and moves the activated Cloud Social copy after a failed %s', async failure => {
+    it.each([
+        { failure: 'final row write', manual: false },
+        { failure: 'activation', manual: false },
+        { failure: 'final row write', manual: true },
+        { failure: 'activation', manual: true },
+    ] as const)(
+        'reopens the Cloud Social copy after a failed $failure (manual: $manual)', async ({ failure, manual }) => {
             const owner = await account('pro');
             const { siteId, store } = await cloudSite(owner.id);
             const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' };
@@ -1713,6 +1718,11 @@ describe('Growth worker SQLite execution', () => {
                         triggers: [{ id: trigger.id, revision: trigger.revision, enabled: trigger.enabled, kind: 'schedule',
                             schedule: { kind: 'once', scheduledAt: trigger.scheduledAt!.getTime() } }],
                     }] };
+                    if (action === 'workflow.trigger.run_now') {
+                        const { automationId, idempotencyKey, scheduledSocialPostId } = WorkflowTriggerRunNowRequestV1Schema.parse(raw);
+                        const run = await runAutomationNow({ accountId: owner.id, automationId, idempotencyKey, scheduledSocialPostId });
+                        return { run };
+                    }
                     if (action === 'workflow.trigger.update') {
                         const { expectedRevision, patch, triggerId } = WorkflowTriggerUpdateRequestV1Schema.parse(raw);
                         const invalidated = refuseActivation;
@@ -1761,15 +1771,34 @@ describe('Growth worker SQLite execution', () => {
                 const reopened = await host.invokeAction('scheduled-list', { cursor: 'cloud:' }, context);
                 expect.soft(reopened).toMatchObject({ items: [{ parts: [{ text: expected }],
                     scheduledAt: current.scheduledAt?.getTime() }] });
-                await update({ scheduledAt: lastEditTime });
+                if (!manual) await update({ scheduledAt: lastEditTime });
                 const sent: string[] = [];
                 vi.spyOn(globalThis, 'fetch').mockImplementation(async (_request, init) => {
                     sent.push(JSON.parse(String(init?.body)).text);
                     return Response.json({ data: { id: '101' } }, { status: 201 });
                 });
                 vi.useFakeTimers({ toFake: ['Date'] });
-                vi.setSystemTime(lastEditTime + 1);
-                expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                if (manual) {
+                    await worker.stop();
+                    const { runId } = await host.invokeAction('post-publish', {
+                        account: ref, scheduledPostId: id, parts: [{ text: expected }],
+                    }, context) as { runId: string };
+                    vi.setSystemTime(current.scheduledAt!.getTime() + 1);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                    const dueRun = await db.automationRun.findFirstOrThrow({
+                        where: { automationId: automation.id, causeKind: 'trigger', state: 'queued' }, select: { id: true },
+                    });
+                    worker = execution.startGrowthWorker({ env });
+                    await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({
+                        where: { id: runId }, select: { state: true, errorCode: true },
+                    })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
+                    await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({
+                        where: { id: dueRun.id }, select: { state: true, errorCode: true },
+                    })).toEqual({ state: 'failed', errorCode: 'already_settled' }), { timeout: 3_000 });
+                } else {
+                    vi.setSystemTime(lastEditTime + 1);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+                }
                 await vi.waitFor(async () => {
                     const row = await store.readScheduledSocialPost(id);
                     expect(row?.value.outcome).toMatchObject({ status: 'published' });
@@ -1943,7 +1972,8 @@ describe('Growth worker SQLite execution', () => {
             const history = await store.readScheduledSocialPost(scheduledPostId);
             expect(history).toMatchObject({ revision: 3,
                 value: { activeDraftRevision: 1, outcome: { status: 'published', posts: [{ id: 'tweet-1' }] } } });
-            expect(history?.value.approvedDrafts).toEqual([editedDraft]);
+            expect(history?.value.approvedDrafts).toMatchObject([{ ...editedDraft,
+                outcome: { status: 'published', posts: [{ id: 'tweet-1' }] } }]);
         }
         if (mode === 'manual' || manualEdited) {
             await vi.waitFor(async () => expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id },

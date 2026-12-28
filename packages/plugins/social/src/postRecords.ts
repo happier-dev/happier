@@ -132,7 +132,7 @@ export function selectedScheduledOutcome(value: ReturnType<typeof scheduledPosts
 /** Write the outcome of the selected draft or of a manual publication of the current post. */
 export function withScheduledOutcome<Outcome>(saved: ScheduledPostValue, outcome: Outcome, triggerRevision?: number) {
     // Only an activated draft is sent, so a newer one is current even when saving that was interrupted.
-    const newer = triggerRevision !== undefined && saved.activeDraftRevision !== undefined && triggerRevision > saved.activeDraftRevision
+    const newer = triggerRevision !== undefined && (saved.activeDraftRevision === undefined || triggerRevision > saved.activeDraftRevision)
         ? saved.approvedDrafts?.find(draft => draft.triggerRevision === triggerRevision) : undefined;
     const value = newer ? { ...withScheduledDraft(saved, newer), activeDraftRevision: newer.triggerRevision } : saved;
     const activeDraft = triggerRevision === undefined || value.activeDraftRevision === undefined
