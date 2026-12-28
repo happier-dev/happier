@@ -82,8 +82,7 @@ function InboxWorkflowRunRow(props: Readonly<{
     kindInHeader?: boolean;
     focused?: boolean;
     showDivider?: boolean;
-    navigate: RowProps['navigate'];
-    onSelectItem?: RowProps['onSelectItem'];
+    openItem: (focus: InboxItemFocus, route: string) => void;
 }>) {
     const { theme } = useUnistyles();
     const { item, serverId } = props;
@@ -97,8 +96,7 @@ function InboxWorkflowRunRow(props: Readonly<{
         if (!lifetime || !selectActiveServerAccountScopeForServer(lifetime.scope, serverId)) return;
         if (permissionSessionId !== null) {
             const focus: InboxItemFocus = { kind: 'session', id: permissionSessionId, serverId: lifetime.scope.serverId };
-            if (props.onSelectItem) props.onSelectItem(focus);
-            else props.navigate(resolveInboxItemPageRoute(focus));
+            props.openItem(focus, resolveInboxItemPageRoute(focus));
             return;
         }
         const controller = new AbortController();
@@ -112,8 +110,7 @@ function InboxWorkflowRunRow(props: Readonly<{
             const invocationId = result.invocations[0]?.id;
             const focus: InboxItemFocus = { kind: 'workflow_run', serverId: lifetime.scope.serverId, id: item.runId,
                 ...(invocationId ? { invocationId } : {}) };
-            if (props.onSelectItem) props.onSelectItem(focus);
-            else props.navigate(resolveInboxItemPageRoute(focus));
+            props.openItem(focus, resolveInboxItemPageRoute(focus));
         } catch (error) {
             if (!controller.signal.aborted && lifetime.isCurrent()) {
                 const problem = resolveWorkflowProblemPresentation(error);
@@ -195,7 +192,7 @@ type RowProps = Readonly<{
     spansHomes: boolean;
     workflowServerId: string | null;
     automationServerId?: string | null;
-    automationItem?: InboxItem;
+    runPresentation?: InboxItem;
     markItemOpened?: InboxModel['markItemOpened'];
     settle: InboxModel['settle'];
     setReminder: InboxModel['setReminder'];
@@ -258,7 +255,12 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
     // otherwise open the item's own page.
     const openItem = (focus: InboxItemFocus | null, route: string | null) => {
         if (focus && props.onSelectItem) props.onSelectItem(focus);
-        else if (route) props.navigate(route);
+        else if (route) {
+            if (focus?.kind === 'workflow_run' && props.runPresentation?.source.onceDeliveries?.length) {
+                void props.markItemOpened?.(props.runPresentation);
+            }
+            props.navigate(route);
+        }
     };
     const sessionFocus = (id: string, serverId: string | null): InboxItemFocus | null => (
         serverId ? { kind: 'session', serverId, id } : null
@@ -358,11 +360,11 @@ export const InboxWorkItemRow = React.memo(function InboxWorkItemRow(props: RowP
                 // The open item needs no Review: it is already beside the list (lab `inbox-I1`).
                 statusColumn={statusColumn} showReview={(!page || wide) && props.focused !== true}
                 focused={props.focused} showDivider={props.showDivider}
-                kindInHeader={props.kindInHeader} navigate={props.navigate} onSelectItem={props.onSelectItem} />;
+                kindInHeader={props.kindInHeader} openItem={openItem} />;
         }
         case 'automation_run':
             return <InboxAutomationRunRow item={item} navigate={props.navigate} focused={props.focused} showDivider={props.showDivider}
-                serverId={props.automationServerId} presentation={props.automationItem} markItemOpened={props.markItemOpened}
+                serverId={props.automationServerId} presentation={props.runPresentation} markItemOpened={props.markItemOpened}
                 onSelectItem={props.onSelectItem} />;
         case 'approval': {
             const serverId = resolveApprovalHomeServerId(item.artifact.header, item.artifact.sourceServerId);

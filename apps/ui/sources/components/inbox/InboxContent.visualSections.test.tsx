@@ -23,6 +23,7 @@ import type { SessionPresentationRecord, SessionListPresentationSource } from '@
 import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary, type WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { projectSessionContextPresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
+import type { PersonalRunFollowOnceOccurrenceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import type { SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
@@ -60,6 +61,7 @@ import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute
 const routerPush = vi.hoisted(() => vi.fn());
 const viewport = vi.hoisted(() => ({ width: 1024 }));
 let heldInvocationId: string | null = null;
+let refuseInvocationLookup = false;
 const initialStorageState = storage.getState();
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -147,7 +149,8 @@ function createModel(options: Readonly<{
     /** Further runs with no orchestrator, after `library-run`. */
     moreRunIds?: readonly string[];
     /** A run's own state, where it is not the default held `interrupted`. */
-    runStates?: Readonly<Record<string, 'cancelled' | 'succeeded' | 'interrupted' | 'waiting_for_review'>>;
+    runStates?: Readonly<Record<string, 'cancelled' | 'failed' | 'succeeded' | 'interrupted' | 'waiting_for_review'>>;
+    workflowRunOnceDeliveries?: ReadonlyMap<string, readonly PersonalRunFollowOnceOccurrenceV1[]>;
     automationRunRows?: readonly WorkflowRunRow[];
     automationServerId?: string;
     /** The step a run's summary says waits, with its lane. */
@@ -205,7 +208,7 @@ function createModel(options: Readonly<{
         pendingRequestHydrationTargets: [],
     };
     const items = [...buildInboxItems({ workGroups, sessionPresentation: sessionPresentation as never,
-        workflowServerId: serverId, accountServerId: serverId, notices: [] }), ...(options.extraItems ?? [])];
+        workflowServerId: serverId, accountServerId: serverId, notices: [], workflowRunOnceDeliveries: options.workflowRunOnceDeliveries }), ...(options.extraItems ?? [])];
     return {
         source: { isDataReady: true, sessionsById: Object.fromEntries(sessions), sessionListRowsByServerId: {},
             ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
@@ -283,6 +286,7 @@ function NavigableInbox(props: Readonly<{ model: InboxModel; view: InboxItemView
 
 beforeEach(async () => {
     heldInvocationId = null;
+    refuseInvocationLookup = false;
     viewport.width = 1024;
     storage.setState({ settings: { ...storage.getState().settings, sessionListIdentityDisplay: 'agentLogo' } });
     routerPush.mockClear();
@@ -297,6 +301,7 @@ beforeEach(async () => {
             });
             if (path === '/v3/automations/runs/workflow-storage') {
                 const operation = JSON.parse(String(init?.body)) as { operation: string };
+                if (operation.operation === 'invocations.list' && refuseInvocationLookup) return new Response('{}', { status: 503 });
                 if (operation.operation === 'invocations.list') return Response.json({ invocations: heldInvocationId ? [
                     createWorkflowInvocationIndexFixture({ id: heldInvocationId, runId: 'library-run', lifecycle: 'waiting_for_review' }),
                 ] : [], parentRevision: 0 });
@@ -512,6 +517,38 @@ describe('InboxContent rows, attention sources and popover (ORC R-10, lab inbox-
             await screen.unmount();
         }
         expect(routes[0]).toBe(routes[1]);
+    });
+
+    it.each(['failed', 'succeeded'] as const)('acknowledges only the directly opened %s Workflow delivery', async (state) => {
+        const { InboxContent } = await import('./InboxContent');
+        viewport.width = 390;
+        const occurrence: PersonalRunFollowOnceOccurrenceV1 = {
+            original: { source: { kind: 'workflow_run', runId: 'library-run' }, revision: 1 },
+            event: { kind: state === 'failed' ? 'failed_or_stopped' : 'finished' },
+        };
+        const model = createModel({
+            moreRunIds: ['unrelated-run'],
+            runStates: { 'library-run': state, 'unrelated-run': 'succeeded' },
+            workflowRunOnceDeliveries: new Map([
+                ['library-run', [occurrence]],
+                ['unrelated-run', [{ ...occurrence, original: { ...occurrence.original, source: { kind: 'workflow_run', runId: 'unrelated-run' } } }]],
+            ]),
+        });
+        expect(model.items.find(item => item.focus.id === 'library-run')?.source.onceDeliveries).toEqual([occurrence]);
+        const acknowledged: string[] = [];
+        const screen = await renderScreen(<InboxContent model={{ ...model, markItemOpened: async item => {
+            acknowledged.push(item.focus.id);
+        } }} view="updates" />);
+        if (state === 'succeeded') {
+            refuseInvocationLookup = true;
+            await screen.pressByTestIdAsync('inbox.run.library-run');
+            expect(routerPush).not.toHaveBeenCalled();
+            expect(acknowledged).toEqual([]);
+            refuseInvocationLookup = false;
+        }
+        await screen.pressByTestIdAsync('inbox.run.library-run');
+        await vi.waitFor(() => expect(routerPush).toHaveBeenCalledWith(expect.stringContaining('library-run')));
+        expect(acknowledged).toEqual(['library-run']);
     });
 
     it('does not rebind another Home\'s Inbox Run to the active Home', async () => {

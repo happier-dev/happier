@@ -342,6 +342,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         const showDivider = index < count - 1;
         const work = workRows.get(item.key);
         if (work) {
+            const runPresentation = work.item.kind === 'automation_run'
+                || (work.item.kind === 'workflow_run' && item.source.onceDeliveries?.length) ? item : undefined;
             return (
                 <InboxWorkItemRow
                     key={item.key}
@@ -349,8 +351,8 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     spansHomes={model.spansHomes}
                     workflowServerId={model.workflowAttention.serverId}
                     automationServerId={work.automationServerId}
-                    automationItem={work.item.kind === 'automation_run' ? item : undefined}
-                    markItemOpened={work.item.kind === 'automation_run' ? model.markItemOpened : undefined}
+                    runPresentation={runPresentation}
+                    markItemOpened={runPresentation ? model.markItemOpened : undefined}
                     settle={model.settle}
                     setReminder={model.setReminder}
                     identityDisplay={identityDisplay}
