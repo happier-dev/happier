@@ -5,6 +5,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { createNearViewportTracker, isSpanNearViewport } from '@/components/widgets/nearViewport';
 import { t } from '@/text';
+import { activityItemInstanceKey } from '@/activity/source/activityItemInstanceKey';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -13,7 +14,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunRecentSummaryFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -42,7 +43,7 @@ beforeAll(loadSyncSingletonForTests);
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { apiSocket } = await import('@/sync/api/session/apiSocket');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -140,6 +141,37 @@ const runWindowKey = (id: Parameters<typeof workflowRunListWindowStoreKey>[0]) =
     if (!scope) throw new Error('Expected a bound Home');
     return workflowRunListWindowStoreKey(id, scope);
 };
+
+it.each(['latest failure', 'earlier failure', 'hold'] as const)('projects the pinned Workflow decision for a %s', async (scenario) => {
+    await saved();
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected the active Library Home');
+    const failed = scenario !== 'hold';
+    const attention = createWorkflowRunRecentSummaryFixture({
+        runId: 'attention-run', state: failed ? 'failed' : 'waiting_for_review',
+        attentionRequired: true, failureUnseen: failed, invocationAttentionRequired: !failed,
+    });
+    const latest = scenario === 'earlier failure'
+        ? createWorkflowRunRecentSummaryFixture({ runId: 'newer-run', state: 'running' })
+        : attention;
+    const timestamp = '2026-09-08T10:00:00.000Z';
+    home.answer(serverId, route, { body: { summaries: [{
+        sourceArtifactId: definitionId,
+        lastRun: { ...latest, createdAt: timestamp, startedAt: timestamp, finishedAt: latest.state === 'failed' ? timestamp : null },
+        recent: scenario === 'earlier failure' ? [latest, attention] : [latest],
+        needsYouCount: 1, needsYouRunId: attention.runId,
+    }], remainingSourceArtifactIds: [] } });
+    const { useHomeWidgetWorkflowSubjects } = await import('@/activity/adapters/ios/widgets/useHomeWidgetWorkflowSubjects');
+    const id = activityItemInstanceKey(lifetime.scope, JSON.stringify(['workflow', 'definition', definitionId]));
+    const pinned = new Set([`workflow:${id}`]);
+    const hook = await renderHook(() => useHomeWidgetWorkflowSubjects(lifetime, 'include_preview', pinned));
+    await waitForHomeGovernance(() => expect(hook.getCurrent()[0]?.state).toBe('ok'));
+    expect(hook.getCurrent()[0]).toMatchObject({
+        needsYou: { since: 0 },
+        data: { status: failed ? 'failed' : 'waiting' },
+        workflowDecision: { kind: failed ? 'failure' : 'hold', runId: attention.runId },
+    });
+});
 
 it('shows and clears pushed observation backoff in trigger History without rereading its Runs', async () => {
     const automationId = 'repository-pushes';
