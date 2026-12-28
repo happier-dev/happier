@@ -1596,6 +1596,53 @@ describe('local voice engine agent behavior', () => {
         expect(JSON.stringify(presentation)).not.toMatch(/PRIVATE_PASSWORD|PRIVATE_API_KEY|PRIVATE_TOKEN|\/home\/alice/);
     });
 
+    it.each([
+        ['during a turn', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, 'settingsPlugins.targetSelection.unreachableThisHome'],
+        ['while speech starts', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, 'settingsPlugins.targetSelection.unreachableThisHome'],
+        ['while speech starts', RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'errors.scmOutcomeUnknown'],
+    ] as const)('says why when the Home is lost %s (%s)', async (moment, rpcErrorCode, message) => {
+        const storage = await getStorage();
+        const voice = storage.getState().settings.voice;
+        const local = readLocalConversationVoiceSettings(voice);
+        const lost = Object.assign(new Error('Socket not connected'), { rpcErrorCode });
+        const speechStarts = moment === 'while speech starts';
+        if (speechStarts) configureWarmTransport(() => Promise.reject(lost));
+        storage.__setState({ settings: { ...storage.getState().settings, voice: {
+            ...voice, providerId: 'local_conversation', providers: { ...voice.providers,
+                local_conversation: { schemaVersion: 1, config: {
+                    ...local, conversationMode: 'agent',
+                    tts: { ...local.tts, autoSpeakReplies: false, ...(speechStarts ? { provider: 'local_neural', localNeural: {
+                        model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: 'af_heart', speed: 1, execution: 'daemon',
+                    } } : {}) },
+                } },
+            },
+        } } });
+        await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
+        if (!speechStarts) {
+            readTurnRpc.mockRejectedValueOnce(lost);
+            await expect(localVoiceEngine.sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello', {
+                localId: 'home-lost-in-turn', deliveryCommand: 'interrupt_and_send',
+            }, async () => {})).rejects.toMatchObject({ rpcErrorCode });
+        }
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+        const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+        await vi.waitFor(() => expect(voiceConversationRuntimeMachine.getSnapshot().error).toBeTruthy());
+        const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+        expect(projectVoiceAttemptPresentation({
+            ...snapshot, attemptId: 'home-lost', ended: false,
+            control: resolveVoiceAttemptControl({ status: snapshot.status, startAdmitted: false,
+                canStop: snapshot.canStop, muted: false, capturing: false, surfaceState: 'error', tone: 'error',
+                sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, hasRecovery: true }),
+            recoveryAction: snapshot.errorRecoveryAction ?? null,
+            recoveryContext: { connectRecoveryTarget: { kind: 'default' }, runtimeRecoveryTarget: null,
+                attemptSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, startSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+                globalStartAuthorized: false },
+            serviceTitle: 'Voice', agentTitle: null, agentMachineLabel: null,
+        }).failureMessage).toBe(t(message));
+    });
+
     it('tells how a tapped request ended after the running reply, and drops it when nobody wants it any more', async () => {
         const storage = await getStorage();
         const voice = storage.getState().settings.voice;

@@ -16,7 +16,7 @@ import { prepareLocalVoiceSessionPicture } from './localVoiceSessionPicture';
 import { getLocalVoiceVisualSessionAddress, stopVoiceSessionSharedWork } from '@/voice/session/voiceSessionStore';
 import { type Settings } from '@/sync/domains/settings/settings';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, type RpcErrorCarrier } from '@/sync/runtime/rpcErrors';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode, type RpcErrorCarrier } from '@/sync/runtime/rpcErrors';
 import { createDeviceSttController } from '@/voice/input/DeviceSttController';
 import { createSherpaStreamingSttController } from '@/voice/input/SherpaStreamingSttController';
 import {
@@ -2083,9 +2083,11 @@ export async function toggleLocalVoiceTurn(
           ) {
             return;
           }
+          const code = readDaemonVoiceInferenceClientErrorCode(error);
           surfaceRecoverableVoiceCaptureError({
             controlSessionId,
-            reason: `daemon_voice_inference_${readDaemonVoiceInferenceClientErrorCode(error)}`,
+            // Speech names no cause of its own for a lost connection; the transport does.
+            reason: (code === 'internal_error' && readRpcErrorCode(error)) || `daemon_voice_inference_${code}`,
             cause: error,
           });
         },

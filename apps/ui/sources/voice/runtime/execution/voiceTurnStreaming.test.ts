@@ -284,6 +284,8 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     let runId: string;
     let turnsUntilRunIsLost: number | undefined;
     let restartsBeforeNextRead: 'kept' | 'gone' | 'away' | null = null;
+    let homeAway = false;
+    let loseOpenRequests = () => {};
     /** The computer's process is replaced: only the retained record survives, ended as the next process ends it. */
     const restart = async (record: 'kept' | 'gone' = 'kept') => {
         const lost = projectExecutionRunHostLoss({ ownerPid: 1, state: projectRetainedExecutionRunState(runs.get(runId)!) }, 2);
@@ -307,7 +309,16 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
         restart,
         /** The computer restarts after it accepted the turn and before the App reads the answer. */
         restartBeforeNextRead(record: 'kept' | 'gone' | 'away') { restartsBeforeNextRead = record; },
+        /** The App loses its Home while the computer works on; an open read ends and nothing passes until it is back. */
+        loseHome() { homeAway = true; loseOpenRequests(); },
+        returnHome() { homeAway = false; },
         async dispatch(method: string, input: unknown): Promise<unknown> {
+            const lost = { ok: false, error: 'Socket not connected', errorCode: 'RPC_TRANSPORT_UNAVAILABLE' } as const;
+            if (homeAway) return lost;
+            return await Promise.race([this.answer(method, input),
+                new Promise<typeof lost>(resolve => { const previous = loseOpenRequests; loseOpenRequests = () => { previous(); resolve(lost); }; })]);
+        },
+        async answer(method: string, input: unknown): Promise<unknown> {
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
                 || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) {
                 const request = ExecutionRunEnsureOrStartRequestSchema.parse(input);
@@ -641,6 +652,38 @@ describe('Voice streaming through retained initialization, execution transport a
             await expect(f.ask('Do it once.')).rejects.toMatchObject({ rpcErrorCode });
             expect(f.daemon.bodies.length).toBeLessThanOrEqual(1);
             expect(f.daemon.readRunId()).toBe(before);
+        } finally {
+            await f.close();
+        }
+    });
+
+    it.each(['still thinks', 'finished unread'] as const)('answers the next words after the Home was away during a turn (%s)', async progress => {
+        const f = await createSharedPictureFixture('unsupported', false, false);
+        let answer!: () => void;
+        try {
+            f.daemon.script.push(async signal => {
+                await new Promise<void>(resolve => {
+                    answer = resolve;
+                    signal?.addEventListener('abort', () => resolve(), { once: true });
+                });
+                signal?.throwIfAborted();
+            });
+            const first = f.ask('Do it once.').then(() => null, (error: unknown) => error);
+            await vi.waitFor(() => expect(f.daemon.bodies).toHaveLength(1));
+            const run = f.daemon.readRunId();
+            f.daemon.loseHome();
+            expect(await first).toMatchObject({ rpcErrorCode: 'RPC_TRANSPORT_UNAVAILABLE' });
+            if (progress === 'finished unread') {
+                answer();
+                await vi.waitFor(() => expect(f.daemon.transcript).toHaveLength(1));
+            }
+            f.daemon.returnHome();
+            await f.retry();
+
+            await f.ask('And the next words.');
+            expect(f.daemon.bodies).toHaveLength(2);
+            expect(JSON.stringify(f.daemon.bodies[1]).match(/And the next words\./g)).toHaveLength(1);
+            expect(f.daemon.readRunId()).toBe(run);
         } finally {
             await f.close();
         }

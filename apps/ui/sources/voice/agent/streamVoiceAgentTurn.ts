@@ -1,7 +1,7 @@
 import { encodeBase64 } from '@/encryption/base64';
 import { storage } from '@/sync/domains/state/storage';
 import { daemonSpeechStreamDiagnostics } from '@/voice/runtime/daemonInference/daemonSpeechStreamDiagnostics';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, type RpcErrorCarrier } from '@/sync/runtime/rpcErrors';
+import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode, type RpcErrorCarrier } from '@/sync/runtime/rpcErrors';
 
 import { createAbortRacer } from './voiceAgentAbort';
 import { resolveVoiceTurnStreamReadConfig } from './resolveVoiceTurnStreamReadConfig';
@@ -22,9 +22,29 @@ import {
     type VoiceAgentOutputEffectV1,
 } from '@happier-dev/protocol/voice/outputEvents';
 
+type VoiceAgentTurnHandle = Pick<VoiceAgentHandle, 'client' | 'voiceAgentId' | 'rpcSessionId'>;
+
+/** The turn whose cancel did not reach the computer. It refuses the next turn until that cancel arrives. */
+const uncancelledStreamIdByHandle = new WeakMap<VoiceAgentTurnHandle, string>();
+
+async function cancelUnfinishedTurn(handle: VoiceAgentTurnHandle, streamId: string): Promise<void> {
+    const turn = { sessionId: handle.rpcSessionId, voiceAgentId: handle.voiceAgentId, streamId };
+    try {
+        await handle.client.cancelTurnStream(turn);
+    } catch (error) {
+        const code = readRpcErrorCode(error);
+        if (code === 'execution_run_stream_not_found') return;
+        if (code !== 'execution_run_not_allowed') throw error;
+        // The turn finished before the cancel. Reading its end is what releases it on the computer.
+        for (let cursor = 0, done = false; !done;) {
+            ({ nextCursor: cursor, done } = await handle.client.readTurnStream({ ...turn, cursor, waitForEvents: true }));
+        }
+    }
+}
+
 export async function streamVoiceAgentTurn(params: Readonly<{
     sessionId: string;
-    handle: Pick<VoiceAgentHandle, 'client' | 'voiceAgentId' | 'rpcSessionId'>;
+    handle: VoiceAgentTurnHandle;
     userText: string;
     displayUserText: string;
     resume?: boolean;
@@ -46,6 +66,13 @@ export async function streamVoiceAgentTurn(params: Readonly<{
         const images = picture && !picture.source.signal.aborted && picture.source.isCurrent?.() !== false
             ? picture.images.map(({ kind, mimeType, bytes }) => ({ kind, mimeType, base64: encodeBase64(bytes) }))
             : undefined;
+        const uncancelledStreamId = uncancelledStreamIdByHandle.get(params.handle);
+        if (uncancelledStreamId) {
+            await abort.race(cancelUnfinishedTurn(params.handle, uncancelledStreamId).then(
+                () => { uncancelledStreamIdByHandle.delete(params.handle); },
+                () => {}, // The start below says why the computer can't take the words.
+            ));
+        }
         started = await params.handle.client.startTurnStream({
             sessionId: params.handle.rpcSessionId,
             voiceAgentId: params.handle.voiceAgentId,
@@ -156,13 +183,9 @@ export async function streamVoiceAgentTurn(params: Readonly<{
             }
         }
         if (started && !terminalCancellationObserved) {
-            await abort.race(params.handle.client
-                .cancelTurnStream({
-                    sessionId: params.handle.rpcSessionId,
-                    voiceAgentId: params.handle.voiceAgentId,
-                    streamId: started.streamId,
-                })
-                .catch(() => {})).catch(() => {});
+            const { streamId } = started;
+            await abort.race(cancelUnfinishedTurn(params.handle, streamId)
+                .catch(() => { uncancelledStreamIdByHandle.set(params.handle, streamId); })).catch(() => {});
         }
         throw error;
     } finally {
