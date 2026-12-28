@@ -10,7 +10,6 @@ import { acquireSessionManagerHomeFenceInTx } from '@/app/session/follow/session
 import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import { disableAutomationInTx } from './automationCrudService';
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
-import { publishAdmittedAutomationWorkflowRunChangeTx } from '@/app/workflows/workflowRunService';
 import { settleCloudWorkflowTemplateOutputInTx, type CloudWorkflowTemplateOutput } from '@/app/workflows/settleCloudWorkflowTemplateOutput';
 import { CloudGrowthLearningOccurrenceSchema, isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
@@ -229,11 +228,8 @@ async function settleCloudRunInTx(params: {
                 dataViewResultRowCount: params.projection.rowCount } : {}) },
     });
     if (updated.count !== 1) return false;
-    const run = await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
+    await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
         runId: params.runId, previousState: params.previousState, state: params.state, now: params.now });
-    if (run?.cloudJobKind === 'workflow_template') await publishAdmittedAutomationWorkflowRunChangeTx(params.tx, {
-        accountId: params.accountId, runId: params.runId, automationId: run.automationId, sourceArtifactId: null,
-    });
     if (params.run?.automationId && retiresManualSocialSchedule(params)) {
         await disableAutomationInTx(params.tx, { accountId: params.accountId,
             automationId: params.run.automationId });

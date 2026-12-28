@@ -374,6 +374,49 @@ describe('Growth worker SQLite execution', () => {
         } finally { harness.restoreEnv(); }
     });
 
+    it('publishes the queued Cloud Learning Run as failed when deleting its schedule', async () => {
+        const owner = await account('pro');
+        const now = new Date();
+        const everyMs = 86_400_000;
+        const automationId = randomUUID();
+        const workflow = formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: {
+            pluginId: 'happier.social', localId: 'social-weekly-learning',
+        } });
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            await worker.stop();
+            const response = await app.inject({
+                method: 'POST', url: '/v3/automations', headers: { 'x-test-user-id': owner.id },
+                payload: {
+                    automationId, name: 'Weekly Social', enabled: true, assignments: [], workflowDefinitionId: workflow,
+                    cloudGrowth: { jobKind: 'workflow_template', siteId: null, workflow },
+                    triggers: [{ triggerId: randomUUID(), trigger: { kind: 'schedule', enabled: true,
+                        schedule: { kind: 'interval', everyMs, scheduleExpr: null, timezone: null } } }],
+                    executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
+                        workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+                    } } },
+                },
+            });
+            expect(response.statusCode, response.body).toBeLessThan(300);
+            const due = new Date(response.json().triggers[0].nextRunAt);
+            expect(due.getTime()).toBeGreaterThan(now.getTime());
+            vi.useFakeTimers({ toFake: ['Date'] });
+            vi.setSystemTime(due.getTime() + 1);
+            await runAutomationScheduleWorkerPass({ now: new Date() });
+            const first = await db.automationRun.findFirstOrThrow({ where: { automationId } });
+            expect(first.state).toBe('queued');
+            expect(first.workflowAcceptedSnapshotEnvelope).not.toBeNull();
+            const readWake = () => db.accountChange.findFirstOrThrow({ where: {
+                accountId: owner.id, kind: 'account', entityId: `workflow-run:${first.id}`,
+            } });
+            const before = await readWake();
+            const removed = await app.inject({ method: 'DELETE', url: `/v3/automations/${automationId}`,
+                headers: { 'x-test-user-id': owner.id } });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(await db.automationRun.findUnique({ where: { id: first.id } })).toMatchObject({ state: 'failed' });
+            expect((await readWake()).cursor).toBeGreaterThan(before.cursor);
+        });
+    });
+
     it('does not admit the next Cloud Learning occurrence after the Account loses its plan', async () => {
         const owner = await account('pro');
         const now = new Date();

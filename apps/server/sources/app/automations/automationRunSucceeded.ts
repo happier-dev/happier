@@ -49,6 +49,20 @@ function uninitializedEventRunChangeHint(run: AutomationRunItem): { workflowRun:
     };
 }
 
+/** Cloud templates and pre-initialization refusals settle directly on the Automation row. */
+function terminalWorkflowRunPublication(run: AutomationRunItem): {
+    hint: ReturnType<typeof uninitializedEventRunChangeHint>;
+} | null {
+    if (run.cloudJobKind === 'workflow_template') {
+        return { hint: { workflowRun: {
+            summary: { sourceArtifactId: null, automationId: run.automationId },
+            attentionChanged: true,
+            previousCursor: null,
+        } } };
+    }
+    return run.workflowAcceptedSnapshotEnvelope === null ? { hint: uninitializedEventRunChangeHint(run) } : null;
+}
+
 /** One non-content failure writer serves preclaim refusal and missing requester custody. */
 export async function failAutomationRunWithoutContentInTx(params: Readonly<{
     tx: Tx; accountId: string; runId: string; previousState: WorkflowRunSummaryV1['state'];
@@ -205,11 +219,10 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         now: params.now,
     });
     await invalidateSessionReviewProjectionForRunInTx(params.tx, run);
-    // Initialized Workflows publish through their transition owner. A refusal
-    // before that handoff still needs to refresh the same canonical History row.
-    if (run.workflowAcceptedSnapshotEnvelope === null) {
+    const publication = terminalWorkflowRunPublication(run);
+    if (publication) {
         await markAccountProjectionChanges(params.tx, "account", new Map([[ `workflow-run:${run.id}`, [params.accountId] ]]),
-            uninitializedEventRunChangeHint(run));
+            publication.hint);
     }
     const cursor = await markAutomationRunSummaryChangedTx(params.tx, {
         accountId: params.accountId,
@@ -422,9 +435,10 @@ export async function applyBatchAutomationRunTerminalEffectsTx(params: Readonly<
             seenReviewSessionIds.add(reviewSessionId);
             await invalidateSessionReviewProjectionForRunInTx(params.tx, run);
         }
-        if (run.workflowAcceptedSnapshotEnvelope === null) {
-            const hint = uninitializedEventRunChangeHint(run);
-            const groupKey = hint ? `${run.automationId}:${run.triggerId ?? ''}` : '';
+        const publication = terminalWorkflowRunPublication(run);
+        if (publication) {
+            const { hint } = publication;
+            const groupKey = hint ? `${run.automationId}:${hint.workflowRun.summary?.triggerId ?? ''}` : '';
             let group = projectionGroups.get(groupKey);
             if (!group) {
                 group = { recipients: new Map(), hint };
