@@ -290,16 +290,13 @@ describe('Git pane PR card', () => {
       launchInput: { homeServerId: 'home-1', pullRequest },
       surfaceContext: createSurfaceContextFixture({ target: { kind: 'session', sessionId: SESSION_ID },
         accountScope: { serverId: 'home-1', accountId: 'viewer-1' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, actionBindings: controls }),
       handlers: {
         actionControl: controls.handler,
         readResource: async () => { reads += 1; return { contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}`,
           bytes: new TextEncoder().encode(JSON.stringify({ kind: 'ready', sessionId: SESSION_ID, pullRequests: [binding] })) }; },
         watchResource: () => { watches += 1; return { digest: `sha256:${'a'.repeat(64)}` }; },
-        executeAction: ({ action, input }) => {
-          if (operation === 'dequeue') throw new Error('Raw current-user write bypass');
-          calls.push({ action, input }); return outcome;
-        },
+        executeAction: () => { throw new Error('Raw current-user write bypass'); },
       },
     });
     mounted.push(fixture);

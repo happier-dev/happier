@@ -105,8 +105,8 @@ async function createLinkedPrFixFixture() {
         const responses: Record<string, unknown> = {
             '/repos/example/repository': { id: 77, name: 'repository', full_name: 'example/repository', owner: { login: 'example' } },
             '/user': { id: 99, login: 'native-user' },
-            '/repos/example/repository/issues/comments': [],
-            '/repos/example/repository/issues/17': { id: 305, number: 17, title: 'Existing PR', pull_request: {} },
+            '/repositories/77/issues/comments': [],
+            '/repositories/77/issues/17': { id: 305, number: 17, title: 'Existing PR', pull_request: {} },
             '/search/users': { items: [{ id: 99, login: 'native-user', type: 'User' }] },
         };
         if (!(path in responses)) throw new Error(`Unexpected GitHub request ${path}`);

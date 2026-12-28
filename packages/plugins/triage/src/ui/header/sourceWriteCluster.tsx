@@ -378,13 +378,15 @@ function PrimaryWrite({
     write.reading === true ||
     write.disabledReason !== null ||
     (methods !== undefined && methods.length === 0);
-  if (methods !== undefined && methods.length > 1 && !blocked) {
+  // The chosen method is prepared within this menu's lifetime, so the menu stays while that press is pending.
+  if (methods !== undefined && methods.length > 1 && (!blocked || write.pending)) {
     return (
       <Menu
+        disabled={blocked}
         open={open}
         onOpenChange={setOpen}
         trigger={write.title}
-        triggerAppearance={quiet ? 'control' : 'primary'}
+        triggerAppearance={quiet || blocked ? 'control' : 'primary'}
         triggerAccessibilityLabel={write.title}
         items={methods.map((method) => createTriageSourceWriteMenuItem(write, {
           id: method.id,

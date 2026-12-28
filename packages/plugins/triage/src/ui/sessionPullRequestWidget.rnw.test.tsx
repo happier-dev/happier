@@ -97,7 +97,7 @@ async function mountGlance(
       target: { kind: 'session', sessionId: SESSION_ID, agentId: 'codex' },
       accountScope: { serverId: 'home-1', accountId: 'viewer-1' },
     }),
-    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, actionBindings: controls }),
     handlers: {
       readResource: async () => ({
         contentType: 'application/json',
