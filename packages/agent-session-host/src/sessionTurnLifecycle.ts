@@ -180,7 +180,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
         mutation: RuntimeSessionTurnMutationV1,
         reason: 'mutation_failed' | 'marker_failed',
     ): void {
-        if (!['begin', 'complete', 'fail', 'cancel', 'wait'].includes(mutation.action) || !('turnId' in mutation)) return;
+        if (!['begin', 'complete', 'fail', 'cancel', 'wait'].includes(mutation.action) || !('turnId' in mutation) || mutation.turnId === undefined) return;
         try {
             params.onPublicationFailure?.({ turnId: mutation.turnId, action: mutation.action, reason });
         } catch { /* Diagnostics cannot change lifecycle custody. */ }
@@ -428,7 +428,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         ...(currentInput?.turnId === event.turnId
                             ? { currentAuthorityInputId: currentInput.inputId } : {}),
                         ...facts,
-                        ...(params.cloudTranscript ? { transcriptAnchors: { cloudTranscript: true } } : {}),
+                        ...(params.cloudTranscript ? { transcriptAnchors: { cloudTranscript: true as const } } : {}),
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                     } satisfies RuntimeSessionTurnMutationV1,
                     announcesHandedOverTurn ? undefined : { event: 'task_started', turnId: event.turnId },
