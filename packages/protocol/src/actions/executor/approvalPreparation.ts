@@ -843,6 +843,10 @@ export async function prepareApprovalRequest(params: Readonly<{
   const preparationFailure = readActionFailureEnvelope(customized);
   if (preparationFailure) return preparationFailure;
   const { accountErasure: _untrustedErasure, teamArtifactCustody: _untrustedCustody, sessionStateFieldBasis: _untrustedFieldBasis, ...customizedRecord } = readRecord(customized);
+  // The host can report a completed no-op while preparing a review.
+  if (customizedRecord.ok === true && 'result' in customizedRecord) {
+    return { ok: true, result: customizedRecord.result };
+  }
   let sessionStateFieldBasis;
   if (params.context.surface === 'agent' && params.context.actionCaller?.kind === 'session'
     && isSessionStateFieldActionId(params.actionId)) {

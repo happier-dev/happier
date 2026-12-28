@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -633,6 +633,47 @@ describe('executePluginDevLoopAction', () => {
     expect(daemonControl.request).toHaveBeenCalledWith({ kind: 'uninstall', pluginId: 'acme.missing' });
   });
 
+  it('refuses reload for an unwatched path install', async () => {
+    const home = await createTempDir('happier-plugin-reload-home-');
+    const sourceRoot = await createTempDir('happier-plugin-reload-source-');
+    const pluginId = 'acme.reload-source';
+    const owner = createDaemonPluginDevelopmentRootsOwner({
+      happyHomeDir: home,
+      submitObservation: async () => { throw new Error('Unwatched sources cannot submit observations'); },
+    });
+    try {
+      await materializeDevPlugin(sourceRoot, pluginId);
+      await createPluginStateStore({ happyHomeDir: home }).write({
+        t: 'happier_plugin_state_v1',
+        schemaVersion: 1,
+        plugins: {
+          [pluginId]: {
+            source: {
+              kind: 'path', locator: sourceRoot, resolvedPath: sourceRoot,
+              manifestPath: join(sourceRoot, '.happier-plugin', 'plugin.json'),
+              trustPolicy: 'prompt', installPolicy: 'link',
+            },
+            compatibility: { status: 'compatible', diagnostics: [] },
+            install: { mode: 'link', manifestVersion: '1.0.0' },
+            state: { enabled: true },
+          },
+        },
+      });
+      await owner.initialize();
+      const executor = createActionExecutor({
+        ...createUnavailableActionTransportDeps(),
+        pluginsDevLoopAction: args => executePluginDevLoopAction({ ...args, happyHomeDir: home },
+          { controlPluginDevelopment: request => owner.control(request) }),
+      });
+      expect(await executor.execute('plugins.reload', { pluginId }, { surface: 'ui', authority: 'present_user' }))
+        .toMatchObject({ ok: true, result: { ok: false, diagnostics: [{ code: 'development_source_required' }] } });
+    } finally {
+      await owner.stop();
+      await removeTempDir(sourceRoot);
+      await removeTempDir(home);
+    }
+  });
+
   it('routes UI reload directly through the real owner while retaining waivable automation review and explicit Ask', async () => {
     const home = await createTempDir('happier-plugin-dev-loop-action-');
     const sourceRoot = await createTempDir('happier-plugin-dev-loop-source-');
@@ -649,6 +690,7 @@ describe('executePluginDevLoopAction', () => {
             manifestPath: '/plugins/generations/acme-broken-1/.happier-plugin/plugin.json',
             trustPolicy: 'prompt',
             installPolicy: 'link',
+            devWatch: true,
           },
           compatibility: { status: 'compatible', diagnostics: [] },
           install: { mode: 'link', manifestVersion: '1.0.0' },
@@ -707,6 +749,7 @@ describe('executePluginDevLoopAction', () => {
             manifestPath: '/plugins/generations/acme-realpath-1/.happier-plugin/plugin.json',
             trustPolicy: 'prompt',
             installPolicy: 'link',
+            devWatch: true,
           },
           compatibility: { status: 'compatible', diagnostics: [] },
           install: { mode: 'link', manifestVersion: '1.0.0' },
@@ -854,6 +897,7 @@ describe('executePluginDevLoopAction', () => {
             manifestPath: '/plugins/generations/acme-broken-1/.happier-plugin/plugin.json',
             trustPolicy: 'prompt',
             installPolicy: 'link',
+            devWatch: true,
           },
           compatibility: { status: 'compatible', diagnostics: [] },
           install: { mode: 'link', manifestVersion: '1.0.0' },

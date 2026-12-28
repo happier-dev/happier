@@ -419,6 +419,26 @@ export async function readInstalledPluginCatalogEntry(params: Readonly<{
   return entries[0] ?? null;
 }
 
+export type DevelopmentPluginReloadTarget =
+  | Readonly<{ ok: true; pluginId: string; sourceRootPath: string }>
+  | Readonly<{ ok: false; code: 'development_source_required' | 'plugin_not_found'; message: string }>;
+
+export function resolveInstalledPluginDevelopmentReloadTarget(
+  pluginId: string,
+  entry: PluginCatalogEntry | null,
+): DevelopmentPluginReloadTarget {
+  if (!entry || entry.source.kind !== 'path' || entry.source.devWatch !== true) {
+    return {
+      ok: false,
+      code: entry ? 'development_source_required' : 'plugin_not_found',
+      message: entry
+        ? 'Explicit reload is supported only for development path plugins; use install/update with --dev or use rollback for this plugin.'
+        : `Unknown installed plugin id: ${pluginId}`,
+    };
+  }
+  return { ok: true, pluginId: entry.pluginId, sourceRootPath: entry.source.locator };
+}
+
 /**
  * The one client-side commit path for an install the daemon owns. Both the
  * manifest-rooted and code-defined sources reach the registry through it, so

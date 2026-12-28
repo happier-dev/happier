@@ -1240,37 +1240,28 @@ async function resolveDevelopmentPluginReloadTarget(
   explicitPluginId: string | null,
 ): Promise<DevelopmentPluginReloadTarget> {
   if (explicitPluginId) {
-    const { readInstalledPluginCatalogEntry } = await import('@/plugins/projection/catalog/installed');
+    const { readInstalledPluginCatalogEntry, resolveInstalledPluginDevelopmentReloadTarget } = await import('@/plugins/projection/catalog/installed');
     const entry = await readInstalledPluginCatalogEntry({ pluginId: explicitPluginId });
-    if (!entry || entry.source.kind !== 'path' || entry.source.devWatch !== true) {
-      return {
-        ok: false,
-        code: entry ? 'development_source_required' : 'plugin_not_found',
-        message: entry
-          ? 'Explicit reload is supported only for development path plugins; use install/update with --dev or use rollback for this plugin.'
-          : `Unknown installed plugin id: ${explicitPluginId}`,
-      };
-    }
-    return { ok: true, pluginId: entry.pluginId, sourceRootPath: entry.source.locator };
+    return resolveInstalledPluginDevelopmentReloadTarget(explicitPluginId, entry);
   }
 
   const [
     currentDirectory,
-    { readInstalledPluginCatalog },
+    { readInstalledPluginCatalog, resolveInstalledPluginDevelopmentReloadTarget },
     { isCanonicalAbsolutePathInsideRoot },
   ] = await Promise.all([
     realpath(process.cwd()),
     import('@/plugins/projection/catalog/installed'),
     import('@/utils/path/expandHomeDirPath'),
   ]);
-  const developmentEntries = (await readInstalledPluginCatalog()).filter((entry) => (
-    entry.source.kind === 'path' && entry.source.devWatch === true
-  ));
-  const matches = (await Promise.all(developmentEntries.map(async (entry) => {
+  const developmentTargets = (await readInstalledPluginCatalog())
+    .map(entry => resolveInstalledPluginDevelopmentReloadTarget(entry.pluginId, entry))
+    .filter(target => target.ok);
+  const matches = (await Promise.all(developmentTargets.map(async (target) => {
     try {
-      const sourceRootPath = await realpath(entry.source.locator);
+      const sourceRootPath = await realpath(target.sourceRootPath);
       return isCanonicalAbsolutePathInsideRoot(sourceRootPath, currentDirectory)
-        ? { pluginId: entry.pluginId, sourceRootPath }
+        ? { pluginId: target.pluginId, sourceRootPath }
         : null;
     } catch {
       return null;

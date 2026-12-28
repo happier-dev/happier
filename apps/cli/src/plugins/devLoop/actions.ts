@@ -7,7 +7,7 @@ import { PluginGitInstallSourceSchema } from '@happier-dev/protocol/plugins/sour
 
 import { installPluginFromLocator } from '@/plugins/projection/catalog/installed';
 import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
-import { readInstalledPluginCatalogEntry } from '@/plugins/projection/catalog/installed';
+import { readInstalledPluginCatalogEntry, resolveInstalledPluginDevelopmentReloadTarget } from '@/plugins/projection/catalog/installed';
 import { scaffoldLocalPlugin } from '@/plugins/scaffold/scaffold';
 import {
   controlDaemonPluginDevelopment, listDaemonPluginChanges, parseDaemonPluginChangeListResult, readDaemonPluginCatalog,
@@ -714,30 +714,18 @@ export async function executePluginDevLoopAction(
       pluginId,
       happyHomeDir: params.happyHomeDir,
     });
-    if (!entry) {
+    const target = resolveInstalledPluginDevelopmentReloadTarget(pluginId, entry);
+    if (!target.ok) {
       return {
         ok: false,
         kind: 'plugins_reload',
-        diagnostics: [{
-          code: 'plugin_source_missing',
-          message: `Installed plugin '${pluginId}' was not found`,
-        }],
-      };
-    }
-    if (entry.source.kind !== 'path') {
-      return {
-        ok: false,
-        kind: 'plugins_reload',
-        diagnostics: [{
-          code: 'plugin_source_kind_unsupported',
-          message: `Plugin '${pluginId}' is not installed from a local development path`,
-        }],
+        diagnostics: [{ code: target.code, message: target.message }],
       };
     }
     return await runPluginDevelopmentAction({
       actionKind: 'plugins_reload',
-      projectRoot: entry.source.locator,
-      pluginId,
+      projectRoot: target.sourceRootPath,
+      pluginId: target.pluginId,
       ...(params.context?.signal ? { signal: params.context.signal } : {}),
       services,
     });

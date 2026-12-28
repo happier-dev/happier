@@ -1,4 +1,4 @@
-import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CliActionDepsParams } from '../cliActionDeps/types';
 import type { logger } from '@/ui/logger';
 import { ManagedDeleteInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -124,6 +124,9 @@ buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machine
           const failure = parseActionExecuteFailure(evaluation);
           if (failure) return failure;
           const result = readRecord(evaluation);
+          if (result.ok === true && result.alreadyInstalled === true && result.change === undefined) {
+            return { ok: true, result: evaluation } satisfies ActionExecuteResult;
+          }
           const change = readRecord(result.change);
           const diagnostic = readRecord(Array.isArray(result.diagnostics) ? result.diagnostics[0] : null);
           const errorCode = normalizeStringValue(result.errorCode) ?? normalizeStringValue(change.code)

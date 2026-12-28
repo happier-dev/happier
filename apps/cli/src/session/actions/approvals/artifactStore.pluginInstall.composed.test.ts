@@ -23,6 +23,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDaemonPluginRuntimeOwner } from '@/plugins/daemon/runtimeOwner';
+import { executePluginDevLoopAction } from '@/plugins/devLoop/actions';
 import { createPackedTestConnectedAccountsRuntime } from '@/plugins/daemon/packedTestConnectedAccounts';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -621,13 +622,13 @@ describe('plugin install approval Artifact rejoin', () => {
     expect(rows.size).toBe(0);
   });
 
-  it.each(['archive', 'cold-dev', 'typed-dev'] as const)('installs %s from a saved Home through daemon review and one approval without a Machine flag', async (entry) => {
-    const development = entry !== 'archive';
+  it.each(['archive', 'path', 'cold-dev', 'typed-dev'] as const)('installs %s from a saved Home through daemon review and one approval without a Machine flag', async (entry) => {
+    const development = entry === 'cold-dev' || entry === 'typed-dev';
     const settingsVersion = development ? 1 : 2;
     accountMode = development ? 'e2ee' : 'plain';
     const root = await mkdtemp(join(tmpdir(), 'happier-saved-home-install-'));
     const happyHomeDir = join(root, 'home');
-    const source = join(root, entry === 'archive' ? 'plugin.tgz' : 'plugin.mjs');
+    const source = join(root, entry === 'archive' ? 'plugin.tgz' : entry === 'path' ? 'plugin' : 'plugin.mjs');
     const publicationErrors: Array<{ code?: string; branch?: string }> = [];
     const homeActions: Array<{ path: string; status?: number; error?: string }> = [];
     const controlPaths: string[] = [];
@@ -651,6 +652,12 @@ describe('plugin install approval Artifact rejoin', () => {
         id: pluginId, version: '1.0.0', entrypoints: undefined, engines: undefined,
       })) },
     ]));
+    if (entry === 'path') {
+      await mkdir(join(source, '.happier-plugin'), { recursive: true });
+      await writeFile(join(source, '.happier-plugin', 'plugin.json'), JSON.stringify(createPluginManifestV2Fixture({
+        id: pluginId, entrypoints: undefined, engines: undefined,
+      })));
+    }
     if (development) {
       const manifest = createPluginManifestV2Fixture({ id: pluginId, version: '1.0.0', engines: undefined,
         entrypoints: undefined,
@@ -925,6 +932,14 @@ describe('plugin install approval Artifact rejoin', () => {
             // The typed command installed it, so the request the daemon had published asks for nothing any more.
             expect(result).toMatchObject({ data: { outcome: 'applied', change: { kind: 'committed', pluginId } } });
             expect(approval).toMatchObject({ status: 'canceled' });
+            const registry = createPluginRegistryStateStore({ happyHomeDir });
+            const beforeReload = await registry.readSnapshot();
+            const reload = await executePluginDevLoopAction({ actionId: 'plugins.reload', input: { pluginId }, happyHomeDir }, {
+              controlPluginDevelopment: (request, options) => owner.changeService.controlPluginDevelopment!(request, options?.signal),
+            });
+            expect(reload, JSON.stringify(reload)).toMatchObject({ ok: true, kind: 'plugins_reload',
+              status: { plugins: [expect.objectContaining({ pluginId, phase: 'active' })] } });
+            expect((await registry.readSnapshot()).revision).toBeGreaterThan(beforeReload.revision);
             return;
           }
           expect(result).toMatchObject({ data: { kind: 'approval_request_created', artifactId } });
@@ -936,26 +951,47 @@ describe('plugin install approval Artifact rejoin', () => {
           expect(await owner.changeService.statusPluginChange({ pendingChangeId: review.pendingChangeId })).toEqual(review);
           return;
         }
-        await handleActionsCommand(['invoke', 'plugins.install', '--server-id', 'home-1', '--kind', 'archive',
-          '--path', source, '--yes', '--json'], {
-          readCredentialsFn: async () => storedCredentials,
-          readCredentialsForServerIdFn: async () => storedCredentials,
-          getServerProfileFn: getServerProfile,
-        });
+        const cliDeps = { readCredentialsFn: async () => storedCredentials,
+          readCredentialsForServerIdFn: async () => storedCredentials, getServerProfileFn: getServerProfile };
+        const installArgs = ['invoke', 'plugins.install', '--server-id', 'home-1', '--kind', entry, '--path', source];
+        await handleActionsCommand([...installArgs, ...(entry === 'archive' ? ['--yes'] : []), '--json'], cliDeps);
+        if (entry === 'path') {
+          expect(output.json()).toMatchObject({ ok: true, data: { kind: 'approval_request_created' } });
+        }
         const result = output.json();
         expect(result, JSON.stringify({ result, homeActions, controlPaths, approvals: rows.size }))
           .toMatchObject({ ok: true });
       } finally { output.restore(); process.exitCode = 0; }
       expect(rows.size).toBe(1);
       const artifactId = [...rows.keys()][0]!;
-      expect(await store.approvalsGet({ artifactId, serverId: 'home-1' })).toMatchObject({ status: 'executed',
+      expect(await store.approvalsGet({ artifactId, serverId: 'home-1' })).toMatchObject({ status: entry === 'path' ? 'open' : 'executed',
         executionOriginV1: { ...origin, accountId: 'account-1', target: { kind: 'machine', machineId: origin.machineId } } });
       const decision = () => replayExecutor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: 'account-1',
         serverId: 'home-1', serverIdentityId: origin.serverIdentityId });
-      expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.install.manifestVersion).toBe('1.0.0');
+      const registry = createPluginRegistryStateStore({ happyHomeDir });
+      if (entry === 'path') {
+        expect((await registry.read()).plugins[pluginId]).toBeUndefined();
+      } else {
+        expect((await registry.read()).plugins[pluginId]?.install.manifestVersion).toBe('1.0.0');
+      }
       expect(await decision()).toMatchObject({ ok: true, result: { status: 'executed' } });
-      expect(replay).toHaveBeenCalledTimes(1);
+      if (entry === 'archive') expect(replay).toHaveBeenCalledTimes(1);
+      const installed = await registry.readSnapshot();
+      expect(installed.state.plugins[pluginId]?.install.manifestVersion).toBe('1.0.0');
+      if (entry === 'path') {
+        const repeatedOutput = captureConsoleJsonOutput();
+        try {
+          await handlePluginsCommand(['install', source, '--json'], {
+            actionExecutionDeps: { readCredentialsFn: async () => storedCredentials,
+              readCredentialsForServerIdFn: async () => storedCredentials, getServerProfileFn: getServerProfile },
+          });
+          expect(repeatedOutput.json()).toMatchObject({ ok: true, data: { alreadyInstalled: true } });
+        } finally { repeatedOutput.restore(); process.exitCode = 0; }
+        expect(rows.size).toBe(1);
+        expect(await owner.changeService.listPendingPluginChanges()).toEqual({ changes: [] });
+        expect((await registry.readSnapshot()).revision).toBe(installed.revision);
+      }
     } finally {
       control.mockRestore(); publication.mockRestore();
       vi.unstubAllGlobals();

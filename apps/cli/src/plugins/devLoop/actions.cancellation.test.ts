@@ -1,45 +1,52 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { join } from 'node:path';
 
-const catalog = vi.hoisted(() => ({
-  readEntry: vi.fn(),
-}));
+import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/plugins/projection/catalog/installed', () => ({
-  installPluginFromLocator: vi.fn(),
-  readInstalledPluginCatalog: vi.fn(),
-  readInstalledPluginCatalogEntry: catalog.readEntry,
-}));
+import { createPluginStateStore } from '@/plugins/store/state.testkit';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { executePluginDevLoopAction } from './actions';
 
 describe('executePluginDevLoopAction cancellation', () => {
-  beforeEach(() => {
-    catalog.readEntry.mockReset();
-  });
-
   it('forwards the canonical Action cancellation signal into daemon reload control', async () => {
-    const controller = new AbortController();
-    catalog.readEntry.mockResolvedValue({
-      source: { kind: 'path', locator: '/plugins/acme.author' },
-    });
-    const controlPluginDevelopment = vi.fn(async () => ({
-      kind: 'status' as const,
-      status: { roots: [], plugins: [] },
-    }));
+    await withTempDir('happier-plugin-reload-', async happyHomeDir => {
+      const controller = new AbortController();
+      const pluginId = 'acme.author';
+      const sourceRoot = join(happyHomeDir, 'source');
+      await createPluginStateStore({ happyHomeDir }).write({
+        t: 'happier_plugin_state_v1',
+        schemaVersion: 1,
+        plugins: {
+          [pluginId]: {
+            source: {
+              kind: 'path', locator: sourceRoot, resolvedPath: sourceRoot,
+              manifestPath: join(sourceRoot, '.happier-plugin', 'plugin.json'),
+              trustPolicy: 'prompt', installPolicy: 'link', devWatch: true,
+            },
+            compatibility: { status: 'compatible', diagnostics: [] },
+            install: { mode: 'link', manifestVersion: '1.0.0' },
+            state: { enabled: true },
+          },
+        },
+      });
+      const controlPluginDevelopment = vi.fn(async () => ({
+        kind: 'status' as const,
+        status: { roots: [], plugins: [] },
+      }));
 
-    await expect(executePluginDevLoopAction({
-      actionId: 'plugins.reload',
-      input: { pluginId: 'acme.author' },
-      context: { signal: controller.signal },
-    }, { controlPluginDevelopment })).resolves.toMatchObject({
-      ok: true,
-      kind: 'plugins_reload',
-    });
+      await expect(executePluginDevLoopAction({
+        actionId: 'plugins.reload',
+        input: { pluginId },
+        happyHomeDir,
+        context: { signal: controller.signal },
+      }, { controlPluginDevelopment })).resolves.toMatchObject({
+        ok: true,
+        kind: 'plugins_reload',
+      });
 
-    expect(controlPluginDevelopment).toHaveBeenCalledWith({
-      kind: 'reload',
-      rootPath: '/plugins/acme.author',
-    }, { signal: controller.signal });
+      expect(controlPluginDevelopment).toHaveBeenCalledWith({ kind: 'reload', rootPath: sourceRoot },
+        { signal: controller.signal });
+    });
   });
 
   it('registers an explicit development root through daemon control', async () => {
