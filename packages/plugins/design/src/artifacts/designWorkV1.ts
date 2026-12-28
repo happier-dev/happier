@@ -435,7 +435,11 @@ export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: 
     return remapDesignLayerCopy(subtree, nextId).layerTree;
 }
 
-export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index: number) => string) {
+export function remapDesignLayerCopy(
+    subtree: DesignLayerTreeV1,
+    nextId: (index: number) => string,
+    mapAssetId?: (assetId: string) => string,
+) {
     const ids = new Map(Object.keys(subtree.nodes).map((id, index) => [id, nextId(index)]));
     let nextExtraIndex = ids.size;
     const grades = new Map<string, string>();
@@ -473,6 +477,7 @@ export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index:
             const copy = structuredClone(layer);
             if (copy.kind === 'element') {
                 copy.children = copy.children.map(child => ids.get(child)!);
+                if (mapAssetId && copy.assetId !== undefined) copy.assetId = mapAssetId(copy.assetId);
                 remapMasks?.(id, copy);
                 const definition = grades.get(id);
                 if (definition) copy.attributes.id = definition;
@@ -500,6 +505,9 @@ export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index:
                             const baseCopy = structuredClone(baseLayer);
                             if (baseCopy.kind === 'element') {
                                 baseCopy.children = baseCopy.children.map(child => baseIds.get(child)!);
+                                if (mapAssetId && baseCopy.assetId !== undefined && ids.has(baseNodeId)) {
+                                    baseCopy.assetId = mapAssetId(baseCopy.assetId);
+                                }
                                 remapBaseMasks?.(baseNodeId, baseCopy);
                                 const baseGradeDef = grades.get(baseNodeId);
                                 if (baseGradeDef) baseCopy.attributes.id = baseGradeDef;

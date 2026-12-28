@@ -1,5 +1,6 @@
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { projectDesignPlacementParameters } from '../artifacts/designParameters.js';
 import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { PluginActionConfirmationV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { expect, it } from 'vitest';
@@ -531,25 +532,56 @@ it('hands off one exact Panel frame from a retained Design package with no Mix s
     } finally { await f.dispose(); }
 });
 
-it('does not substitute a different Work’s asset with the same local id', async () => {
-    const f = await createDesignMixFixture();
+it.each([true, false])('applies a packaged image from another Work when bytes match: %s', async sameBytes => {
+    const destinationPicture = { assetId: 'cover', mime: 'image/png', bytes: Uint8Array.of(1) };
+    const sourcePicture = sameBytes ? { ...destinationPicture, assetId: 'source-cover' }
+        : { ...destinationPicture, bytes: Uint8Array.of(2) };
+    const pictures = sameBytes ? [destinationPicture, sourcePicture] : [sourcePicture];
+    const f = await createDesignMixFixture({ pictures });
     try {
-        for (const id of ['destination', 'first']) {
-            const body = f.rows.get(id)!;
-            const tree = body.frames[frameId]!.layerTree;
-            body.assets = ['cover'];
-            tree.nodes.cover = { kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: {}, styles: {}, assetId: 'cover' };
-            tree.roots.push('cover');
-            f.rows.set(id, DesignWorkV1Schema.parse(body));
+        f.rows.get('destination')!.assets = [destinationPicture.assetId];
+        const source = f.rows.get('first')!;
+        source.assets = [sourcePicture.assetId];
+        const pictureTree = importDesignHtml('<img data-design-param="cover-field" alt="Cover">');
+        const image = pictureTree.nodes[pictureTree.roots[0]!]!;
+        if (image.kind !== 'element') throw new Error('Expected the source image');
+        image.assetId = sourcePicture.assetId;
+        const placed = placeDesignBlock({
+            id: 'hero', title: 'Hero', revision: 1, layerTree: pictureTree,
+            parameters: [{ kind: 'image', key: 'cover-field', label: 'Cover', defaultAssetId: sourcePicture.assetId }],
+        }, 'system', () => 'cover');
+        source.frames[frameId]!.layerTree = placed.layerTree;
+        source.parameters = placed.parameters;
+        if (!sameBytes) {
+            // The retained source and the destination declare the same id with different bytes.
+            f.advance('first', work('New source head'), { packagePrevious: true });
+            pictures[0] = destinationPicture;
         }
         const input = { ...selection, variants: [{ ...pinned('first'), selections: [
             { nodeId: 'cover', target: { kind: 'insert', parentId: 'card', index: 0 } },
         ] }] };
-        await expect(f.invoke(ids.mixApply, input)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
-        expect(f.revisions.get('destination')).toEqual(revision);
-        await expect(f.invoke(ids.mixHandoff, { ...input, sessionId: session.sessionId, idempotencyKey: 'implement-mix' }))
-            .rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
-        expect(f.sends).toHaveLength(0);
+        const handoff = { ...input, sessionId: session.sessionId, idempotencyKey: 'implement-mix' };
+        if (sameBytes) {
+            await expect(f.invoke(ids.mixHandoff, handoff)).resolves.toMatchObject({ kind: 'sendResult' });
+            await f.invoke(ids.mixApply, input);
+            const saved = f.rows.get('destination')!;
+            expect(saved.assets).toEqual(['cover']);
+            expect(saved.parameters).toContainEqual(expect.objectContaining({ kind: 'image', defaultAssetId: 'cover' }));
+            const tree = saved.frames[frameId]!.layerTree;
+            expect(tree.nodes.card).toMatchObject({ children: [expect.any(String), 'copy'] });
+            const parent = tree.nodes.card;
+            if (parent?.kind !== 'element') throw new Error('Expected the destination layer');
+            const copiedImage = parent.children[0]!;
+            expect(tree.nodes[copiedImage]).toMatchObject({ tag: 'img', assetId: 'cover' });
+            expect(projectDesignPlacementParameters(saved, frameId, copiedImage)).toMatchObject([
+                { value: { kind: 'asset', assetId: 'cover' }, edited: false },
+            ]);
+        } else {
+            await expect(f.invoke(ids.mixApply, input)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
+            expect(f.revisions.get('destination')).toEqual(revision);
+            await expect(f.invoke(ids.mixHandoff, handoff)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
+            expect(f.sends).toHaveLength(0);
+        }
     } finally { await f.dispose(); }
 });
 

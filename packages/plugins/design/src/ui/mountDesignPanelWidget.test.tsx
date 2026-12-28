@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY } from '../../../../plugin-sdk/src/ui/privateCarrierKeys.js';
+import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import {
     DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DesignPanelCandidateSchema,
@@ -1747,6 +1749,7 @@ describe('Design Panel journeys from the mounted card', () => {
         hostApi: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi>,
         detailsInput?: import('@happier-dev/plugin-sdk').JsonValue,
         surfaceFacts?: Partial<import('@happier-dev/plugin-sdk/ui').SurfaceContext>,
+        readBinary?: (address: Extract<PluginHostedWebArtifactBinaryOperationV1, { operation: 'artifact.blob.read' }>['arguments'][0]) => Uint8Array | undefined,
     ) {
         const element = document.createElement('main');
         element.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
@@ -1764,6 +1767,15 @@ describe('Design Panel journeys from the mounted card', () => {
             surface: { ...surfaceFacts, mount: { kind: 'embedded', role: detailsInput ? 'detailsTab' : 'widget' },
                 target: { kind: 'session', sessionId: targetSession.sessionId }, accountScope: scoped },
             launchInput: detailsInput ?? binding.input, signal: lifetime.signal, hostApi,
+            ...(readBinary ? { [PLUGIN_UI_PRIVATE_HOSTED_WEB_ACCOUNT_DATA_TRANSPORT_KEY]: {
+                kind: 'available',
+                acquireTransport: async () => ({ async request(operation: PluginHostedWebArtifactBinaryOperationV1) {
+                    if (operation.operation !== 'artifact.blob.read') throw new Error('Expected to read a packaged Work');
+                    const bytes = readBinary(operation.arguments[0]);
+                    if (!bytes) throw new Error('Expected the packaged Work bytes');
+                    return { kind: 'data', value: Buffer.from(bytes).toString('base64') };
+                } }),
+            } } : {}),
         }));
         async function click(label: string) {
             const button = [...element.querySelectorAll('button')].find(item =>
@@ -2907,6 +2919,54 @@ describe('Design Panel journeys from the mounted card', () => {
         const reopened = await mountJourney(runId, { executeAction });
         expect(reopened.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Existing design');
         expect(reopened.element.querySelector('[aria-label="Previous exploration"]')).toBeNull();
+    });
+
+    it('previews and applies a picked image backed by identical bytes in the destination', async () => {
+        const bytes = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10);
+        const pictures = ['local-cover', 'source-cover'].map(assetId => ({ assetId, mime: 'image/png', bytes }));
+        const native = await createDesignMixFixture({ targetSession, pictures });
+        onTestFinished(native.dispose);
+        native.titles.set('destination', 'Pricing');
+        const variants = ['destination', 'first'].map((artifactId, index) => {
+            const source = pinned(artifactId);
+            const work = native.rows.get(artifactId)!;
+            const assetId = pictures[index]!.assetId;
+            work.assets = [assetId];
+            if (index === 1) {
+                const { layerTree } = work.frames[frameId]!;
+                layerTree.nodes.cover = { kind: 'element', namespace: 'html', tag: 'img', children: [],
+                    attributes: { alt: 'Selected cover' }, styles: {}, assetId };
+                const card = layerTree.nodes.card;
+                if (card?.kind !== 'element') throw new Error('Missing fixture card');
+                card.children.push('cover');
+            }
+            return { index, status: 'completed', results: { variant: {
+                variant: { ...source.ref, revision: source.revision }, frameIds: [frameId],
+            } } };
+        });
+        const page = await mountJourney(runId, {
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, output: { variants } });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.mixApply) return native.invoke(id, input as Parameters<typeof native.invoke>[1]);
+                return native.executeNative(id, input);
+            }) as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>,
+        }, undefined, undefined, ({ artifactId, revision }) => native.storedBodyAt(artifactId, revision).bytes);
+        await page.click('Select parts');
+        await page.pick(['ArrowDown', ' ']);
+        await act(async () => findVariantTab(page.element, 2)!.click());
+        await page.pick(['ArrowDown', ' ']);
+        await page.click('Mix');
+        expect(page.element.querySelector('[role=alert]')?.textContent).toBeUndefined();
+        const drawing = page.element.querySelector('.dpc-live .dpc-host')?.shadowRoot;
+        expect(drawing?.querySelector('img[alt="Selected cover"]')?.getAttribute('src'))
+            .toBe('data:image/png;base64,iVBORw0KGgo=');
+        await page.click('Apply to Pricing');
+        expect(native.revisions.get('destination')?.bodyVersion).toBe(2);
+        const saved = native.rows.get('destination')!;
+        expect(saved.assets).toEqual(['local-cover']);
+        expect(Object.values(saved.frames[frameId]!.layerTree.nodes))
+            .toContainEqual(expect.objectContaining({ tag: 'img', assetId: 'local-cover' }));
     });
 
     it('can remove an uncopiable part and still mix the retained selection', async () => {

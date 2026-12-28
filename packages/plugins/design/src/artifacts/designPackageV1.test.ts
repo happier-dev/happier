@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 
 import { decodeDesignPackageV1, encodeDesignPackageV1 } from './designPackageV1.js';
 
@@ -72,6 +73,7 @@ describe('Design snapshot package V1', () => {
 
         expect(decodeDesignPackageV1(stored, { includeAssets: false })).toEqual({
             snapshot, assets: new Map(), mimeByAssetId: new Map([[image.assetId, image.mime], [font.assetId, font.mime]]), fontFaces,
+            sha256ByImageId: new Map([[image.assetId, computeSha256HexDigest(image.bytes)]]),
         });
     });
 

@@ -116,7 +116,7 @@ type MixInput = Readonly<{
     variants: readonly Readonly<PinnedFrame & { selections: readonly MixSelection[]; instruction?: string }>[];
     instruction?: string;
 }>;
-type MixFrame = Readonly<{ work: DesignWorkV1; frame: DesignFrameV1 }>;
+type MixFrame = Readonly<{ work: DesignWorkV1; frame: DesignFrameV1; sha256ByImageId?: ReadonlyMap<string, string> }>;
 
 function refuse(code: string, message: string, details?: JsonValue): never {
     throw new PluginError({ code, message, ...(details === undefined ? {} : { details }) });
@@ -172,6 +172,22 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
     const frame = destination.frame;
     const tree = frame.layerTree;
     const operations: Extract<DesignLayerEditV1, { op: 'insert_layers' | 'delete' }>[] = [];
+    let destinationImages: Map<string, string> | undefined;
+    function destinationImageId(source: MixFrame, id: string, part: { source: PinnedFrame; nodeId: string }) {
+        const digest = source.sha256ByImageId?.get(id);
+        if (digest !== undefined) {
+            if (!destinationImages) {
+                destinationImages = new Map();
+                for (const assetId of destination.work.assets) {
+                    const localDigest = destination.sha256ByImageId?.get(assetId);
+                    if (localDigest !== undefined) destinationImages.set(localDigest, assetId);
+                }
+            }
+            const assetId = destinationImages.get(digest);
+            if (assetId !== undefined) return assetId;
+        }
+        refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
+    }
 
     const childLists = new Map<string | null, string[]>([[null, [...tree.roots]]]);
     const parents = new Map(tree.roots.map(id => [id, null as string | null]));
@@ -209,23 +225,17 @@ export function prepareMix(input: MixInput, opened: { destination: MixFrame; sou
             refuse('design_mix_styles_unavailable', 'The selected frame has a stylesheet that cannot be carried into this destination.', part);
         }
         const subtree = collectDesignLayerCopy(source.frame.layerTree, part.nodeId);
-        // Asset ids are local to the opened Work package. A matching id in a
-        // different Work cannot establish custody of the same bytes.
-        if (source.work !== destination.work
-            && Object.values(subtree.nodes).some(layer => layer.kind === 'element' && layer.assetId !== undefined)) {
-            refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
-        }
-        const { layerTree: copied, parameterCopies } = remapDesignLayerCopy(subtree, copyIndex => `mix-${stem}-${index}-${copyIndex}`);
+        const mapAssetId = source.work === destination.work ? undefined : (assetId: string) => destinationImageId(source, assetId, part);
+        const { layerTree: copied, parameterCopies } = remapDesignLayerCopy(subtree, copyIndex => `mix-${stem}-${index}-${copyIndex}`, mapAssetId);
         const copiedParameters = copyDesignLayerParameters(source.work.parameters, parameterCopies).map(parameter => {
+            if (mapAssetId && parameter.kind === 'image' && parameter.defaultAssetId !== undefined) {
+                return { ...parameter, defaultAssetId: mapAssetId(parameter.defaultAssetId) };
+            }
             if (parameter.kind !== 'mode' || destination.work.themeModes.some(mode => mode.id === parameter.defaultModeId)) return parameter;
             // The source's own mode stays behind; the field then follows the destination's modes.
             const { defaultModeId: _sourceMode, ...field } = parameter;
             return field;
         });
-        if (source.work !== destination.work && copiedParameters.some(parameter =>
-            parameter.kind === 'image' && parameter.defaultAssetId !== undefined)) {
-            refuse('design_mix_asset_unavailable', 'The selected layer needs an asset that is unavailable in the destination.', part);
-        }
         const insertedNodeId = copied.roots[subtree.roots.indexOf(part.nodeId)]!;
         let parentId: string | null;
         let position: number;

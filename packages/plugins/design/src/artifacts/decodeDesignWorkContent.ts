@@ -37,7 +37,7 @@ export function decodeDesignWorkContent<T extends Readonly<{
         fail('design_invalid_snapshot', 'The selected Artifact is not a Design work.');
     }
     if (typeof artifact.body === 'string') {
-        return { artifact, ...decodeSnapshot(artifact.body), media: undefined };
+        return { artifact, ...decodeSnapshot(artifact.body), media: undefined, sha256ByImageId: undefined };
     }
     if (!artifact.body || typeof artifact.body !== 'object' || !('mime' in artifact.body)
         || artifact.body.mime !== DESIGN_PACKAGE_MIME_V1 || !bytes) {
@@ -49,5 +49,6 @@ export function decodeDesignWorkContent<T extends Readonly<{
     if (work.assets.some(id => !packageContent.mimeByAssetId.has(id))) {
         fail('design_invalid_snapshot', 'The Design package is missing a referenced asset.');
     }
-    return { artifact, work, media: options?.includeAssets === false && !packageContent.rewriteSnapshot ? undefined : packageContent, snapshot };
+    return { artifact, work, snapshot, sha256ByImageId: opened.sha256ByImageId,
+        media: options?.includeAssets === false && !packageContent.rewriteSnapshot ? undefined : packageContent };
 }

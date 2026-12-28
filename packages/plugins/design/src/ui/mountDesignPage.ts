@@ -1071,7 +1071,7 @@ export async function mountDesignPage(context: RenderContext) {
                     const item = readSource(source);
                     const frame = item?.work.frames[source.frameId];
                     if (!item || !frame) throw new Error(say('plugins.design.ui.aSelectedDesignIsUnavailable', 'A selected Design is unavailable.'));
-                    return { opened: item, work: item.work, frame };
+                    return { opened: item, work: item.work, frame, sha256ByImageId: item.media?.sha256ByImageId };
                 }
                 const destination = selectedFrame(input.destination);
                 const composed = prepareMix(input, { destination, sources: input.variants.map(selectedFrame) });
