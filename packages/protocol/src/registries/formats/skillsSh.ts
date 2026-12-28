@@ -52,8 +52,13 @@ export const skillsShRegistryAdapterV1: Omit<RegistrySkillFormatAdapterV1, 'late
     const github = createGitHubRegistryOperationV1();
     const list=await github.list(ctx,{source,kind:'skill'});
     if (list.status.state !== 'ok') throw new RegistryFetchErrorV1(list.status);
-    const path=list.items.find(item=>item.itemId === parsed.data.skillId || item.itemId.endsWith('/'+parsed.data.skillId))?.itemId;
-    if (path === undefined) throw new RegistryFetchErrorV1({state:'invalid_source'});
+    const skillId = parsed.data.skillId;
+    let path = list.items.find(item => item.itemId === skillId)?.itemId;
+    if (path === undefined) {
+      const suffixMatches = list.items.filter(item => item.itemId.endsWith('/' + skillId));
+      if (suffixMatches.length !== 1) throw new RegistryFetchErrorV1({state:'invalid_source'});
+      path = suffixMatches[0]!.itemId;
+    }
     const item=await github.read(ctx,{source,kind:'skill',itemId:path,version:req.version ?? list.items[0]?.version});
     return {...item,summary:{...item.summary,itemId:req.itemId}};
   },

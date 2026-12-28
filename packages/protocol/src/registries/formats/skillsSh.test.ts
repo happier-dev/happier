@@ -4,6 +4,31 @@ import type {RegistryHttpV1} from './registryFormatAdapterV1.js';
 import type {RegistrySourceV1} from '../registrySourcesV1.js';
 const source:RegistrySourceV1={id:'builtin:skills-sh',title:'skills.sh',url:'https://skills.sh',format:'skills-sh',kinds:['skill'],enabled:true,addedAt:0};
 describe('skills.sh discovery',()=>{
+  it.each([
+    { paths: ['examples/review', 'review'], expected: 'review' },
+    { paths: ['review', 'examples/review'], expected: 'review' },
+    { paths: ['skills/review'], expected: 'skills/review' },
+    { paths: ['examples/review', 'skills/review'], expected: null },
+  ])('resolves the catalog item from $paths', async ({ paths, expected }) => {
+    const commit = '1'.repeat(40);
+    const http: RegistryHttpV1 = {
+      getJson: async url => ({ ok: true, fetchedAt: 1, value: url.includes('/commits/') ? { sha: commit } : {
+        sha: 'root', tree: paths.flatMap(path => [
+          { path, sha: 'folder', mode: '040000', type: 'tree' },
+          { path: path + '/SKILL.md', sha: 'file', mode: '100644', type: 'blob', size: 12 },
+        ]),
+      } }),
+      getText: async () => ({ ok: true, value: '# Review', fetchedAt: 1 }),
+      getBytes: async () => { throw new Error('No file download expected'); },
+    };
+    const read = skillsShRegistryAdapterV1.read({ http }, { source, kind: 'skill', itemId: 'owner/repo/review' });
+    if (expected === null) {
+      await expect(read).rejects.toMatchObject({ status: { state: 'invalid_source' } });
+    } else {
+      await expect(read).resolves.toMatchObject({ payload: { skill: { ref: { path: expected } } } });
+    }
+  });
+
   it('keeps returned catalog size, skips malformed entries individually, and deduplicates stable paths',async()=>{
     const entries=Array.from({length:130},(_,i)=>({source:'owner/repo',skillId:`skill-${i}`,name:`Skill ${i}`,installs:i}));
     const http:RegistryHttpV1={getJson:async()=>({ok:true,value:{skills:[...entries,entries[0],{source:'../x',skillId:'bad'}]},fetchedAt:1}),
