@@ -2,6 +2,7 @@ import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/i
 import { hasUnsupportedParticipantTeamMessageContentV1, parseParticipantMessageV1, readParticipantRecipientRoutingIdentityV1, type ParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 
 import { readCurrentAgentDefinition } from '@/agent/catalog/registry';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 
 type TeamRecipient = Exclude<ParticipantRecipientRoutingIdentityV1, { kind: 'execution_run' }>;
 type TeamMessage = { kind: 'team'; recipient: TeamRecipient; memberLabel?: string };
@@ -33,7 +34,7 @@ export function readParticipantTeamMessage(
 
 export function readParticipantTeamMessageTool(metadata: unknown): string | undefined {
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
-  return agentId ? readCurrentAgentDefinition(agentId)?.capabilities.sessions?.agentTeamMessageTool : undefined;
+  return agentId ? readAgentSessionCapabilities(readCurrentAgentDefinition(agentId))?.agentTeamMessageTool : undefined;
 }
 
 export function formatParticipantTeamPrompt(tool: string, message: TeamMessage, text: string): string {
