@@ -9,7 +9,6 @@ import { resolveToolRowPaint } from './toolRowPaint';
 import { View, TouchableOpacity, Platform } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { glassContentFill } from '@/components/ui/glass/glassSurfacePaint';
-import { getToolViewComponent } from '@/components/tools/renderers/core/_registry';
 import { Message, ToolCall } from "@happier-dev/session-core/messages";
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { Metadata } from '@happier-dev/session-core/state';
@@ -257,19 +256,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
 
     const description: string | null = headerModel.subtitle;
     const status: string | null = headerModel.statusText;
-    let minimal = false;
-    let noStatus = false;
-    let hideDefaultError = false;
+    const noStatus = knownTool?.noStatus === true;
 
     // Handle optional title and function type
     const toolTitle = headerModel.title;
-    if (knownTool && knownTool.minimal !== undefined) {
-        if (typeof knownTool.minimal === 'function') {
-            minimal = knownTool.minimal({ tool: toolForRendering, metadata: props.metadata, messages: props.messages });
-        } else {
-            minimal = knownTool.minimal;
-        }
-    }
 
     const collapsedDetailLevel = toolForRendering.name.startsWith('mcp__') || headerModel.shouldCollapseUnknownToolByDefault
         ? 'title'
@@ -337,22 +327,6 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
             : headerModel.icon;
     }, [headerModel.icon, iconSize]);
 
-    // Apply the per-tool detail level preference for the timeline card.
-    // - title: hide the tool body
-    // - compact: hide the tool body, keep a short inline subtitle
-    // - summary: default current behavior
-    // - full: prefer full-view component when available
-    if (effectiveDetailLevel === 'title' || effectiveDetailLevel === 'compact') {
-        minimal = true;
-    }
-    
-    if (knownTool && typeof knownTool.noStatus === 'boolean') {
-        noStatus = knownTool.noStatus;
-    }
-    if (knownTool && typeof knownTool.hideDefaultError === 'boolean') {
-        hideDefaultError = knownTool.hideDefaultError;
-    }
-
     let statusIcon = null;
     const waitsForMessage = useToolCallWaitsForMessage(toolForRendering);
 
@@ -371,8 +345,6 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         statusIcon = <Icon name="lock" size={20} color={theme.colors.state.neutral.foreground} />;
     } else if (isToolUseError) {
         statusIcon = <Icon name="minus-circle" size={20} color={theme.colors.text.secondary} />;
-        hideDefaultError = true;
-        minimal = true;
     } else {
         switch (statusKind) {
             case 'running':
@@ -453,9 +425,7 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         : undefined,
         [historicalAgentId, interaction.permissionDisabledReason, isBodyVisible, normalizedToolName, props.metadata, statusKind, toolForRendering],
     );
-    const bodyStatesError = errorDisplay && doesToolInlineBodyStateError(
-        errorDisplay, { hasSpecificView: Boolean(getToolViewComponent(normalizedToolName)), minimal },
-    );
+    const bodyStatesError = errorDisplay && doesToolInlineBodyStateError(errorDisplay);
     let errorSummary: string | null = null;
     if (statusKind === 'error' && !bodyStatesError) {
         if (actionFailure) {

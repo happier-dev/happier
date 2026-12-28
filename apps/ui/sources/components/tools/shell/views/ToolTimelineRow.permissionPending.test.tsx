@@ -79,9 +79,13 @@ vi.mock('@/components/tools/renderers/system/MCPToolView', () => ({
     formatMCPSubtitle: () => null,
 }));
 
-vi.mock('@/components/tools/renderers/core/_registry', () => ({
-    getToolViewComponent: () => null,
-}));
+vi.mock('@/components/tools/renderers/core/_registry', () => {
+    const EmptyToolView = () => null;
+    return {
+        getToolViewComponent: (_toolName: string, options?: { includeUnknownFallback: boolean }) =>
+            options?.includeUnknownFallback === false ? null : EmptyToolView,
+    };
+});
 
 vi.mock('@/components/tools/shell/presentation/ToolSectionView', async (importOriginal) => {
     const { installToolSectionViewModuleMock } = await import('@/dev/testkit/mocks/toolSectionView');

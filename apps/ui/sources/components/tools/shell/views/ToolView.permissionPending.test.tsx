@@ -65,9 +65,13 @@ vi.mock('@/hooks/ui/useElapsedTime', () => ({
     useElapsedTime: () => elapsed.seconds,
 }));
 
-vi.mock('@/components/tools/renderers/core/_registry', () => ({
-    getToolViewComponent: () => null,
-}));
+vi.mock('@/components/tools/renderers/core/_registry', () => {
+    const EmptyToolView = () => null;
+    return {
+        getToolViewComponent: (_toolName: string, options?: { includeUnknownFallback: boolean }) =>
+            options?.includeUnknownFallback === false ? null : EmptyToolView,
+    };
+});
 
 vi.mock('@/components/tools/catalog', () => ({
     knownTools: {},
