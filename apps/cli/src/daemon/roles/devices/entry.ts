@@ -13,6 +13,7 @@ import { createComposedSimulatorPreviewAdapter, type SimulatorPlatformPreviewAda
 import { createDefaultAndroidSimulatorResourcesDiscovery } from '@/daemon/devices/simulator/android/discovery';
 import { createAndroidScrcpyTunnelOwner } from '@/daemon/devices/simulator/android/tunnelOwner';
 import { createSimulatorCaptureAdapterForResource } from '@/daemon/devices/simulator/captureAdapters';
+import { withSimulatorSidebands } from '@/daemon/devices/simulator/capture/logs';
 import { createSimulatorCaptureRegistryReconciler } from '@/daemon/devices/simulator/captureRegistration';
 import { createDefaultIosSimulatorResourcesDiscovery } from '@/daemon/devices/simulator/ios/discovery';
 import { resolveIosSimulatorNativeProducer } from '@/daemon/devices/simulator/ios/native';
@@ -139,7 +140,10 @@ export async function activateDevicesRole(ctx: DevicesRoleContext): Promise<Devi
             registry: params.liveStreamCaptureRegistry,
             createAdapter: (resource) => {
               const selected = simulatorPreviewAdapter.resolveCaptureAdapter(resource);
-              return selected && { ...selected, adapter: simulatorStreamControlBridge.wrapCaptureAdapter(selected.adapter) };
+              if (!selected) return null;
+              const adapter = withSimulatorSidebands(resource, selected.adapter,
+                (sourceId, listener) => browserRoutePublication.subscribeSimulatorRecordingChanges(sourceId, listener));
+              return { ...selected, adapter: simulatorStreamControlBridge.wrapCaptureAdapter(adapter) };
             },
           }),
         }

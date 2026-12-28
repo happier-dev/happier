@@ -46,7 +46,7 @@ export function SessionSimulatorPreviewPane(props: Readonly<{
     const streaming = stream.phase === 'playing';
     React.useEffect(() => {
         if (view) return attach?.(view);
-    }, [attach, streaming, view]);
+    }, [attach, stream.recordingChangeSequence, streaming, view]);
     const control = React.useMemo(() => model && view ? resolveBrowserRecordingControl({
         view,
         profileId: view.viewId,

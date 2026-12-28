@@ -325,7 +325,7 @@ export function useSimulatorRelayIngestion(
                 }
                 if (frame.payloadKind === 'metadata') {
                     latestRef.current.onMetadataFrame?.(frame);
-                    if (event?.type === 'sideband') dispatch(event);
+                    if (event) dispatch(event);
                     return;
                 }
             }

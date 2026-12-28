@@ -671,6 +671,13 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
       })
     : null;
   let browserRecordingRuntime: BrowserRecordingDaemonRuntime | null = null;
+  let unsubscribeRecordingChanges: (() => void) | undefined;
+  const simulatorRecordingObservers = new Set<(sourceId: string) => void>();
+  const subscribeSimulatorRecordingChanges = (sourceId: string, listener: () => void): (() => void) => {
+    const observe = (changedSourceId: string) => { if (changedSourceId === sourceId) listener(); };
+    simulatorRecordingObservers.add(observe);
+    return () => { simulatorRecordingObservers.delete(observe); };
+  };
   let browserControlRoutesPublished = false;
   let browserContextRoutesPublished = false;
   let browserAutomationRoutesPublished = false;
@@ -1065,7 +1072,14 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
           },
           resolveStartContext: resolveBrowserRecordingStartContext,
         });
-        if (browserLiveCaptureRegistration) browserRecordingRuntime.service.subscribeStorageChanges(browserLiveCaptureRegistration.recordingsChanged);
+        const recordingService = browserRecordingRuntime.service;
+        unsubscribeRecordingChanges = recordingService.subscribeStorageChanges((failure, recordingId) => {
+          browserLiveCaptureRegistration?.recordingsChanged(failure);
+          if (!simulatorRecordingObservers.size) return;
+          const recording = recordingService.getRecordingStatus(recordingId);
+          if (recording?.targetKind !== 'simulatorPreview') return;
+          for (const observe of simulatorRecordingObservers) observe(recording.viewId);
+        });
         params.onBrowserRecordingRuntimeReady?.(browserRecordingRuntime);
       }
       publishBrowserRouteOwners();
@@ -1244,6 +1258,8 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   const dispose = async (): Promise<void> => {
     const retiringRecording = browserRecordingRuntime;
     browserRecordingRuntime = null;
+    unsubscribeRecordingChanges?.();
+    unsubscribeRecordingChanges = undefined;
     runtimeActionRouteProviderTarget.setBrowserRecordingRoutesProvider?.(null);
     runtimeActionRouteProviderTarget.setBrowserRecordingComposerAttachHandler?.(undefined);
     params.onBrowserRecordingRuntimeReady?.(null);
@@ -1307,7 +1323,7 @@ setBrowserRecordingComposerAttachHandler?: (handler: BrowserRecordingDaemonRunti
   // Mounted views must be able to read and watch the broker while feature and Chromium setup is pending.
   params.onBrowserViewDiscoveryReady?.(browserViewDiscovery, extensionBridgeActionHandler ?? undefined);
   return { refreshBrowserRouteOwners, publishBrowserRouteOwners, publishBrowserAutomationRuntimeProvisioner,
-    retire, dispose, releaseBrowserForEndedRunner, endSimulatorRecordingsForStoppedSession,
+    retire, dispose, subscribeSimulatorRecordingChanges, releaseBrowserForEndedRunner, endSimulatorRecordingsForStoppedSession,
     purgeBrowserStorageForSessionDeleted, purgeBrowserStorageForLogout,
     purgeBrowserStorageForRoleDeactivation };
 }

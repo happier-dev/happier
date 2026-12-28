@@ -4,7 +4,7 @@ import { expect, vi } from 'vitest';
 import type { MachineLiveStreamCapsV1, MachineLiveStreamControlV1, MachineLiveStreamFrameV1, MachineLiveStreamWireFrameV1 } from '@happier-dev/protocol';
 import type { MachineLiveStreamCaptureSession } from '../../../peer/mediation/stream/captureAdapter';
 import { createSimulatorFrameProducerCaptureAdapter, type SimulatorCaptureFrameProducerStartInput } from './adapter';
-import { withSimulatorLogs } from './logs';
+import { withSimulatorSidebands } from './logs';
 
 const { spawnLogProcess } = vi.hoisted(() => ({ spawnLogProcess: vi.fn() }));
 // Only the device subprocess is mocked. The real producer, capture and remote
@@ -24,7 +24,7 @@ export async function expectNewestPictureUnderLogFlood(input: Readonly<{
     let producer: SimulatorCaptureFrameProducerStartInput | undefined;
     let capture: MachineLiveStreamCaptureSession | undefined;
     const operations: Promise<unknown>[] = [];
-    const adapter = withSimulatorLogs({ v: 1, simulatorId: 'phone-logs', deviceId: 'phone-logs', platform: 'ios', displayName: 'Phone',
+    const adapter = withSimulatorSidebands({ v: 1, simulatorId: 'phone-logs', deviceId: 'phone-logs', platform: 'ios', displayName: 'Phone',
       capture: { status: 'available', sourceId: 'screen', supportedCodecs: ['image.mjpeg'], inputMode: 'none' } },
     createSimulatorFrameProducerCaptureAdapter({ sourceId: 'screen', sourceCodecs: ['image.mjpeg'],
       producer: { start: async value => { producer = value; return { stop() {} }; } } }));

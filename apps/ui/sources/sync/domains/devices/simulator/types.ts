@@ -87,6 +87,7 @@ export type SimulatorPreviewStreamState = Pick<
     connectionFailure?: ActionExecuteFailure;
     sidebands?: Partial<Record<SimulatorSidebandKindV1, SimulatorSidebandMessageV1>>;
     streamId?: string;
+    recordingChangeSequence?: number;
     avccChunks?: readonly Uint8Array[];
     onFrameDecoded?: () => void;
     onAvccConsumed?: (chunks: readonly Uint8Array[]) => void;

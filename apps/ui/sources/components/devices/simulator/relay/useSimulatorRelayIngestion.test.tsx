@@ -677,6 +677,16 @@ describe('useSimulatorRelayIngestion', () => {
         expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]).toBe(held);
         expect(held?.decodedFrames).toBe(1);
         expect(fake.sent.at(-1)).toMatchObject({ message: { kind: 'control', control: { kind: 'ack', nextSequence: 3 } } });
+
+        const changePayload = Buffer.from(JSON.stringify({ v: 1, kind: 'recordingChanged' }));
+        await act(async () => fake.deliver(frameEnvelope({
+            ...imageFrame(3), payloadKind: 'metadata',
+            payloadBase64: changePayload.toString('base64'), payloadSizeBytes: changePayload.length,
+        })));
+        expect(hook.getCurrent().playerStatesBySimulatorId[SIMULATOR_ID]).toMatchObject({
+            phase: 'playing', recordingChangeSequence: 3, lastFrameUrl: held?.lastFrameUrl, decodedFrames: 1,
+        });
+        expect(fake.sent.at(-1)).toMatchObject({ message: { kind: 'control', control: { kind: 'ack', nextSequence: 4 } } });
         await hook.unmount();
     });
 
