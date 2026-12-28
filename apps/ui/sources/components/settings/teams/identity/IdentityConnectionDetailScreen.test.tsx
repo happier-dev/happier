@@ -131,6 +131,31 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(screen.findByTestId('identity-connection-sign-in')).toBeNull();
     });
 
+    it('keeps both saved OIDC group lists when editing an allowed user', async () => {
+        const action = 'teams.identity.connections.settings.update';
+        const groupsAny = ['Platform, Infra, Core', 'Product'];
+        const groupsAll = ['Ops, On-call, East', 'Employees'];
+        connection = teamIdentityConnectionFixture({
+            allowedActions: [action],
+            settings: { v: 1, kind: 'oidc', allowedUsers: [], allowedEmailDomains: [], groupsAny, groupsAll },
+        });
+        harness.answer(serverId, updatePath, { select: input => {
+            const update = input as { settings: TeamIdentityConnectionV1['settings'] };
+            connection = { ...connection, revision: connection.revision + 1, settings: update.settings };
+            return { body: homeDomainActionOutputSchemaV1(action).parse({ connection }) };
+        } });
+        const screen = await renderDetail();
+        await act(async () => screen.changeTextByTestId('identity-settings-allowed-users', 'alice@example.com'));
+        await screen.pressByTestIdAsync('identity-settings-save');
+        expect(harness.requestsFor(updatePath)[0]?.input).toMatchObject({
+            settings: { allowedUsers: ['alice@example.com'], groupsAny, groupsAll },
+        });
+        await screen.unmount();
+        const reopened = await renderDetail();
+        expect(reopened.findByTestId('identity-settings-groups-any')?.props.value).toBe(groupsAny.join('\n'));
+        expect(reopened.findByTestId('identity-settings-groups-all')?.props.value).toBe(groupsAll.join('\n'));
+    });
+
     it('keeps a failed mapping read distinct from an empty mapping list', async () => {
         harness.answer(serverId, bindingPath, { status: 503, body: { error: 'home_unreachable' } });
         const screen = await renderDetail();

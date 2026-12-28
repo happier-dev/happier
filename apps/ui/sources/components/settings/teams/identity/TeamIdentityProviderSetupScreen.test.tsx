@@ -245,11 +245,18 @@ describe('TeamIdentityProviderSetupScreen through its real Action clients', () =
     it('creates the Team-owned OIDC provider and attaches that exact provider to the Team', async () => {
         const screen = await renderSetup();
         await fillOidc(screen);
+        await act(async () => {
+            screen.changeTextByTestId('team-oidc-groups-any', 'Platform, Infra, Core\nProduct');
+            screen.changeTextByTestId('team-oidc-groups-all', 'Ops, On-call, East\nEmployees');
+        });
         await screen.pressByTestIdAsync('team-oidc-create');
         expect(harness.requestsFor(providerCreatePath)).toHaveLength(1);
         expect(harness.requestsFor(providerCreatePath)[0]?.input).toMatchObject({ owner: { kind: 'team', teamId: 'team-1' } });
         expect(TeamIdentityConnectionCreateInputV1Schema.parse(harness.requestsFor(connectionCreatePath)[0]?.input))
-            .toMatchObject({ teamId: 'team-1', providerInstanceId: 'provider-1' });
+            .toMatchObject({ teamId: 'team-1', providerInstanceId: 'provider-1', settings: {
+                groupsAny: ['Platform, Infra, Core', 'Product'],
+                groupsAll: ['Ops, On-call, East', 'Employees'],
+            } });
         expect(routerReplaceMock).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/authentication/connection-1`);
     });
 

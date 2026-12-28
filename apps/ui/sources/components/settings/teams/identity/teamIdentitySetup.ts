@@ -1,5 +1,7 @@
 import type { TeamIdentityConnectionSettingsV1 } from '@happier-dev/protocol/teams';
 
+import { splitAllowEntries } from '@/components/settings/home/identity/managedOidcProviderDraft';
+
 export type OidcConnectionSettingsDraft = Readonly<{
     allowedUsers: string;
     allowedEmailDomains: string;
@@ -17,7 +19,7 @@ export function connectionSettingsFromDraft(draft: OidcConnectionSettingsDraft):
         kind: 'oidc',
         allowedUsers: parseIdentityList(draft.allowedUsers),
         allowedEmailDomains: parseIdentityList(draft.allowedEmailDomains),
-        groupsAny: parseIdentityList(draft.groupsAny),
-        groupsAll: parseIdentityList(draft.groupsAll),
+        groupsAny: [...new Set(splitAllowEntries(draft.groupsAny))],
+        groupsAll: [...new Set(splitAllowEntries(draft.groupsAll))],
     };
 }
