@@ -10,6 +10,79 @@ import { createBrowserSidecarCdpControlAdapterFactory } from './controlAdapterFa
 import type { BrowserSidecarCdpEventSubscriber } from './controlAdapter';
 
 describe('managed browser human interactions', () => {
+  it.each(['first open', 'replacement'])('delivers a loading dialog to the bound view during %s', async mode => {
+    const view = { browserSessionId: 'browser', viewId: 'view' };
+    const original = { targetId: 'original', sessionId: 'original-page' };
+    const candidate = { targetId: 'candidate', sessionId: 'candidate-page' };
+    let nextPage = mode === 'replacement' ? original : candidate;
+    const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
+    const closedTargets: unknown[] = [];
+    let startReadiness!: () => void;
+    let finishReadiness!: (response: unknown) => void;
+    const readinessStarted = new Promise<void>(resolve => { startReadiness = resolve; });
+    const readiness = new Promise(resolve => { finishReadiness = resolve; });
+    const transport = {
+      openPage: async () => nextPage,
+      async dispatchPageCommand(command: { method: string; sessionId?: string; params?: Record<string, unknown> }) {
+        if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main' } } };
+        if (command.sessionId === candidate.sessionId && command.method === 'Runtime.evaluate') {
+          startReadiness();
+          return readiness;
+        }
+        if (command.sessionId === candidate.sessionId && command.method === 'Page.handleJavaScriptDialog' && command.params?.accept) {
+          finishReadiness({ result: { value: 'complete' } });
+        }
+        return {};
+      },
+      async dispatchBrowserCommand(command: { method: string; params?: Record<string, unknown> }) {
+        if (command.method === 'Target.closeTarget') closedTargets.push(command.params?.targetId);
+        return { success: true };
+      },
+      subscribeCdpEvents(listener: BrowserSidecarCdpEventSubscriber) {
+        listeners.add(listener);
+        return () => { listeners.delete(listener); };
+      },
+    };
+    const factory = createBrowserSidecarCdpControlAdapterFactory({ browserSessionId: view.browserSessionId, sidecarId: 'sidecar',
+      pipe: { readable: new PassThrough(), writable: new PassThrough() }, connectTransport: async () => ({ transport }),
+    });
+    const result = await factory({ machineId: 'machine' });
+    if (!result.ok || !result.contextCapture?.interactions) throw new Error('Missing Browser interactions');
+    const capture = result.contextCapture;
+    const interactions = capture.interactions!;
+    const open = (commandId: string) => result.adapter.dispatchCommand({
+      ...view, kind: 'openView', commandId, platform: 'web',
+      target: { kind: 'externalUrl', targetId: 'external', url: 'https://example.test/' },
+    });
+    let opening: ReturnType<typeof open> | undefined;
+    const updates: unknown[] = [];
+    const unsubscribe = interactions.subscribe(changed => updates.push(interactions.getState(changed)?.dialog));
+    try {
+      if (mode === 'replacement') {
+        expect(await open('original')).toMatchObject({ status: 'dispatched' });
+        nextPage = candidate;
+      }
+      opening = open('candidate');
+      await readinessStarted;
+      expect(capture.resolvePageHandle(view)).toEqual(candidate);
+      expect(closedTargets).toEqual(mode === 'replacement' ? [original.targetId] : []);
+      for (const listener of [...listeners]) listener({
+        method: 'Page.javascriptDialogOpening', sessionId: candidate.sessionId, params: { type: 'alert', message: 'Loading dialog' },
+      });
+      const dialog = interactions.getState(view)?.dialog;
+      expect(updates).toContainEqual(expect.objectContaining({ type: 'alert', message: 'Loading dialog' }));
+      expect(await interactions.execute({ ...view, actionKind: 'answerDialog', payload: { dialogId: dialog?.dialogId, accept: true } }))
+        .toMatchObject({ ok: true });
+      expect(await opening).toMatchObject({ status: 'dispatched' });
+      expect(interactions.getState(view)?.dialog).toBeNull();
+    } finally {
+      unsubscribe();
+      finishReadiness({});
+      await opening;
+      await result.dispose?.();
+    }
+  });
+
   it('cuts only an editable unmasked selection and retains the surrounding value', async () => {
     const field = { type: 'text', tagName: 'INPUT', value: 'before selected after', selectionStart: 7, selectionEnd: 15,
       closest: () => null, masked: false, readOnly: false, disabled: false };

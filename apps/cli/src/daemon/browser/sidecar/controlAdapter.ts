@@ -302,8 +302,8 @@ export function createBrowserSidecarCdpControlAdapter(
     const terminalViews = new Map<string, BrowserDaemonViewV1>();
     const lifecycleListeners = new Set<BrowserSidecarViewLifecycleSubscriber>();
     const eventListeners = new Set<(event: BrowserEventV1) => void>();
-    // Only outstanding attach commands, never a second view-binding registry.
-    const attachingTargets = new Set<string>();
+    // Track native targets during setup so CDP can update them before they are visible as views.
+    const attachingTargets = new Map<string, BoundView | null>();
     let unsubscribeCdp: (() => void) | undefined;
     let eventSequence = 0;
     let disposed = false;
@@ -317,7 +317,7 @@ export function createBrowserSidecarCdpControlAdapter(
     }
 
     function releaseCdpListener(): void {
-        if (boundViews.size !== 0) return;
+        if (boundViews.size !== 0 || attachingTargets.size !== 0) return;
         unsubscribeCdp?.();
         unsubscribeCdp = undefined;
     }
@@ -359,7 +359,12 @@ export function createBrowserSidecarCdpControlAdapter(
             observationHeld: input.resolveInputControl?.(view)?.isObservationHeld() === true,
             previous: view.navigationEvent, nextEventId: () => `cdp:${++eventSequence}` });
     }
+    function observesPage(view: BoundView): boolean {
+        return !disposed && (boundViews.get(browserViewKey(view)) === view || attachingTargets.get(view.targetId) === view);
+    }
+
     function publishState(view: BoundView): void {
+        if (boundViews.get(browserViewKey(view)) !== view) return;
         const previous = view.navigationEvent;
         const event = stateEvent(view);
         if (event !== previous) publishEvent(event);
@@ -384,7 +389,7 @@ export function createBrowserSidecarCdpControlAdapter(
         const generation = view.state.navigationGeneration;
         try {
             const history = recordValue(await input.transport.dispatchPageCommand({ ...scope, targetId: view.targetId, ...(view.sessionId ? { sessionId: view.sessionId } : {}), method: 'Page.getNavigationHistory' }));
-            if (disposed || boundViews.get(browserViewKey(view)) !== view || view.state.navigationGeneration !== generation) return;
+            if (!observesPage(view) || view.state.navigationGeneration !== generation) return;
             const entries = history?.entries;
             const index = history?.currentIndex;
             if (!Array.isArray(entries) || typeof index !== 'number') return;
@@ -396,7 +401,7 @@ export function createBrowserSidecarCdpControlAdapter(
     }
     function updateFrame(view: BoundView, frame: Record<string, unknown>, navigationType: 'bootstrap' | 'Navigation' | 'BackForwardCacheRestore' = 'Navigation'): void {
         const bootstrap = navigationType === 'bootstrap';
-        if (disposed || boundViews.get(browserViewKey(view)) !== view || frame.parentId) return;
+        if (!observesPage(view) || frame.parentId) return;
         // A live main-frame commit outranks the earlier bootstrap query's eventual reply.
         if (bootstrap && view.frameId !== undefined) return;
         const loaderId = typeof frame.loaderId === 'string' ? frame.loaderId : undefined;
@@ -409,7 +414,7 @@ export function createBrowserSidecarCdpControlAdapter(
             loadingState: bootstrap ? view.state.loadingState : navigationType === 'BackForwardCacheRestore' ? 'ready' : 'loading' };
         publishState(view);
         // A restored document is complete without another frameStoppedLoading notification.
-        if (navigationType === 'BackForwardCacheRestore') void refreshHistory(view);
+        if (navigationType === 'BackForwardCacheRestore' && boundViews.get(browserViewKey(view)) === view) void refreshHistory(view);
     }
     async function refreshReadiness(view: BoundView, scope: BrowserSidecarCdpCommandScope = {}): Promise<void> {
         if (!view.frameId || view.state.loadingState !== 'loading') return;
@@ -417,24 +422,22 @@ export function createBrowserSidecarCdpControlAdapter(
         const readiness = recordValue(await input.transport.dispatchPageCommand({ ...scope, targetId: view.targetId,
             ...(view.sessionId ? { sessionId: view.sessionId } : {}), method: 'Runtime.evaluate',
             params: { expression: 'document.readyState', returnByValue: true, awaitPromise: false } }));
-        if (!disposed && boundViews.get(browserViewKey(view)) === view && view.state.navigationGeneration === generation
+        if (observesPage(view) && view.state.navigationGeneration === generation
             && recordValue(readiness?.result)?.value === 'complete') {
             view.state = { ...view.state, loadingState: 'ready' };
             publishState(view);
         }
     }
-    async function observePage(view: BoundView, scope: BrowserSidecarCdpCommandScope = {}): Promise<void> {
+    async function bootstrapPage(view: BoundView, scope: BrowserSidecarCdpCommandScope = {}): Promise<void> {
         const page = { targetId: view.targetId, ...(view.sessionId ? { sessionId: view.sessionId } : {}) };
         await input.transport.dispatchPageCommand({ ...scope, ...page, method: 'Page.enable' });
         const tree = recordValue(await input.transport.dispatchPageCommand({ ...scope, ...page, method: 'Page.getFrameTree' }));
         const frame = recordValue(recordValue(tree?.frameTree)?.frame);
         if (frame) updateFrame(view, frame, 'bootstrap');
-        // Creation may finish navigating before Page.enable; recover that exact document's readiness.
-        await Promise.all([refreshReadiness(view, scope), refreshHistory(view, scope)]);
     }
 
     async function adoptPopup(opener: BoundView, targetId: string, url: unknown): Promise<void> {
-        attachingTargets.add(targetId);
+        attachingTargets.set(targetId, null);
         let sessionId: string | undefined;
         let view: BoundView | undefined;
         try {
@@ -460,7 +463,8 @@ export function createBrowserSidecarCdpControlAdapter(
             emitLifecycle({ type: 'bound', browserSessionId: view.browserSessionId, viewId });
             publishEvent(openedViewEvent(view));
             publishState(view);
-            await observePage(view);
+            await bootstrapPage(view);
+            await Promise.all([refreshReadiness(view), refreshHistory(view)]);
         } catch {
             if (view && boundViews.get(browserViewKey(view)) === view) unbindView(view);
             if (!disposed && boundViews.get(browserViewKey(opener)) === opener) publishEvent({ kind: 'adapterUnavailable',
@@ -468,6 +472,7 @@ export function createBrowserSidecarCdpControlAdapter(
                 viewId: opener.viewId, adapterKind: 'chromiumSidecar', reasonCode: 'popup_adoption_failed' });
         } finally {
             attachingTargets.delete(targetId);
+            releaseCdpListener();
             if (sessionId && (!view || boundViews.get(browserViewKey(view)) !== view)) {
                 try { await input.transport.dispatchBrowserCommand({ method: 'Target.detachFromTarget', params: { sessionId } }); }
                 catch { /* Connection teardown also releases Chromium attachments. */ }
@@ -491,10 +496,20 @@ export function createBrowserSidecarCdpControlAdapter(
             return;
         }
         if (notification.method === 'Target.targetDestroyed') attachingTargets.delete(String(params.targetId));
-        const view = [...boundViews.values()].find(candidate => notification.method === 'Target.targetInfoChanged'
+        const matchesTarget = (candidate: BoundView) => notification.method === 'Target.targetInfoChanged'
             ? candidate.targetId === target?.targetId : notification.method === 'Target.targetDestroyed'
-                ? candidate.targetId === params.targetId : candidate.sessionId !== undefined && candidate.sessionId === notification.sessionId);
+                ? candidate.targetId === params.targetId : candidate.sessionId !== undefined && candidate.sessionId === notification.sessionId;
+        let view = [...boundViews.values()].find(matchesTarget);
+        if (!view && notification.method !== 'Target.targetDestroyed') {
+            for (const candidate of attachingTargets.values()) {
+                if (candidate && matchesTarget(candidate)) {
+                    view = candidate;
+                    break;
+                }
+            }
+        }
         if (!view) return;
+        const bound = boundViews.get(browserViewKey(view)) === view;
         if (notification.method === 'Target.targetDestroyed') {
             unbindView(view, true);
         } else if (notification.method === 'Page.frameNavigated') {
@@ -504,13 +519,15 @@ export function createBrowserSidecarCdpControlAdapter(
             const url = BrowserHttpUrlV1Schema.safeParse(params.url);
             view.state = { ...view.state, navigationGeneration: view.state.navigationGeneration + 1, ...(url.success ? { currentUrl: url.data } : {}) };
             publishState(view);
-            void refreshHistory(view);
-            // History API changes can occur before the document finishes loading.
-            void refreshReadiness(view).catch(() => { /* Keep the last engine state if CDP is unavailable. */ });
+            if (bound) {
+                void refreshHistory(view);
+                // History API changes can occur before the document finishes loading.
+                void refreshReadiness(view).catch(() => { /* Keep the last engine state if CDP is unavailable. */ });
+            }
         } else if (notification.method === 'Page.loadEventFired'
             || ((notification.method === 'Page.frameStartedLoading' || notification.method === 'Page.frameStoppedLoading') && params.frameId === view.frameId)) {
             view.state = { ...view.state, loadingState: notification.method === 'Page.frameStartedLoading' ? 'loading' : 'ready' }; publishState(view);
-            if (notification.method !== 'Page.frameStartedLoading') void refreshHistory(view);
+            if (bound && notification.method !== 'Page.frameStartedLoading') void refreshHistory(view);
         } else if (notification.method === 'Target.targetInfoChanged') {
             const title = BrowserTitleChangedEventV1Schema.shape.title.safeParse(target?.title);
             view.state = { ...view.state, ...(title.success ? { title: title.data } : {}) };
@@ -694,80 +711,85 @@ export function createBrowserSidecarCdpControlAdapter(
         const currentUrl = BrowserHttpUrlV1Schema.safeParse(url);
         const observationFailure = openObservationFailure(command, 'known');
         if (observationFailure) return observationFailure;
-        let replacedTargetId: string | undefined;
+        const key = browserViewKey(command);
+        const previous = boundViews.get(key);
+        let targetToClose: string | undefined;
         try {
             const page = await input.transport.openPage({
                 ...scope,
                 url,
                 focus: command.focus ?? true,
             });
-            const lateFailure = disposed ? cdpFailure(command) : openObservationFailure(command, 'unknown')
-                ?? (scope.signal?.aborted ? cdpFailure(command) : undefined);
-            if (lateFailure) {
-                await closeUnboundPage(page.targetId);
-                return lateFailure;
-            }
-            const previous = boundViews.get(browserViewKey(command));
-            previous?.detachLifetime?.();
-            terminalViews.delete(browserViewKey(command));
+            if (page.targetId !== previous?.targetId) targetToClose = page.targetId;
+            if (disposed || boundViews.get(key) !== previous || scope.signal?.aborted) return cdpFailure(command);
             const openedView: BoundView = {
                 browserSessionId: command.browserSessionId,
                 viewId: command.viewId,
                 target: command.target,
                 platform: command.platform,
-                // Existing viewers retain this logical view and its event ordering. A new
-                // native page advances that ordering, including controllerChanged publications.
-                state: { navigationGeneration: previous ? previous.state.navigationGeneration + 1 : 0,
-                    ...(currentUrl.success ? { currentUrl: currentUrl.data } : {}), loadingState: 'loading', canGoBack: false, canGoForward: false },
+                state: { navigationGeneration: 0, ...(currentUrl.success ? { currentUrl: currentUrl.data } : {}),
+                    loadingState: 'loading', canGoBack: false, canGoForward: false },
                 targetId: page.targetId,
                 ...(page.sessionId ? { sessionId: page.sessionId } : {}),
                 ...(lifetime ? { captureScoped: true } : {}),
             };
-            boundViews.set(browserViewKey(command), openedView);
-            if (previous?.targetId !== page.targetId) replacedTargetId = previous?.targetId;
-            listenToCdp();
-            emitLifecycle({
-                type: 'bound',
-                browserSessionId: command.browserSessionId,
-                viewId: command.viewId,
-            });
-            if (input.transport.subscribeCdpEvents) {
-                try {
+            attachingTargets.set(page.targetId, openedView);
+            try {
+                listenToCdp();
+                if (input.transport.subscribeCdpEvents) {
                     await input.transport.dispatchBrowserCommand({ ...scope, method: 'Target.setDiscoverTargets', params: { discover: true } });
-                    await observePage(openedView, scope);
-                    scope.signal?.throwIfAborted();
-                } catch {
-                    if (boundViews.get(browserViewKey(command)) === openedView) {
-                        boundViews.delete(browserViewKey(command));
-                        emitLifecycle({ type: 'unbound', browserSessionId: command.browserSessionId, viewId: command.viewId });
-                        releaseCdpListener();
-                    }
-                    await closeUnboundPage(page.targetId);
+                    await bootstrapPage(openedView, scope);
+                }
+                if (disposed || boundViews.get(key) !== previous || scope.signal?.aborted || !attachingTargets.has(page.targetId)) {
                     return cdpFailure(command);
                 }
+            } finally {
+                // A target destroyed during setup no longer needs a close command.
+                if (!attachingTargets.delete(page.targetId) && !disposed) targetToClose = undefined;
             }
-            if (boundViews.get(browserViewKey(command)) !== openedView) return cdpFailure(command);
+            const lateFailure = openObservationFailure(command, 'unknown');
+            if (lateFailure) return lateFailure;
+
+            // Readers keep the original binding until setup succeeds. Base the new
+            // page's ordering on the original's latest published generation.
+            if (previous) openedView.state = { ...openedView.state,
+                navigationGeneration: previous.state.navigationGeneration + 1 + openedView.state.navigationGeneration };
+            previous?.detachLifetime?.();
+            boundViews.set(key, openedView);
+            terminalViews.delete(key);
+            targetToClose = previous?.targetId !== page.targetId ? previous?.targetId : undefined;
             if (lifetime) {
                 const retire = () => {
-                    if (boundViews.get(browserViewKey(command)) !== openedView) return;
+                    if (boundViews.get(key) !== openedView) return;
                     void dispatchBrowserTargetCommand({ kind: 'closeView', commandId: command.commandId,
                         browserSessionId: command.browserSessionId, viewId: command.viewId }, 'Target.closeTarget');
                 };
                 openedView.detachLifetime = () => lifetime.removeEventListener('abort', retire);
                 lifetime.addEventListener('abort', retire, { once: true });
-                if (lifetime.aborted) {
-                    retire();
-                    return cdpFailure(command, 'known');
-                }
             }
+            emitLifecycle({ type: 'bound', browserSessionId: command.browserSessionId, viewId: command.viewId });
             const opened = openedViewEvent(openedView);
             publishEvent(opened);
+            publishEvent(stateEvent(openedView));
+            if (targetToClose) {
+                const replacedTarget = targetToClose;
+                targetToClose = undefined;
+                await closeUnboundPage(replacedTarget);
+            }
+            if (input.transport.subscribeCdpEvents && boundViews.get(key) === openedView && !scope.signal?.aborted) {
+                // A loading dialog can block the renderer until the person answers it through the bound view.
+                await Promise.all([
+                    refreshReadiness(openedView, scope).catch(() => { /* Keep the committed page and its last known readiness. */ }),
+                    refreshHistory(openedView, scope),
+                ]);
+            }
+            if (boundViews.get(key) !== openedView || lifetime?.aborted) return cdpFailure(command);
             return { ...dispatched(command), events: [opened, stateEvent(openedView)] };
         } catch {
             return cdpFailure(command);
         } finally {
-            // Retire the old native target even if setup for the replacement failed.
-            if (replacedTargetId) await closeUnboundPage(replacedTargetId);
+            releaseCdpListener();
+            if (targetToClose) await closeUnboundPage(targetToClose);
         }
     }
 
