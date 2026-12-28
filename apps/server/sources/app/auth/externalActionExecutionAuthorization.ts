@@ -255,7 +255,7 @@ import { db } from "@/storage/db";
 import { readManagedCredentialDeliveryAuthorityInTx, readManagedCredentialDeliverySubmittedAuthorityInTx } from '@/app/machines/managed/credentialDeliveryAdmission';
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { enforceLoginEligibility } from "./enforceLoginEligibility";
-import { hasOtherComputerSignIn, readRestrictedSessionSignInInTx } from "./accountSignIns";
+import { hasOtherComputerSignIn, isRenewedOtherComputerSignInCurrentInTx, readRestrictedSessionSignInInTx } from "./accountSignIns";
 import { narrowCredentialAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 export { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -1567,7 +1567,13 @@ async function isResumedSpawnCredentialCurrentInTx(reader: Tx, binding: External
     }
     if (binding.accountEncryptionMode !== 'e2ee' || !await hasFullGuestSignInAccessInTx(reader, place)) return false;
     const signInId = await readSessionRequesterSignInGrantIdInTx(reader, place);
-    return signInId !== null && Boolean(await auth.isSignedCredentialCurrent(reader, { accountId: binding.accountId,
+    if (!signInId) return false;
+    if (retainedRestrictedSession && binding.sealsRequesterSignIn) {
+        return isRenewedOtherComputerSignInCurrentInTx(reader, {
+            accountId: place.accountId, machineId: place.machineId, signInId, expectedAccountMode: binding.accountEncryptionMode,
+        });
+    }
+    return Boolean(await auth.isSignedCredentialCurrent(reader, { accountId: binding.accountId,
         tokenEpoch: binding.authentication.tokenEpoch, expectedAccountMode: binding.accountEncryptionMode, signInId }));
 }
 

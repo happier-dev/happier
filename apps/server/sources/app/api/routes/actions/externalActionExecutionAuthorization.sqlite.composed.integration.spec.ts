@@ -5696,6 +5696,14 @@ describe("external Action execution authorization", () => {
                 const signOutBeforeLowering = accessClass === 'full' && custodianMode === 'classic E2EE' && installedSignInKind === 'terminal';
                 const socketBefore = await connect();
                 expect(socketBefore).not.toBeNull();
+                if (custodianMode === 'plain' && accessClass === 'full') {
+                    const initialAppSignInId = (await auth.verifyToken(bearer))?.signIn?.id;
+                    if (!initialAppSignInId) throw new Error('Expected the guest App sign-in');
+                    const ended = await app.inject({ method: 'POST', url: ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+                        headers, payload: { signInId: initialAppSignInId } });
+                    expect(ended.statusCode).toBe(200);
+                    expect(await readTeam()).toMatchObject({ ok: true });
+                }
                 if (signOutBeforeLowering) await revokeWork();
                 if (accessClass === 'full') {
                     expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
@@ -5733,6 +5741,45 @@ describe("external Action execution authorization", () => {
                 expect((await signedByMachine('GET', detailPath)).statusCode).toBe(200);
                 expect(await connect()).not.toBeNull();
                 expect((await createOnMachine()).statusCode).toBe(403);
+
+                if (custodianMode === 'plain' && accessClass === 'full') {
+                    const { makeOtherComputerSignIn } = await import('@/testkit/otherComputerSignIn.testkit');
+                    const { openSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+                    const sessionCipher = {
+                        seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey)),
+                        open: async (value: string) => openSessionDataKeyBundleV0(decodeBase64(value), dataKey),
+                    };
+                    const bringSignIn = async (personBearer: string) => {
+                        const token = await makeOtherComputerSignIn(app, personBearer, machineId);
+                        const nextSignInId = (await auth.verifyToken(token))?.signIn?.id;
+                        if (!nextSignInId) throw new Error('Expected the guest computer sign-in');
+                        expect(nextSignInId).not.toBe(workSignInId);
+                        expect(await readTeam()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'principal' });
+                        const sealed = await sealMachineSessionSecretGrantV1({ sessionCipher, randomBytes,
+                            issuer: { homeId, accountId: requester.accountId }, installationXWingPublicKey: shared.installation.publicKey,
+                            subject: { v: 1, kind: 'session', sessionId, machineId, installationId, credential: { kind: 'requesterSignIn' } },
+                            content: { kind: 'requesterSignIn', credentials: { token } } });
+                        const set = await app.inject({ method: 'POST', url: grantsPath,
+                            headers: { authorization: `Bearer ${personBearer}` },
+                            payload: { operation: 'set', sessionId, machineId, installationId, requesterSignInId: nextSignInId, grants: [sealed] } });
+                        expect(set.statusCode, set.body).toBe(200);
+                        expect(set.json()).toMatchObject({ ok: true });
+                        expect((await signedByMachine('GET', detailPath)).statusCode).toBe(200);
+                        expect(await readTeam()).toMatchObject({ ok: true, grants: expect.arrayContaining([sealed]) });
+                        expect(await connect()).not.toBeNull();
+                    };
+
+                    // Full access grants no sign-in by itself. The guest supplies the sealed replacement.
+                    expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                        principal: { kind: 'account', accountId: requester.accountId }, level: 'view', accessClass: 'full' })))
+                        .toMatchObject({ kind: 'saved' });
+                    await bringSignIn(person);
+
+                    // Only the guest's sign-ins change here. Home still checks the original installation.
+                    await auth.signOutEverywhere(requester.accountId);
+                    const nextPerson = await auth.createToken(requester.accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                    await bringSignIn(nextPerson);
+                }
             } finally { await app.close(); }
         });
 

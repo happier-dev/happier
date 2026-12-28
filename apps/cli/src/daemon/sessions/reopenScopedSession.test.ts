@@ -443,7 +443,7 @@ describe('reopening a stopped Session of another person', () => {
 
   it.each([
     ['ends the wait when its signed start is no longer valid', false, 'principal', true],
-    ['keeps waiting for the sign-in their App can bring again', true, 'principal', false],
+    ['ends the wait when the Home refuses a signed start that seals the requester sign-in', true, 'principal', true],
     ['keeps waiting when the Home refuses for another reason', false, 'machine_admission', false],
   ] as const)('%s', async (_name, sealsSignIn, authorizationRefusal, refuses) => {
     const { installationId } = await stopGuestSession({ sealsSignIn });
