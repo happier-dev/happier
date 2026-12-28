@@ -30,11 +30,13 @@ export async function presentCliChoice(prompt: CliChoiceSetupPrompt): Promise<Se
             : prompt.belowSetupFloor
                 ? t('machine.thisComputer.cliChoice.bodyOutdated', { path: prompt.command })
                 : t('machine.thisComputer.cliChoice.body', { path: prompt.command });
-    await Modal.alertAsync(title, body, [
-        keepBlockedBy
-            ? { text: t('machine.thisComputer.cliChoice.notNow'), style: 'cancel' }
-            : { text: t('machine.thisComputer.cliChoice.keep'), style: 'cancel', onPress: () => { answer = 'own'; } },
-        { text: t('machine.thisComputer.cliChoice.manage'), onPress: () => { answer = 'managed'; } },
+    const notNow = { text: t('machine.thisComputer.cliChoice.notNow'), style: 'cancel' as const };
+    const manage = { text: t('machine.thisComputer.cliChoice.manage'), onPress: () => { answer = 'managed'; } };
+    // Two choices sit side by side with the cancel first; three are stacked with it last.
+    await Modal.alertAsync(title, body, keepBlockedBy ? [notNow, manage] : [
+        manage,
+        { text: t('machine.thisComputer.cliChoice.keep'), onPress: () => { answer = 'own'; } },
+        notNow,
     ]);
     return answer;
 }

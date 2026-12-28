@@ -24,8 +24,10 @@ vi.mock('react-native-keyboard-controller', async () => {
 // Resolve the real component graph during collection, outside behavior-test deadlines.
 const { ModalProvider } = await import('./ModalProvider');
 const { Modal } = await import('./ModalManager');
+const { t } = await import('@/text');
 const { motionTokens } = await import('@/components/ui/motion/motionTokens');
 const { promptDaemonUnavailableRetry } = await import('@/utils/errors/daemonUnavailableAlert');
+const { answerThisComputerSetupPrompt } = await import('@/components/systemTasks/thisComputerSetup/answerThisComputerSetupPrompt');
 
 /** The page scrim: the fixed layer under the dialog, one z-step below it. */
 function scrims(): HTMLElement[] {
@@ -148,6 +150,68 @@ it.each([
         });
 
         expect(settled).toHaveBeenCalledExactlyOnceWith(expected);
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});
+
+
+it.each([
+    { action: 'escape', keepBlockedBy: null, choice: null },
+    { action: 'escape', keepBlockedBy: '/opt/happier/bin/happier', choice: null },
+    { action: 'close', keepBlockedBy: null, choice: null },
+    { action: 'keep', keepBlockedBy: null, choice: 'own' },
+    { action: 'manage', keepBlockedBy: null, choice: 'managed' },
+    { action: 'notNow', keepBlockedBy: null, choice: null },
+    { action: 'notNow', keepBlockedBy: '/opt/happier/bin/happier', choice: null },
+] as const)('answers $choice on $action with Keep blocked by $keepBlockedBy', async ({ action, keepBlockedBy, choice }) => {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<ModalProvider><span /></ModalProvider>));
+        const settled = vi.fn();
+        await act(async () => {
+            void answerThisComputerSetupPrompt({
+                kind: 'setup.cliChoice',
+                message: 'Choose a command line',
+                data: {
+                    kind: 'setup.cliChoice',
+                    command: '/usr/local/bin/happier',
+                    version: '0.2.13',
+                    origin: 'npm',
+                    belowSetupFloor: false,
+                    missing: false,
+                    keepBlockedBy,
+                },
+            }).then(settled);
+        });
+        const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+        expect(dialog).not.toBeNull();
+        expect(settled).not.toHaveBeenCalled();
+        // The card opens on itself, not on a choice, so Enter presses none of them.
+        expect(document.activeElement?.closest('[data-testid^="web-modal-button-"]')).toBeNull();
+
+        await act(async () => {
+            if (action === 'escape') {
+                dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+            } else if (action === 'close') {
+                const [scrim] = scrims();
+                expect(scrim).toBeDefined();
+                scrim.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+                scrim.click();
+                expect(settled).not.toHaveBeenCalled();
+                Modal.hideAll();
+            } else {
+                const button = [...dialog.querySelectorAll<HTMLElement>('[data-testid^="web-modal-button-"]')]
+                    .find((element) => element.getAttribute('aria-label') === t(`machine.thisComputer.cliChoice.${action}`));
+                expect(button).toBeDefined();
+                button!.click();
+            }
+        });
+
+        expect(settled).toHaveBeenCalledExactlyOnceWith({ choice });
     } finally {
         await act(async () => root.unmount());
         container.remove();

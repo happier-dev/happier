@@ -207,7 +207,9 @@ describe('answerThisComputerSetupPrompt', () => {
         it('answers managed when the person lets Happier manage the command line', async () => {
             const { respond, title, buttonTexts } = await answerCliChoice(cliChoicePrompt(), 'machine.thisComputer.cliChoice.manage');
             expect(title).toBe('machine.thisComputer.cliChoice.title');
-            expect(buttonTexts).toEqual(['machine.thisComputer.cliChoice.keep', 'machine.thisComputer.cliChoice.manage']);
+            expect(buttonTexts).toEqual([
+                'machine.thisComputer.cliChoice.manage', 'machine.thisComputer.cliChoice.keep', 'machine.thisComputer.cliChoice.notNow',
+            ]);
             expect(modalSpies.confirm).not.toHaveBeenCalled();
             expect(respond).toHaveBeenCalledWith('task-cli', { choice: 'managed' });
         });
