@@ -23,7 +23,7 @@ const messageFields = new Set(['id', 'sessionID', 'role', 'time', 'format', 'sum
 const partBaseFields = new Set(['id', 'sessionID', 'messageID', 'type']);
 const partFields: Readonly<Record<string, readonly string[]>> = {
   text: ['text', 'synthetic', 'ignored', 'time', 'metadata'], tool: ['callID', 'tool', 'state', 'metadata'],
-  reasoning: ['text', 'time', 'metadata'], 'step-start': ['snapshot'], 'step-finish': ['reason', 'snapshot', 'cost', 'tokens'],
+  reasoning: ['text', 'time', 'metadata'], 'step-start': ['snapshot'],
   snapshot: ['snapshot'], patch: ['hash', 'files'], agent: ['name', 'source'], retry: ['attempt', 'error', 'time'],
   compaction: ['auto'], subtask: ['prompt', 'description', 'agent', 'model', 'command'],
 };
@@ -155,9 +155,12 @@ export async function readMessage(
     const base = { id, localId: id, createdAtMs };
     const unknown = () => { partial = true; items.push(unsupported(id, createdAtMs)); };
     if (!record(part) || part.id !== id || part.messageID !== messageId || part.sessionID !== session.id
-      || typeof part.type !== 'string' || !Object.hasOwn(partFields, part.type)
+      || typeof part.type !== 'string') { unknown(); continue; }
+    // Step boundaries have no transcript content. Kilo can add accounting metadata here.
+    if (part.type === 'step-finish') continue;
+    if (!Object.hasOwn(partFields, part.type)
       || Object.keys(part).some(key => !partBaseFields.has(key) && !partFields[String(part.type)]!.includes(key)
-        && !(store.database && key === 'time' && (part.type === 'step-start' || part.type === 'step-finish')))) { unknown(); continue; }
+        && !(store.database && key === 'time' && part.type === 'step-start'))) { unknown(); continue; }
     if (part.type !== 'text' && part.type !== 'tool') continue;
     if (part.type === 'text' && typeof part.text === 'string') {
       if (part.synthetic === true || part.ignored === true) continue;

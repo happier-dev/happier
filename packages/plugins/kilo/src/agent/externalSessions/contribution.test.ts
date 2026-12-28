@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsContribution, AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
+import { AGENT_UNSUPPORTED_CONTENT_TEXT } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ManagedServiceHandle } from '@happier-dev/plugin-sdk/managed-services';
 import { KILO_PLUGIN } from '../../manifest.js';
 
@@ -128,6 +129,9 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
     try {
       db.exec('PRAGMA journal_mode = WAL');
       db.exec(await readFile(new URL('./__fixtures__/kilo-sqlite-7.8.40-initial.sql', import.meta.url), 'utf8'));
+      // Kilo 7.11.3 adds numeric metrics to the step-finish record.
+      db.prepare(`UPDATE part SET data = json_set(data, '$.metrics', json(?))
+        WHERE json_extract(data, '$.type') = 'step-finish'`).run(JSON.stringify({ total: 17 }));
       const { reader, request } = await registeredReader(root);
       const initial = await reader.listCandidates({ ...request, searchTarget: 'content', searchTerm: 'Reader capture question 1' });
       expect(initial).toMatchObject({ ok: true, value: { contentCoverage: 'complete',
@@ -146,6 +150,7 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
       ], hasMore: false } });
       if (!page.ok || !page.value.tailCursor) throw new Error('Current Kilo session had no tail cursor');
       expect(page.value.truncated).toBeFalsy();
+      expect(page.value.diagnostics).toBeUndefined();
       db.exec(await readFile(new URL('./__fixtures__/kilo-sqlite-7.8.40-append.sql', import.meta.url), 'utf8'));
       const follow = await reader.readAfterTranscript({ ...session, cursor: page.value.tailCursor });
       expect(follow).toMatchObject({ ok: true, value: { outcome: 'advanced', items: [
@@ -160,6 +165,16 @@ describe('registered Kilo 7.8.40 SQLite history', () => {
       );
       expect(await reader.readAfterTranscript({ ...session, cursor: follow.value.nextCursor }))
         .toMatchObject({ ok: true, value: { outcome: 'source_replaced' } });
+      db.exec(`UPDATE part SET data = json_set(data, '$.type', 'future-part')
+        WHERE json_type(data, '$.metrics') IS NOT NULL`);
+      expect(await reader.pageTranscript({ ...session, direction: 'older' })).toMatchObject({ ok: true, value: {
+        truncated: true,
+        diagnostics: [{ code: 'unsupported_record', severity: 'required' }],
+        items: expect.arrayContaining([
+          { id: expect.any(String), localId: expect.any(String), createdAtMs: expect.any(Number), messageRole: 'agent',
+            raw: { role: 'agent', content: { type: 'acp', agentId: 'kilo', data: { type: 'message', message: AGENT_UNSUPPORTED_CONTENT_TEXT } } } },
+        ]),
+      } });
     } finally { db.close(); }
   });
 });
