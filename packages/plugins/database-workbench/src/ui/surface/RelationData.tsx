@@ -418,9 +418,9 @@ function isTooLongToEdit(cell: DatabaseCellV1 | undefined): boolean {
   return (cell?.type === 'text' || cell?.type === 'json') && cell.value.length > HAPPIER_DRAWN_TEXT_CHARACTERS;
 }
 
-/** A whole text, number, true/false, time or JSON value edits in its row; binary and cut values are only read here. */
+/** Generated columns and binary or partial values are read-only in Browse. */
 function isEditableCell(column: PageColumn | undefined, cell: DatabaseCellV1 | undefined): boolean {
-  return column !== undefined && column.kind !== 'bytes'
+  return column !== undefined && !column.generated && column.kind !== 'bytes'
     && cell !== undefined && cell.type !== 'partial' && cell.type !== 'binary';
 }
 

@@ -4743,10 +4743,11 @@ describe('Database workbench surfaces', () => {
 
   it('edits a number, refuses text that is not one, and says which values are only read', async () => {
     const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1280);
-    const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const writable = { ...descriptor, engine: 'sqlite' as const, access: { canRead: true, canWrite: true } };
     const daemon = daemonAnswers([writable], true);
+    const total = { name: 'total', nativeType: 'INTEGER', semanticType: 'integer', nullable: true } as const;
     const extra = [{ name: 'amount', nativeType: 'int4', semanticType: 'integer', nullable: true }, { name: 'paid', nativeType: 'bool', semanticType: 'boolean', nullable: false },
-      { name: 'attachment', nativeType: 'bytea', semanticType: 'binary', nullable: true }];
+      total, { name: 'attachment', nativeType: 'bytea', semanticType: 'binary', nullable: true }];
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'typed-values', mountNonce: 'typed-values' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
@@ -4760,11 +4761,19 @@ describe('Database workbench surfaces', () => {
         },
       }),
       handlers: { ...connectionResourceHandlers(writable), async executeAction(request) {
+        if (request.action === databaseActionLocalIdV1(DATABASE_STRUCTURE_READ_ACTION_ID_V1)) {
+          const result = DatabaseOperationResultV1Schema.parse(await daemon(request));
+          if (!result.ok || result.operation !== 'relation.structure') throw new Error('Expected structure');
+          return projectNativeJsonValueForTransport({ ...result, structure: {
+            ...result.structure, columns: [...result.structure.columns, { ...total, generated: true }],
+          } });
+        }
         if (request.action !== databaseActionLocalIdV1(DATABASE_ROWS_READ_ACTION_ID_V1)) return daemon(request);
         return projectNativeJsonValueForTransport({ ok: true, operation: 'rows.read', result: {
           columns: [{ name: 'id', nativeType: 'int8', semanticType: 'integer', nullable: false }, ...extra],
           rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] }, cells: [
-            { type: 'integer', value: '48212' }, { type: 'integer', value: '49900' }, { type: 'boolean', value: false }, { type: 'binary', encoding: 'base64', value: 'AP8Q' }] }],
+            { type: 'integer', value: '48212' }, { type: 'integer', value: '49900' }, { type: 'boolean', value: false }, { type: 'integer', value: '49910' },
+            { type: 'binary', encoding: 'base64', value: 'AP8Q' }] }],
           estimate: '1', completeness: { complete: true },
         } });
       } },
@@ -4780,8 +4789,15 @@ describe('Database workbench surfaces', () => {
       await act(async () => { row!.focus(); });
       await key('ArrowRight');
       await key('ArrowRight');
+      await key('ArrowRight');
       await key('F2');
       await settle(20);
+      expect.soft(await fixture.queryByRole('textbox', { name: 'amount' })).toBeUndefined();
+      await key('ArrowLeft');
+      await key('F2');
+      await settle(20);
+      expect.soft(await fixture.queryByRole('textbox', { name: 'total' })).toBeUndefined();
+      expect(document.body.textContent).toContain('49,910');
       const paid = document.querySelector('[role="radiogroup"][aria-label="paid"] [role="radio"][aria-checked="true"]');
       expect(paid).not.toBeNull();
       expect(document.activeElement, 'F2 focuses the selected boolean editor').toBe(paid);
