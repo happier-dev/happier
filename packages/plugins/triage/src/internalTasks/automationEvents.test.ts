@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import { PluginEventAutomationSetupResultV1Schema, type HostEvents } from '@happier-dev/plugin-sdk/events';
@@ -86,9 +86,11 @@ async function observeFixture(eventId: string) {
       filter: null, maximumObservationAgeMs: null,
     };
     let changed: ((event: { payload: unknown }) => Promise<void>) | undefined;
+    let reconnected: typeof changed;
     const host = {
       subscribe(target: { eventId: string }, listener: typeof changed) {
         if (target.eventId === '@happier/account/entities-invalidated') changed = listener;
+        if (target.eventId === '@happier/automation/event-sources-invalidated') reconnected = listener;
         return { dispose() {} };
       },
     } as HostEvents;
@@ -106,6 +108,8 @@ async function observeFixture(eventId: string) {
     return {
       ...f, observe,
       notify: (...keys: string[]) => changed?.({ payload: { entityIds: [], accountKvChanges: [{ keys }] } }),
+      full: () => changed?.({ payload: { entityIds: [], accountKvChanges: [{ full: true }] } }),
+      reconnect: () => reconnected?.({ payload: { reason: 'reconnect' } }),
       dispose: async () => { subscription.dispose(); await f.dispose(); },
     };
   } catch (error) {
@@ -144,6 +148,21 @@ describe('Task event source', () => {
       expect(f.reads.filter(selection => selection === null)).toHaveLength(1);
       expect(f.reads.every(selection => selection === null || selection.length === 1)).toBe(true);
     } finally { await f.dispose(); }
+  });
+
+  it.each(['reconnect', 'full'] as const)('reports a new Ready Task once after %s', async hint => {
+    const f = await observeFixture('task-ready');
+    try {
+      vi.setSystemTime(Date.now() + 1_000);
+      await f.create('baseline-task', { title: 'Initial inventory' });
+      expect(await f.observe()).toEqual([]);
+      await f.create('new-task', { title: 'New item' });
+      await f[hint]();
+      expect(await f.observe()).toMatchObject([{ payload: { task: { ownerAccountId: scope.accountId, taskId: 'new-task' } } }]);
+      await f[hint]();
+      expect(await f.observe()).toEqual([]);
+      expect(f.reads).toEqual([null, null, null]);
+    } finally { vi.useRealTimers(); await f.dispose(); }
   });
 
   it('reports a Task becoming Ready after its blocker completes without rereading the inventory', async () => {

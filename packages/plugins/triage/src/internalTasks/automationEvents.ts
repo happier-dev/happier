@@ -270,7 +270,7 @@ export function createTaskEventSourceAdapter(
           const previous = updateReadinessIndex(state.readiness, item.id, { task: item, ownerAccountId });
           if (item.readiness?.ready) {
             if (previous === false) fact = { occurredAt: receivedAt, version: item.version ?? 0 };
-            else if (!full && previous === undefined && item.createdAt > config.observingSince) {
+            else if (accountId !== undefined && previous === undefined && item.createdAt > config.observingSince) {
               fact = { occurredAt: item.createdAt, version: item.version ?? 0 };
             }
           }
