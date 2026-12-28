@@ -61,6 +61,7 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
                 focus: () => { if (editorBoundary.ready) editorBoundary.focused = true; },
                 getValue: () => editorBoundary.pendingValue ?? value.current,
                 replaceDocumentIfCurrent: async edit => {
+                    if (latestProps.current.readOnly) return { ok: false, code: 'unavailable' };
                     if (editorBoundary.rejectFlush) throw new Error('snapshot_unconfirmed');
                     if (editorBoundary.pendingValue !== null) {
                         value.current = editorBoundary.pendingValue;
@@ -96,6 +97,8 @@ vi.mock('@/components/ui/code/editor/CodeEditor', async () => {
                 },
             }), []);
             return React.createElement('CodeEditor', { testID: props.testID, value: props.value, language: props.language, onReady: props.onReady, onChangeText: (next: string) => {
+                // Every platform engine drops typing while it is read-only.
+                if (props.readOnly) return;
                 value.current = next;
                 props.onChange(next);
             } });
@@ -495,6 +498,53 @@ describe('ArtifactEditor', () => {
         await screen.unmount();
     });
 
+    it.each(['new', 'edit'] as const)('takes no typing or agent edit while a save runs, and gives the text back after a refusal (%s)', async mode => {
+        const serverId = await restoreEditorHome('https://artifact-editor-held-save.test');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { createCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
+        const header = { kind: 'artifact.legacy' as const, title: 'Opening' };
+        const { sync } = await import('@/sync/sync');
+        const id = mode === 'edit' ? await sync.createArtifactWithHeader(header, 'Opening body') : null;
+        const opening: DecryptedArtifact | null = id === null ? null : { id, title: 'Opening', isDecrypted: true, header, rawHeader: header,
+            body: 'Opening body', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            ownerAccountId: 'owner', access: 'owner', storageMode: 'plain' };
+        navigation.pathname = id === null ? '/artifacts/new' : `/artifacts/edit/${id}`;
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReadContext() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const screen = await renderMountedCurrentUiContext(<><ReadContext /><ArtifactEditor artifact={opening} mode={mode} /></>);
+        const current = reader as ReturnType<typeof useOptionalCurrentUiContextReader>;
+        if (!current) throw new Error('Expected the mounted context reader');
+        const port = createCurrentUiContextVoiceToolPort({ reader: current, invocationSurface: 'agent', readProjection: () => null, readNavigationBinding: () => null });
+        const body = () => screen.findHostByTestId('artifact-editor:body:source');
+        const title = () => screen.findHostByTestId('artifact-editor:title');
+        await act(async () => { changeTextTestInstance(title(), 'Title A'); changeTextTestInstance(body(), 'Text A'); });
+        const recordPin = current.readCurrentRecordRef?.() ?? undefined;
+        const editId = current.readCurrentUiContext(recordPin)?.commands.find(item => item.title === 'common.edit')?.id;
+        if (!editId) throw new Error('Missing editor Edit command');
+
+        const answer = createDeferred<void>();
+        const path = id === null ? '/v1/artifacts' : `/v1/artifacts/${id}`;
+        homes.answer(serverId, `POST ${path}`, { status: 413, respondAfter: answer.promise,
+            body: { error: 'quota_exceeded', budget: 'document', limitBytes: 1, usedBytes: 10 } });
+        await act(async () => { screen.pressByTestId('artifact-editor:save'); });
+        await vi.waitFor(() => expect(homes.requestsFor(path).some(request => request.method === 'POST')).toBe(true));
+        // Anything taken now would be missing from the document that is being saved.
+        expect(title()?.props.editable).toBe(false);
+        await act(async () => { changeTextTestInstance(body(), 'Text A and B'); });
+        expect(body()?.props.value).toBe('Text A');
+        await act(async () => expect(await port.invokeCurrentUiCommand!({ commandId: editId, recordPin,
+            input: { expectedText: 'Text A', replacement: 'Agent text' } })).toMatchObject({ ok: false, errorCode: 'document_saving' }));
+        expect(body()?.props.value).toBe('Text A');
+
+        await act(async () => { answer.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('artifact-editor:quota')).not.toBeNull());
+        expect(title()?.props).toMatchObject({ value: 'Title A', editable: true });
+        await act(async () => { changeTextTestInstance(body(), 'Text A and B'); });
+        expect(body()?.props.value).toBe('Text A and B');
+        await screen.unmount();
+    });
+
     it('focuses a new document when its engine becomes ready without taking focus back on a later ready event', async () => {
         await restoreEditorHome('https://artifact-editor-focus.test');
         getStorage().setState({ settings: { ...getStorage().getState().settings, markdownDefaultEditMode: 'raw' } });
@@ -626,6 +676,8 @@ describe('ArtifactEditor', () => {
         expect(homes.artifacts(serverId).readPlainBody(stored[0]!.id)).toBe('Saved document');
         expect(navigation.replace).toHaveBeenCalledWith(`/artifacts/${stored[0]!.id}`);
         expect(close).not.toHaveBeenCalled();
+        // The page is on its way out: a late key has no document to go to.
+        expect(screen.findHostByTestId('artifact-editor:title')?.props.editable).toBe(false);
         await screen.unmount();
     });
 

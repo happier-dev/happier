@@ -62,7 +62,9 @@ export function ArtifactEditor(props: Readonly<{
     const [body, setBody] = React.useState(typeof artifact?.body === 'string' ? artifact.body : '');
     const bodyRef = React.useRef(body);
     bodyRef.current = body;
+    // While a save runs nothing else may change the document, or the change would be missing from what was saved.
     const [saving, setSaving] = React.useState(false);
+    const savingRef = React.useRef(false);
     const [quota, setQuota] = React.useState<ArtifactQuota | null>(null);
     const [conflict, setConflict] = React.useState(false);
     const editorRef = React.useRef<TextEditorHandle | null>(null);
@@ -102,6 +104,7 @@ export function ArtifactEditor(props: Readonly<{
                     if (!edit.success) return { ok: false, code: 'denied', errorCode: 'invalid_parameters' };
                     const editor = editorRef.current;
                     if (!editor?.replaceDocumentIfCurrent || signal.aborted) return unavailable();
+                    if (savingRef.current) return { ok: false, code: 'denied', errorCode: 'document_saving' };
                     const effect = await editor.replaceDocumentIfCurrent(edit.data);
                     if (!effect.ok) return refused(effect.code);
                     if (effect.before !== effect.after) {
@@ -129,7 +132,7 @@ export function ArtifactEditor(props: Readonly<{
         const editor = editorRef.current;
         const current = agentEditRef.current;
         if (offeredEdit && current?.edit !== offeredEdit) return 'stale';
-        if (!editor?.replaceDocumentIfCurrent || !current || current.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable';
+        if (!editor?.replaceDocumentIfCurrent || savingRef.current || !current || current.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable';
         const { edit } = current;
         const effect = await editor.replaceDocumentIfCurrent(direction === 'undo'
             ? { expectedText: edit.after, replacement: edit.before }
@@ -178,12 +181,16 @@ export function ArtifactEditor(props: Readonly<{
     }, [draftChanged, title]);
 
     const save = React.useCallback(async () => {
-        if (saving) return false;
-        setSaving(true);
+        if (savingRef.current) return false;
+        savingRef.current = true;
         setQuota(null);
+        let saved = false;
         try {
-            // The editor may still hold a debounced keystroke: save only a confirmed value.
+            // The editor may still hold a debounced keystroke: save only a confirmed value. A native editor starts
+            // over from that value when it is locked, so it is locked after it.
             await editorRef.current?.flushPendingChange();
+            setSaving(true);
+            const title = titleRef.current;
             const body = editorRef.current?.getValue() ?? bodyRef.current;
             if (!draftChanged(title, body)) return false;
             if (!title.trim() && !body) {
@@ -208,6 +215,7 @@ export function ArtifactEditor(props: Readonly<{
                 alertActionFailure(presentArtifactActionFailure(outcome.failure, mode === 'new' ? t('artifacts.createError') : t('artifacts.updateError')));
                 return false;
             }
+            saved = true;
             ignoreRef.current = true;
             isDirtyRef.current = false;
             if (mode === 'new') {
@@ -219,9 +227,10 @@ export function ArtifactEditor(props: Readonly<{
                 resolveActionExecutionErrorMessage(failure, mode === 'new' ? t('artifacts.createError') : t('artifacts.updateError')));
             return false;
         } finally {
-            setSaving(false);
+            // A saved page is on its way out and stays closed for typing.
+            if (!saved) { savingRef.current = false; setSaving(false); }
         }
-    }, [opening, draftChanged, draftId, client, mode, router, saving, scope, title]);
+    }, [opening, draftChanged, draftId, client, mode, router, scope]);
 
     const leave = React.useCallback(() => {
         safeRouterBack({ router, fallbackHref: '/artifacts' });
@@ -272,6 +281,7 @@ export function ArtifactEditor(props: Readonly<{
                     placeholder: t('artifacts.untitled'),
                     accessibilityLabel: t('artifacts.titlePlaceholder'),
                     onChangeText: setTitle,
+                    editable: !saving,
                     testID: 'artifact-editor:title',
                 }}
                 primaryAction={{ title: t('artifacts.save'), onPress: save, disabled: !changed, loading: saving, testID: 'artifact-editor:save' }}
@@ -295,6 +305,7 @@ export function ArtifactEditor(props: Readonly<{
                             accessibilityLabel={contextLabel}
                             language={isArtifactHtmlHeaderV1(opening?.rawHeader ?? opening?.header) ? 'html' : 'markdown'}
                             onChange={setBody}
+                            readOnly={saving}
                             editorRef={editorRef}
                             onReady={focusNewDocument}
                             presentation="canvas"
