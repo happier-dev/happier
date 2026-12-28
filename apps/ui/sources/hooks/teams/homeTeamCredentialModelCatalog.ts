@@ -1,4 +1,4 @@
-import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, teamDirectoryQueryKeyV1, mergeTeamCredentialCatalogResourcesV1, type TeamAddressV1, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
+import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, mergeTeamCredentialCatalogResourcesV1, type TeamAddressV1, type TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol/teams';
 import type { PlannedSessionTeamCredentialContextV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { TeamCredentialProviderApplicationQueryV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
 import { resolveAccountAgentTeamCredentialDemand, type ProviderDeclarationContext } from '@/providers/catalog/accountProviderDeclarations';
@@ -6,8 +6,8 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { storage } from '@/sync/domains/state/storage';
-import { refreshTeamsDirectory, refreshTeamCredentialResourceCatalog } from '@/sync/engine/teams/teamsDirectoryEngine';
-import { getTeamsDirectorySnapshot, getTeamCredentialResourceCatalogSnapshot } from '@/sync/store/teams/teamsSnapshots';
+import { loadCompleteTeamsDirectory, refreshTeamCredentialResourceCatalog } from '@/sync/engine/teams/teamsDirectoryEngine';
+import { isCompleteTeamsDirectorySnapshot, getTeamCredentialResourceCatalogSnapshot } from '@/sync/store/teams/teamsSnapshots';
 import type { TeamCredentialResourceStatus, TeamCredentialResourceStatusByKey } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 
@@ -88,11 +88,8 @@ export async function loadHomeTeamCredentialModelCatalog(input: Readonly<{
         current: admission?.state === 'disabled' || admission?.state === 'unsupported',
     };
     const query = { v: 1 as const, scope: 'member' as const, archived: 'active' as const, limit: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1 };
-    const queryKey = teamDirectoryQueryKeyV1(query);
-    const held = getTeamsDirectorySnapshot(input.scope, queryKey);
-    if (held?.status !== 'ready' || held.stale) await refreshTeamsDirectory(input.scope, query);
+    const directory = await loadCompleteTeamsDirectory(input.scope, query, input.signal);
     input.assertCurrent();
-    const directory = getTeamsDirectorySnapshot(input.scope, queryKey);
     const demand = resolveAccountAgentTeamCredentialDemand(input.agentTargetKey, input.declarationContext);
     const applications: readonly (TeamCredentialProviderApplicationQueryV1 | undefined)[] = [undefined, ...demand.applications];
     const targets = (directory?.data ?? []).flatMap(team => applications.map(application =>
@@ -109,5 +106,5 @@ export async function loadHomeTeamCredentialModelCatalog(input: Readonly<{
         directory?.error?.kind === 'unreachable');
     for (const team of directory?.data ?? []) teamNameById[team.id] = team.name;
     return { ...projected, teamNameById,
-        current: projected.current && directory?.status === 'ready' && !directory.stale && demand.requirements !== null };
+        current: projected.current && isCompleteTeamsDirectorySnapshot(directory) && demand.requirements !== null };
 }

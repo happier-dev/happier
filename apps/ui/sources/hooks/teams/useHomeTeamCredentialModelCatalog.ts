@@ -99,7 +99,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const demand = React.useMemo(() => input.agentTargetKey
         ? resolveAccountAgentTeamCredentialDemand(input.agentTargetKey, declarationContext) : null,
     [input.agentTargetKey, declarationContext]);
-    const directory = useTeamsDirectory({ enabled: enabled && serverId !== '', serverIds: serverId ? [serverId] : [] });
+    const directory = useTeamsDirectory({ enabled: enabled && serverId !== '', serverIds: serverId ? [serverId] : [], requireComplete: true });
     const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId);
     const scope = directory.scopes.find((candidate) => candidate.serverId === scopeServerId) ?? null;
     // Team loaders accept canonical Home addresses, not device-local route aliases.

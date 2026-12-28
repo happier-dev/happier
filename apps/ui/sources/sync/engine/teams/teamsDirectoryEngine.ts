@@ -94,6 +94,7 @@ import {
     invalidateTeamSnapshot,
     invalidateTeamsDirectorySnapshot,
     retireTeamsDirectorySnapshot,
+    subscribeTeamsSnapshots,
     invalidateTeamsSnapshotsForServer,
 } from '@/sync/store/teams/teamsSnapshots';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
@@ -366,12 +367,61 @@ export async function refreshTeamSharedResourcesSummary(target: Readonly<{
  * page twice — and is not a second freshness policy.
  */
 const paginating = new Set<string>();
+const directoryContinuations = new Map<string, Promise<void>>();
 
 export function observeTeamsDirectory(
     scope: ServerAccountScope,
     input: TeamsListInputV1,
+    options?: Readonly<{ requireComplete: boolean }>,
 ): () => void {
-    return loader.observe(targetFor(scope, input));
+    const target = targetFor(scope, input);
+    const release = loader.observe(target);
+    if (!options?.requireComplete) return release;
+
+    let released = false;
+    let advancing = false;
+    const advance = () => {
+        if (advancing) return;
+        advancing = true;
+        void loadRemainingTeamsDirectory(target, () => released).finally(() => { advancing = false; });
+    };
+    const unsubscribe = subscribeTeamsSnapshots(advance, { scopes: [scope], slices: ['directory'] });
+    advance();
+    return () => {
+        released = true;
+        unsubscribe();
+        release();
+    };
+}
+
+/** A finite catalog read shares the same membership sequence as mounted consumers. */
+export async function loadCompleteTeamsDirectory(
+    scope: ServerAccountScope,
+    input: TeamsListInputV1,
+    signal?: AbortSignal,
+) {
+    signal?.throwIfAborted();
+    const target = targetFor(scope, input);
+    const release = loader.observe(target);
+    try {
+        await loader.readIfNeeded(target, signal);
+        const snapshot = await loadRemainingTeamsDirectory(target, () => signal?.aborted === true);
+        signal?.throwIfAborted();
+        return snapshot;
+    } finally {
+        release();
+    }
+}
+
+async function loadRemainingTeamsDirectory(target: TeamsDirectoryTarget, cancelled: () => boolean) {
+    let snapshot = getTeamsDirectorySnapshot(target.scope, target.queryKey);
+    while (!cancelled() && snapshot?.status === 'ready' && !snapshot.stale && snapshot.nextCursor !== null) {
+        const cursor = snapshot.nextCursor;
+        await readTeamsDirectoryContinuation(target, cursor);
+        snapshot = getTeamsDirectorySnapshot(target.scope, target.queryKey);
+        if (snapshot?.nextCursor === cursor) break;
+    }
+    return snapshot;
 }
 
 export async function refreshTeamsDirectory(
@@ -403,8 +453,7 @@ export async function invalidateTeam(scope: ServerAccountScope, address: TeamAdd
 }
 
 /**
- * Continues the sequence. It is a no-op when the Home reported no further page
- * or when a continuation is already in flight.
+ * Continues the sequence once, joining an in-flight read of the same sequence.
  */
 export async function loadMoreTeamsDirectory(
     scope: ServerAccountScope,
@@ -413,37 +462,45 @@ export async function loadMoreTeamsDirectory(
     const target = targetFor(scope, input);
     const current = getTeamsDirectorySnapshot(scope, target.queryKey);
     const cursor = current?.nextCursor ?? null;
-    if (!cursor || paginating.has(target.key)) return;
+    if (cursor) await readTeamsDirectoryContinuation(target, cursor);
+}
 
-    paginating.add(target.key);
-    try {
-        await loader.readContinuation(target, async signal => {
-            const result = await runTeamAction({ scope, actionId: 'teams.list', input: { ...input, cursor },
-                parse: value => TeamsPageV1Schema.parse(value), signal });
-            if (signal.aborted) return;
-            // A refresh may have replaced this sequence, even when its cursor repeats.
-            if ((getTeamsDirectorySnapshot(scope, target.queryKey)?.nextCursor ?? null) !== cursor) return;
+function readTeamsDirectoryContinuation(
+    target: TeamsDirectoryTarget,
+    cursor: string,
+): Promise<void> {
+    const pending = directoryContinuations.get(target.key);
+    if (pending) return pending;
 
-            if (result.kind === 'succeeded') {
-                applyTeamsDirectoryPage({
-                    scope,
-                    queryKey: target.queryKey,
-                    items: result.value.items,
-                    nextCursor: result.value.nextCursor,
-                    observedAt: Date.now(),
-                    append: true,
-                });
-                return;
-            }
-            applyTeamsDirectoryFailure({
+    const { scope, input, queryKey } = target;
+    const forget = () => { if (directoryContinuations.get(target.key) === read) directoryContinuations.delete(target.key); };
+    const read = loader.readContinuation(target, async signal => {
+        signal.addEventListener('abort', forget, { once: true });
+        const result = await runTeamAction({ scope, actionId: 'teams.list', input: { ...input, cursor },
+            parse: value => TeamsPageV1Schema.parse(value), signal });
+        if (signal.aborted) return;
+        // A refresh may have replaced this sequence.
+        if ((getTeamsDirectorySnapshot(scope, queryKey)?.nextCursor ?? null) !== cursor) return;
+
+        if (result.kind === 'succeeded') {
+            applyTeamsDirectoryPage({
                 scope,
-                queryKey: target.queryKey,
-                error: toSnapshotError(result.failure),
+                queryKey,
+                items: result.value.items,
+                nextCursor: result.value.nextCursor,
+                observedAt: Date.now(),
+                append: true,
             });
+            return;
+        }
+        applyTeamsDirectoryFailure({
+            scope,
+            queryKey,
+            error: toSnapshotError(result.failure),
         });
-    } finally {
-        paginating.delete(target.key);
-    }
+    }).finally(forget);
+    directoryContinuations.set(target.key, read);
+    return read;
 }
 
 /**
@@ -1285,4 +1342,5 @@ export function resetTeamsDirectoryEngineForTests(): void {
     credentialResourceLoader.resetForTests();
     credentialResourceCatalogLoader.resetForTests();
     paginating.clear();
+    directoryContinuations.clear();
 }

@@ -56,6 +56,55 @@ afterEach(async () => {
 });
 
 describe('Account-scoped Team credential catalog demand', () => {
+    it('completes membership paging for the mounted picker and retains known rows on a failed page', async () => {
+        const serverId = await home.addHome({ name: 'Team catalog', serverUrl: 'https://team-paging.example.test',
+            accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });
+        const memberships = '/v1/teams/list';
+        const firstPage = Array.from({ length: 50 }, (_, index) => teamSummaryFixture({ id: `team-${index}` }));
+        const pageTwo = createDeferred<void>();
+        let fail = true;
+        home.answer(serverId, memberships, { select: input => {
+            if (typeof input !== 'object' || input === null || !('cursor' in input) || input.cursor === null) {
+                return { body: { items: firstPage, nextCursor: 'page-two' } };
+            }
+            return fail
+                ? { status: 503, body: { error: 'temporarily_unavailable' } }
+                : { body: { items: [teamSummaryFixture({ id: 'later-team' })], nextCursor: null } };
+        }, respondAfter: pageTwo.promise });
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'later-source', teamId: 'later-team', displayName: teamCredentialDisplayNameFixture('Shared source'),
+            resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+            directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
+            connectedServiceSelections: [], sourcePresentation: { kind: 'connected_service',
+                service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }, providerModels: [],
+        });
+        home.answer(serverId, DISCOVER, { select: input => ({
+            body: { resources: typeof input === 'object' && input !== null && 'teamIds' in input && Array.isArray(input.teamIds) && input.teamIds.includes('later-team') ? [resource] : [],
+                nextCursor: null, failures: [] },
+        }) });
+        const rendered = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId, enabled: true }));
+        try {
+            expect(rendered.getCurrent().current).toBe(false);
+            await act(async () => { pageTwo.resolve(); });
+            await waitForHomeGovernance(() => expect(home.requestsFor(memberships)).toHaveLength(2));
+            await waitForHomeGovernance(() => {
+                expect(rendered.getCurrent().condition?.retryable).toBe(true);
+                expect(Object.keys(rendered.getCurrent().teamNameById)).toHaveLength(50);
+            });
+            expect(rendered.getCurrent().current).toBe(false);
+            expect(home.requestsFor(memberships)).toHaveLength(2);
+            fail = false;
+            await act(async () => { await rendered.getCurrent().reload(); });
+            await waitForHomeGovernance(() => {
+                expect(rendered.getCurrent().current).toBe(true);
+                expect(rendered.getCurrent().resources).toEqual([resource]);
+            });
+        } finally {
+            await act(async () => { pageTwo.resolve(); });
+            await rendered.unmount();
+        }
+    });
+
     it('exposes a failed catalog through the shared picker probe and recovers through its refresh', async () => {
         const serverId = await home.addHome({ name: 'Failed Team catalog', serverUrl: 'https://failed-team-catalog.example.test',
             accountId: 'recipient', teamsEnabled: true, credentialResourcesEnabled: true });

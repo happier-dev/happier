@@ -201,7 +201,10 @@ async function projectVoiceToolProviderModels(params: Readonly<{
     const declarationContext = providerDeclarationContext(params.machineId, declarations?.pluginProjectionV2);
     const teamCatalog = await loadHomeTeamCredentialModelCatalog({ scope, agentTargetKey: params.agentTargetKey,
       machineId: params.machineId, declarationContext, assertCurrent: context.assertCurrent });
-    if (!providersEnabled && teamCatalog.resources.length === 0) return params.base;
+    const refreshError = params.base.refreshError === true || !teamCatalog.current;
+    if (!providersEnabled && teamCatalog.resources.length === 0) {
+      return refreshError ? { ...params.base, refreshError: true } : params.base;
+    }
     const projection = await describeProviderModels({
       machineId: params.machineId,
       serverId: params.serverId,
@@ -278,7 +281,7 @@ async function projectVoiceToolProviderModels(params: Readonly<{
       items,
       supportsFreeform: params.base.supportsFreeform || supportsProviderFreeform,
       source: params.base.source,
-      ...(params.base.refreshError ? { refreshError: true as const } : {}),
+      ...(refreshError ? { refreshError: true as const } : {}),
       ...(params.base.failureCause ? { failureCause: params.base.failureCause } : {}),
       ...(!hasProviderModels && params.base.unavailable === true ? { unavailable: true as const } : {}),
     };

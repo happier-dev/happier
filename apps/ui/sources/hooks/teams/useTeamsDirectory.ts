@@ -30,6 +30,7 @@ import { readSettingWithPreview } from '@/sync/store/settingsPreview';
 import {
     getTeamsDirectorySnapshot,
     getTeamsDirectorySnapshotsSelectionKey,
+    isCompleteTeamsDirectorySnapshot,
     subscribeTeamsSnapshots,
     type TeamsDirectorySnapshot,
 } from '@/sync/store/teams/teamsSnapshots';
@@ -85,13 +86,15 @@ export function readCompleteActiveMemberTeamsDirectory(scope: ServerAccountScope
     if (home?.state !== 'capable') return null;
 
     const snapshot = getTeamsDirectorySnapshot(scope, teamDirectoryQueryKeyV1(directoryInput('member', 'active')));
-    return snapshot?.status === 'ready' && !snapshot.stale && snapshot.nextCursor === null ? snapshot.data : null;
+    return isCompleteTeamsDirectorySnapshot(snapshot) ? snapshot?.data ?? null : null;
 }
 
 export function useTeamsDirectory(options?: Readonly<{
     /** `all` observes both protocol sequences, each with its own cursor. */
     archived?: TeamsListInputV1['archived'] | 'all';
     enabled?: boolean;
+    /** Observe all pages for consumers that need every membership. */
+    requireComplete?: boolean;
     /**
      * `member` is what a person's own Teams destination asks for. `administered`
      * is the explicit Home-governance scope a Home administrator with
@@ -110,6 +113,7 @@ export function useTeamsDirectory(options?: Readonly<{
 }>): TeamsDirectoryBinding {
     const enabled = options?.enabled ?? true;
     const archived = options?.archived ?? 'active';
+    const requireComplete = options?.requireComplete ?? false;
     const scope = options?.scope ?? 'member';
     const admission = useTeamsSettingsAdmission({
         enabled,
@@ -161,13 +165,13 @@ export function useTeamsDirectory(options?: Readonly<{
     const scopesKey = serverAccountScopeListKey(scopes);
     React.useEffect(() => {
         if (!enabled) return;
-        const releases = scopes.flatMap((scope) => inputs.map((input) => observeTeamsDirectory(scope, input)));
+        const releases = scopes.flatMap((scope) => inputs.map((input) => observeTeamsDirectory(scope, input, { requireComplete })));
         return () => {
             for (const release of releases) release();
         };
         // `scopesKey` is the identity of the observed Home/Account set.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [enabled, inputs, scopesKey]);
+    }, [enabled, inputs, requireComplete, scopesKey]);
 
     const getSnapshots = React.useCallback(() => {
         const byServerId: Record<string, readonly (TeamsDirectorySnapshot | undefined)[]> = {};
@@ -222,13 +226,14 @@ export function useTeamsDirectory(options?: Readonly<{
             homes,
             homeNamesByServerId,
             snapshotsByServerId: getSnapshots(),
+            requireComplete,
             }, previousState.current);
             previousState.current = next;
             return next;
         },
         // `snapshotsVersion` is the store's change signal for the observed keys.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [homes, homeNamesByServerId, getSnapshots, snapshotsVersion],
+        [homes, homeNamesByServerId, getSnapshots, requireComplete, snapshotsVersion],
     );
 
     const hasMore = React.useMemo(

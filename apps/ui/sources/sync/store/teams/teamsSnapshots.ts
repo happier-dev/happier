@@ -89,6 +89,10 @@ export type TeamsDirectorySnapshot = Readonly<{
     error: ScopedSnapshotError | null;
 }>;
 
+export function isCompleteTeamsDirectorySnapshot(snapshot: TeamsDirectorySnapshot | null | undefined): boolean {
+    return snapshot?.status === 'ready' && !snapshot.stale && snapshot.nextCursor === null;
+}
+
 /**
  * One Team's Groups for one archive filter.
  *
