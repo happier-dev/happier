@@ -149,7 +149,7 @@ describe('MCP server sign-in runtime', () => {
         expect(entries.size).toBe(0);
     });
 
-    it.each(['metadata', 'issuer', 'authorization', 'registration'] as const)('refuses a non-loopback HTTP %s endpoint before fetching it, registering, staging or publishing a browser URL', async insecureEndpoint => {
+    it.each(['resource', 'metadata', 'issuer', 'authorization', 'registration'] as const)('refuses a non-loopback HTTP %s endpoint before fetching it, registering, staging or publishing a browser URL', async insecureEndpoint => {
         const { result, fixture, staged, entries } = await begin({ insecureEndpoint });
         expect(result).toMatchObject({ status: 'rejected', diagnostic: { code: 'mcp_oauth_endpoints_require_https' } });
         expect(fixture.fetches.some(url => url.startsWith(fixture.insecureBase))).toBe(false);
