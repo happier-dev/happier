@@ -100,6 +100,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   chatgptTurnUrl?: string;
   /** Send inference through the provider config supplied to the native thread. */
   answerFromConfiguredResponses?: boolean;
+  /** Loopback vendor standing in for the native OpenAI Responses endpoint. */
+  responsesFixtureUrl?: string;
   distinctThreadStarts?: boolean;
   /** Keep the native rollout with its messages and report its path, for tests that restart Codex or read its conversation. */
   persistThreadRollouts?: boolean;
@@ -162,6 +164,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const turnResponseUsage = ${JSON.stringify(params.turnResponseUsage ?? null)};`,
     `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
     `const answerFromConfiguredResponses = ${params.answerFromConfiguredResponses === true};`,
+    `const responsesFixtureUrl = ${JSON.stringify(params.responsesFixtureUrl ?? null)};`,
     `const refusedSignIn = ${JSON.stringify(params.refusedAccessTokens ?? null)};`,
     'const refusedAccessTokens = new Set(Array.isArray(refusedSignIn) ? refusedSignIn : []);',
     'const readTurnStatus = async () => {',
@@ -522,9 +525,18 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    let responseText = assistantReply;',
     '    if (answerFromConfiguredResponses) {',
     '      if (!selectedProvider?.base_url || !selectedModel) throw Error("No native Responses provider was supplied");',
-    '      const response = await fetch(selectedProvider.base_url.replace(/\\/$/, "") + "/responses", { method: "POST",',
+    '      const response = await fetch(responsesFixtureUrl ?? selectedProvider.base_url.replace(/\\/$/, "") + "/responses", { method: "POST",',
     '        headers: { "content-type": "application/json", authorization: "Bearer " + process.env[selectedProvider.env_key] },',
     '        body: JSON.stringify({ model: selectedModel, input: promptText, stream: false }) });',
+    '      if (responsesFixtureUrl && response.status === 429) {',
+    '        const error = await response.json();',
+    '        write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
+    '        write(JSON.stringify({ method: "error", params: { threadId, turnId, willRetry: false, error } }) + "\\n");',
+    '        write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: { ...projectTurn(turnId, turnId, "failed", "summary"), error } } }) + "\\n");',
+    '        if (activeTurn?.id === turnId) { completedTurns.push(activeTurn); activeTurn = null; }',
+    '        if (activeTurnId === turnId) activeTurnId = null;',
+    '        return;',
+    '      }',
     '      if (!response.ok) throw Error("Native Responses inference returned " + response.status);',
     '      responseText = (await response.json()).output[0].content[0].text;',
     '    }',

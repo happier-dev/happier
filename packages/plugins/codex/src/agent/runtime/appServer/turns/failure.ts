@@ -37,6 +37,7 @@ import {
   isCodexWorkspaceRoutingUnauthorizedFailure,
   type CodexConnectedServiceRuntimeFailureClassification,
 } from '../../../auth/services/runtime/auth/failure.js';
+import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../connectedAccountKeys.js';
 import { readRecord, trimStringValue } from '../wire/fields.js';
 import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import { readCodexAppServerErrorPayload, readCodexUpstreamDiagnosticCode, type CodexAppServerErrorPayload } from './errorPayload.js';
@@ -49,6 +50,7 @@ export type CodexAppServerTurnFailureAuthContext = Readonly<{
 }>;
 
 export type CodexAppServerTurnFailureSourceAccountIdentity = Readonly<{
+  serviceId?: 'openai-codex' | typeof CODEX_OPENAI_API_KEY_SERVICE_ID;
   providerAccountId?: string | null;
   accountLabel?: string | null;
   profileId?: string | null;
@@ -432,7 +434,8 @@ export function sanitizeCodexAppServerRuntimeAuthClassification(
     CODEX_APP_SERVER_RUNTIME_AUTH_LIMIT_CATEGORIES,
   );
   const serviceId =
-    classification.serviceId === 'openai-codex' ? 'openai-codex' : null;
+    classification.serviceId === 'openai-codex' || classification.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID
+      ? classification.serviceId : null;
   const profileId = readBoundedString(classification.profileId);
   const groupId = readBoundedString(classification.groupId);
   const resetsAtMs = readNonNegativeInteger(classification.resetsAtMs);
@@ -490,8 +493,8 @@ export function sanitizeCodexAppServerRuntimeAuthClassification(
       : retryAfterMs === null
         ? {}
         : { retryAfterMs }),
-    ...(classification.connectedServiceRecovery === 'available'
-      ? { connectedServiceRecovery: 'available' }
+    ...(classification.connectedServiceRecovery === 'available' || classification.connectedServiceRecovery === 'unavailable'
+      ? { connectedServiceRecovery: classification.connectedServiceRecovery }
       : {}),
     ...(classification.quotaScope === 'provider' ||
     classification.quotaScope === 'model' ||
@@ -762,7 +765,7 @@ export function createCodexAppServerTurnFailure(
     classifyCodexConnectedServiceAuthFailure({
       providerErrorPath: true,
       error,
-      serviceId: 'openai-codex',
+      serviceId: params.sourceAccountIdentity?.serviceId ?? 'openai-codex',
       profileId: authContext.profileId,
       groupId: authContext.groupId,
       turnRateLimits: params.turnRateLimits,

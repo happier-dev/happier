@@ -127,9 +127,12 @@ import {
 import {
   buildCodexLiveAccountRuntimeIdentity,
   computeCodexAccessTokenFingerprint,
+  readCodexOpenAiApiKeyOperationIdentity,
   resolveCodexInitialConnectedServiceRuntimeIdentity,
   type CodexConnectedServiceRuntimeIdentity,
+  type CodexProviderOperationIdentity,
 } from './connectedServiceRuntimeIdentity.js';
+import { usesCodexOpenAiApiKey } from '../connectedAccountKeys.js';
 import {
   createCodexAppServerTurnFailure,
   readCodexAppServerRefusedModelId,
@@ -323,7 +326,7 @@ type PendingTurn = {
   interruptionReason: CodexAppServerTurnCancelReason | null;
   stoppedByPromptHookTurnId?: string;
   publishedGeneratedMedia?: true;
-  providerOperationIdentity: CodexConnectedServiceRuntimeIdentity | null;
+  providerOperationIdentity: CodexProviderOperationIdentity | null;
   providerAccountScope: CodexActiveProviderAccount['accountScope'];
   failureSettling?: boolean;
   retryAttempt?: number;
@@ -831,7 +834,7 @@ function createPendingTurn(
   threadId: string,
   sessionTurnId: string,
   providerPrompt: PendingProviderPrompt | null,
-  providerOperationIdentity: CodexConnectedServiceRuntimeIdentity | null,
+  providerOperationIdentity: CodexProviderOperationIdentity | null,
 ): PendingTurn {
   let resolve!: () => void;
   let reject!: (error: Error) => void;
@@ -901,7 +904,7 @@ function pendingProviderPromptHasDeliveryIdentity(
 
 function createErrorFromAppServerNotification(
   value: unknown,
-  sourceAccountIdentity: CodexConnectedServiceRuntimeIdentity | null,
+  sourceAccountIdentity: CodexProviderOperationIdentity | null,
   providerConnectionId?: string | null,
   turnRateLimits?: unknown,
 ): Error {
@@ -909,17 +912,7 @@ function createErrorFromAppServerNotification(
     value,
     providerConnectionId,
     turnRateLimits,
-    sourceAccountIdentity: sourceAccountIdentity
-      ? {
-          providerAccountId: sourceAccountIdentity.providerAccountId,
-          accountLabel: sourceAccountIdentity.accountLabel,
-          profileId: sourceAccountIdentity.profileId,
-          groupId: sourceAccountIdentity.groupId,
-          generation: sourceAccountIdentity.generation,
-          credentialRevision: sourceAccountIdentity.credentialRevision,
-          credentialFingerprint: sourceAccountIdentity.credentialFingerprint,
-        }
-      : null,
+    sourceAccountIdentity,
   });
 }
 
@@ -986,6 +979,10 @@ export function createCodexAppServerRuntime(
   const nativeAttachmentThreadName = `Happier session ${runtimeTargetId}`;
   const readRuntimeProcessEnv = (): Readonly<Record<string, string | undefined>> =>
     params.processEnv ?? params.host.baseProcessEnv;
+  const apiKeyOperationIdentity = !params.initialProviderConnectionId
+    && usesCodexOpenAiApiKey(params.initialProviderBinding?.modelProvider)
+    ? readCodexOpenAiApiKeyOperationIdentity(readRuntimeProcessEnv())
+    : null;
   let clientPromise: Promise<DisposableCodexAppServerClient> | null = null;
   let client: DisposableCodexAppServerClient | null = null;
   /** The current client's Session config overrides, bound on every thread/start and thread/resume. */
@@ -1634,7 +1631,7 @@ export function createCodexAppServerRuntime(
   };
 
   const publishImmediateProviderAccountUsageSnapshotForQuotaFailure = async (error: Error): Promise<void> => {
-    if (!isCodexRuntimeAuthQuotaFailure(error)) return;
+    if (apiKeyOperationIdentity || !isCodexRuntimeAuthQuotaFailure(error)) return;
     try {
       const appServerClient = await ensureClient();
       const operationIdentity = latestConnectedServiceRuntimeIdentity;
@@ -2562,7 +2559,8 @@ export function createCodexAppServerRuntime(
         : null;
       const attribution = responseBound && hostTurnId ? resolveCodexRequestUsageAttribution({
         turnId: hostTurnId, service: params.connectedAccountService,
-        requestIdentity: pendingTurn?.providerOperationIdentity ?? null,
+        requestIdentity: pendingTurn?.providerOperationIdentity?.serviceId === 'openai-codex'
+          ? pendingTurn.providerOperationIdentity : null,
         accountScope: pendingTurn?.providerAccountScope,
         scope: observation.scope, matchesNativeAttempt: Boolean(pendingTurn?.agentTurnId && pendingTurn.agentTurnId === nativeTurnId),
       }) : undefined;
@@ -3309,7 +3307,7 @@ export function createCodexAppServerRuntime(
           const failure = createCodexAppServerTurnFailure({
             value: error,
             phase: 'thread_open',
-            sourceAccountIdentity: latestConnectedServiceRuntimeIdentity,
+            sourceAccountIdentity: apiKeyOperationIdentity ?? latestConnectedServiceRuntimeIdentity,
             providerStartRejected: turnSeq === 0 && pendingTurn === null ? 'thread/start' : undefined,
           });
           throw readCodexAppServerStartRejection(failure) ? failure : error;
@@ -3570,9 +3568,9 @@ export function createCodexAppServerRuntime(
         // applications that settled while that resolution was awaiting.
         await waitForConnectedServiceAuthApply();
         const identity = latestConnectedServiceRuntimeIdentity;
-        activeTurn.providerOperationIdentity = identity;
+        activeTurn.providerOperationIdentity = apiKeyOperationIdentity ?? identity;
         activeTurn.providerAccountScope = undefined;
-        if (!params.connectedAccountService || !identity) return;
+        if (apiKeyOperationIdentity || !params.connectedAccountService || !identity) return;
         const liveAccount = await readLiveProviderAccount();
         await waitForConnectedServiceAuthApply();
         // Refresh/apply invalidates the incumbent attempt, even if application

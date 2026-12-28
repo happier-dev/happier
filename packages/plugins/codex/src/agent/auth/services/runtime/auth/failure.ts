@@ -1,6 +1,7 @@
 import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { classifyProviderLimitEvidence, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
+import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../../../runtime/connectedAccountKeys.js';
 import { readCodexUsageLimitRecoveryEvidence } from '../../quota/rateLimitSnapshot.js';
 
 type ProviderLimitCategory = ReturnType<typeof classifyProviderLimitEvidence>['category'];
@@ -25,7 +26,7 @@ export type CodexConnectedServiceRuntimeFailureClassification = Readonly<{
   groupId: string | null;
   resetsAtMs: number | null;
   retryAfterMs: number | null;
-  connectedServiceRecovery?: 'available';
+  connectedServiceRecovery?: 'available' | 'unavailable';
   providerAccessWithdrawn?: true;
   quotaScope?: 'provider' | 'model' | 'account';
   providerLimitId?: string | null;
@@ -271,7 +272,8 @@ function buildClassification(
     groupId: input.groupId,
     resetsAtMs: params.resetsAtMs ?? null,
     retryAfterMs: params.retryAfterMs ?? null,
-    connectedServiceRecovery: 'available',
+    connectedServiceRecovery: input.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID && !input.groupId
+      ? 'unavailable' : 'available',
     ...(params.quotaScope ? { quotaScope: params.quotaScope } : {}),
     ...(params.providerLimitId ? { providerLimitId: params.providerLimitId } : {}),
     planType: params.planType ?? null,
@@ -282,7 +284,8 @@ function buildClassification(
     ...(expectedCredentialRevision === null ? {} : { expectedCredentialRevision }),
     rateLimits: params.rateLimits ?? null,
     source: params.source,
-    ...(params.recoveryAction ? { recoveryAction: params.recoveryAction } : {}),
+    ...(params.recoveryAction && input.serviceId !== CODEX_OPENAI_API_KEY_SERVICE_ID
+      ? { recoveryAction: params.recoveryAction } : {}),
   };
 }
 

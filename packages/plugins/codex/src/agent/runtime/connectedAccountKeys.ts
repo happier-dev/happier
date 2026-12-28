@@ -15,9 +15,16 @@ import { CODEX_PROVIDER_SECRET_ENV_KEY, CODEX_PROVIDER_OWNED_ENV_KEYS } from '..
 import { buildCodexNativeUpstreamProvider, codexNativeUpstreamConfigOverrides, CODEX_NATIVE_UPSTREAM_CONFIG_ENV, type CodexProviderBindingEngineConfigV1 } from '../providerBinding/runtimeConfig.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE, CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE } from '../../connectedAccounts/workspaceAccessToken.js';
 
+const OPENAI_API_KEY_ACCOUNT = {
+  purpose: 'openai-api-key', service: OPENAI_CONNECTED_ACCOUNT_SERVICE, key: OPENAI_SELECTED_API_KEY_ENV, base: null,
+} as const;
+
+export const CODEX_OPENAI_API_KEY_SERVICE_ID =
+  `${OPENAI_API_KEY_ACCOUNT.service.pluginId}/${OPENAI_API_KEY_ACCOUNT.service.localId}` as const;
+
 export const CODEX_KEY_ACCOUNTS = [
   { purpose: 'kimi-code-api-key', service: KIMI_CONNECTED_ACCOUNT_SERVICE, key: KIMI_CODE_API_KEY_ENV, base: KIMI_CODE_API_BASE_ENV },
-  { purpose: 'openai-api-key', service: OPENAI_CONNECTED_ACCOUNT_SERVICE, key: OPENAI_SELECTED_API_KEY_ENV, base: null },
+  OPENAI_API_KEY_ACCOUNT,
 ] as const;
 /** Codex signs in with one of these accounts at a time. */
 const MODEL_SOURCE = { exclusiveGroup: 'model' };
@@ -65,11 +72,19 @@ function prepareWorkspaceTokenHome(environment: AgentLaunchEnvironment): AgentLa
   };
 }
 
+function codexKeyAccountModelProvider(purpose: string): string {
+  return `happier_${createHash('sha256').update(purpose).digest('hex').slice(0, 32)}`;
+}
+
+export function usesCodexOpenAiApiKey(modelProvider: string | undefined): boolean {
+  return modelProvider === codexKeyAccountModelProvider(OPENAI_API_KEY_ACCOUNT.purpose);
+}
+
 function prepareEnvironment(environment: AgentLaunchEnvironment, row: typeof CODEX_KEY_ACCOUNTS[number]): Readonly<{ launchEnvironment: AgentLaunchEnvironment; config: CodexProviderBindingEngineConfigV1 }> {
   const secret = environment.values[row.key];
   const baseUrl = row.base ? environment.values[row.base] : 'https://api.openai.com/v1';
   if (!secret || !baseUrl) throw new PluginError({ code: 'codex_connected_account_material_unavailable', message: 'The selected API key is unavailable. Reconnect the account.' });
-  const modelProvider = `happier_${createHash('sha256').update(row.purpose).digest('hex').slice(0, 32)}`;
+  const modelProvider = codexKeyAccountModelProvider(row.purpose);
   const config: CodexProviderBindingEngineConfigV1 = { v: 1, modelProvider, config: { [`model_providers.${modelProvider}`]: {
     ...buildCodexNativeUpstreamProvider(baseUrl), env_key: CODEX_PROVIDER_SECRET_ENV_KEY } } };
   const owned = new Set<string>(CODEX_PROVIDER_OWNED_ENV_KEYS.map(name => name.toUpperCase()));

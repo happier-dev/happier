@@ -21,6 +21,10 @@ import {
 } from '../auth/failure.js';
 import { buildCodexCloudAuthFile, isCodexCloudAuthFileProjectionCurrent } from '../../openai/cloud/authFile.js';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../../../constants.js';
+import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../../../runtime/connectedAccountKeys.js';
+
+// The native Responses provider reads the selected key from the process environment.
+const API_KEY_RESTART = { reason: 'hot_apply_unsupported', recovery: 'restart_resume' } as const;
 
 /** The Session runs, but its app-server is gone and can't be started; only a restart gets a new one. */
 export const CODEX_RUNTIME_UNAVAILABLE_FOR_AUTH_APPLY = 'session_runtime_unavailable';
@@ -104,11 +108,17 @@ export function createCodexConnectedServiceRuntimeAuthAdapter(): CodexConnectedS
       };
     },
     canHotApply(input: RuntimeAuthHotApplyInput) {
+      if (input.selection.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID) {
+        return { supported: false, ...API_KEY_RESTART };
+      }
       return input.applySelectedAuthGeneration && input.materializeNativeAuth
         ? { supported: true }
         : { supported: false, reason: 'runtime_apply_callback_unavailable' };
     },
     async hotApply(input: RuntimeAuthHotApplyInput) {
+      if (input.selection.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID) {
+        return { applied: false, ...API_KEY_RESTART };
+      }
       if (!input.applySelectedAuthGeneration || !input.materializeNativeAuth) {
         return { applied: false, reason: 'runtime_apply_callback_unavailable' };
       }
