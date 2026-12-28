@@ -133,11 +133,12 @@ it.each([
         const screen = await renderScreen(React.createElement(AuthProvider, {
             initialCredentials: null, children: React.createElement(React.Fragment),
         }));
-        let persistenceTarget: { serverId: string; serverUrl: string } | undefined;
+        let persistenceTarget: { serverId?: string; serverUrl: string } | undefined;
         try {
             await act(async () => {
                 await executeHomeAuthentication({
                     request,
+                    returnTo: '/',
                     loginWithCredentials(credentials, options) {
                         persistenceTarget = options?.target;
                         return getCurrentAuth()!.loginWithCredentials(credentials, options);

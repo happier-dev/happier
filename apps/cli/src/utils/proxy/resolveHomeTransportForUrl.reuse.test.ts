@@ -66,7 +66,7 @@ it.each(['plain', 'NO_PROXY', 'CONNECT', 'carrier'] as const)('pools sequential 
       const { localPort } = args[0] as Socket;
       if (localPort !== undefined) counts.set(localPort, (counts.get(localPort) ?? 0) + 1);
     }
-    return emit.call(this, event, ...args);
+    return Reflect.apply(emit, this, [event, ...args]);
   };
   const home = createServer((_request, response) => response.end('first'));
   const replacement = createServer((_request: IncomingMessage, response) => response.end('replacement'));
