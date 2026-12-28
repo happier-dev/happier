@@ -79,13 +79,14 @@ export const CLAWPATCH_PLUGIN = definePlugin({
     actions: [{ kind: 'contributionAction', action: CLAWPATCH_COUNT_ACTION }],
     estimateAction: CLAWPATCH_COUNT_ACTION,
     optionsInputHints: { fields: [
-      { path: 'mode', title: optionText('huntKind', "Kind of Hunt"), description: optionText('huntKindDescription', "Look for defects or for duplicate and unnecessary code. Leave empty to look for defects."),
+      { path: 'mode', title: optionText('huntKind', "Kind of Hunt"), description: optionText('huntKindDescription', "Look for defects or for duplicate and unnecessary code."),
         widget: 'select', unsetLabel: optionText('findDefects', "Find defects"), options: [
           { value: 'default', label: optionText('findDefects', "Find defects") },
           { value: 'deslopify', label: optionText('simplify', "Simplify") },
         ] },
       { path: 'jobs', title: { key: 'bundledPlugins.reviewSlices.text.parallelSlices', fallback: 'Parallel slices' }, widget: 'integer' },
-      { path: 'folder', title: { key: 'bundledPlugins.reviewSlices.text.folder', fallback: 'Folder' }, widget: 'text' },
+      { path: 'folder', title: { key: 'bundledPlugins.reviewSlices.text.folder', fallback: 'Folder' }, widget: 'text',
+        unsetLabel: optionText('wholeRepository', "Whole repository") },
       { path: 'changedSince', title: { key: 'bundledPlugins.reviewSlices.text.changedSince', fallback: 'Changed since' }, widget: 'text',
         description: { key: 'bundledPlugins.reviewSlices.text.changedSinceDescription', fallback: 'A Git branch, tag or commit.' } },
       { path: 'includeDirty', title: optionText('includeDirty', "Also uncommitted changes"), description: optionText('includeDirtyDescription', "Include edited and untracked files along with committed changes since the selected Git ref."),

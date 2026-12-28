@@ -22,6 +22,7 @@ import {
     planHappierSelectOptions,
     readHappierActionInputPath,
     resolveHappierActionFieldPresentation,
+    resolveHappierChoiceControl,
     type HappierActionFieldPresentation,
     type HappierSelectOption,
 } from '@happier-dev/plugin-ui/presentation';
@@ -224,7 +225,7 @@ export function ActionInputFields(props: Readonly<{
                 const waitingReading = typeof waitsOnHost === 'object' ? waitsOnHost.reading
                     : waitsOnLabel === undefined ? undefined : t('workflows.start.choicesNeedField', { field: waitsOnLabel });
                 const unsetLabel = value === undefined && waitingReading === undefined ? field.unsetLabel : undefined;
-                const readsDefaultBesideControl = choices || widget === 'boolean' || widget === 'date_range' || widget === 'database_values';
+                const readsDefaultBesideControl = widget === 'multiselect' || widget === 'boolean' || widget === 'date_range' || widget === 'database_values';
                 const selectedValues = widget === 'multiselect' && Array.isArray(selection)
                     ? selection : (selection === undefined ? [] : [selection]);
                 const choiceAction = widget === 'select' && !field.allowCustomValue
@@ -240,6 +241,13 @@ export function ActionInputFields(props: Readonly<{
                         }),
                     }))
                     : [];
+                // An unanswered choice reads its default in the control: the choice that is the default is marked, any
+                // other default is the closed list's words. Only a few-way choice without it says it above the control.
+                const defaultChoice = widget === 'select' && unsetLabel !== undefined
+                    ? options.find(option => option.label === unsetLabel) : undefined;
+                const shownSelection = defaultChoice === undefined ? selection : defaultChoice.value;
+                const defaultAboveControl = unsetLabel !== undefined && (readsDefaultBesideControl || (defaultChoice === undefined
+                    && resolveHappierChoiceControl(resolveHappierActionFieldPresentation(field, value, selection), options) === 'segmented'));
                 const onChange = (next: unknown) => {
                     if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
                     else props.onPatch(patchHappierActionInputPath(props.input, path, next));
@@ -277,9 +285,9 @@ export function ActionInputFields(props: Readonly<{
                             ...(waitingReading !== undefined && !choices ? { widget: 'select' as const } : {}),
                             ...(unsetLabel !== undefined && !readsDefaultBesideControl ? { placeholder: unsetLabel } : {}),
                         }}
-                        leading={readsDefaultBesideControl && unsetLabel !== undefined ? <Text variant="meta">{unsetLabel}</Text> : undefined}
+                        leading={defaultAboveControl ? <Text variant="meta">{unsetLabel}</Text> : undefined}
                         value={value}
-                        selection={selection}
+                        selection={shownSelection}
                         // A field that waits on another has nothing to read yet: it says what to choose first, with no list
                         // and no "Loading" under it (nothing is loading until that choice is made).
                         {...(waitingReading === undefined ? { options } : {})}

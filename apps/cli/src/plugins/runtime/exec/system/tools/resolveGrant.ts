@@ -522,7 +522,7 @@ export function createPluginExecSystemToolResolver(params: CreatePluginExecSyste
             throw new PluginError({
                 code: 'plugin_exec_system_tool_unavailable',
                 message: tool.readiness?.unidentifiedGuidance
-                    ?? `System tool '${definition.toolId}' is unavailable. Install it on this Machine and make it executable on the daemon PATH.`,
+                    ?? `${definition.displayName} isn’t available on this Machine. Install it there and make sure the daemon finds it on its PATH.`,
                 details: { ...MISSING_SYSTEM_TOOL_DETAILS, toolId: definition.toolId },
                 diagnostics: projectSystemToolDiagnostics([diagnostic]),
             });

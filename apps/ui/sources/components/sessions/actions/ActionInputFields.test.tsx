@@ -124,6 +124,22 @@ describe('ActionInputFields', () => {
         expect(onPatch).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['marks the default among a few choices instead of repeating it above them', 'Fast', [], 'Fast'],
+        ['reads the default in the closed list instead of above it', 'High (default)', ['Low', 'Medium', 'High', 'Highest'], undefined],
+    ] as const)('%s', async (_name, unsetLabel, more, marked) => {
+        const options = ['Fast', 'Thorough', ...more].map(label => ({ label, value: label.toLowerCase() }));
+        const onPatch = vi.fn();
+        const screen = await renderScreen(<ActionInputFields input={{}} editable onPatch={onPatch} resolveFieldOptions={() => options}
+            fields={[effectiveField({ path: 'mode', title: 'Mode', widget: 'select', unsetLabel, options })]} />);
+        expect(screen.getTextContent().split(unsetLabel)).toHaveLength(2);
+        const pressables = screen.findAllByType('Pressable');
+        if (marked) expect(pressables.filter(node => node.props['aria-checked'] || node.props.accessibilityState?.checked)
+            .map(node => node.props.accessibilityLabel)).toEqual([marked]);
+        else expect(pressables.map(node => node.props.accessibilityLabel)).toEqual([`Mode: ${unsetLabel}`]);
+        expect(onPatch).not.toHaveBeenCalled();
+    });
+
     it('keeps an absent choice distinct from an unavailable saved choice', async () => {
         const { formatActionInputFieldChoice } = await import('./ActionInputFields');
         const field = effectiveField({ path: 'profileId', title: 'Profile', widget: 'select', optionsSourceId: 'browser.profiles.available' });

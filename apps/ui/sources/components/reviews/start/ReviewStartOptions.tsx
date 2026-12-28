@@ -246,7 +246,7 @@ function ReviewStartCountRow({ count, disabled }: Readonly<{ count: ReviewStartC
   const subtitle = detail === 'stopped' ? t('reviewWalkthrough.start.countStopped')
     : detail && detail !== 'running' ? 'error' in detail ? detail.error : t(detail.unit === 'files' ? 'reviewWalkthrough.start.countedFiles' : 'reviewWalkthrough.start.countedSlices',
         { count: detail.count }) : undefined;
-  return <Item title={count.engine} subtitle={subtitle} mode="info" showChevron={false} accessoryLayout="adaptive"
+  return <Item title={count.engine} subtitle={subtitle} subtitleLines={0} mode="info" showChevron={false} accessoryLayout="adaptive"
     rightElement={<RoundButton testID={`review-start-count:${count.id}`} size="small" display="secondary"
       title={t(detail === 'running' ? 'reviewWalkthrough.start.stopCount' : 'reviewWalkthrough.start.countFiles')}
       onPress={press} disabled={disabled && detail !== 'running'} />} />;

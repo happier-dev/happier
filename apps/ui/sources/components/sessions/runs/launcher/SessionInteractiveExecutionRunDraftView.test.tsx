@@ -2076,6 +2076,23 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(relayedReviewStarts).toEqual([]);
     });
 
+    it('says once why Start waits when the form is a sheet with its own footer', async () => {
+        backends.deepsec = { available: true, intents: ['review'] };
+        reviewCostEngineId = 'deepsec';
+        reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
+        let footer: React.ReactNode = null;
+        await mount({ intent: 'review', sheet: { onFooterChange: next => { footer = next; }, onCancel: vi.fn() },
+            initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
+        await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
+        const waiting = await renderScreen(<>{footer}</>);
+        try {
+            expect(waiting.findByTestId('review-start-footer-status')).not.toBeNull();
+            expect(startFoot()).toBeUndefined();
+        } finally { await waiting.unmount(); }
+        await screen.pressByTestIdAsync('review-start-cost-consent');
+        await waitFor(() => expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec' })));
+    });
+
     it('shows the same localized charge title in the consent row and beside Start', async () => {
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';

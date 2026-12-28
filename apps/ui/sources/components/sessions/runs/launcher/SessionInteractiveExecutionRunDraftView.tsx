@@ -1267,8 +1267,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // A Review's button says what it does, so its line only names the first thing still missing for it. A selection
     // starts nothing, so nobody has to accept charges for it.
     const reviewStartNeeds = blockedReason ? null : reviewerNeeded ?? reviewStartBlock;
-    const startFoot = intent === 'review' ? reviewStartNeeds
-        ?? (reviewFileChangers && !blockedReason ? t('agentStart.changesFiles', { agent: reviewFileChangers }) : null) : [
+    // A sheet's own footer already says what is missing, beside its Start button.
+    const sheetSaysNeeds = props.sheet?.onFooterChange !== undefined && props.sheet.onCancel !== undefined;
+    const startFoot = intent === 'review' ? reviewStartNeeds !== null ? (sheetSaysNeeds ? null : reviewStartNeeds)
+        : reviewFileChangers && !blockedReason ? t('agentStart.changesFiles', { agent: reviewFileChangers }) : null : [
         routeInFoot ? routeChoice?.label : null,
         conversationPermissionLabel ? `${t('agentInput.permissionMode.title')} · ${conversationPermissionLabel}` : null,
         t('agentStart.startsWhenYouSend', { count: 1 }),
