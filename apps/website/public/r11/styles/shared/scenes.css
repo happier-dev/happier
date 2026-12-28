@@ -94,6 +94,9 @@
 @media (min-width: 820px) {
   /* A screenshot beside its words is whole, close to them, and at the size the app has: its text is never larger than ours. */
   .ed--scenes :is(.ed-spot:not(.ed-spot--wide) .ed-spot__pic, .ed-tabs__pic) > .ed-fit:has(.ed-shot:not(.cap--phone)) { width: min(100%, var(--nat-w) * 1.1px, 620px * var(--ar, 1.5)); margin-inline: auto; }
+  /* A phone is narrow: words and phone stand together in the middle, not at both ends of the column. */
+  .ed--scenes .ed-spot:not(.ed-spot--wide):has(.ed-spot__fig :is(.cap--phone, .ed-fit--phone, .iph)) { grid-template-columns: minmax(0, 460px) 300px; justify-content: center; column-gap: clamp(56px, 7vw, 128px); }
+  .ed--scenes .ed-spot--flip:not(.ed-spot--wide):has(.ed-spot__fig :is(.cap--phone, .ed-fit--phone, .iph)) { grid-template-columns: 300px minmax(0, 460px); }
 }
 /* A picture across the page: words above it, points in columns below */
 .ed--scenes .ed-spot--wide { grid-template-columns: minmax(0, 1fr); row-gap: clamp(32px, 3.6vw, 52px); }
