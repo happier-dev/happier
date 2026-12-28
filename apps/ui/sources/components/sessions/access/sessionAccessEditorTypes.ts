@@ -152,6 +152,7 @@ export type SessionAccessEncryptionModel = Readonly<{
     progressLabel?: string;
     /** `Prepare now` / `Prepare again`; absent when this device can do nothing. */
     actionLabel?: string;
+    retryReadLabel?: string;
     reason?: SessionAccessUiReason;
     error?: SessionAccessUiError;
     showAllLabel: string;

@@ -4,6 +4,7 @@ import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { SessionAccessEditor } from './SessionAccessEditor';
 import { HistoricalSessionSharingError } from '@/sync/api/session/sessionAccessHttpFailure';
 import { presentSessionAccessFailure } from './presentSessionAccessFailure';
+import { projectSessionAccessEncryptionSection } from './projectSessionAccessEncryptionSection';
 import { createSessionAccessQuery } from './sessionAccessQuery';
 import type { SessionAccessCandidateRowModel, SessionAccessEditorActions, SessionAccessEditorModel, SessionAccessGrantRowModel } from './sessionAccessEditorTypes';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -573,6 +574,55 @@ describe('SessionAccessEditor', () => {
             actions={intent} presentation="full" />);
         expect(screen.findByTestId('session-access-recipient-alice')).not.toBeNull();
         expect(screen.findByTestId('session-access-grant-account:alice') !== null).toBe(directGrant);
+    });
+
+    it.each(['grant', 'diagnostic'] as const)('keeps individual repair available with bulk preparation in the %s', async (placement) => {
+        const intent = actions();
+        const contentKey = {
+            status: 'available' as const,
+            accountSigningPublicKey: '01'.repeat(32),
+            contentPublicKey: Buffer.alloc(32, 1).toString('base64'),
+            contentPublicKeySignature: Buffer.alloc(64, 1).toString('base64'),
+        };
+        const encryption = projectSessionAccessEncryptionSection({
+            preparation: { kind: 'settled', status: 'incomplete', summary: { prepared: 1, pending: 1, invalid: 0, recipientKeyUnavailable: 0 } },
+            recipients: {
+                view: 'all', nextCursor: null, loading: false, error: null,
+                rows: [
+                    { recipientAccountId: 'alice', envelopeState: 'prepared', contentKey },
+                    { recipientAccountId: 'bob', envelopeState: 'missing', contentKey },
+                ],
+            },
+            displayNameForAccount: (id) => id,
+            shareStatement: undefined,
+        });
+        const screen = await renderScreen(<SessionAccessEditor
+            model={model({ grants: placement === 'grant' ? [alice, team] : [team], encryption })}
+            actions={intent} presentation="full" />);
+        if (placement === 'grant') await screen.pressByTestIdAsync('session-access-grant-account:alice');
+        await screen.pressByTestIdAsync('session-access-reprepare-alice');
+        await screen.pressByTestIdAsync('session-access-prepare');
+        expect(intent.prepareAccess).toHaveBeenNthCalledWith(1, 'alice');
+        expect(intent.prepareAccess).toHaveBeenNthCalledWith(2);
+    });
+
+    it.each([
+        { origin: 'discovery', accessMode: 'editable' },
+        { origin: 'discovery', accessMode: 'read_only' },
+        { origin: 'manual', accessMode: 'editable' },
+    ] as const)('retries $origin through its own operation when access is $accessMode', async ({ origin, accessMode }) => {
+        const intent = actions();
+        const encryption = projectSessionAccessEncryptionSection({
+            preparation: { kind: 'failed', origin, error: { code: 'session_access_failed', message: 'Unavailable', retryable: true } },
+            recipients: { view: 'exceptions', rows: [], nextCursor: null, loading: false, error: null },
+            displayNameForAccount: () => undefined,
+            shareStatement: undefined,
+        });
+        const screen = await renderScreen(<SessionAccessEditor
+            model={model({ accessMode, encryption })} actions={intent} presentation="full" />);
+        await screen.pressByTestIdAsync('session-access-prepare');
+        expect(intent.retryContent).toHaveBeenCalledTimes(origin === 'discovery' ? 1 : 0);
+        expect(intent.prepareAccess).toHaveBeenCalledTimes(origin === 'manual' ? 1 : 0);
     });
 
     it('announces the material preparation transitions and stays silent through progress', async () => {

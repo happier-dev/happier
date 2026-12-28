@@ -7,6 +7,7 @@ import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { storage } from '@/sync/domains/state/storage';
 import { LiveSessionAccessEditor } from './LiveSessionAccessEditor';
+import { createSessionRouteServerScope } from '@/hooks/session/sessionRouteServerScope';
 
 const credentials = vi.hoisted(() => ({ serverId: '', accountId: 'collaboration-account', deviceStorageFails: false, hold: null as null | Promise<void> }));
 type CredentialMutation = Readonly<{ kind: 'credentials_set' | 'credentials_removed'; serverId: string; serverUrl: string }>;
@@ -22,7 +23,7 @@ const credentialMutations = vi.hoisted(() => {
 });
 const editorLifecycle = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
 const editorProps = vi.hoisted(() => ({
-    last: null as null | Readonly<{ onRequestClose?: () => void; onOpenFullSurface?: () => void }>,
+    last: null as null | Readonly<{ linkPath?: string; onRequestClose?: () => void; onOpenFullSurface?: () => void }>,
 }));
 
 // Device credential storage is the boundary; scope resolution and Session projections remain real.
@@ -68,7 +69,7 @@ vi.mock('./SessionAccessEditor', async () => {
     const ReactModule = await import('react');
     const { Text } = await import('react-native');
     return {
-        SessionAccessEditor: (props: Readonly<{ testID?: string; onRequestClose?: () => void; onOpenFullSurface?: () => void }>) => {
+        SessionAccessEditor: (props: Readonly<{ testID?: string; linkPath?: string; onRequestClose?: () => void; onOpenFullSurface?: () => void }>) => {
             editorProps.last = props;
             return ReactModule.createElement(Text, { testID: props.testID }, 'editor');
         },
@@ -101,6 +102,21 @@ describe('LiveSessionAccessEditor', () => {
         await vi.waitFor(() => expect(screen.findByTestId('session-access-editor')).not.toBeNull());
         expect(storage.getState().sessionListRowsByServerId[profile.id]).toBe(rows);
         expect(storage.getState().sessionListIndexByServerId[profile.id]).toBe(index);
+    });
+
+    it('opens the compact Share link on its Home when the Session is absent from the recipient device', async () => {
+        const first = await upsertServerProfile({ name: 'First Home', serverUrl: 'https://share-first.example.test' });
+        const second = await upsertServerProfile({ name: 'Second Home', serverUrl: 'https://share-second.example.test' });
+        credentials.serverId = second.id;
+        await renderScreen(<LiveSessionAccessEditor target={{ serverId: second.id, sessionId: 'uncached-session' }} presentation="compact" />);
+
+        await vi.waitFor(() => expect(editorProps.last?.linkPath).toBeDefined());
+        const link = new URL(editorProps.last!.linkPath!, first.serverUrl);
+        const destination = createSessionRouteServerScope({
+            id: link.pathname.split('/').at(-1),
+            serverId: link.searchParams.get('serverId') ?? undefined,
+        }, null, { homeServerIds: [first.id, second.id] });
+        expect(destination.serverId).toBe(second.id);
     });
 
     it('forwards the compact host close and full-surface handoff to the mounted editor', async () => {
