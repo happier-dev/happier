@@ -112,7 +112,7 @@ export function resolveNewParticipantPlace(input: Readonly<{
   const machine = launchMachines.find(candidate => candidate.id === machineId);
   if (!machineId || !machine) return null;
   const readiness = resolveMachineSpawnReadiness({ machine, selectedMachineId: machineId, scope });
-  return { machineId, ready: readiness.status === 'ready',
+  return { machineId, ready: readiness.status === 'ready' || readiness.status === 'unknown',
     ...(readiness.status === 'roleInactive'
       ? { unavailableReason: describeMachineStartUnavailable(readiness, getMachineSentenceName(machine)) } : {}),
     ...(metadata?.machineId === machineId && metadata.path ? { directory: metadata.path } : {}) };
