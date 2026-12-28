@@ -233,9 +233,9 @@ export async function getSessionStatus(params: Readonly<{
   if (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle' && cause.evidence.event === 'userActionRequired'
     && cause.evidence.sourceSessionId === sessionTarget.sessionId) {
     const { requestId, sourceTurnId, requestKind } = cause.evidence;
-    // A republished question can share the original request and Turn IDs.
+    // A later request can share the original request and Turn IDs.
     const index = openRequests?.findIndex(request => request.id === requestId && request.turnId === sourceTurnId
-      && request.kind === requestKind && (request.kind !== 'user_action' || request.createdAt === cause.occurredAt)) ?? -1;
+      && request.kind === requestKind && request.createdAt === cause.occurredAt) ?? -1;
     triggeringPendingRequest = pendingRequests?.[index];
   }
 

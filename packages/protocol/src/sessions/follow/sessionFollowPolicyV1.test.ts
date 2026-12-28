@@ -76,10 +76,13 @@ describe('Follow policy receiver projections', () => {
     expect(SessionUserActionRequiredOccurrenceV1Schema.safeParse({ ...occurrence,
       followEvent: { kind: 'needs_you', type: 'blocked', mode: 'continue', handling: 'manager' },
     }).success).toBe(true);
-    for (const followEvent of [{ kind: 'finished' },
-      { kind: 'needs_you', type: 'decision', managerSessionId: 'private' }]) {
-      expect(SessionUserActionRequiredOccurrenceV1Schema.safeParse({ ...occurrence, followEvent }).success).toBe(false);
-    }
+    expect(SessionUserActionRequiredOccurrenceV1Schema.safeParse({ ...occurrence,
+      followEvent: { kind: 'finished' } }).success).toBe(false);
+    // An intent this Home can't read is left out, never the request.
+    const unreadable = SessionUserActionRequiredOccurrenceV1Schema.parse({ ...occurrence,
+      followEvent: { kind: 'needs_you', type: 'decision', managerSessionId: 'private' } });
+    expect(unreadable).toMatchObject(occurrence);
+    expect(unreadable.followEvent).toBeUndefined();
     expect(SessionUserActionRequiredOccurrenceV1Schema.safeParse({ ...occurrence, requestKind: 'permission',
       followEvent: { kind: 'needs_you', type: 'blocked' },
     }).success).toBe(false);

@@ -3,7 +3,6 @@ import { z } from '../zodRuntimePolicy.js';
 
 import { TurnIdSchema } from './idsV1.js';
 import { FollowEventV1Schema } from './follow/sessionFollowPolicyV1.js';
-import { NativePermissionChoicesV1Schema } from './permissions/nativeChoicesV1.js';
 
 export const SessionUserActionRequiredRequestKindV1Schema = lazyZodSchema(() => z.enum([
   'permission',
@@ -20,14 +19,15 @@ export const SessionNewAgentRequestV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type SessionNewAgentRequestV1 = z.infer<typeof SessionNewAgentRequestV1Schema>;
 
-/** Content-free occurrence for one newly pending main-turn request. */
-export const SessionUserActionRequiredOccurrenceV1Schema = lazyZodSchema(() => z.strictObject({
+/**
+ * Content-free occurrence for one newly pending main-turn request. It travels with the request
+ * itself, so a Home drops what a newer computer adds instead of refusing the request.
+ */
+export const SessionUserActionRequiredOccurrenceV1Schema = lazyZodSchema(() => z.object({
   ...SessionNewAgentRequestV1Schema.shape,
   occurredAt: z.number().check(z.int(), z.nonnegative()),
-  /** Opaque identity of this native offer when the Agent can reuse the request ID. */
-  permissionRequirementId: z.optional(NativePermissionChoicesV1Schema.shape.requirementId),
-  /** Non-content operational intent projected by the request owner. */
-  followEvent: z.optional(FollowEventV1Schema),
+  /** Non-content operational intent projected by the request owner. An unknown one takes the request kind's default. */
+  followEvent: z.catch(z.optional(FollowEventV1Schema), undefined),
   /** The request asks to approve a plan; the plan itself stays in the Agent state. */
   planProposed: z.optional(z.literal(true)),
 }).check(z.superRefine((value, context) => {

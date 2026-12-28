@@ -113,6 +113,28 @@ describe("session update handler on SQLite", () => {
         } finally { emit.mockRestore(); }
     });
 
+    it("keeps a permission request whose summary carries fields of a newer computer", async () => {
+        const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            encryptionMode: "plain", metadata: "{}", agentState: "{}", active: true } });
+        const socket = createAuthenticatedFakeSocket();
+        const connection: ClientConnection = { connectionType: "user-scoped", userId: owner.id,
+            socket: socket as unknown as ClientConnection["socket"] };
+        sessionUpdateHandler(owner.id, connection.socket, connection);
+        const agentState = JSON.stringify({ requests: { approval: { kind: "permission", tool: "Bash", createdAt: 100 } } });
+        const acks: unknown[] = [];
+        await getSocketHandler(socket, "update-state")({ sid: session.id, agentState, expectedVersion: 0,
+            activitySummaryV1: { pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+                pendingRequestNewestCreatedAt: 100, laterSummaryField: true,
+                newUserActionRequiredOccurrences: [{ requestId: "approval", sourceTurnId: "turn-1",
+                    requestKind: "permission", occurredAt: 100, laterOccurrenceField: "new",
+                    followEvent: { kind: "needs_you", type: "approval", laterEventField: "new" } }] } },
+        (ack: unknown) => acks.push(ack));
+        expect(acks).toEqual([{ result: "success", version: 1, agentState }]);
+        expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: {
+            agentState: true, pendingPermissionRequestCount: true } })).toEqual({ agentState, pendingPermissionRequestCount: 1 });
+    });
+
     it("recovers the original capability notice after Home commits but its ACK is lost", async () => {
         type TranscriptObservation = ReturnType<typeof SessionTranscriptObservationInputSchema.parse>;
         const noticeEvent = {

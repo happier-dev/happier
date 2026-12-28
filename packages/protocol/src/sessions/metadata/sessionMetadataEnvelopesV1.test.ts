@@ -1456,9 +1456,16 @@ describe('session metadata privacy envelopes v1', () => {
     }] };
     expect(SessionMetadataTuplePatchV1Schema.parse({ ...ownerPatch, activitySummaryV1: requestSummary }))
       .toEqual({ ...ownerPatch, activitySummaryV1: requestSummary });
-    expect(SessionMetadataTuplePatchV1Schema.safeParse({ ...ownerPatch, activitySummaryV1: {
-      ...requestSummary, newUserActionRequiredOccurrences: [{ ...requestSummary.newUserActionRequiredOccurrences[0], accountId: 'other' }],
-    } }).success).toBe(false);
+    // A newer computer's additions are dropped; the request itself is never refused for them.
+    const occurrence = requestSummary.newUserActionRequiredOccurrences[0]!;
+    expect(SessionMetadataTuplePatchV1Schema.parse({ ...ownerPatch, activitySummaryV1: {
+      ...requestSummary, laterSummaryField: 1,
+      newUserActionRequiredOccurrences: [{ ...occurrence, accountId: 'other' }],
+    } })).toEqual({ ...ownerPatch, activitySummaryV1: requestSummary });
+    const { followEvent: _followEvent, ...withoutFollowEvent } = occurrence;
+    expect(SessionMetadataTuplePatchV1Schema.parse({ ...ownerPatch, activitySummaryV1: {
+      ...requestSummary, newUserActionRequiredOccurrences: [{ ...occurrence, followEvent: { ...occurrence.followEvent, laterField: 1 } }],
+    } })).toMatchObject({ activitySummaryV1: { newUserActionRequiredOccurrences: [withoutFollowEvent] } });
     expect(SessionMetadataTuplePatchV1Schema.safeParse({ ...sharedEditorPatch, activitySummaryV1 }).success)
       .toBe(false);
     const sharedActionConfirmationSummaryV1 = { pendingPermissionRequestCount: 1 };

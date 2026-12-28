@@ -36,6 +36,7 @@ import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionCon
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { settleLazyImports } from '@/testkit/async/settleLazyImports';
+import { createAcpNativePermissionChoices } from '@/agent/acp/permissions/permissionMapping';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 vi.mock('axios', async (importOriginal) => {
@@ -81,6 +82,58 @@ describe('getSessionStatus awareness acquisition', () => {
         agentState: { version: patch.mode === 'owner' ? patch.agentState.expectedVersion : patch.source.agentState.version + 1 },
       } };
     });
+  });
+
+  it('resolves only the current native offer when two approvals share a tool call', async () => {
+    const turnId = 'active-turn';
+    const offer = (requirementId: string, createdAt: number) => ({
+      tool: 'Bash', arguments: {}, createdAt, turnId, kind: 'permission' as const,
+      nativeChoices: createAcpNativePermissionChoices(requirementId, [
+        { optionId: requirementId, name: 'Run once', kind: 'allow_once' },
+      ]),
+    });
+    const first = offer('first-offer', 150);
+    const replacement = offer('replacement-offer', 160);
+    const settled = { completedRequests: { tool: { ...first, completedAt: 151, status: 'approved' as const } } };
+    const state = { ...settled, requests: { tool: replacement } };
+    const occurrences = [
+      ...deriveActivitySummaryFromAgentState({ requests: { tool: first } }).newUserActionRequiredOccurrences,
+      ...deriveActivitySummaryFromAgentState(state, settled).newUserActionRequiredOccurrences,
+    ];
+    expect(occurrences.map(occurrence => occurrence.occurredAt)).toEqual([150, 160]);
+    expect(deriveActivitySummaryFromAgentState(state, state).newUserActionRequiredOccurrences).toEqual([]);
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+      metadata: { path: '/workspace', host: 'host' },
+      agentState: state,
+    });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, share: null, active: true, encryptionMode: 'plain', metadataLayoutVersion: 1,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+        latestTurnId: turnId, latestTurnStatus: 'in_progress',
+      }) } };
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const results = [];
+    for (const occurrence of occurrences) {
+      const evidence = { event: 'userActionRequired', sourceSessionId: sessionId, sourceTurnId: turnId,
+        requestId: occurrence.requestId, requestKind: occurrence.requestKind } as const;
+      const triggerId = 'approval-trigger';
+      results.push(await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false,
+        workflowAutomationCause: AutomationRunCauseSchema.parse({
+          kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'sessionLifecycle', occurredAt: occurrence.occurredAt,
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { ...evidence, v: 1,
+            kind: 'sessionLifecycle', occurredAt: occurrence.occurredAt } }),
+          evidence: { ...evidence, policy: { kind: 'everyMatch' } },
+        }),
+      }));
+    }
+    expect(results[0]).toMatchObject({ ok: true, pendingRequests: [{ requestId: 'tool' }] });
+    expect(results[0]).not.toHaveProperty('triggeringPendingRequest');
+    expect(results[1]).toMatchObject({ ok: true, triggeringPendingRequest: { requestId: 'tool' } });
   });
 
   it('backfills a missing display after an authorized full owner status read without refetching the captured tuple', async () => {

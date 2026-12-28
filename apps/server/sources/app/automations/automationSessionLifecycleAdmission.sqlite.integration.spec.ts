@@ -2306,31 +2306,31 @@ describe("Session lifecycle Automation admission on SQLite", () => {
             where: { id: current.sessionId },
             select: { agentStateVersion: true },
         });
-        const occurredAt = Date.now();
-        const publish = (expectedVersion: number, permissionRequirementId: string) => updateSessionAgentState({
+        const firstOfferedAt = Date.now();
+        const secondOfferedAt = firstOfferedAt + 1;
+        const publish = (expectedVersion: number, occurredAt: number) => updateSessionAgentState({
             actorUserId: current.accountId,
             sessionId: current.sessionId,
             expectedVersion,
             // An encrypted republish can have different bytes for the same occurrence.
-            agentStateCiphertext: JSON.stringify({ permissionRequirementId, publicationVersion: expectedVersion }),
+            agentStateCiphertext: JSON.stringify({ occurredAt, publicationVersion: expectedVersion }),
             userActionRequiredOccurrences: [{
                 requestId: "staged-tool-call",
                 sourceTurnId: current.turnId,
                 requestKind: "permission",
                 occurredAt,
-                permissionRequirementId,
                 followEvent: { kind: "needs_you", type: "approval" },
             }],
         });
 
-        const first = await publish(session.agentStateVersion, "first-offer");
+        const first = await publish(session.agentStateVersion, firstOfferedAt);
         if (!first.ok) throw new Error("Expected first approval write to succeed");
-        const replay = await publish(first.version, "first-offer");
+        const replay = await publish(first.version, firstOfferedAt);
         if (!replay.ok) throw new Error("Expected replay write to succeed");
         await expect(db.automationRun.count({ where: { triggerId: attached.id } })).resolves.toBe(1);
-        const second = await publish(replay.version, "second-offer");
+        const second = await publish(replay.version, secondOfferedAt);
         if (!second.ok) throw new Error("Expected replacement approval write to succeed");
-        await expect(publish(second.version, "second-offer")).resolves.toMatchObject({ ok: true });
+        await expect(publish(second.version, secondOfferedAt)).resolves.toMatchObject({ ok: true });
         await expect(db.automationRun.count({ where: { triggerId: attached.id } })).resolves.toBe(2);
         await expect(db.automationTrigger.findUniqueOrThrow({
             where: { id: attached.id },

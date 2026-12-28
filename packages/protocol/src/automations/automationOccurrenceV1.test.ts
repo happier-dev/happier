@@ -110,7 +110,7 @@ describe('Automation occurrence V1', () => {
     expect(deriveAutomationOccurrenceKeyV1({
       triggerId: 'trigger-1',
       evidence: { ...evidence, occurredAt: evidence.occurredAt + 1 },
-    })).toBe(key);
+    })).not.toBe(key);
     const question = { ...evidence, requestKind: 'user_action' as const };
     const questionKey = deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: question });
     expect(deriveAutomationOccurrenceKeyV1({ triggerId: 'trigger-1', evidence: question })).toBe(questionKey);
