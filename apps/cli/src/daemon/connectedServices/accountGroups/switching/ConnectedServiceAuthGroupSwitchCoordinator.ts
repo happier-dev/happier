@@ -1780,9 +1780,21 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 fromAuthoritativeReread: observedFromAuthoritativeReread,
             } = await this.waitForLeaseOwnerOrAuthoritativeState(input, lease);
             input.signal?.throwIfAborted();
-            if (input.expectedFailureSource && !observedFromAuthoritativeReread) {
+            const expected = input.expectedFailureSource;
+            if (expected && !observedFromAuthoritativeReread) {
                 const current = await this.deps.loadState(input);
-                if (!this.isExpectedFailureSourceCurrent(input, current)) {
+                // The exact source admits a new switch. A live Run can instead consume the
+                // Session's completed switch when the result still describes the pool.
+                const canJoinCompletedSwitch = expected.isCurrent?.() === true
+                    && !isLeaseResultCompletion(observed)
+                    && observed.switchedFrom?.activeProfileId === expected.profileId
+                    && observed.switchedFrom.generation === expected.groupGeneration
+                    && (observed.switchedFrom.credentialRevision ?? null) === (expected.credentialRevision ?? null)
+                    && observed.activeProfileId !== expected.profileId
+                    && observed.activeProfileId === current.activeProfileId
+                    && observed.generation === current.generation
+                    && observed.credentialRevision === current.credentialRevision;
+                if (!canJoinCompletedSwitch && !this.isExpectedFailureSourceCurrent(input, current)) {
                     return {
                         status: 'stale_context',
                         generation: current.generation,
@@ -2342,6 +2354,11 @@ export class ConnectedServiceAuthGroupSwitchCoordinator<
                 generation: committed.generation,
                 credentialRevision: committed.credentialRevision,
                 decisionTrace: selectedDecisionTrace,
+                switchedFrom: {
+                    activeProfileId: commitLoaded.activeProfileId,
+                    generation: commitLoaded.generation,
+                    credentialRevision: commitLoaded.credentialRevision,
+                },
             };
             lease.complete(completion);
             const applyOutcome = await this.applyGeneration(this.buildSessionApplyInput({

@@ -9,6 +9,11 @@ export type LeaseCompletion<TServiceIdentity = string> = Readonly<{
     activeProfileId: string | null;
     generation: number;
     credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+    switchedFrom?: Readonly<{
+        activeProfileId: string | null;
+        generation: number;
+        credentialRevision?: ConnectedServiceCredentialRevisionV1 | null;
+    }>;
     decisionTrace?: ConnectedServiceAuthGroupCandidateDecisionTrace;
     quotaRecovery?: Extract<ConnectedServiceAuthGroupSwitchResult, { status: 'observed_generation' }>['quotaRecovery'];
 }>;

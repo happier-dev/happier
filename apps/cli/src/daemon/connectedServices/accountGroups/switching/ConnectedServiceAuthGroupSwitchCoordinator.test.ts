@@ -462,6 +462,56 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     }
   });
 
+  it.each([
+    { runStillCurrent: true, sourceGeneration: 1, sourceRevision: failedCredentialRevision, joins: true },
+    { runStillCurrent: false, sourceGeneration: 1, sourceRevision: failedCredentialRevision, joins: false },
+    { runStillCurrent: true, sourceGeneration: 0, sourceRevision: failedCredentialRevision, joins: false },
+    { runStillCurrent: true, sourceGeneration: 1, sourceRevision: replacementCredentialRevision, joins: false },
+  ])('joins a Session switch only for the Run that reported its exact source ($joins)', async ({
+    runStillCurrent, sourceGeneration, sourceRevision, joins,
+  }) => {
+    let current = stateWithCredential('primary', 1, failedCredentialRevision);
+    const enteredCommit = Promise.withResolvers<void>();
+    const finishCommit = Promise.withResolvers<void>();
+    const appliedTo = new Map<string | undefined, string | null | undefined>();
+    let runCurrent = true;
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => current,
+      commitSwitch: async ({ toProfileId }) => {
+        enteredCommit.resolve();
+        await finishCommit.promise;
+        return current = stateWithCredential(toProfileId, 2, replacementCredentialRevision);
+      },
+      applyGeneration: async ({ sessionId, credentialRevision }) => {
+        appliedTo.set(sessionId, credentialRevision);
+        return { ok: true, mode: 'hot_apply' };
+      },
+    });
+    const refusal = { serviceId: 'openai-codex', groupId: 'main', observedProfileId: 'primary', reason: 'usage_limit' } as const;
+    const owner = coordinator.switchAfterClassifiedFailure({ ...refusal, sessionId: 'session' });
+    await enteredCommit.promise;
+    const follower = coordinator.switchAfterClassifiedFailure({
+      ...refusal,
+      expectedFailureSource: {
+        profileId: 'primary', groupGeneration: sourceGeneration, credentialRevision: sourceRevision,
+        isCurrent: () => runCurrent,
+      },
+    });
+    runCurrent = runStillCurrent;
+    finishCommit.resolve();
+
+    await expect(owner).resolves.toMatchObject({ status: 'switched', activeProfileId: 'backup', generation: 2 });
+    await expect(follower).resolves.toMatchObject(joins
+      ? { status: 'observed_generation', activeProfileId: 'backup', generation: 2 }
+      : { status: 'stale_context', generation: 2 });
+    expect(appliedTo).toEqual(new Map([
+      ['session', replacementCredentialRevision],
+      ...(joins ? [[undefined, replacementCredentialRevision] as const] : []),
+    ]));
+  });
+
   it('keeps same-named Account groups independent in the canonical lease owner', () => {
     const leases = new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry();
     const alice = leases.acquire({ serviceId: 'openai-codex', groupId: 'main',
