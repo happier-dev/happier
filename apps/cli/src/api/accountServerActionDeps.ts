@@ -633,8 +633,13 @@ export function createAccountServerActionDeps(input: Readonly<{
       const machines = owned.data.length === 0 ? null : MachineReadBatchResponseV1Schema.safeParse(
         await read('POST', '/v1/machines/read-batch', { machineIds: owned.data.map(({ id }) => id) }));
       if (machines && !machines.success) return undefined;
-      const computers = (machines?.data.results ?? []).flatMap(row => row.status === 'found'
-        && readOwnMachineRecipientV1({ homeId: serverIdentityId, accountId, contentRoot, machine: row.machine }) || []);
+      const computers = (machines?.data.results ?? []).flatMap(row => {
+        if (row.status !== 'found') return [];
+        const recipient = readOwnMachineRecipientV1({ homeId: serverIdentityId, accountId, contentRoot, machine: row.machine });
+        if (!recipient) return [];
+        const { machineId, installationId, installationXWingPublicKey } = recipient;
+        return [{ machineId, installationId, installationXWingPublicKey }];
+      });
       const { binding } = embed.embedSessionRecipient;
       const expected = { homeId: serverIdentityId, accountId, tokenId };
       // Choosing a profile changes only its part of what the person signed before.
