@@ -338,15 +338,16 @@ describe('machine vitals notification taps', () => {
             ? { id: 'storage' }
             : { id: 'storage', prepare: 'lowDisk', volumeId: 'volume/b' });
         expect(clear).not.toHaveProperty('notificationId');
+        expect(clear).not.toHaveProperty('phase');
         const wrongHome = parseNotificationTap({ response: tapResponse({ ...data, serverUrl: homeUrl,
             homeServerIdentityId: 'srv_unknown_home' }), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER });
         expect(wrongHome?.command).toEqual({ kind: 'ignore', reason: 'unknown_server' });
     });
 
-    it('opens the selected volume for a status-only disk alert', () => {
+    it.each(['started', 'recovered', undefined] as const)('opens the selected volume for a status-only disk alert (%s)', phase => {
         const command = parseNotificationTap({
             response: tapResponse({
-                topic: 'resource_limit', machineId: 'machine/a', kind: 'disk_nearly_full', phase: 'started',
+                topic: 'resource_limit', machineId: 'machine/a', kind: 'disk_nearly_full', phase,
                 notificationId: 'machine-vitals:["machine/a","disk_nearly_full","volume/b"]',
                 nextSteps: ['free_up_space'], serverId: homeId, serverUrl: homeUrl,
             }),
@@ -354,8 +355,10 @@ describe('machine vitals notification taps', () => {
         })?.command;
         expect(command).toMatchObject({
             kind: 'openMachine', machineId: 'machine/a', serverId: homeId,
-            tab: { id: 'storage', prepare: 'lowDisk', volumeId: 'volume/b' },
+            tab: { id: 'storage', volumeId: 'volume/b' },
         });
+        expect(command?.kind === 'openMachine' && command.tab).toEqual({ id: 'storage',
+            ...(phase === 'started' ? { prepare: 'lowDisk' } : {}), volumeId: 'volume/b' });
     });
 
     it.each([{ kind: 'memory_pressure', tab: 'processes', sort: 'memory' }, { kind: 'cpu_busy', tab: 'processes', sort: 'cpu' },

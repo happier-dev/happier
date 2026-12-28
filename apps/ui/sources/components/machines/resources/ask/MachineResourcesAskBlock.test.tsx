@@ -61,17 +61,20 @@ it('offers only the return notification without a last report and fills the glob
     await screen.unmount();
 });
 
-it('does not seed an offline machine alert prompt into another Home’s active Account during a page switch', async () => {
+it.each(['recipient', 'enrolled', 'different Home'] as const)('omits the offline enrollment prompt for %s', async (scenario) => {
     await prepareSessionDraftPersistenceStorage();
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://active-home.example.test', serverIdentityId: 'srv_active_home' });
     onTestFinished(() => connection.dispose());
-    const machine = createMachineFixture({ id: 'foreign-machine', active: false, activeAt: 1 });
-    await publishMachineInventoryForTest({ ...captureActiveServerAccountScopeLifetime()!.scope, serverId: 'srv_foreign_home' }, [machine]);
-    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
-    const screen = await renderScreen(<MachineResourcesAskBlock serverId="srv_foreign_home" machineId={machine.id} machineName="Studio" />);
+    const scope = captureActiveServerAccountScopeLifetime()!.scope;
+    const serverId = scenario === 'different Home' ? 'srv_foreign_home' : scope.serverId;
+    const machine = createMachineFixture({ id: 'offline-machine', active: false, activeAt: 1, isShared: scenario === 'recipient' });
+    await publishMachineInventoryForTest({ ...scope, serverId }, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true,
+        settings: settingsParse({ ...storage.getState().settings,
+            machineOfflineAlertsV1: { machineIds: scenario === 'enrolled' ? [machine.id] : [] } }) });
+    const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Studio" />);
     const list = screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
-    const suggestion = list.props.suggestions.find((entry: { kind: string }) => entry.kind === 'notifyWhenBack');
-    await screen.pressByTestIdAsync(`hub-composer.suggestion.${suggestion.id}`);
+    expect(list.props.suggestions.map((entry: { kind: string }) => entry.kind)).toEqual([]);
     expect(routePush).not.toHaveBeenCalled();
     expect(storage.getState().sessions).toEqual({});
     expect(rpc).not.toHaveBeenCalled();
@@ -451,7 +454,7 @@ it('uses warmed Storage and Processes facts without extra reads and suppresses u
     await screen.unmount();
 });
 
-it('mounts Ask with a real warmed summary and reads calm from canonical attention, not the value payload', async () => {
+it('uses canonical attention online and fills offline drafts with each dated report', async () => {
     const consoleErrors = vi.spyOn(console, 'error');
     await prepareSessionDraftPersistenceStorage();
     const serverId = 'srv_home_a';
@@ -469,7 +472,18 @@ it('mounts Ask with a real warmed summary and reads calm from canonical attentio
         memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
         disk: { reported: true, volumes: [] }, network: { reported: true, rxBps: 12, txBps: 3 },
     }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] } });
-    await machineResourceStore.read({ serverId, machineId: 'machine-a', expectedAccountId: captureActiveServerAccountScopeLifetime()!.scope.accountId, view: 'summary' });
+    const expectedAccountId = captureActiveServerAccountScopeLifetime()!.scope.accountId;
+    await machineResourceStore.read({ serverId, machineId: machine.id, expectedAccountId, view: 'summary' });
+    const { HappierStorageSummaryV1Schema } = await import('@happier-dev/protocol/storage/storageV1');
+    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
+    const sizedAt = sampledAt - 86_400_000;
+    const storageReport = HappierStorageSummaryV1Schema.parse({ revision: 1, sizedAt, volumes: [], categories: [
+        { categoryId: 'caches', size: { allocatedBytes: 4_000_000_000, freesBytes: 4_000_000_000,
+            sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false }, count: 1, canGoBytes: 4_000_000_000, detailFacts: {} },
+    ], suggestionsTop: [], pile: { count: 0, freesBytes: 0, droppedSinceLastView: [] }, trash: { count: 0, allocatedBytes: 0 },
+        wholeDisk: { enabled: false, scans: [] } });
+    rpc.mockImplementation(async ({ method }) => method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET ? storageReport : undefined);
+    await machineStorageStore.read({ serverId, machineId: machine.id, expectedAccountId });
     const screen = await renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId="machine-a" machineName="Laptop" />);
     const overviewReason = () => {
         // The one suggestions surface the block mounts; its list is the derivation's output.
@@ -492,11 +506,24 @@ it('mounts Ask with a real warmed summary and reads calm from canonical attentio
     await act(async () => recordMachineRequestFailed({ ...scope, machineId: machine.id }));
     const offlineList = screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
     // UISYS-MACHINE-BANNER-TITLE-1205: a failed Home request with live presence offers retained reports only.
-    expect(offlineList.props.suggestions.map((entry: { kind: string }) => entry.kind)).toEqual(['lastReport']);
-    const lastReport = offlineList.props.suggestions.find((entry: { kind: string }) => entry.kind === 'lastReport');
-    await screen.pressByTestIdAsync(`hub-composer.suggestion.${lastReport.id}`);
-    const route = routePush.mock.lastCall![0] as { params: { draftId: string } };
-    expect(readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId })?.input).toBe(lastReport.fill.text);
+    expect(offlineList.props.suggestions.map((entry: { kind: string }) => entry.kind)).toEqual(['lastReport', 'lastStorageReport']);
+    rpc.mockClear();
+    const sessionsBefore = storage.getState().sessions;
+    for (const [kind, observedAt, otherTime, amount] of [
+        ['lastReport', sampledAt, sizedAt, '20%'],
+        ['lastStorageReport', sizedAt, sampledAt, '4\u00a0GB'],
+    ] as const) {
+        const suggestion = offlineList.props.suggestions.find((entry: { kind: string }) => entry.kind === kind);
+        await screen.pressByTestIdAsync(`hub-composer.suggestion.${suggestion.id}`);
+        const route = routePush.mock.lastCall![0] as { params: { draftId: string } };
+        const draft = readNewSessionDraftFromRepository({ scope, draftId: route.params.draftId });
+        expect(draft?.input).toContain(new Date(observedAt).toISOString());
+        expect(draft?.input).toContain(amount);
+        expect(draft?.input).not.toContain(new Date(otherTime).toISOString());
+        expect(draft?.selectedMachineId).toBeNull();
+    }
+    expect(storage.getState().sessions).toBe(sessionsBefore);
+    expect(rpc).not.toHaveBeenCalled();
     expect(consoleErrors.mock.calls.filter((args) => args.some((arg) => typeof arg === 'string'
         && /Cannot update a component.*while rendering/.test(arg)))).toEqual([]);
     await screen.unmount();

@@ -50,12 +50,17 @@ export function machineVitalsStepTab(step: MachineVitalsNavigationStepV1, kind: 
     return { id: 'processes', sort: kind === 'cpu_busy' ? 'cpu' : 'memory' };
 }
 
-export function machineResourceAlertTab(kind: MachineVitalsNotificationV1['kind'], volumeId?: string | null): MachinePageTabParams {
+export function machineResourceAlertTab(
+    kind: MachineVitalsNotificationV1['kind'], phase: MachineVitalsNotificationV1['phase'] | undefined, volumeId?: string | null,
+): MachinePageTabParams {
+    if (kind === 'disk_nearly_full' && phase !== 'started') {
+        return volumeId ? { id: 'storage', volumeId } : { id: 'storage' };
+    }
     return machineVitalsStepTab(resolveMachineVitalsNextStepsV1({ kind })[0], kind, volumeId);
 }
 
 export function machineVitalsNoticeTab(notice: MachineVitalsNotificationV1): MachinePageTabParams {
-    return machineResourceAlertTab(notice.kind, notice.kind === 'disk_nearly_full' ? notice.volumeId : null);
+    return machineResourceAlertTab(notice.kind, notice.phase, notice.kind === 'disk_nearly_full' ? notice.volumeId : null);
 }
 
 /** Notice rows, generic Inbox details and push links share the Machine page's tab selection. */

@@ -65,10 +65,13 @@ export function createProjectWorkspaceRetirement(input: Readonly<{
     }
     return data;
   }
-  async function prepare(request: Readonly<{ rootPath: string; dependentWorktreePaths?: readonly string[] }>) {
+  async function prepare(
+    request: Readonly<{ rootPath: string; dependentWorktreePaths?: readonly string[] }>,
+    readSnapshot = read,
+  ) {
     const paths = { rootPath: request.rootPath, dependentWorktreePaths: [...(request.dependentWorktreePaths ?? [])].sort() };
     if ([paths.rootPath, ...paths.dependentWorktreePaths].some(path => !resolveCanonicalAbsolutePathComparisonIdentity(path))) throw failure('owner_data_invalid');
-    const snapshot = await read();
+    const snapshot = await readSnapshot();
     const refs = currentRefs(snapshot, paths);
     for (const { ref } of refs) resolveProjectAccountWorkspaceRefRemovalV1(snapshot, { serverId: ref.serverId, workspaceRefId: ref.id });
     const ownerData = projectNativeJsonValueForTransport({ v: 1, scopeKey: snapshot.scopeKey,
@@ -121,7 +124,14 @@ export function createProjectWorkspaceRetirement(input: Readonly<{
     if (result.status === 'conflict') throw failure('changed_since_review');
     if (result.status !== 'updated') throw failure('owner_unavailable');
   }
-  return { prepare, assertCurrent, retire: (raw: JsonValue) => transition(raw, false),
+  return {
+    prepare: (request: Parameters<typeof prepare>[0]) => prepare(request),
+    beginPreparation() {
+      // Share a single topology observation within discovery. Effect boundaries still read their own.
+      let snapshot: ReturnType<typeof read> | undefined;
+      return (request: Parameters<typeof prepare>[0]) => prepare(request, () => snapshot ??= read());
+    },
+    assertCurrent, retire: (raw: JsonValue) => transition(raw, false),
     async reinstate(raw: JsonValue, restorePath: string) {
       if (!canonicalAbsolutePathsEqual(parse(raw).rootPath, restorePath)) throw failure('restore_path_unsupported');
       await transition(raw, true);

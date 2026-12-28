@@ -129,13 +129,39 @@ describe('Machines needing you', () => {
         }
     });
 
-    it('names a machine whose only problem is failing services, and opens its Services (TH MB-2)', async () => {
-        const opened: unknown[] = [];
-        const failing = { ...entry('look'), key: 'eadc', machineId: 'eadc', name: 'eadc', attention: { level: 'calm', reasons: [] }, failingServices: 8 } as MachineAttentionEntry;
-        const screen = await renderScreen(<MachinesNeedsYouList {...listProps([entry('needs_you'), failing])} nowMs={Date.now()} onOpen={(_entry, tab) => opened.push(tab)} />);
-        expect(screen.findByTestId('machines.needs-you.home-a.eadc')).not.toBeNull();
-        await screen.pressByTestIdAsync('machines.needs-you.home-a.eadc.action');
-        expect(opened).toEqual([{ id: 'services' }]);
+    it('shows failing services without Vitals and removes the shortcut when services recover', async () => {
+        const before = storage.getState();
+        await selectActiveTestHomeForTests();
+        const accountScope = { serverId: getActiveServerSnapshot().serverId, accountId: 'attention-account' };
+        const machine = createMachineFixture({
+            id: 'eadc', active: true, activeAt: Date.now(), daemonStateVersion: 1,
+            daemonState: { managedServices: { failing: 8 } },
+        });
+        const opened = vi.fn();
+        let reportingCount: number | undefined;
+        function AttentionPage() {
+            const attention = useMachineAttention([{
+                ...accountScope, accountScope, serverName: 'Attention Home', machines: [machine], status: 'idle',
+            }]);
+            reportingCount = attention.reportingCount;
+            return <MachinesNeedsYouList keys={attention.lookKeys} entriesByKey={attention.entriesByKey} onOpen={opened} />;
+        }
+        try {
+            await publishMachineInventoryForTest(accountScope, [machine]);
+            const screen = await renderScreen(<AttentionPage />);
+            const rowId = `machines.needs-you.${accountScope.serverId}.${machine.id}`;
+            expect(screen.findByTestId(rowId)).not.toBeNull();
+            expect(reportingCount).toBe(0);
+            await screen.pressByTestIdAsync(`${rowId}.action`);
+            expect(opened).toHaveBeenLastCalledWith(expect.objectContaining({ machineId: machine.id }), { id: 'services' });
+            await act(async () => storage.getState().applyMachines([{ ...machine, daemonStateVersion: 2,
+                daemonState: { managedServices: { failing: 0 } } }], true,
+            { sourceServerId: accountScope.serverId, sourceAccountId: accountScope.accountId }));
+            expect(screen.findByTestId(rowId)).toBeNull();
+            await screen.unmount();
+        } finally {
+            await act(async () => { storage.setState(before); });
+        }
     });
 
     it('says a machine\'s failing services beside its resource reason, so they are counted where it is listed (TH MB-2)', async () => {

@@ -14,6 +14,7 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { ExternalActionExecutionAuthorizationV1Schema, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
 import { createProjectWorkspaceRetirement } from './projectWorkspaceRetirement';
+import { readStorageWorktreeItems } from '@/storage/categories/worktrees';
 import type { ProjectAccountOrganizationV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { ManagedWorkspaceRefV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createPlainProjectAccountRefRow, mockProjectAccountRowsHttpBoundary as boundary } from './projectAccountRows.testkit';
@@ -622,7 +623,27 @@ describe('Project checkout retirement', () => {
     await expect(createOwner('local-config-profile').prepare({ rootPath: ref.rootPath })).rejects.toMatchObject({
       code: 'workspace_ref_in_use', relationshipIds: ['paused-sync'],
     });
-    expect(post.mock.calls.filter(([url]) => url.endsWith('/mutate'))).toHaveLength(0);
+    post.mockClear();
+    const freeRoot = '/work/unrelated';
+    const owner = createOwner();
+    const items = await readStorageWorktreeItems({
+      deps: { happyHomeDir: '/happier-test', activeServerDir: '/happier-test/server', checkoutReferences: owner },
+      projects: [], sessions: [], discoveryIssues: [], inUse: { paths: [], reliable: true },
+      worktrees: [ref.rootPath, freeRoot].map(path => ({
+        path, repositoryRoot: path, isMain: true, retentionSupported: true, fingerprint: path,
+        facts: { path, retention: { kind: 'main', commonDirPath: path, fingerprint: path,
+          losses: { unpushedBranches: [], stashes: [], changes: [], dependentWorktrees: [] } } },
+      })),
+    });
+    expect(items).toEqual([
+      expect.objectContaining({ path: ref.rootPath, reason: expect.objectContaining({ detail: {
+        cause: 'workspace_ref_in_use', path: ref.rootPath,
+      } }) }),
+      expect.objectContaining({ path: freeRoot, referenceOwnerData: expect.objectContaining({ refs: [] }) }),
+    ]);
+    expect(post.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([expect.stringMatching(/\/list$/)]);
+    await owner.assertCurrent(items[1]!.referenceOwnerData!);
+    expect(post).toHaveBeenCalledTimes(2);
   });
   it('settles lost retirement and Undo replies from the exact retained rows without repeating their writes', async () => {
     const rows: unknown[] = [row()];

@@ -118,6 +118,7 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
         const paths = [...new Set([...registered.keys(), ...(await Promise.all(roots(context)
             .map(root => directoriesAtDepth(root, 1, unavailableDirectory(context, 'worktrees'), context.discoveryPaths)))).flat()])]
             .filter(path => !context.deps.trashRoots?.().some(root => contains(root, path)));
+        const prepareReferences = context.deps.checkoutReferences?.beginPreparation();
         const result: StorageCategoryItem[] = await Promise.all(paths.map(async path => {
             const worktree = await resolveWorktree(path, context);
             const projectIds = [...new Set(context.projects.filter(project => worktree
@@ -140,11 +141,11 @@ export async function readStorageWorktreeItems(context: WorktreeContext): Promis
             const trashAvailable = worktree.retentionSupported === true && (retirementKind !== undefined || worktree.facts?.hasSubmodules === false);
             const loses = worktree.isMain ? mainLosses(worktree) : undefined;
             let references: Awaited<ReturnType<NonNullable<StorageCategoryCatalogDeps['checkoutReferences']>['prepare']>> | undefined;
-            let limitation: StorageReasonV1 | undefined = worktree.isMain && !context.deps.checkoutReferences
+            let limitation: StorageReasonV1 | undefined = worktree.isMain && !prepareReferences
                 ? { code: 'unsupported', detail: { cause: 'checkout_reference_owner_unavailable', owner: 'scm', path: worktree.repositoryRoot } }
                 : undefined;
-            if (worktree.isMain && loses && context.deps.checkoutReferences) {
-                try { references = await context.deps.checkoutReferences.prepare({ rootPath: worktree.repositoryRoot,
+            if (worktree.isMain && loses && prepareReferences) {
+                try { references = await prepareReferences({ rootPath: worktree.repositoryRoot,
                     dependentWorktreePaths: worktree.facts?.retention?.losses?.dependentWorktrees }); }
                 catch (error) {
                     const code = (error as { code?: unknown } | null)?.code;

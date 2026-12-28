@@ -1,4 +1,4 @@
-import { readMachineVitalsPushVolumeIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
+import { MachineVitalsPushRoutingDataV1Schema, readMachineVitalsPushVolumeIdV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { resolveHref } from 'expo-router/build/link/href';
 
 import {
@@ -139,7 +139,9 @@ export function parseNotificationTap(params: Readonly<{
         const { serverId, serverUrl, homeServerIdentityId, accountId, machineId, kind } = route.data;
         const home = resolveNotificationSavedHome({ serverId, serverUrl: serverUrl ?? '', homeServerIdentityId });
         if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
-        const tab = machineResourceAlertTab(kind, readMachineVitalsPushVolumeIdV1(route.data, isRecord(data) ? data : undefined));
+        const details = isRecord(data) ? data : undefined;
+        const phase = MachineVitalsPushRoutingDataV1Schema.shape.phase.safeParse(details?.phase).data;
+        const tab = machineResourceAlertTab(kind, phase, readMachineVitalsPushVolumeIdV1(route.data, details));
         return { command: { kind: 'openMachine', machineId, serverId: home.id, serverUrl: home.serverUrl, tab,
             route: machinePageHref({ door: 'rail', target: { machineId, serverId: home.id }, tab }) },
             dedupeKey, accountId };

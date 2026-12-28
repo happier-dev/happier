@@ -83,19 +83,20 @@ export function collectMachineAttention(serverId: string, machines: readonly Mac
     const reports = new Map<string, MachineAttentionReport>();
     for (const machine of machines) {
         const published = readMachinePublishedResources(machine.daemonState);
-        if (!published) continue;
+        const failingServices = readMachineFailingServices(machine.daemonState);
+        if (!published && failingServices <= 0) continue;
         reports.set(machine.id, {
             entry: {
                 key: JSON.stringify([serverId, machine.id]),
                 serverId,
                 machineId: machine.id,
                 online: true,
-                attention: published.attention,
-                failingServices: readMachineFailingServices(machine.daemonState),
+                attention: published?.attention ?? { level: 'calm', reasons: [] },
+                failingServices,
                 platform: machine.metadata?.platform ?? null,
-                lastAutomaticAction: showsLastAutomaticAction(machine) ? published.lastAutomaticAction ?? null : null,
+                lastAutomaticAction: showsLastAutomaticAction(machine) ? published?.lastAutomaticAction ?? null : null,
             },
-            reporting: published.vitals.state === 'reporting',
+            reporting: published?.vitals.state === 'reporting',
         });
     }
     return reports;

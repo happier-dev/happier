@@ -224,11 +224,11 @@ function readFleetLook(source: FleetLookSource): Readonly<{ count: number; subje
 
 /**
  * The fleet in one title (All machines, the popover, the phone Settings row): "2 machines need a look",
- * "edge-1 is short on memory", "eadc has 8 failing services", "All calm". `null` while no machine reports
- * resources, so the surface keeps its plain title.
+ * "edge-1 is short on memory", "eadc has 8 failing services", "All calm". With no coverage or issue, the surface keeps its plain title.
  */
 export function describeFleetTitle(input: FleetLookSource & Readonly<{ reportingCount: number }>): string | null {
-    return input.reportingCount === 0 ? null : describeFleetLookTitle(readFleetLook(input));
+    const look = readFleetLook(input);
+    return input.reportingCount === 0 && look.count === 0 ? null : describeFleetLookTitle(look);
 }
 
 function describeFleetLookTitle({ count, subject }: ReturnType<typeof readFleetLook>): string {

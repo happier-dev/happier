@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { storage, useStorage } from '@/sync/domains/state/storageStore';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachineResourceKey } from './machineRpc';
 import { readMachineOfflineAlertSetting } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -28,11 +29,19 @@ function readConsent(state: ReturnType<typeof storage.getState>, input: MachineR
     return { scope, enabled: readMachineOfflineAlertSetting(state.settings, input.machineId) };
 }
 
+export function ownsMachineOfflineAlert(machine: Pick<Machine, 'isShared'> | null | undefined): boolean {
+    return Boolean(machine && machine.isShared !== true);
+}
+
+export function useMachineOfflineAlertConsent({ machineId, serverId }: MachineResourceKey): boolean | null {
+    return useStorage(React.useCallback((state: ReturnType<typeof storage.getState>) => readConsent(state, { machineId, serverId })?.enabled ?? null, [machineId, serverId]),
+        { settings: ['machineOfflineAlertsV1'], settingsScope: true, profileScope: true });
+}
+
 export function useMachineOfflineAlert(input: MachineResourceKey): MachineOfflineAlertState {
     const { machineId, serverId } = input;
     const scope = useStorage(state => state.settingsScope, { settingsScope: true });
-    const enabled = useStorage(React.useCallback((state: ReturnType<typeof storage.getState>) => readConsent(state, { machineId, serverId })?.enabled ?? null, [machineId, serverId]),
-        { settings: ['machineOfflineAlertsV1'], settingsScope: true, profileScope: true });
+    const enabled = useMachineOfflineAlertConsent(input);
     const mutationRef = React.useRef<OfflineAlertMutation | null>(null);
     if (!mutationRef.current || mutationRef.current.machineId !== machineId || mutationRef.current.serverId !== serverId
         || !areAccountSettingsScopesEqual(mutationRef.current.scope, scope)) {

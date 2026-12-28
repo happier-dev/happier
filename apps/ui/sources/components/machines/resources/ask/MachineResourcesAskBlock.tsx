@@ -25,6 +25,7 @@ import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
 import { useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
+import { ownsMachineOfflineAlert, useMachineOfflineAlertConsent } from '@/sync/domains/machines/resources/useMachineOfflineAlert';
 import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { useMachineResourcesPolicy } from '@/sync/domains/machines/resources/useMachineResourcesPolicy';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -244,11 +245,21 @@ type AskSuggestionsProps = Readonly<{
 
 function AskSuggestions(props: AskSuggestionsProps) {
     // The retained composer owns its draft and launch. Only the passive suggestions stop observing.
-    return useLayoutPresentationActive() ? <PresentedAskSuggestions {...props} /> : null;
+    if (!useLayoutPresentationActive()) return null;
+    return props.online ? <PresentedAskSuggestions {...props} /> : <OfflineAskSuggestions {...props} />;
+}
+
+function OfflineAskSuggestions(props: AskSuggestionsProps) {
+    const { serverId, machineId } = props;
+    const targets = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
+    const owned = useServerScopedMachineRecordSelection(targets, state =>
+        ownsMachineOfflineAlert(resolveServerScopedMachine(state, serverId, machineId)));
+    const enabled = useMachineOfflineAlertConsent(props);
+    return <PresentedAskSuggestions {...props} canOfferOfflineAlert={owned && enabled === false && !props.unreachableFromHome} />;
 }
 
 /** Only the prompt tiles consume resource reports; launch commands consume placement. */
-function PresentedAskSuggestions(props: AskSuggestionsProps) {
+function PresentedAskSuggestions(props: AskSuggestionsProps & Readonly<{ canOfferOfflineAlert?: boolean }>) {
     const language = usePreferredLanguage();
     const { online, directory } = props;
     const summary = useMachineResourceSummary({
@@ -269,12 +280,13 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
       ? selectMachineProcessesLeftBehind(processes.answer.leftBehind).count : null;
     const asleep = useMachinePresenceSummary(props.serverId, props.machineId).nativeState === 'asleep';
     const reported = summary?.kind === 'reporting' ? summary.summary : null;
-    const hasLastReport = reported !== null;
+    const lastReport = online ? null : reported;
+    const lastStorageReportAt = online ? null : storage.summary?.sizedAt ?? null;
     const memoryPressure = reported?.memory.pressure;
     const diskAvailableBytes = reported?.disk.availableBytes ?? null;
     const diskTotalBytes = reported?.disk.totalBytes ?? null;
     const diskTone = reported?.disk.tone;
-    const calm = summary?.kind === 'reporting' && summary.attention?.level === 'calm';
+    const calm = reported !== null && summary?.kind === 'reporting' && summary.attention?.level === 'calm';
     // Whether Guard is on comes from its one owner (any rule on), as Overview and Settings say (R4-7).
     const guardOn = policy.policy?.guard ? isMachineGuardOn(policy.policy.guard) : null;
     const previousSuggestions = React.useRef<ReturnType<typeof deriveMachineResourceSuggestions>>(undefined);
@@ -288,10 +300,11 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
             directory: directory ?? '',
           },
           online,
-          unreachableFromHome: props.unreachableFromHome,
+          canOfferOfflineAlert: props.canOfferOfflineAlert,
           asleep,
-          hasLastReport,
-          calm: hasLastReport && calm,
+          lastReport,
+          lastStorageReportAt,
+          calm,
           memoryPressure,
           ...(diskTone !== undefined
             ? {
@@ -312,7 +325,7 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
       [
         language,
         props.compact,
-        props.unreachableFromHome,
+        props.canOfferOfflineAlert,
         props.subject,
         automations.enabled,
         calm,
@@ -325,7 +338,8 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
         online,
         asleep,
         props.serverId,
-        hasLastReport,
+        lastReport,
+        lastStorageReportAt,
         memoryPressure,
         diskAvailableBytes,
         diskTotalBytes,

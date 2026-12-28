@@ -3116,6 +3116,41 @@ describe('Machines widget presentation', () => {
   });
 });
 
+it('opens the Work volume from a Vitals disk row and a disk Metric without collecting anything', async () => {
+  const sampledAt = Date.now();
+  await seed(createMachineFixture({ id: 'm1', activeAt: sampledAt, daemonState: { resources } }));
+  const root = { id: 'root', label: 'Root', mount: '/', totalBytes: 100e9, availableBytes: 80e9 };
+  const work = { id: 'work', label: 'Work', mount: '/work', totalBytes: 100e9, availableBytes: 20e9 };
+  boundary.rpc.mockImplementation(async ({ method }) => {
+    if (method === RPC_METHODS.DAEMON_VITALS_WATCH) return new Promise(() => {});
+    return {
+      state: 'reporting',
+      sample: { ...sample(sampledAt), disk: { reported: true, homeVolumeId: 'work', volumes: [root, work] } },
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+      attention: { level: 'calm', reasons: [] },
+    };
+  });
+
+  const { router } = await import('expo-router');
+  const { resolveMachinePageTab } = await import('../page/machinePageTabs');
+  const vitals = await renderVitals('medium');
+  const metric = await renderScreen(
+    <MetaHost>
+      <WidgetPresentationProvider value={{ size: 'small', footprint: getWidgetSizeFootprintV1('home', 'small')! }}>
+        <MachineMetricWidget input={{ machine: { serverId: HOME, machineId: 'm1' }, metric: 'disk_free', volume: 'work' }}
+          serverId={HOME} testID="metric" />
+      </WidgetPresentationProvider>
+    </MetaHost>,
+  );
+  for (const [screen, id] of [[vitals, 'vitals.disk'], [metric, 'metric.open']] as const) {
+    await vi.waitFor(() => expect(screen.findByTestId(id)).toBeTruthy());
+    await act(async () => screen.pressByTestId(id));
+    const query = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.test').searchParams;
+    expect(resolveMachinePageTab(Object.fromEntries(query)).params).toEqual({ id: 'storage', volumeId: 'work' });
+  }
+  expect(boundary.rpc.mock.calls.some(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET)).toBe(false);
+});
+
 describe('Metric widget configuration', () => {
   it('gives the chart the room at Wide and Medium and keeps per-core and the minute maximum for the sizes that have space', async () => {
     const { MachineVitalsHistoryV1Schema } = await import('@happier-dev/protocol/machines/vitals/machineVitalsHistoryV1');

@@ -108,7 +108,7 @@ export function parseStorageParams(raw: Readonly<Record<string, string | undefin
             ...(raw.files === 'large' || raw.files === 'old' ? { files: raw.files } : {}), ...(raw.volumeId ? { volumeId: raw.volumeId } : {}) };
     }
     if (raw.prepare === 'lowDisk' && raw.volumeId) return { id: 'storage', prepare: 'lowDisk', volumeId: raw.volumeId };
-    return STORAGE_PARAMS;
+    return raw.volumeId ? { id: 'storage', volumeId: raw.volumeId } : STORAGE_PARAMS;
 }
 
 // Metro inlines named imports at their first use. Read each closed tab's component only when the page needs it,

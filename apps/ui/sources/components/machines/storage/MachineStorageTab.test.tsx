@@ -1279,6 +1279,22 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).toContain(t('machineStorage.volumes.cleanupUnavailable.read_only'));
     });
 
+    it('reviews safe suggestions on the linked Work volume without writing to the pile', async () => {
+        const { machinePageHref } = await import('../page/machinePageHref');
+        const { resolveMachinePageTab } = await import('../page/machinePageTabs');
+        const url = new URL(machinePageHref({ door: 'rail', target: { machineId: 'machine' },
+            tab: { id: 'storage', volumeId: 'work' } }), 'https://app.test');
+        const { params } = resolveMachinePageTab(Object.fromEntries(url.searchParams));
+        const suggestion = { ...item('work-cache', 'Work cache', GB, 'safe', 'downloads_again'), path: '/Volumes/Work/cache' };
+        const { screen } = await mount(params, {}, ({ method, payload }) =>
+            method === RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST && payload?.quickestForVolume === 'work'
+                ? { revision: 1, items: [suggestion] } : undefined);
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-lowdisk-work-cache')).not.toBeNull());
+        // Nothing was collected, so the page can't say that these things are in the pile.
+        expect(screen.getTextContent()).toContain(t('machineStorage.suggestions.about', { count: 1 }));
+        expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET)).toBe(false);
+    });
+
     it('shows loading then only the empty message when Free up space finds no safe items', async () => {
         const pending = createDeferred<unknown>();
         const { screen } = await mount({ id: 'storage', prepare: 'lowDisk', volumeId: 'mac' }, {},

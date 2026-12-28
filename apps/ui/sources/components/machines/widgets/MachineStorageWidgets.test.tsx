@@ -390,7 +390,11 @@ describe('Machine storage widgets', () => {
     expect(work.screen.getTextContent()).toContain('7.5 GB');
     expect(work.screen.getTextContent()).not.toContain('39.5');
     await act(async () => { work.screen.pressByTestId('widget.review'); });
-    expect(String(routerPush.mock.calls.at(-1)?.[0])).toContain('volumeId=work');
+    const { resolveMachinePageTab } = await import('../page/machinePageTabs');
+    const href = String(routerPush.mock.calls.at(-1)?.[0]);
+    const query = new URL(href, 'https://app.test').searchParams;
+    expect(resolveMachinePageTab(Object.fromEntries(query)).params).toEqual({ id: 'storage', volumeId: 'work' });
+    expect(work.pileSets()).toHaveLength(0);
     standardCleanup();
 
     const unknown = await mount('storage', 'medium', { volume: 'scratch' }, {}, multi);
