@@ -1021,11 +1021,19 @@ describe('Machine → Setup tab (P-M1)', () => {
     },
   );
 
-  it.each(['succeeded', 'failed'] as const)('follows native child rows from the combined Apply receipt while the root retains settlement (%s)', async outcome => {
+  it.each([
+    { outcome: 'succeeded', nativeOutcome: 'succeeded' },
+    { outcome: 'failed', nativeOutcome: 'succeeded' },
+    { outcome: 'failed', nativeOutcome: 'failed' },
+  ] as const)('follows native child rows while the root settles ($outcome after $nativeOutcome)', async ({ outcome, nativeOutcome }) => {
     const home = await harness.addHome({ name: 'Build', serverUrl: 'https://combined-setup.example',
       serverIdentityId: 'srv_build', accountId: 'owner', currentAccount: true });
     const serverId = resolveServerProfileScopeIdForIdentifier(home);
     await publishManagedDevbox(serverId);
+    const focused = await harness.addHome({ name: 'Focused', serverUrl: 'https://focused-setup.example',
+      accountId: 'other-owner', currentAccount: true });
+    harness.answer(focused, '/v1/machines/devbox', { body: { machine: createPlainMachineRowFixture({ id: 'devbox', accountId: 'other-owner' }) } });
+    harness.answer(focused, '/v1/actions/machines.setup.plan', { status: 404, body: {} });
     const installationKey = sodium.crypto_sign_seed_keypair(new Uint8Array(32).fill(19));
     harness.answer(home, '/v1/machines/devbox', { body: { machine: {
       ...createPlainMachineRowFixture({ id: 'devbox', accountId: 'owner' }),
@@ -1078,7 +1086,7 @@ describe('Machine → Setup tab (P-M1)', () => {
             snapshot.emit({ type: 'machine.setup.progress', stepId: 'script:0', data: { planIndex: 0, status: 'started' } });
             snapshot.update({ domainRef: { kind: 'machineSetup', serverId: 'srv_build', machineId: 'devbox', terminalId: 'native-output' } });
             await new Promise<void>(resolve => { finishNative = resolve; });
-            if (outcome === 'failed') {
+            if (nativeOutcome === 'failed') {
               snapshot.emit({ type: 'machine.setup.result', stepId: 'script:0', data: { status: 'failed', stepId: 'script:0', reason: 'Native step failed' } });
               return { ok: false, errorCode: 'native_step_failed', error: 'Native step failed' };
             }
@@ -1172,9 +1180,17 @@ describe('Machine → Setup tab (P-M1)', () => {
       expect(screen.getTextContent()).toContain(t('inbox.actionOperations.observation.unavailable'));
       expect(screen.findByTestId('machine-setup-progress')).toBeNull();
     }
-    await act(async () => { finishNative!(); });
-    await waitForHomeGovernance(() => expect(hook.getCurrent().progressOperation?.snapshot.state).toBe(outcome));
-    if (outcome === 'failed') {
+    const childClock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 3_600_000);
+    try {
+      await act(async () => { finishNative!(); await nativeEffect; });
+    } finally {
+      childClock.mockRestore();
+    }
+    await waitForHomeGovernance(() => expect(hook.getCurrent().progressOperation?.snapshot.state).toBe(nativeOutcome));
+    const successTitle = t('machinePresets.setup.tab.presetIsOn', { preset: 'Build box', revision: 2, machine: 'devbox' });
+    const hasSuccessTitle = () => screen.tree.findAll(node => node.props?.title === successTitle).length > 0;
+    expect(hasSuccessTitle()).toBe(false);
+    if (nativeOutcome === 'failed') {
       await waitForHomeGovernance(() => expect(runLine(t('machinePresets.setup.tab.stoppedAtStepOf', { current: 1, total: 2, machine: 'devbox' })))
         .toBe(true));
       // The failed step opens its output; why it stopped is said once, at the head.
@@ -1198,6 +1214,9 @@ describe('Machine → Setup tab (P-M1)', () => {
     refusePlans = outcome === 'succeeded';
     await act(async () => { finishRoot(); });
     await waitForHomeGovernance(() => expect(hook.getCurrent().operation?.snapshot.state).toBe(outcome));
+    const rootSettledAt = hook.getCurrent().operation!.snapshot.settledAt!;
+    expect(rootSettledAt).not.toBe(hook.getCurrent().progressOperation!.snapshot.settledAt);
+    expect(hasSuccessTitle()).toBe(outcome === 'succeeded');
     expect(hook.getCurrent().checkedAfterOperationId).toBeNull();
     holdPlan = null;
     await act(async () => { releasePlan(); await checking; });
@@ -1210,7 +1229,7 @@ describe('Machine → Setup tab (P-M1)', () => {
         import('@happier-dev/plugin-ui/presentation'), import('@/text'),
       ]);
       expect(runLine(t('machinePresets.setup.tab.finishedAt', {
-        time: formatHappierAsOfTime(hook.getCurrent().progressOperation!.snapshot.settledAt!, Date.now(), getPreferredLanguage()),
+        time: formatHappierAsOfTime(rootSettledAt, Date.now(), getPreferredLanguage()),
       }))).toBe(true);
       refusePlans = false;
       await act(async () => { await hook.getCurrent().check(); });
@@ -1221,12 +1240,11 @@ describe('Machine → Setup tab (P-M1)', () => {
       const [{ formatHappierAsOfTime }, { getPreferredLanguage }] = await Promise.all([
         import('@happier-dev/plugin-ui/presentation'), import('@/text'),
       ]);
-      const settledAt = hook.getCurrent().progressOperation!.snapshot.settledAt!;
       await waitForHomeGovernance(() => expect(runLine(t('machinePresets.setup.tab.finishedAndChecked', {
-        time: formatHappierAsOfTime(settledAt, Date.now(), getPreferredLanguage()),
+        time: formatHappierAsOfTime(rootSettledAt, Date.now(), getPreferredLanguage()),
       }))).toBe(true));
     }
-    if (outcome === 'failed') {
+    if (nativeOutcome === 'failed') {
       await waitForHomeGovernance(() => expect(screen.findByTestId('machine-setup-stopped.action')).not.toBeNull());
       // The Machine refuses the next review: the page says so instead of only showing the run that ended.
       refusePlans = true;
