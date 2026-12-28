@@ -67,7 +67,7 @@ export const GEMINI_PLUGIN = definePlugin({
             fields: [{
               id: 'token',
               title: { key: 'plugins.gemini.text.geminiApiKey', fallback: 'Gemini API key' },
-              schema: { type: 'string', minLength: 1 },
+              schema: { type: 'string', minLength: 1, pattern: '\\S' },
               secret: true,
             }],
           }, {
