@@ -126,7 +126,7 @@ Notes:
 - This Docker image runs the Happier Server directly (a self-host-friendly default config).
 - It embeds the web UI bundle and serves it at `/` by default.
   - Disable UI serving: set `HAPPIER_SERVER_UI_DIR=` (empty).
-  - Serve UI under `/ui`: set `HAPPIER_SERVER_UI_PREFIX=/ui`.
+  - Keep the bundled UI at `/`. For a custom web export built for a subpath, see [UI/static serving](/self-hosting/env#uistatic-serving).
 - It does not install a managed host service. Upgrades happen when the container is restarted after pulling a new image tag.
 
 ### Master secret
