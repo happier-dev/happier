@@ -121,6 +121,10 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         setBranchNeeded(null);
         props.onSelectRepository(choice);
     };
+    const chooseFolder = props.onSelectFolder && ((choice: CloudCodeFolderChoice) => {
+        setBranchNeeded(null);
+        props.onSelectFolder?.(choice);
+    });
     const projectAccountStep = (choice: CloudCodeRepositoryChoice): SelectionListStep | undefined => {
         if (choice.gitAccount || choice.gitHubApp || choice.source.provider.kind !== 'github' || !scope) return undefined;
         const selectedIdentity = normalizeScmHostingRepositoryIdentity({ kind: choice.source.provider.kind,
@@ -291,7 +295,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                     subtitle: `${item.machineId} · ${item.rootPath}`, workspaceRef,
                     source: { target: { serverId: item.serverId, machineId: item.machineId }, directory: item.rootPath } };
                 return [{ id: `folder:${choice.id}`, label: choice.label, subtitle: choice.subtitle,
-                    onSelect: () => props.onSelectFolder?.(choice) }];
+                    onSelect: () => chooseFolder?.(choice) }];
             }) };
         },
     };
@@ -322,8 +326,12 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
         labels: { projects: t('tabs.projects'), github: t('settings.github'), address: t('projects.sources.address'),
             noFolder: t('promptLibrary.surface.noFolder') },
         onSelectRepository: chooseRepository, onPasteAddress: () => setShowAddress(true),
-        onSelectFolder: props.onSelectFolder,
-        onSelectNoFolder: props.onSelectNoFolder ? () => { props.onSelectNoFolder?.(); props.onRequestClose(); } : undefined,
+        onSelectFolder: chooseFolder,
+        onSelectNoFolder: props.onSelectNoFolder ? () => {
+            setBranchNeeded(null);
+            props.onSelectNoFolder?.();
+            props.onRequestClose();
+        } : undefined,
         projectStep: projectAccountStep,
     });
     const rootStep = React.useMemo((): SelectionListStep => addressChoice && projectAccountStep(addressChoice) || ({
@@ -370,7 +378,15 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             accessibilityLabel={t('projects.sources.defaultRef')}
             value={branchNeeded ? pendingBranch : props.selected?.branch ?? ''} onChangeText={(branch) => {
                 if (branchNeeded) setPendingBranch(branch);
-                else props.onChangeBranch(branch);
+                else {
+                    const selected = props.selected;
+                    if (selected && !branch.trim()) {
+                        const name = selected.source.repository.nameWithOwner;
+                        setBranchNeeded({ ...selected, id: name, label: name, branch: null });
+                        setPendingBranch(branch);
+                    }
+                    props.onChangeBranch(branch.trim() ? branch : '');
+                }
             }}
             onSubmitEditing={() => {
                 if (branchNeeded && pendingBranch.trim()) { props.onSelectRepository({ ...branchNeeded, branch: pendingBranch.trim() });
