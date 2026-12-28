@@ -238,9 +238,7 @@ export function transitionExceptionIssue(
           resolution: {
             atMs: input.now,
             ...(edit.version ? { version: edit.version } : {}),
-            priorVersions: [...new Set(input.priorVersions)].filter(
-              (version) => version !== edit.version,
-            ),
+            priorVersions: [...input.priorVersions],
           },
         },
       };

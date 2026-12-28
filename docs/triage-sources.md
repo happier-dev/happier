@@ -665,8 +665,13 @@ D30/D34). Its Triage contribution is registered together with the source's
 detail renderer, which the UI owner supplies. Its issue records live in the plugin's `exception-issues` Account
 Collection. The collector daemon's telemetry plugin is their only writer. It
 creates a record for a new group and regresses a resolved record when a release
-that wasn't seen before the resolution recurs. An occurrence later than the
-resolution with an unknown release can also reopen the issue. It applies Resolve, Reopen
+that wasn't seen before the resolution recurs. After resolution, an occurrence
+from the named fixed release or from an unknown release can also reopen the issue.
+Resolve saves the releases seen in retained occurrences so late arrivals from
+those releases stay visible after the original occurrences expire.
+If the list is too large, Resolve keeps the most recently seen releases that
+fit, and late errors from older releases may reopen the issue.
+It applies Resolve, Reopen
 and Ignore, plus assignee and tracker-link edits, through the same Environment-admitted
 telemetry Action and Account record. Viewers see assignments and the retained
 tracker link on the exact read. The collector pushes live count and last-seen

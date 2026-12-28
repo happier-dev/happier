@@ -185,6 +185,14 @@ const keyFlowSpanFields = ['id', 'at', 'kind', 'spanKind', 'serviceName', 'durat
  'endpointRoute', 'httpStatusCode'] as const satisfies readonly (keyof CaptureSummary)[];
 export type CaptureKeyFlowSpan = Pick<CaptureSummary, typeof keyFlowSpanFields[number]>;
 
+function exceptionRecurrenceStatement(priorVersionCount: number): string {
+ const excluded = priorVersionCount
+  ? ` AND (serviceVersion IS NULL OR serviceVersion NOT IN (${Array<string>(priorVersionCount).fill('?').join(',')}))`
+  : '';
+ return 'SELECT at,serviceVersion FROM captureExceptions WHERE worktree = ? AND fingerprint = ? AND at > ?'
+  + excluded + ' ORDER BY at,id LIMIT 1';
+}
+
 export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) {
  const metricStore = createMetricStore(queryPage);
  async function queryPage<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[],
@@ -642,16 +650,43 @@ FROM groups JOIN latest ON latest.fingerprint = groups.fingerprint AND latest.po
    }
    return result.sort((left, right) => right.lastAt - left.lastAt || left.fingerprint.localeCompare(right.fingerprint)).slice(0, input.limit);
   },
-  /** Distinct emitted releases for one group, for the writer's recurrence decision. */
-  async exceptionVersions(worktree: string, fingerprint: string): Promise<readonly (string | null)[]> {
-   const rows = await db.query('SELECT DISTINCT serviceVersion FROM captureExceptions WHERE worktree = ? AND fingerprint = ? LIMIT ?', [worktree, fingerprint, limits.maximumResultRows]);
-   return rows.map(row => typeof row.serviceVersion === 'string' ? row.serviceVersion : null);
+  /** Snapshot the most recently seen releases that fit so their occurrences can expire independently. */
+  async exceptionVersions(worktree: string, fingerprint: string, fixedVersion?: string): Promise<readonly string[]> {
+   type VersionOccurrence = { serviceVersion: string; lastAt: number };
+   const history: VersionOccurrence[] = [];
+   let cursor: string | undefined;
+   let requested: number = limits.maximumResultRows;
+   for (;;) {
+    const after = cursor === undefined ? '' : ' AND serviceVersion > ?';
+    const { rows, pageSize } = await queryPage<VersionOccurrence>(
+     `SELECT serviceVersion,MAX(at) AS lastAt FROM captureExceptions
+      WHERE worktree = ? AND fingerprint = ? AND serviceVersion IS NOT NULL${after}
+      GROUP BY serviceVersion ORDER BY serviceVersion LIMIT ?`,
+     [worktree, fingerprint, ...(cursor === undefined ? [] : [cursor])], requested,
+    );
+    history.push(...rows);
+    if (rows.length < pageSize) break;
+    cursor = rows.at(-1)!.serviceVersion;
+    requested = pageSize;
+   }
+   history.sort((left, right) => right.lastAt - left.lastAt);
+   const versions: string[] = [];
+   const firstBindSqlBytes = Buffer.byteLength(exceptionRecurrenceStatement(1));
+   const extraBindSqlBytes = Buffer.byteLength(exceptionRecurrenceStatement(2)) - firstBindSqlBytes;
+   // The daemon counts UTF-8 bytes for the SQL and each string bind, plus eight for the timestamp.
+   let remainingBytes = limits.maximumInputBytes - firstBindSqlBytes - Buffer.byteLength(worktree) - Buffer.byteLength(fingerprint) - 8;
+   for (const { serviceVersion } of history) {
+    if (serviceVersion === fixedVersion) continue;
+    const bytes = Buffer.byteLength(serviceVersion) + (versions.length === 0 ? 0 : extraBindSqlBytes);
+    if (bytes > remainingBytes) break;
+    versions.push(serviceVersion);
+    remainingBytes -= bytes;
+   }
+   return versions;
   },
   /** The first occurrence after a resolution from a release not seen before it (unknown release counts). */
   async exceptionRecurrence(worktree: string, fingerprint: string, afterAt: number, priorVersions: readonly string[]): Promise<Readonly<{ at: number; serviceVersion: string | null }> | null> {
-   const excluded = priorVersions.length ? ` AND (serviceVersion IS NULL OR serviceVersion NOT IN (${priorVersions.map(() => '?').join(',')}))` : '';
-   const rows = await db.query('SELECT at,serviceVersion FROM captureExceptions WHERE worktree = ? AND fingerprint = ? AND at > ?' + excluded + ' ORDER BY at,id LIMIT 1',
-    [worktree, fingerprint, afterAt, ...priorVersions]);
+   const rows = await db.query(exceptionRecurrenceStatement(priorVersions.length), [worktree, fingerprint, afterAt, ...priorVersions]);
    const row = rows[0];
    return row ? { at: Number(row.at), serviceVersion: typeof row.serviceVersion === 'string' ? row.serviceVersion : null } : null;
   },

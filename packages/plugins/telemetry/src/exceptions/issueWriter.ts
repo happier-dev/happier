@@ -291,15 +291,9 @@ export function createExceptionIssueWriter(
         const current = cached ?? await options.issues.get(input.rowId);
         if (!current || current.value.environmentId !== input.environment.environmentId) return { kind: 'absent' };
         rows?.set(input.rowId, current);
-        const priorVersions =
-          input.action === 'resolve'
-            ? (
-                await options.store.exceptionVersions(
-                  input.environment.partition,
-                  current.value.fingerprint,
-                )
-              ).filter((version): version is string => version !== null)
-            : [];
+        const priorVersions = input.action === 'resolve'
+          ? await options.store.exceptionVersions(input.environment.partition, current.value.fingerprint, input.version)
+          : [];
         let phase: ExceptionIssuePhase | undefined;
         const { row, changed } = await write(input.rowId, current, rows, (existing) => {
           if (!existing) return null;

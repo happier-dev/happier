@@ -240,6 +240,8 @@ async function fixture(
     waitForPublication,
     issueWrites: () => issueWrites,
     capturePublications,
+    recurrenceReads: () => sqlite.statements.filter(statement =>
+      statement.startsWith('SELECT at,serviceVersion FROM captureExceptions')).length,
     identityReads: () => identityReads,
     rows,
     readIssue,
@@ -500,6 +502,78 @@ describe('native exception issue writer on the collector', () => {
         regressed: true,
       });
       expect(await f.rows()).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  });
+
+  function buildHistory(suffix = '') {
+    return { resourceSpans: Array.from({ length: 101 }, (_, index) =>
+      failure((index + 1).toString(16).padStart(16, '0'), `build-${index + 1}${suffix}`, clock - 101 + index),
+    ).flatMap(({ resourceSpans }) => resourceSpans) };
+  }
+
+  it.each([
+    { version: 'build-1', status: 'resolved', clearHistory: false },
+    { version: 'build-101', status: 'resolved', clearHistory: false },
+    { version: 'build-50', status: 'open', clearHistory: false },
+    { version: 'build-102', status: 'open', clearHistory: false },
+    { version: 'build-101', status: 'resolved', clearHistory: true },
+  ])('keeps the correct issue status for $version after resolving across 101 builds (history cleared: $clearHistory)', async ({ version, status, clearHistory }) => {
+    const f = await fixture();
+    try {
+      const suffix = clearHistory ? 'x'.repeat(145) : '';
+      await f.post(buildHistory(suffix));
+      const [issue] = await f.rows();
+      expect(issue?.value).toMatchObject({ status: 'open', count: 101 });
+      expect(await f.writer.transition({
+        environment, rowId: issue!.rowId, action: 'resolve', version: `build-50${suffix}`,
+      })).toMatchObject({ kind: 'applied', row: { value: { status: 'resolved' } } });
+
+      if (clearHistory) await f.runtime.store.clear(environment.partition);
+      const readsBeforeArrival = f.recurrenceReads();
+      await f.post(failure('0000000000000100', version + suffix, clock + 1));
+      expect(f.recurrenceReads() - readsBeforeArrival).toBe(1);
+      expect(await f.runtime.store.exceptionGroups({
+        worktree: environment.partition, fingerprints: [issue!.value.fingerprint], limit: 1,
+      })).toMatchObject([{ count: clearHistory ? 1 : 102, lastServiceVersion: version + suffix }]);
+      expect((await f.rows())[0]?.value.status).toBe(status);
+      expect(f.published.map(({ phase, regressed }) => [phase, regressed])).toEqual(status === 'resolved'
+        ? [['open', false], ['resolved', false]]
+        : [['open', false], ['resolved', false], ['open', true]]);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('resolves over-budget build history and prefers builds by their latest occurrence', async () => {
+    const f = await fixture();
+    try {
+      const suffix = 'x'.repeat(200);
+      const recentlySeen = `build-1${suffix}`;
+      const longestAgo = `build-2${suffix}`;
+      await f.post(buildHistory(suffix));
+      await f.post(failure('0000000000000100', recentlySeen, clock));
+      const [issue] = await f.rows();
+      expect(issue?.value.status).toBe('open');
+      expect(await f.runtime.store.exceptionGroups({
+        worktree: environment.partition, fingerprints: [issue!.value.fingerprint], limit: 1,
+      })).toMatchObject([{ count: 102, lastServiceVersion: recentlySeen }]);
+      expect(await f.writer.transition({ environment, rowId: issue!.rowId, action: 'resolve' }))
+        .toMatchObject({ kind: 'applied', row: { value: { status: 'resolved' } } });
+      expect((await f.rows())[0]?.value.status).toBe('resolved');
+
+      const readsBeforeArrival = f.recurrenceReads();
+      await f.post(failure('0000000000000101', recentlySeen, clock + 1));
+      expect((await f.rows())[0]?.value.status).toBe('resolved');
+      expect(f.recurrenceReads() - readsBeforeArrival).toBe(1);
+
+      await f.post(failure('0000000000000102', longestAgo, clock + 2));
+      expect((await f.rows())[0]?.value.status).toBe('open');
+      expect(f.recurrenceReads() - readsBeforeArrival).toBe(2);
+      expect(f.published.map(({ phase, regressed }) => [phase, regressed])).toEqual([
+        ['open', false], ['resolved', false], ['open', true],
+      ]);
     } finally {
       await f.close();
     }
