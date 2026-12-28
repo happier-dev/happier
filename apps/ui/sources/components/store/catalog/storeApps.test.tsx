@@ -90,7 +90,9 @@ it('distinguishes held loading, native unavailable and confirmed empty, and does
     } finally { await hook.unmount(); account.dispose(); }
 });
 
-it.each([true, false])('pages installed Apps with the existing rail (mixed section: %s)', async (mixed) => {
+it.each([
+    ['kind', true], ['kind', false], ['machine', false], ['project', false],
+] as const)('pages installed Apps grouped by %s, also when a search matches none here (mixed section: %s)', async (groupBy, mixed) => {
     const serverId = await homes.addHome({ name: 'Machine apps', serverUrl: 'https://machine-apps.test', accountId: 'alice' });
     const account = await captureLazyActionAccountContext(serverId);
     const scope = account.accountLifetime.scope;
@@ -119,9 +121,9 @@ it.each([true, false])('pages installed Apps with the existing rail (mixed secti
                 hasNextPage: false, hasPreviousPage: false, nextPage() {}, previousPage() {}, refresh: async () => {},
             } } },
         };
-        return <ManagedInventorySections inventory={inventory} input={input} groupBy="kind"
+        return <ManagedInventorySections inventory={inventory} input={input} groupBy={groupBy} query={mixed ? '' : query}
             openKey={null} onOpenChange={() => {}}>
-            {state => <ItemList><ManagedInventoryDirectory state={state} input={input} groupBy="kind" columns={1} preview={null}
+            {state => <ItemList><ManagedInventoryDirectory state={state} input={input} groupBy={groupBy} columns={1} preview={null}
                 testIDPrefix="inventory" query={query}
                 kindSections={mixed ? [{ key: 'app', title: 'Apps', kinds: ['app', 'plugin', 'browserExtension'] }] : undefined}
             /></ItemList>}
@@ -129,15 +131,15 @@ it.each([true, false])('pages installed Apps with the existing rail (mixed secti
     }
     const screen = await renderScreen(<Directory />);
     const section = 'inventory.section.app';
-    const row = (id: string) => screen.findHostByTestId(`${section}.row.${serverAccountScopedResourceKey(scope, 'app', id)}`);
+    const row = (id: string) => screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+        && node.props.testID.endsWith(`.row.${serverAccountScopedResourceKey(scope, 'app', id)}`))[0] ?? null;
     try {
         await waitForHomeGovernance(() => expect(row(first.id)).not.toBeNull());
-        if (mixed) {
-            await screen.update(<Directory query="no local match" />);
-            expect(row(first.id)).toBeNull();
-        }
+        expect(screen.findAllHostsByTestId(`${section}.next`)).toHaveLength(1);
+        await screen.update(<Directory query="no local match" />);
+        expect(row(first.id)).toBeNull();
         await screen.pressByTestIdAsync(`${section}.next`);
-        if (mixed) await screen.update(<Directory />);
+        await screen.update(<Directory />);
         await waitForHomeGovernance(() => expect(row(later.id)).not.toBeNull());
         expect(homes.requests.some(request => request.path.includes('cursor=later-page') && request.path.includes('machineId=runtime'))).toBe(true);
         await screen.pressByTestIdAsync(`${section}.previous`);

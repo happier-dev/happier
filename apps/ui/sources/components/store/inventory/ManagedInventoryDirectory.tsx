@@ -252,6 +252,12 @@ function ManagedInventoryDirectoryContent(
     !added.some((row) => row.kind === 'plugin')
       ? state.families.find((entry) => entry.kind === 'plugin')
       : undefined;
+  const appFamily = state.families.find((entry) => entry.kind === 'app')?.result;
+  // As in a section: Next waits while a preview still hides this page's Apps.
+  const appPages = appFamily && 'navigation' in appFamily && !sections.some((section) => section.family?.kind === 'app'
+    || (props.preview !== null && section.rows.length > props.preview && !props.expandedSections.has(`section:${section.key}`)
+      && section.rows.slice(props.preview).some((row) => row.kind === 'app')))
+    ? appFamily.navigation : undefined;
   // The App catalogs' listings, read once per source by the same summary owner Discover uses, give each row its mark.
   const appListings = React.useMemo(() => state.rows.flatMap((row) => row.kind === 'app' && row.native.catalogTemplate
     ? [{ reference: { type: 'registryItem' as const, kind: 'app' as const, ...row.native.catalogTemplate }, title: row.native.title }] : []),
@@ -309,6 +315,12 @@ function ManagedInventoryDirectoryContent(
           initialWidthPx={initialWidthPx}
         />
       ))}
+      {/* The Apps rail stands under their own section; without one (other groupings, no match here) it stands alone. */}
+      {appPages && (appPages.hasPreviousPage || appPages.hasNextPage) ? (
+        <ItemGroup testID={`${props.testIDPrefix}.section.app`} title={inventoryKindTitle('app')} surface="none">
+          <InventoryPaging navigation={appPages} testID={`${props.testIDPrefix}.section.app`} />
+        </ItemGroup>
+      ) : null}
       {included.length > 0 && !kindSections ? (
         <InventorySection
           section={{
