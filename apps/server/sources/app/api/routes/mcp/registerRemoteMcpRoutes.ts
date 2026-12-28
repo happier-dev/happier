@@ -632,6 +632,12 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         });
     }
     if (result.kind === "placement_error") {
+        if (result.code === "target_required" && accountPlaced && grant?.targets) {
+            // Naming one of its own computers wouldn't help a limited connection with a list of the whole Account.
+            const machineId = grant.targets.machines[0];
+            const check = evaluateApiTokenGrantV1({ grant, actionId, surface: "mcp", ...(machineId ? { target: { kind: "machine", machineId } } : {}) });
+            if (!check.ok) return formatMcpToolError("credential_scope_denied", { reason: check.reason });
+        }
         let mappedCode: string = result.code;
         if (result.code === "target_unavailable") {
             if (admission.encryptionMode === "e2ee") mappedCode = "e2ee_machine_required";
@@ -641,6 +647,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         }
         return formatMcpToolError(mappedCode, {
             ...(mappedCode === "e2ee_machine_required" ? ownMachineRequired : {}),
+            ...(mappedCode === "target_required" && machineSelectable ? { retryWith: "machineId" } : {}),
             ...(result.credentialScopeDiagnostic
                 ? { credentialScopeDiagnostic: result.credentialScopeDiagnostic }
                 : {}),

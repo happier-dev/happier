@@ -342,6 +342,24 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             await db.accessKey.deleteMany();
         });
 
+        it("says why a list that needs a computer wasn't read", async () => {
+            const connect = async (targets: object | null) => {
+                token = (await auth.createApiToken({ accountId, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Lists"),
+                    grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["secrets.list", "workflow.trigger.list"] }, targets }) })).token;
+            };
+            dispatch.mockResolvedValue({ kind: "placement_error", code: "target_required" });
+            // Nothing is out of its reach: it only has to say which computer.
+            await connect(null);
+            expect(await call("secrets.list", {})).toMatchObject({ isError: true, value: { errorCode: "target_required", retryWith: "machineId" } });
+            for (const targets of [{ sessions: [], machines: ["given", "second"] }, { sessions: ["any"], machines: [] }]) {
+                await connect(targets);
+                for (const [actionId, input] of [["secrets.list", {}], ["workflow.trigger.list", { scope: "account_all" }]] as const) {
+                    expect.soft(await call(actionId, input), actionId).toMatchObject({ isError: true, value: { errorCode: "credential_scope_denied",
+                        message: "This connection is not allowed to use that Action. You can change its access in Settings, API tokens." } });
+                }
+            }
+        });
+
         it("asks one of the given computers for a limited connection's List machines", async () => {
             const [given, second, other] = await Promise.all([1000, 2000, 3000].map(at => db.machine.create({ data: { id: crypto.randomUUID(), accountId,
                 installationId: crypto.randomUUID(), metadata: "opaque", active: true, lastActiveAt: new Date(at),
