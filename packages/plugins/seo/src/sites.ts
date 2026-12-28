@@ -1,4 +1,4 @@
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -232,10 +232,18 @@ export function hasSiteTriggerWork(site: Site, refs = site.workflowTriggers): bo
     return Boolean(site.crawlAfterDeploy || site.syncGscDaily || refs?.deploy || refs?.daily);
 }
 async function removeTrigger(ref: TriggerRef, context: SiteActionContext) {
+    const { signal, services: { actions } } = context;
     // Removing only the trigger preserves the Workflow's retained Runs.
-    const result = await context.services.actions.execute('workflow.trigger.remove',
-        { automationId: ref.automationId, triggerId: ref.triggerId }, { signal: context.signal });
-    if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
+    const result = await actions.execute('workflow.trigger.remove',
+        { automationId: ref.automationId, triggerId: ref.triggerId }, { signal }).catch(async (error: unknown) => {
+        if (!isPluginError(error) || error.code !== 'content_unavailable') throw error;
+        // A schedule deleted in Workflows is gone already. One that is there but can't be read stays in the list of all.
+        const listed = await actions.execute('workflow.trigger.list',
+            { scope: 'account_all' }, { signal }).catch(() => null);
+        if (!listed || isPluginActionApprovalRequestCreated(listed) || listed.sets.some(set => set.automationId === ref.automationId)) throw error;
+        return null;
+    });
+    if (result && isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required' });
 }
 
 type TriggerRetirement = (kind: TriggerKind, ref: TriggerRef) => boolean;

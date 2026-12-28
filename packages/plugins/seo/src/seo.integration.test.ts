@@ -319,8 +319,14 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                     expect(triggerId).toBe('trigger-' + automationId.slice('automation-'.length));
                     const error = removalErrors.get(automationId);
                     if (error) throw error;
+                    if (!triggers.has(automationId)) throw new PluginError({ code: 'content_unavailable' });
                     triggers.delete(automationId);
                     return { set: { automationId }, triggerId };
+                }
+                if (ref === 'workflow.trigger.list') {
+                    // The inline list leaves out a schedule that was pointed at a saved Workflow; only the list of all is proof.
+                    expect(input).toEqual({ scope: 'account_all' });
+                    return { sets: [...triggers.keys()].map(automationId => ({ automationId })) };
                 }
                 if (ref === 'artifact.create') { artifacts.push(input); return { artifactId: 'learning-artifact' }; }
                 if (ref === 'artifact.get') {
@@ -3015,6 +3021,38 @@ describe('SEO daemon Actions', () => {
             gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: true,
         })).rejects.toMatchObject({ code: refusal.code });
         expect(cleanupWarnings).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ code: 'target_unavailable' }));
+    });
+
+    it.each(['turn off', 'replace', 'move', 'remove'] as const)('goes on when the schedule was already deleted in Workflows (%s)', async mode => {
+        const { baseUrl } = await siteFixture();
+        const { cloud, placementService } = movableHistoryFixture();
+        const { site, action, mountedAction, removalErrors, triggers } = await hostFixture(baseUrl, {
+            mountedActions: true, ...(mode === 'move' ? { growthPlacementService: placementService } : {}),
+            siteOptions: { syncGscDaily: true, workspaceTarget: { machineId: 'history', directory: '/work/site' },
+                cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } },
+        });
+        const [[old, schedule]] = [...triggers];
+        const change = () => {
+            const settings = { id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+                gscProperty: baseUrl, gscConnectedAccountId: 'search', cloudGscSecret: { resourceId: 'consented-secret', revision: 1 } };
+            if (mode === 'remove') return mountedAction(SEO_ACTION_IDS.siteRemove, { siteId: site.id });
+            if (mode === 'move') return action(SEO_ACTION_IDS.siteMove, { siteId: site.id, destination: cloud });
+            return action(SEO_ACTION_IDS.siteSave, mode === 'turn off' ? { ...settings, syncGscDaily: false }
+                : { ...settings, syncGscDaily: true, workspaceTarget: { machineId: 'history', directory: '/new-workspace' } });
+        };
+        // Still there but unreadable: nothing may be forgotten.
+        removalErrors.set(old, new PluginError({ code: 'content_unavailable' }));
+        await expect(change()).rejects.toMatchObject({ code: 'content_unavailable' });
+        expect(triggers.get(old)).toBe(schedule);
+        await expect(action(SEO_ACTION_IDS.sitesList)).resolves.toMatchObject({
+            items: [{ id: site.id, workflowTriggers: { daily: { automationId: old } } }] });
+
+        removalErrors.delete(old);
+        triggers.delete(old);
+        await change();
+        expect(triggers.size).toBe(mode === 'replace' || mode === 'move' ? 1 : 0);
+        const { items } = await action(SEO_ACTION_IDS.sitesList) as { items: { workflowTriggers?: { daily?: { automationId: string } } }[] };
+        expect(items.map(item => item.workflowTriggers?.daily?.automationId)).toEqual(mode === 'remove' ? [] : [[...triggers.keys()][0]]);
     });
 
     it.each(['turn off', 'replace'] as const)('restores the site when trigger retirement fails and retries the change (%s)', async mode => {
