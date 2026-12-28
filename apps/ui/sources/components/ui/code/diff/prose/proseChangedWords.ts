@@ -1,6 +1,6 @@
 import { diffWords } from 'diff';
 
-export type ProseChangedRun = Readonly<{ text: string; changed: boolean }>;
+export type ProseChangedRun = Readonly<{ text: string; kind: 'same' | 'added' | 'removed' }>;
 
 function hasNonWhitespace(text: string): boolean {
     for (let i = 0; i < text.length; i += 1) {
@@ -19,7 +19,7 @@ function finalizeChangedLine(line: ProseChangedRun[]): ProseChangedRun[] {
         let text = i === 0 ? run.text.trimStart() : run.text;
         if (i === len - 1) text = text.trimEnd();
         if (text.length > 0) {
-            out.push(text === run.text ? run : { text, changed: run.changed });
+            out.push(text === run.text ? run : { text, kind: run.kind });
         }
     }
     return out;
@@ -27,8 +27,8 @@ function finalizeChangedLine(line: ProseChangedRun[]): ProseChangedRun[] {
 
 /**
  * One version read against its base (an update review's author or recipient side): only the lines this side
- * changed, each a run of words with the words it changed marked. Words only the base has are left out, unchanged
- * lines and blank lines drop, so a reader sees the edit itself rather than the whole section.
+ * changed, each a run of words with the words it changed marked. Words only the base has are left out, unless this
+ * side only deleted: then the lines it deleted from show with the removed words marked. Unchanged and blank lines drop.
  */
 export function buildProseChangedLines(base: string, side: string): readonly (readonly ProseChangedRun[])[] {
     const result: ProseChangedRun[][] = [];
@@ -42,10 +42,11 @@ export function buildProseChangedLines(base: string, side: string): readonly (re
         currentLineHasChangedWord = false;
     };
     const parts = diffWords(base, side);
+    const onlyDeleted = !parts.some(part => part.added && hasNonWhitespace(part.value));
     for (let p = 0; p < parts.length; p += 1) {
         const part = parts[p]!;
-        if (part.removed) continue;
-        const added = part.added === true;
+        if (part.removed && !onlyDeleted) continue;
+        const kind = part.added ? 'added' : part.removed ? 'removed' : 'same';
         const value = part.value;
         let start = 0;
         for (;;) {
@@ -53,8 +54,8 @@ export function buildProseChangedLines(base: string, side: string): readonly (re
             const end = nl === -1 ? value.length : nl;
             if (end > start) {
                 const piece = start === 0 && nl === -1 ? value : value.slice(start, end);
-                currentLine.push({ text: piece, changed: added });
-                if (added && !currentLineHasChangedWord && hasNonWhitespace(piece)) {
+                currentLine.push({ text: piece, kind });
+                if (kind !== 'same' && !currentLineHasChangedWord && hasNonWhitespace(piece)) {
                     currentLineHasChangedWord = true;
                 }
             }
@@ -63,8 +64,6 @@ export function buildProseChangedLines(base: string, side: string): readonly (re
             start = nl + 1;
         }
     }
-    if (currentLineHasChangedWord) {
-        result.push(finalizeChangedLine(currentLine));
-    }
+    flushLine();
     return result;
 }

@@ -446,7 +446,7 @@ function TakenChanges({ comparison }: Readonly<{ comparison: ThreeWayTextCompari
             <DiffViewer mode="text" face="prose" oldText={segment.base} newText={segment.theirs} filePath="instructions.md"
                 prose={{ by: author }} testID={`bot-template-update:taken:${segment.index}:theirs`} />
             <DiffViewer mode="text" face="prose" oldText={segment.theirs} newText={segment.base} filePath="instructions.md"
-                prose={{ by: t('botTemplateRecipient.you'), kept: 'old' }} testID={`bot-template-update:taken:${segment.index}:mine`} />
+                prose={{ by: t('botTemplateRecipient.you'), kept: 'old', before: true }} testID={`bot-template-update:taken:${segment.index}:mine`} />
         </SectionContentRow>)}
     </Disclosure>;
 }

@@ -85,8 +85,34 @@ describe('template update review', () => {
         expect(text).not.toContain('New section');
         await screen.pressByTestIdAsync('bot-template-update:taken');
         expect(changedWords('bot-template-update:taken:1:theirs.changed')).toBe('New section');
+        expect(screen.findAllHostsByTestId('bot-template-update:taken:1:mine')).toHaveLength(0);
         // The resulting document stays behind its own disclosure.
         expect(screen.findByTestId('bot-template-update:preview-read')).toBeNull();
+        await screen.unmount();
+    });
+    it('attributes removed instructions to the contributor who removed them', async () => {
+        const fixture = reviewFixture();
+        const role = fixture.startsAs.role!;
+        const review = BotTemplateUpdateDiffResultV1Schema.parse({ ...fixture, startsAs: { ...fixture.startsAs,
+            role: { ...role, comparison: { segments: [
+                { index: 0, kind: 'conflict', base: 'Water the herbs.\n', mine: 'Water the mint.\n', theirs: '' },
+                { index: 1, kind: 'theirs', base: 'Check the forecast.\n', mine: 'Check the forecast.\n', theirs: '' },
+                { index: 2, kind: 'theirs', base: 'Write at noon.\n', mine: 'Write at noon.\n', theirs: 'Write at dusk.\n' },
+            ], text: 'Water the mint.\nWrite at dusk.\n' } } } });
+        const screen = await renderScreen(<BotTemplateUpdateForm review={review} ready update={{ mutation: { kind: 'idle' },
+            errorCode: null, reload: async () => {}, skip: async () => {}, stop: async () => {}, apply: async () => {} }} />);
+        const conflict = 'bot-template-update:instructions:0:theirs';
+        expect(screen.findAllHostsByTestId(conflict).some(row => screen.getTextContent(row).includes('Ana'))).toBe(true);
+        expect(screen.findByTestId(`${conflict}.removed`)?.props.children).toBe('Water the herbs.');
+
+        await screen.pressByTestIdAsync('bot-template-update:taken');
+        const taken = 'bot-template-update:taken:1:theirs';
+        expect(screen.getTextContent(screen.findByTestId(taken)!)).toContain('Ana');
+        expect(screen.findByTestId(`${taken}.removed`)?.props.children).toBe('Check the forecast.');
+        // A replaced line keeps its earlier wording beside the new one.
+        const before = screen.findByTestId('bot-template-update:taken:2:mine')!;
+        expect(screen.getTextContent(before)).toContain('Write at noon');
+        expect(screen.getTextContent(screen.findByTestId('bot-template-update:taken:2:theirs')!)).toContain('Write at dusk');
         await screen.unmount();
     });
     it('shows the changed first task and reviews the installed Preset separately', async () => {

@@ -162,9 +162,10 @@ export type TextDiffViewerProps = DiffViewerBaseProps & Readonly<{
      * `inBody`: the words stand in a Markdown body in place of its paragraph, so they read at that body's scale.
      * `by`: one person's version (`newText`) read against the base (`oldText`): their name beside only the lines they
      * changed, with only their changed words marked (an update review's author and recipient rows).
+     * `before`: the row shows the wording that was replaced, so lines that only gained words stay out.
      */
     prose?: Readonly<{ oldLabel?: ReactNode; newLabel?: ReactNode; kept?: 'old' | 'new' | null; inline?: boolean; words?: boolean; inBody?: boolean;
-        by?: string }>;
+        by?: string; before?: boolean }>;
 }>;
 
 export type DiffViewerProps = UnifiedDiffViewerProps | TextDiffViewerProps;
