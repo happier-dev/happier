@@ -91,6 +91,7 @@ export type ChatListInternalProps = Readonly<{
     sessionSurfaceKey: string;
     sessionActive: boolean;
     sessionThinking: boolean;
+    sessionWorking: boolean;
     groupingMode: string;
     forkedTranscriptEnabled: boolean;
     items: ChatTranscriptListItem[];

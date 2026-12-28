@@ -34,6 +34,7 @@ import { projectTranscriptTurnEnds } from '@/components/sessions/transcript/mark
 import { useTranscriptRootNavigationState } from '@/components/sessions/transcript/navigation/useTranscriptRootNavigationState';
 import { useTranscriptRootPendingRequests } from '@/components/sessions/transcript/items/useTranscriptRootPendingRequests';
 import { useTranscriptRootRollbackActions } from '@/components/sessions/transcript/items/useTranscriptRootRollbackActions';
+import { projectUiSessionRuntimeAwareness } from '@/sync/domains/session/attention/runtimePresentation';
 import { useTranscriptRootThinkingState } from '@/components/sessions/transcript/thinking/useTranscriptRootThinkingState';
 import { useTranscriptRootMessages } from '@/components/sessions/transcript/items/useTranscriptRootMessages';
 import {
@@ -328,12 +329,16 @@ export function useChatListRootState(props: ChatListProps) {
         sessionMetadataSignature,
     });
     // The shell Session does not move with thinking (it changes several times a turn); this list reads it live.
-    const liveThinkingScope = React.useMemo(
+    const liveSessionScope = React.useMemo(
         () => ({ sessions: [props.session.id] as const }),
         [props.session.id],
     );
-    const liveSessionThinking = useStorage((state) => state.sessions[props.session.id]?.thinking, liveThinkingScope);
+    const liveSessionThinking = useStorage((state) => state.sessions[props.session.id]?.thinking, liveSessionScope);
     const sessionThinking = (liveSessionThinking ?? props.session.thinking) === true;
+    const sessionWorking = useStorage(
+        (state) => projectUiSessionRuntimeAwareness(state.sessions[props.session.id] ?? props.session).working,
+        liveSessionScope,
+    );
     const activeThinkingMessageId = useTranscriptRootThinkingState({
         latestCommittedActivityKey,
         sessionId: props.session.id,
@@ -609,6 +614,7 @@ export function useChatListRootState(props: ChatListProps) {
             sessionSurfaceKey,
             sessionActive: props.session.active === true,
             sessionThinking,
+            sessionWorking,
             groupingMode,
             forkedTranscriptEnabled,
             items: groupedItems,

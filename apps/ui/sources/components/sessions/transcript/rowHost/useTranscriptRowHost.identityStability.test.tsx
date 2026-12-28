@@ -128,6 +128,7 @@ function createRendererProps(overrides?: Partial<TranscriptItemRendererDeps['pro
         sessionSurfaceKey: 'surface-s1',
         sessionActive: true,
         sessionThinking: false,
+        sessionWorking: false,
         groupingMode: 'linear',
         items: [],
         maxTurnEntriesPerListItem: 1,

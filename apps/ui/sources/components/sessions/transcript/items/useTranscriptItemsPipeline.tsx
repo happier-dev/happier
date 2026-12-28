@@ -124,6 +124,7 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     sessionActive: boolean;
     sessionId: string;
     sessionThinking: boolean;
+    sessionWorking: boolean;
     tailContiguousBoundary?: SessionMessagesTailBoundary | null;
     targetWindowActiveRef: Ref<boolean>;
     targetWindowState?: TranscriptTargetWindowState;
@@ -167,6 +168,7 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         sessionActive,
         sessionId,
         sessionThinking,
+        sessionWorking,
         tailContiguousBoundary,
         targetWindowActiveRef,
         targetWindowState,
@@ -225,13 +227,13 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
     // Plan steps: the turn still running shows its steps' durations; each step's default disclosure reads its own
     // facts (still active, rows unread at the open, a call waiting for approval) through the expansion owner.
     const runningTurnId = React.useMemo(() => {
-        if (!sessionThinking) return null;
+        if (!sessionWorking) return null;
         for (let index = items.length - 1; index >= 0; index -= 1) {
             const item = items[index]!;
             if (item.kind === 'turn') return item.id;
         }
         return null;
-    }, [items, sessionThinking]);
+    }, [items, sessionWorking]);
     const planStepUnits = React.useMemo<TranscriptPlanStepUnitBuild | null>(() => {
         if (!planSteps || !resolvePlanStepDisclosure) return null;
         const isUnread = (messageId: string) => {

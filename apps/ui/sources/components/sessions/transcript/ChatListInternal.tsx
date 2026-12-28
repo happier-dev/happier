@@ -1093,6 +1093,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         sessionActive: props.sessionActive,
         sessionId: props.sessionId,
         sessionThinking: props.sessionThinking,
+        sessionWorking: props.sessionWorking,
         tailContiguousBoundary,
         targetWindowActiveRef,
         transcriptToolCallsCollapsedPreviewCountSetting,
