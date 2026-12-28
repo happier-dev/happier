@@ -1206,9 +1206,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const changeSearch = React.useCallback((query: string) => {
     setSearchDraft({ value: query, base: surfaceSearchQueryRef.current });
     React.startTransition(() => {
-      applyLensEdit({ kind: 'searchChanged', query }, 'lens');
+      // A refused search keeps the typed text beside its notice.
+      if (requestLensEdit({ kind: 'searchChanged', query }, 'lens', true) !== null) setSearchDraft(null);
     });
-  }, [applyLensEdit]);
+  }, [requestLensEdit]);
   /**
    * IME draft text is visible in the shared field but reaches neither the
    * corpus window nor the route. Composition end is followed by the shared

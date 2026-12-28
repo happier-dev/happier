@@ -6,6 +6,7 @@ import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextF
 import type { PluginClientTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
 import { createPluginActionPresentUserGate } from '@happier-dev/protocol';
 import {
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -466,6 +467,36 @@ describe('the PRs & Issues saved-view lens', () => {
         await expect(shell.queryByText(
             'Happier cannot reach your account right now, so saved views cannot be changed.',
         )).resolves.toBeUndefined();
+    });
+
+    it('replaces a settled search when applying a view with the previous query', async () => {
+        const { shell, locations } = await mountShell({ subPath: `q,${VIEW_QUERY}` });
+        const input = document.querySelector<HTMLInputElement>('input');
+        if (input === null) throw new Error('Search input is missing');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'unmatched');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(locations.at(-1)).toContain('q,unmatched');
+        await act(async () => {
+            await shell.press(await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL }));
+        });
+        expect(locations.at(-1)).toContain(`q,${VIEW_QUERY}`);
+        expect((await shell.getByRole('textbox')).value).toBe(VIEW_QUERY);
+    });
+
+    it('keeps a search in its field when it is too long to apply', async () => {
+        const { shell, locations } = await mountShell({ subPath: `q,${VIEW_QUERY}` });
+        const input = document.querySelector<HTMLInputElement>('input');
+        if (input === null) throw new Error('Search input is missing');
+        const settled = locations.at(-1);
+        const pasted = 'x'.repeat(PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 + 1);
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, pasted);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect((await shell.getByRole('textbox')).value).toBe(pasted);
+        expect(locations.at(-1)).toBe(settled);
     });
 
     it('applies a selected view’s query, facets, order and Smart policy together', async () => {
