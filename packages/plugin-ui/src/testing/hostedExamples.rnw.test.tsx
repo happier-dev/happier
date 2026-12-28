@@ -55,3 +55,27 @@ it('submits the saved repository through the hosted picker without typing', asyn
     ]));
   } finally { await fixture.dispose(); await plugin.dispose(); }
 });
+
+it.each([
+  'hosted-web/index.html',
+  'hosted-web/.happier-plugin/ui/hosted-web/panel-web/index.html',
+])('starts and follows host context from %s with no save control', async (path) => {
+  await useHostedPage(path);
+  const surfaceContext = createSurfaceContextFixture({ locale: 'en', direction: 'ltr' });
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'hosted', mountNonce: 'hosted-context' },
+    authorPlugin: { id: 'examples.hosted-web', version: '0.1.0' },
+    surface: () => null,
+    surfaceContext,
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+  });
+  installHostedContext(fixture.context);
+  try {
+    await import('../../../plugin-sdk/examples/hosted-web/ui/panel.web.js');
+    const root = document.querySelector<HTMLElement>('#root')!;
+    await vi.waitFor(() => expect(root.querySelector('[data-role="status"]')?.textContent).toBe('Ready'));
+    await fixture.updateSurface({ ...surfaceContext, locale: 'ar', direction: 'rtl' });
+    await vi.waitFor(() => expect([root.lang, root.dir]).toEqual(['ar', 'rtl']));
+    expect(root.querySelector('button')).toBeNull();
+  } finally { await fixture.dispose(); }
+});

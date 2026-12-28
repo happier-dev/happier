@@ -33,14 +33,6 @@ async function mountHostedWebPanel(): Promise<void> {
     if (context.hostApi.version().methods.includes('watchContext')) {
         await context.hostApi.watchContext((surface) => applyContext(root, surface), { signal: context.signal });
     }
-
-    root.querySelector<HTMLButtonElement>('[data-role="save"]')?.addEventListener('click', () => {
-        void context.hostApi.executeAction('save-note', { note: 'Hosted web example' }, { signal: context.signal })
-            .then(() => setStatus(root, 'Saved', 'ready'))
-            .catch((error: unknown) => {
-                setStatus(root, error instanceof Error ? error.message : 'Action failed', 'error');
-            });
-    });
 }
 
 if (typeof document !== 'undefined') {
