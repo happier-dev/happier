@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
@@ -321,14 +322,15 @@ it('publishes cold 600-Session evidence by source phase and re-admits incomplete
       serverId: captured.accountLifetime.scope.serverId, encryptionMode: 'plain' })])) });
   const project = vi.spyOn(workEvidence, 'projectUsageQueryWorkEvidence');
   const opened = vi.spyOn(storedSessionContent, 'readStoredSessionMessage');
-  // Count this Usage owner's real HTTP port. Sync's Settings and authoring
-  // memory readers also acquire exact Account witnesses on the same Home.
-  let usageCurrentnessReads = 0;
-  const request: typeof captured.request = (path, ...args) => {
-    if (path === '/v1/account/encryption/currentness') usageCurrentnessReads++;
-    return captured.request(path, ...args);
-  };
-  const entry = getUsageQueryResourceStore({ ...captured, request }).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [normalizeUsageQuery({
+  // Observe the Home's HTTP endpoint regardless of which request port carries it.
+  const usageCurrentnessReads = () => home!.httpRequests.filter(request => request.method === 'GET'
+    && request.home === 'a' && request.accountId === 'account-a'
+    && request.path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1).length;
+  const beforeColdRead = usageCurrentnessReads();
+  // Start without a settled Account observation as well as without retained Usage evidence.
+  const { serverId } = captured.accountLifetime.scope;
+  invalidateAccountEncryptionModeCache({ serverId });
+  const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [normalizeUsageQuery({
     period: { startMs: 0, endMs: 1000 }, includeWorkEvidence: false,
   })] }) });
   const reading = createDeferred<void>();
@@ -339,7 +341,7 @@ it('publishes cold 600-Session evidence by source phase and re-admits incomplete
   try {
     await expect.poll(messageReads, { timeout: 120_000 }).toBe(ids.length);
     await expect.poll(() => slice()?.howYouWork?.intervals?.agentTimeMs).toBe(ids.length * 300);
-    expect(usageCurrentnessReads,
+    expect(usageCurrentnessReads() - beforeColdRead,
       'the admitted cold batch must share one Account-currentness observation across all Sessions and phases').toBe(1);
     const summaryPasses = project.mock.calls.length;
     messagesGate.resolve();
@@ -351,6 +353,7 @@ it('publishes cold 600-Session evidence by source phase and re-admits incomplete
     expect(slice()?.howYouWork?.intervals?.agentTimeMs).toBe(ids.length * 300);
     lastMessageGate.resolve();
     await reading.promise;
+    expect(usageCurrentnessReads() - beforeColdRead).toBe(1);
     expect(slice()?.howYouWork?.inputs).toMatchObject({ acceptedCount: ids.length, steeringCount: ids.length });
     expect(slice()?.sources.find(source => source.source === 'how_you_work:transcripts')?.status).toBe('partial');
     expect(JSON.stringify(slice())).not.toContain('private-cold-body');
@@ -359,14 +362,14 @@ it('publishes cold 600-Session evidence by source phase and re-admits incomplete
     // re-admits incomplete evidence when the person requests a refresh.
     expect(messageReads()).toBe(ids.length * 4);
     expect(slice()?.howYouWork?.inputs).toMatchObject({ acceptedCount: ids.length, steeringCount: ids.length });
-    const beforeInvalidation = usageCurrentnessReads;
-    invalidateAccountEncryptionModeCache();
+    const beforeInvalidation = usageCurrentnessReads();
+    invalidateAccountEncryptionModeCache({ serverId });
     await entry.refresh();
-    expect(usageCurrentnessReads - beforeInvalidation,
+    expect(usageCurrentnessReads() - beforeInvalidation,
       'Account encryption invalidation must re-admit retained Session evidence through a fresh observation').toBe(1);
     expect(messageReads()).toBe(ids.length * 5);
     encryptedAccount = true;
-    invalidateAccountEncryptionModeCache();
+    invalidateAccountEncryptionModeCache({ serverId });
     await entry.refresh();
     expect(entry.getSnapshot().error?.code).toBe('plugin_resource_context_unavailable');
     expect(entry.getSnapshot().value).toBeUndefined();
