@@ -1,11 +1,11 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { FileDownloadResultV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { ForgeReleaseActionInputByOperationV1, ForgeReleaseAssetV1 } from '@happier-dev/triage-protocol/releases/v1';
-import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { classifyGithubResponseFailure, classifyGithubTransportFailure, describeGithubDownloadFailure } from '../observations/githubResponseFailure.js';
 import { readReleaseResource, type AdmittedReleaseInvocation } from './nativeReads.js';
 
 const failed = (errorCode: string): FileDownloadResultV1 => ({ success: false, status: 'failed',
-    error: 'The selected GitHub release asset could not be acquired.', errorCode });
+    error: describeGithubDownloadFailure(errorCode, 'The selected GitHub release asset could not be acquired.'), errorCode });
 
 /** Provider acquisition only; canonical host custody owns publication, receipt and receiver settlement. */
 export async function downloadReleaseAssetV1(admitted: AdmittedReleaseInvocation,

@@ -96,10 +96,15 @@ export function ForgeCiDownloadNotice({
       title={t('forgeCi.download.failed', 'Couldn’t download {name}', {
         name: last.label,
       })}
-      description={t(
-        'forgeCi.download.failed.body',
-        'Nothing was saved on this device. You can try again.',
-      )}
+      description={last.result.errorCode === 'plugin_fetch_response_too_large'
+        ? t(
+            'forgeCi.download.tooLarge.body',
+            'This file is too large to download here. Download it from the run’s own page instead.',
+          )
+        : t(
+            'forgeCi.download.failed.body',
+            'Nothing was saved on this device. You can try again.',
+          )}
     />
   );
 }

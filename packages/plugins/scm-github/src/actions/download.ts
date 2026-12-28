@@ -4,7 +4,7 @@ import type { ForgeCiActionInputByOperationV1 } from '@happier-dev/triage-protoc
 import { createGithubNativeApiClient } from '../observations/githubApiClient.js';
 import { selectGithubRepositoryAccount } from '../observations/githubHttpInvocation.js';
 import { readGithubPositiveDecimal } from '../observations/githubProviderContracts.js';
-import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { classifyGithubResponseFailure, classifyGithubTransportFailure, describeGithubDownloadFailure } from '../observations/githubResponseFailure.js';
 import { githubRecord } from './mapping.js';
 import { GithubCiReadError, githubCiRepositoryUrl, readExactGithubRun, readSelectedGithubJob, requestGithubCiJson } from './reads.js';
 
@@ -44,7 +44,7 @@ export async function downloadGithubCiFile<K extends DownloadOperation>(operatio
     if (context.signal.aborted) return { success: false, status: 'cancelled', error: 'Download acquisition cancelled.', errorCode: 'cancelled' };
     const failure = error instanceof GithubCiReadError ? error.failure : error instanceof RangeError
       ? { code: 'github_download_target_invalid' } : classifyGithubTransportFailure(error);
-    return { success: false, status: 'failed', error: 'GitHub file acquisition failed.', errorCode: failure.code };
+    return { success: false, status: 'failed', error: describeGithubDownloadFailure(failure.code, 'GitHub file acquisition failed.'), errorCode: failure.code };
   }
   // Do not turn a publication exception into a claim that nothing was accepted.
   // The host preserves its own cancellation/uncertain outcome and retained life.

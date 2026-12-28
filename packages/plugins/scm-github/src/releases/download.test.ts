@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { FileDownloadResultV1ProtocolSchema, type FileDownloadResultV1 } from '@happier-dev/plugin-sdk/protocol';
 import { executeGithubReleaseOperationV1 } from './operations.js';
 import { createStubGithubTransport } from '../triage/testkit/githubTriage.test-support.js';
@@ -60,6 +60,17 @@ describe('release asset acquisition consumes canonical file custody', () => {
       expect(h.published).toHaveLength(0);
       if ('member' in options) expect(h.requests.some(request => request.url.includes('/releases/assets/9'))).toBe(false);
     }
+  });
+
+  it('says that a file is too large instead of only that it could not be acquired', async () => {
+    const h = harness({ redirect: true });
+    const request = h.context.services.http.request;
+    const context = { ...h.context, services: { ...h.context.services, http: { ...h.context.services.http,
+      request: ((input, options) => input.url.startsWith('https://release-assets.githubusercontent.com/')
+        ? Promise.reject(new PluginError({ code: 'plugin_fetch_response_too_large', message: 'too large' }))
+        : request(input, options)) as typeof request } } };
+    expect(await executeGithubReleaseOperationV1('downloadAsset', input, context)).toMatchObject({ success: false, status: 'failed',
+      errorCode: 'plugin_fetch_response_too_large', error: expect.stringContaining('too large to download') });
   });
 
   it('does not reinterpret uncertain publication as a safe acquisition failure or replay it', async () => {
