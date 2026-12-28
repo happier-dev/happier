@@ -29,10 +29,14 @@ vi.mock('@/session/services/resolveSessionTransportContext', () => ({
 }));
 
 describe('happier session run get (action executor)', () => {
-  it('routes through ActionExecutor with the expected action id and args', async () => {
+  it('returns a succeeded Review with its notice and findings through ActionExecutor', async () => {
+    const finished = { ...runState, status: 'succeeded', finishedAtMs: 2, summary: 'Review complete',
+      error: { code: 'coderabbit_rate_limit' } };
+    const structuredMeta = { kind: 'review_findings.v2', payload: { reviewOutcome: 'partial',
+      findings: [{ id: 'zero-total', title: 'The result always returns zero' }] } };
     execute.mockResolvedValueOnce({
       ok: true,
-      result: { ok: true, run: runState },
+      result: { ok: true, run: finished, structuredMeta },
     });
 
     const { handleSessionCommand } = await import('../handleSessionCommand');
@@ -60,7 +64,8 @@ describe('happier session run get (action executor)', () => {
         kind: 'session_run_get',
         data: expect.objectContaining({
           sessionId: 'sess-1',
-          run: runState,
+          run: finished,
+          structuredMeta,
         }),
       }));
     } finally {

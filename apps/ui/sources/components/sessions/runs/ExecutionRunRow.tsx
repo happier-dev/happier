@@ -7,7 +7,7 @@ import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/execu
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { resolveExecutionRunStatusPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { StatusPill } from '@/components/ui/status/StatusPill';
-import { presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunCompletionNotice, presentExecutionRunFailureSummary } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { Text } from '@/components/ui/text/Text';
 import { resolveExecutionRunAgentMarkId, resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -41,8 +41,8 @@ function ExecutionRunScopedSubtitle(props: Readonly<{
     serverId: string;
     lead: string | null;
     subtitle: string | null;
-    /** A failed Run's cause, which leads the line so a narrow row ellipsizes the metadata, never the cause. */
-    failure: string | null;
+    /** The Run's reason comes first so a narrow row can ellipsize the metadata. */
+    reason: string | null;
     nativeModelCatalog?: RunNativeModelCatalog;
 }>) {
     const subtitleStyle = useItemSubtitleTextStyle();
@@ -52,7 +52,7 @@ function ExecutionRunScopedSubtitle(props: Readonly<{
         connections.find(connection => connection.id === connectionId)?.displayName ?? null
     ), sourceLabel, resolveRunNativeModelLabel(props.backendTarget, props.nativeModelCatalog, props.selection), props.reasoningEffort);
     return <Text style={subtitleStyle} numberOfLines={1}>
-        {[props.failure, props.lead, selectionLabel, props.subtitle].filter(Boolean).join(' · ')}
+        {[props.reason, props.lead, selectionLabel, props.subtitle].filter(Boolean).join(' · ')}
     </Text>;
 }
 
@@ -74,12 +74,12 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
 }>) => {
     const { theme } = useUnistyles();
     const { run, onPress } = props;
-    // A failed Run says its typed cause (the shared presenter's one line) instead of its process facts, first on
-    // its line: a phone row ellipsizes what follows, so the cause stays visible.
     const backendLabel = resolveExecutionRunBackendLabel(run.backendTarget);
     const presentedFailure = run.status === 'failed' ? presentExecutionRunFailureSummary(run.error, backendLabel) : null;
-    const failure = presentedFailure ? [presentedFailure.summary, presentedFailure.reset].filter(Boolean).join(' · ') : null;
-    const subtitle = failure ? null : typeof props.subtitle === 'string' && props.subtitle.trim() ? props.subtitle : null;
+    const reason = presentedFailure
+        ? [presentedFailure.summary, presentedFailure.reset].filter(Boolean).join(' · ')
+        : run.status === 'succeeded' ? presentExecutionRunCompletionNotice(run.error) : null;
+    const subtitle = reason ? null : typeof props.subtitle === 'string' && props.subtitle.trim() ? props.subtitle : null;
     const agentMarkId = resolveExecutionRunAgentMarkId(run.backendTarget, theme);
     // The run's state in the roster's words (sessionAgentActivityPresentation) and the shared tone (I3).
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
@@ -99,8 +99,8 @@ export const ExecutionRunRow = React.memo((props: Readonly<{
     const rowSubtitle = run.resolvedSelection && props.serverId ? (
         <ExecutionRunScopedSubtitle backendTarget={run.backendTarget} selection={run.resolvedSelection} serverId={props.serverId}
             reasoningEffort={run.requestedConfiguration?.reasoningEffort}
-            lead={lead} subtitle={subtitle} failure={failure} nativeModelCatalog={props.nativeModelCatalog} />
-    ) : ([failure, lead, selectionLabel, subtitle].filter(Boolean).join(' · ') || undefined);
+            lead={lead} subtitle={subtitle} reason={reason} nativeModelCatalog={props.nativeModelCatalog} />
+    ) : ([reason, lead, selectionLabel, subtitle].filter(Boolean).join(' · ') || undefined);
 
     return (
         <Item

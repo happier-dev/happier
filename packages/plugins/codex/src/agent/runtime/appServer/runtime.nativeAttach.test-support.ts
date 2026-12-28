@@ -113,6 +113,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   onTurnInterrupt?: () => boolean;
   turnCompletedBeforeInterrupt?: () => boolean;
   beforeTurnStartResponse?: () => Promise<void>;
+  beforeTurnInterruptResponse?: () => Promise<void>;
   turnStartFailure?: Readonly<{ code: number; message: string; data?: unknown }>;
   /** Codex rust-v0.163.0 counts Unicode scalars in UserInput::Text, not skill/image items. */
   maxInputUnicodeCharacters?: number;
@@ -356,6 +357,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       }
       if (message.method === 'thread/resume') await options.beforeThreadResumeResponse?.({ socket, params });
       if (message.method === 'turn/start') await options.beforeTurnStartResponse?.();
+      if (message.method === 'turn/interrupt') await options.beforeTurnInterruptResponse?.();
       if (message.method === 'turn/start' && options.disconnectBeforeTurnStartResponse) {
         socket.close();
         return;

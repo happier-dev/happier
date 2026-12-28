@@ -196,7 +196,7 @@ export async function finishExecutionRun(args: Readonly<{
     status: materializationError && next.status === 'succeeded' ? 'failed' : next.status,
     summary: next.summary ?? existing.summary,
     finishedAtMs: next.finishedAtMs,
-    error: next.error ?? materializationError,
+    error: next.status === 'succeeded' && materializationError ? materializationError : next.error ?? materializationError,
     ...(structuredMeta ? { structuredMeta } : {}),
     latestToolResult: toolResult.output,
     ...(existing.retentionPolicy === 'resumable' ? { resumeHandle } : {}),

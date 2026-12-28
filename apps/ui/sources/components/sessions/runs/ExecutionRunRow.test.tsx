@@ -41,6 +41,26 @@ async function renderRow(onPress?: () => void) {
 }
 
 describe('ExecutionRunRow', () => {
+    it('says why an Agent stopped while keeping the Run marked Succeeded', async () => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'succeeded', error: {
+            code: 'codex_output_limit',
+        } }} />);
+        expect(screen.getTextContent()).toContain('session.runtimeFailure.outputLimit');
+        expect(screen.getTextContent()).toContain('sessionAgentActivity.status.succeeded');
+        standardCleanup();
+    });
+
+    it.each([
+        { code: 'coderabbit_rate_limit' },
+        { code: 'execution_run_transcript_custody_unavailable', message: 'Stable execution-run transcript fact was not admitted to durable custody' },
+    ])('keeps a succeeded Run readable when $code has no person-facing notice', async error => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'succeeded', error }} />);
+
+        expect(screen.getTextContent()).toContain('sessionAgentActivity.status.succeeded');
+        expect(screen.getTextContent()).not.toContain(error.message ?? error.code);
+        standardCleanup();
+    });
+
     it('says what a Run waits for, and offers the answer only to the person who holds the question', async () => {
         const waiting = { ...run, waitingFor: 'project_setup_answer' } as const;
         const view = <><ExecutionRunRow run={waiting} serverId="home" /><ExecutionRunSetupAnswerNotice runId="run_1" serverId="home" /></>;

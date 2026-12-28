@@ -1,10 +1,19 @@
 import { EventEmitter, once } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
+import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createExecutionRunProjectSetupProjection, createExecutionRunProjectSetupProjectionOwner, projectExecutionRunSetupBase } from './executionRunProjectSetup';
 
 describe('Execution Run setup snapshot publication', () => {
+  it.each(['succeeded', 'cancelled'] as const)('publishes a valid %s operation for a Run with a reason', (status) => {
+    const scope = { accountId: 'account', machineId: 'machine' };
+    const error = status === 'succeeded' ? { code: 'codex_output_limit' } : { code: 'execution_run_transcript_custody_unavailable' };
+    const snapshot = projectExecutionRunSetupBase({ runId: 'run', status, startedAtMs: 1, finishedAtMs: 2, error }, scope);
+
+    const operation = ActionOperationSnapshotV1Schema.parse({ ...snapshot, revision: 1 });
+    expect(operation.state).toBe(status);
+    expect(operation).not.toHaveProperty('error');
+  });
   it('publishes equal progress and owner facts once, and still carries their real changes', () => {
     const scope = { accountId: 'account', machineId: 'machine' };
     let publications = 0;

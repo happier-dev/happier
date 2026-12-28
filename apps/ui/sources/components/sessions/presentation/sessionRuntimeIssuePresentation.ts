@@ -557,6 +557,19 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
     return presented ? { summary: presented.message.split('\n')[0]!, reset: presented.reset } : null;
 }
 
+/** A succeeded Run can carry the Agent's notice or a transcript publishing issue beside its answer. */
+export function presentExecutionRunCompletionNotice(error: ExecutionRunFailureInput | null | undefined): string | null {
+    if (!error || error.code === 'execution_run_transcript_custody_unavailable') return null;
+    if (error.code === AGENT_TURN_OUTPUT_LIMIT || error.code.endsWith('_output_limit')) {
+        return t('session.runtimeFailure.outputLimit');
+    }
+    if (error.runtimeIssueV1?.source === 'usage_limit') {
+        const { summary, reset } = presentSessionRuntimeIssue(error.runtimeIssueV1);
+        if (summary) return [summary, reset].filter(Boolean).join(' · ');
+    }
+    return error.message?.trim().split('\n')[0] || null;
+}
+
 /** Read the typed failure recorded by a settled SubAgentRun marker. */
 export function readExecutionRunResultFailure(result: unknown) {
     const payload = readHappierActionToolPayload(result);

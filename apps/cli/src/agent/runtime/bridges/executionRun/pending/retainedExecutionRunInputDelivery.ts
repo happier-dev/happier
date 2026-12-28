@@ -339,7 +339,7 @@ export async function waitForPublishedExecutionRunTurn(
 /** A refused Stop prevents delivery. Once accepted, only that turn's result may be ignored. */
 export async function stopExecutionRunTurnForReplacement(
     controller: ExecutionRunBackendController, runtimeId: string, turnId: string | null | undefined,
-    completion?: Promise<void>,
+    completion?: Promise<unknown>,
     exactReport = false,
 ): Promise<void> {
     const cancelActiveTurn = controller.backend.cancelActiveTurn;

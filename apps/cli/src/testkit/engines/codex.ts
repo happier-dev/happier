@@ -29,6 +29,7 @@ const readText = (input: unknown) => (Array.isArray(input) ? input : [])
 
 type CodexEngine = SimulatedEngine & {
   vendor: {
+    holdInterruptResponse(release: Promise<void>): void;
     askForTool(
       request: Parameters<SimulatedEngine['vendor']['askForTool']>[0] & { turnId?: string },
       runAllowedTool?: Parameters<SimulatedEngine['vendor']['askForTool']>[1],
@@ -59,6 +60,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   const unreadEvents = createUnreadEventReport('Codex');
   let recordedStop: (() => void) | undefined;
   let completedBeforeInterrupt = false;
+  let interruptResponse: Promise<void> | undefined;
   const recordedThreads = new Set<string>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const codex = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
@@ -149,6 +151,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
         get stops() { return sent('turn/interrupt').length; }, get running() { return running; },
+        holdInterruptResponse(release) { interruptResponse = release; },
         finishWithoutTerminal() { completedBeforeInterrupt = true; },
         async say(text, use) {
           const { threadId, turnId } = readNative();
@@ -267,6 +270,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
     async beforeTurnStartResponse() {
       if (readTurnStarts().length === activityBeforeRefusalAt) publishBeforeRefusal();
     },
+    beforeTurnInterruptResponse: () => interruptResponse ?? Promise.resolve(),
     get turnStartFailure() {
       // The pre-ack frame and RPC error pair from runtime.temporaryRecoverable.test.ts.
       if (readTurnStarts().length === activityBeforeRefusalAt) {

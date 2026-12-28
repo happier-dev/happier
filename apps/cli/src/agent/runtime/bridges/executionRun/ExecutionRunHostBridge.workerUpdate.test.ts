@@ -283,13 +283,16 @@ describe('Session-owned Run completion and transcript custody', () => {
     });
   });
 
-  it('keeps a finished answer and reports beside it that its end could not be stored', async () => {
+  it.each([
+    { scenario: 'without an Agent notice', notice: undefined },
+    { scenario: 'with an Agent notice', notice: { code: 'codex_output_limit' } },
+  ])('rewrites a refused final transcript row $scenario', async ({ notice }) => {
     const sessionId = 'answer-kept';
     const { session, outbox } = await createCompletionJournal(sessionId, null);
     const path = resolveSessionClientDurableMutationOutboxPath(sessionId);
     const answer = { status: 'succeeded', summary: 'The links are fine.' };
     const fixture = createFinishingRun(sessionId, { notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' } });
-    const args = { ...fixture, next: { ...fixture.next, summary: answer.summary }, toolResult: { output: answer } };
+    const args = { ...fixture, next: { ...fixture.next, summary: answer.summary, error: notice }, toolResult: { output: answer } };
     const publisher = createCommittedExecutionRunTranscriptPublisher({ readParentToolNormalizationSource: () => null,
       enqueueAgentMessageCommitted: session.enqueueAgentMessageCommitted });
     const parentReports: unknown[] = [];

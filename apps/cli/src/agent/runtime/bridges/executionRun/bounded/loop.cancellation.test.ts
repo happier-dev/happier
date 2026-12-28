@@ -59,6 +59,7 @@ describe('Cancel response in a one-time Run', () => {
           expect(engine.vendor.prompts).toHaveLength(1);
           expect(run.readRun()?.inputTurns?.current?.state).toBe('active');
         });
+        if (!engine.vendor.replay) throw new Error('Expected a Codex replay fixture');
         await engine.vendor.replay([{
           method: 'turn/completed',
           params: { threadId: '$conversation', turn: { id: '$turn', status: 'interrupted', error: null } },
