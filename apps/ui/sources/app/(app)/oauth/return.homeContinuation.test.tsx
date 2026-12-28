@@ -21,6 +21,8 @@ import type { AuthEntryProjectionV1 } from '@happier-dev/protocol/auth/entry';
 import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
+import { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/newSessionDraftNavigation';
 
 installTokenStorageWebPlatformMocks();
 installTokenStorageTestIsolation('auth-home-return', { preserveGenerations: true });
@@ -262,6 +264,53 @@ it('returns a connected Account to the Team link it opened, with the address the
     screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
     await vi.waitFor(() => expect(router.replace).toHaveBeenCalled());
     expect(router.replace).toHaveBeenCalledWith(returnTo);
+});
+
+it.each(['github', 'mtls'] as const)('returns a Team draft and its one-use selection after %s', async provider => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    await setActiveServerId(home.id, { scope: 'device' });
+    const target = { serverUrl: home.serverUrl, serverId: fixture.home.homeServerIdentityId };
+    Object.assign(boundary.params, { provider, purpose: 'team_admission', admissionReference: 'team-attempt', accountMode: 'plain' });
+
+    const scope = { serverId: home.id, accountId: 'account-home' };
+    const draftIntent = { kind: 'newSessionTeamSignIn' as const, draftId: 'pending-draft', draftScope: scope, scope, teamId: 'team-1' };
+    const draft = buildNewSessionDraftContinueRoute(draftIntent.draftId, draftIntent.draftScope);
+    const originalIntentId = storeTempData(draftIntent);
+    const returnTo = draft.pathname + '?' + new URLSearchParams({ ...draft.params, spawnServerId: scope.serverId, teamSignInIntentId: originalIntentId });
+    expect(await TokenStorage.setPendingExternalAuth({ provider, proof: 'team-proof', ...target,
+        teamContinuation: { v: 1, purpose: 'team_admission', admissionReference: 'team-attempt',
+            teamId: draftIntent.teamId, homeServerIdentityId: target.serverId,
+            destination: { kind: 'team_sign_in', teamId: draftIntent.teamId }, returnTo, draftIntent },
+    }, target)).toBe(true);
+    // OAuth comes back in a fresh runtime. Certificate sign-in can finish in the same one.
+    if (provider === 'github') expect(getTempData(originalIntentId)).toEqual(draftIntent);
+
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/external/github/finalize-keyless' || path === '/v1/auth/mtls/claim') {
+            expect(JSON.parse(String(init?.body))).toMatchObject(provider === 'mtls'
+                ? { admissionReference: 'team-attempt', proof: 'team-proof' }
+                : { pending: 'provider-handle', proof: 'team-proof' });
+            return Response.json({ success: true, token: fixture.token, teamId: draftIntent.teamId });
+        }
+        return fixture.request(endpoint, path, init);
+    });
+
+    screen = await renderScreen(<AuthProvider initialCredentials={null}>{provider === 'mtls' ? <MtlsCallbackScreen /> : <OAuthProviderReturn />}</AuthProvider>);
+    const teamPath = () => vi.mocked(router.replace).mock.calls.map(([path]) => String(path))
+        .find(path => path.startsWith('/teams/team-1/sign-in?'));
+    await vi.waitFor(() => expect(teamPath(), screen?.getTextContent()).toBeDefined());
+    const teamReturn = new URL(teamPath()!, 'https://app.invalid');
+    expect(teamReturn.searchParams.get('target')).toBe(target.serverId);
+    const draftReturn = new URL(teamReturn.searchParams.get('returnTo')!, 'https://app.invalid');
+    expect(draftReturn.pathname).toBe(draft.pathname);
+    expect(Object.fromEntries(draftReturn.searchParams)).toMatchObject({ ...draft.params, spawnServerId: scope.serverId });
+    const returnedIntentId = draftReturn.searchParams.get('teamSignInIntentId')!;
+    expect(getTempData(originalIntentId)).toBeNull();
+    expect(getTempData(returnedIntentId)).toEqual(draftIntent);
+    expect(getTempData(returnedIntentId)).toBeNull();
+    expect((await TokenStorage.readPendingExternalAuthContinuationState()).value).toBeNull();
 });
 
 it('returns canceled fresh Team authentication to its stored Team continuation', async () => {

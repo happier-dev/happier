@@ -106,7 +106,7 @@ import { consumePendingGitHubAppManifestSetup, consumePendingGitHubAppVerificati
 import { managedGitHubAppFailureMessage } from '@/components/settings/home/githubApps/ManagedGitHubAppFailure';
 import { homeAdministrationGitHubAppPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { teamGitHubAppPath } from '@/components/settings/teams/teamsRoutes';
-import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
+import { completeTeamSignInBrowserReturn, teamSignInReturnPath } from '@/components/teams/entry/teamSignInPath';
 import {
     isTeamAuthenticationFailureCode,
     presentTeamAuthenticationFailure,
@@ -458,8 +458,8 @@ function OAuthProviderReturnBody() {
             // page it started from; only an ordinary Home attempt falls to the root.
             const failureReturnTo = ctx.teamContinuation ? ctx.returnTo : '/';
             const iconName = oauthProviderIconName(ctx.providerId, ctx.presentation);
-            const clearTeamContinuationCustody = async () => {
-                await TokenStorage.clearPendingExternalAuth(continuationPending ? {
+            const clearTeamContinuationCustody = () => {
+                return TokenStorage.clearPendingExternalAuth(continuationPending ? {
                     removeExact: continuationPending,
                     ...(ctx.serverUrl ? { serverUrl: ctx.serverUrl } : {}),
                     ...(ctx.serverId ? { serverId: ctx.serverId } : {}),
@@ -707,11 +707,9 @@ function OAuthProviderReturnBody() {
                             // Only a retained invitation continuation keeps the
                             // pending record; the Team page drops its secret and removes
                             // it once the invitation has a final answer.
-                            if (!ctx.teamContinuation) {
-                                await TokenStorage.clearPendingExternalAuth();
-                            } else if (!retainPostAuthInvitation) {
-                                await clearTeamContinuationCustody();
-                            }
+                            const cleared = ctx.teamContinuation
+                                ? !retainPostAuthInvitation && await clearTeamContinuationCustody()
+                                : await TokenStorage.clearPendingExternalAuth();
                             pendingAuthContextRef.current = null;
                             setUsernameHint(null);
                             setProvisioningChoiceOpen(false);
@@ -736,11 +734,11 @@ function OAuthProviderReturnBody() {
                             resolvePostAuthLanding({
                                 replace: replaceAdmitted,
                                 revealHome: router.replace,
-                                teamContinuation: ctx.teamContinuation ? teamSignInReturnPath({
-                                    teamId: ctx.teamContinuation.destination.teamId,
-                                    carrier: ctx.teamContinuation.homeServerIdentityId,
-                                    postAuthInvitation: retainPostAuthInvitation,
-                                }) : undefined,
+                                teamContinuation: ctx.teamContinuation
+                                    ? completeTeamSignInBrowserReturn(ctx.teamContinuation, {
+                                        postAuthInvitation: retainPostAuthInvitation, transferDraftIntent: cleared,
+                                    })
+                                    : undefined,
                                 returnTo: ctx.returnTo,
                             });
                         },
@@ -1457,6 +1455,7 @@ function OAuthProviderReturnBody() {
                             const teamReturnTo = teamSignInReturnPath({
                                 teamId: pendingAuth.teamContinuation.destination.teamId,
                                 carrier: pendingAuth.teamContinuation.homeServerIdentityId,
+                                returnTo: pendingAuth.teamContinuation.returnTo,
                             });
                             authenticationReturnTo = admitInternalRouteHref(teamReturnTo);
                             if (isTeamAuthenticationFailureCode(error)) teamRefusal = { code: error, returnTo: teamReturnTo };
@@ -1642,6 +1641,7 @@ function OAuthProviderReturnBody() {
                             ? teamSignInReturnPath({
                                 teamId: state.teamContinuation.destination.teamId,
                                 carrier: state.teamContinuation.homeServerIdentityId,
+                                returnTo: state.teamContinuation.returnTo,
                             })
                             : '/';
                         await TokenStorage.clearPendingExternalAuth();
@@ -1669,6 +1669,7 @@ function OAuthProviderReturnBody() {
                     ? teamSignInReturnPath({
                         teamId: state.teamContinuation.destination.teamId,
                         carrier: state.teamContinuation.homeServerIdentityId,
+                        returnTo: state.teamContinuation.returnTo,
                     })
                     : state.returnTo ?? '/';
 

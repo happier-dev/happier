@@ -16,6 +16,7 @@ import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfil
 import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 
+import type { TeamSignInDraftIntent } from './teamSignInDraftIntent';
 import { useSessionAccessTeamNames } from './useSessionAccessTeamNames';
 import { presentSessionAccessFailure, presentSessionAccessReason } from './presentSessionAccessFailure';
 import { projectSessionAccessChipSummary } from './projectSessionAccessChipSummary';
@@ -54,14 +55,6 @@ function presentCreationReadFailure(error: unknown): SessionAccessUiError {
 function unavailableTeam(): SessionAccessUiError {
     return { code: 'session_access_subject_not_found', message: t('teams.errors.notFound'), retryable: false };
 }
-
-type TeamSignInIntent = Readonly<{
-    kind: 'newSessionTeamSignIn';
-    draftId: string;
-    draftScope: ServerAccountScope;
-    scope: ServerAccountScope;
-    teamId: string;
-}>;
 
 function principalKindLabel(subject: PrincipalRefV1): string {
     return subject.kind === 'account' ? t('session.access.account')
@@ -314,7 +307,7 @@ export function useNewSessionAccessDraftController(input: Readonly<{
                     draftScope: { serverId: draftServerId, accountId: draftAccountId },
                     scope: { serverId: scope.serverId, accountId: scope.accountId },
                     teamId: contextRefusal.teamId,
-                } satisfies TeamSignInIntent);
+                } satisfies TeamSignInDraftIntent);
                 const query = new URLSearchParams(teamSignInOrigin.search);
                 query.set('teamSignInIntentId', intentId);
                 return { pathname: teamSignInOrigin.pathname, search: query.toString() };
@@ -486,7 +479,7 @@ export function useNewSessionAccessDraftController(input: Readonly<{
     React.useEffect(() => {
         if (typeof teamSignInIntentId !== 'string' || !editable || !scope.accountId || !draftScope
             || primaryTeamDecisionPending) return;
-        const intent = getTempData<TeamSignInIntent>(teamSignInIntentId);
+        const intent = getTempData<TeamSignInDraftIntent>(teamSignInIntentId);
         hostRouter.setParams({ teamSignInIntentId: undefined });
         if (intent?.kind !== 'newSessionTeamSignIn' || intent.draftId !== draftId
             || !areServerAccountScopesEqual(intent.draftScope, draftScope)

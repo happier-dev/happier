@@ -21,6 +21,8 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { resolveTeamSignInDestination } from '@/components/teams/entry/teamSignInHome';
+import { completeTeamSignInBrowserReturn, readTeamSignInContinuationOrigin } from '@/components/teams/entry/teamSignInPath';
+import { getTempData } from '@/utils/sessions/tempDataStore';
 
 const routerPush = vi.hoisted(() => vi.fn());
 const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string> }));
@@ -1118,8 +1120,19 @@ describe('useNewSessionAccessDraft repository currentness', () => {
         }
         const url = new URL(String(routerPush.mock.lastCall?.[0]), 'https://app.test');
         expect(url.pathname).toBe('/teams/team-willow/sign-in');
+        let returnTo = url.searchParams.get('returnTo');
+        if (choice === 'attempted') {
+            const origin = readTeamSignInContinuationOrigin('team-willow', url.pathname + url.search);
+            expect(origin.draftIntent?.teamId).toBe('team-willow');
+            const originalIntentId = new URL(returnTo!, 'https://app.test').searchParams.get('teamSignInIntentId')!;
+            expect(getTempData(originalIntentId)).toEqual(origin.draftIntent);
+            const browserReturnPath = completeTeamSignInBrowserReturn({
+                ...origin, teamId: 'team-willow', homeServerIdentityId: profile.id,
+            }, { postAuthInvitation: false, transferDraftIntent: true });
+            returnTo = new URL(browserReturnPath, 'https://app.test').searchParams.get('returnTo');
+        }
         const destination = new URL(resolveTeamSignInDestination({ teamId: 'team-willow', serverId: profile.id,
-            returnTo: url.searchParams.get('returnTo') }), 'https://app.test');
+            returnTo }), 'https://app.test');
         expect(destination.pathname).toBe('/new');
         expect(destination.searchParams.get('draftId')).toBe(draftId);
         expect(destination.searchParams.get('draftServerId')).toBe(profile.id);

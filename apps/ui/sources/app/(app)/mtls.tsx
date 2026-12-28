@@ -31,7 +31,7 @@ import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFram
 import {
     presentFirstKeyCredentialLifecycle,
 } from '@/components/account/presentFirstKeyCredentialLifecycle';
-import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInHome';
+import { completeTeamSignInBrowserReturn, teamSignInReturnPath } from '@/components/teams/entry/teamSignInPath';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { admitInternalRouteHref, tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
 
@@ -163,6 +163,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                     ? teamSignInReturnPath({
                         teamId: pending.teamContinuation.destination.teamId,
                         carrier: pending.teamContinuation.homeServerIdentityId,
+                        returnTo: pending.teamContinuation.returnTo,
                     })
                     : typeof pending.returnTo === 'string' && tryAdmitInternalRouteHref(pending.returnTo) ? pending.returnTo : '/';
                 if (typeof params.error === 'string' && params.error) {
@@ -226,6 +227,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                             teamId: pending.teamContinuation.destination.teamId,
                             carrier: pending.teamContinuation.homeServerIdentityId,
                             postAuthInvitation: true,
+                            returnTo: pending.teamContinuation.returnTo,
                         });
                         setFailure({
                             kind: 'restore-required',
@@ -382,9 +384,7 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                 };
                 const finishCredentialCustody = async () => {
                     if (!await ownsContinuation()) return;
-                    if (!retainPostAuthInvitation) {
-                        await clearExact();
-                    }
+                    const cleared = !retainPostAuthInvitation && await clearExact();
                     if (!mounted) return;
                     if (pending.accountContinuation) {
                         const destination = createAccountServiceReturn(pending.accountContinuation);
@@ -406,11 +406,11 @@ function MtlsSignInCallback({ params }: Readonly<{ params: ReturnType<typeof use
                         resolvePostAuthLanding({
                             replace: replaceAdmitted,
                             revealHome: router.replace,
-                            teamContinuation: pending.teamContinuation ? teamSignInReturnPath({
-                                teamId: pending.teamContinuation.destination.teamId,
-                                carrier: pending.teamContinuation.homeServerIdentityId,
-                                postAuthInvitation: retainPostAuthInvitation,
-                            }) : undefined,
+                            teamContinuation: pending.teamContinuation
+                                ? completeTeamSignInBrowserReturn(pending.teamContinuation, {
+                                    postAuthInvitation: retainPostAuthInvitation, transferDraftIntent: cleared,
+                                })
+                                : undefined,
                             returnTo: pending.returnTo,
                         });
                     };

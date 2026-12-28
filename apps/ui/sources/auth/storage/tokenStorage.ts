@@ -15,6 +15,8 @@ import { TeamInvitationPostAuthContinuationV1Schema } from '@happier-dev/protoco
 import type { AuthEntryProviderPresentationV1} from '@happier-dev/protocol/auth/entry';
 import type { TeamInvitationPostAuthContinuationV1 } from '@happier-dev/protocol/teams/invitation';
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
+import { TeamSignInDraftIntentSchema } from '@/components/sessions/access/teamSignInDraftIntent';
+import { matchesTeamSignInDraftIntent } from '@/components/teams/entry/teamSignInPath';
 import { admitOpaqueInternalReturnPath, normalizeInternalReturnPath } from '@/utils/path/routeUtils';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -1309,14 +1311,7 @@ export interface PendingExternalAuth {
     serverUrl?: string;
     returnTo?: string;
     accountContinuation?: AccountHomeAuthenticationContinuation;
-    teamContinuation?: Readonly<{
-        v: 1;
-        purpose: 'team_admission';
-        admissionReference: string;
-        teamId: string;
-        homeServerIdentityId: string;
-        destination: Readonly<{ kind: 'team_sign_in'; teamId: string }>;
-    }>;
+    teamContinuation?: Readonly<z.infer<typeof TeamAuthContinuationSchema>>;
     /** Server-held invitation authority returned after authentication; never a raw bearer copy. */
     postAuthInvitation?: TeamInvitationPostAuthContinuationV1;
     accountEncryptionFirstKey?: Readonly<{
@@ -1716,36 +1711,18 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
     // same Team the continuation names rather than re-narrowing the raw value.
     let continuationTeamId: unknown;
     if (maybe.teamContinuation !== undefined) {
-        if (!maybe.teamContinuation || typeof maybe.teamContinuation !== 'object' || Array.isArray(maybe.teamContinuation)) return false;
-        const team = maybe.teamContinuation as Record<string, unknown>;
-        const destination = team.destination;
-        const teamKeys = Object.keys(team).sort();
-        const destinationKeys = destination && typeof destination === 'object' && !Array.isArray(destination)
-            ? Object.keys(destination).sort()
-            : [];
+        const parsed = TeamAuthContinuationSchema.safeParse(maybe.teamContinuation);
+        if (!parsed.success) return false;
+        const team = parsed.data;
         if (
-            JSON.stringify(teamKeys) !== JSON.stringify([
-                'admissionReference',
-                'destination',
-                'homeServerIdentityId',
-                'purpose',
-                'teamId',
-                'v',
-            ])
-            || team.v !== 1
-            || team.purpose !== 'team_admission'
-            || !isNonEmptyString(team.admissionReference)
+            !isNonEmptyString(team.admissionReference)
             || !isNonEmptyString(team.teamId)
             || !isNonEmptyString(team.homeServerIdentityId)
             || team.homeServerIdentityId !== maybe.serverId
             || maybe.returnTo !== undefined
             || maybe.accountContinuation !== undefined
-            || !destination
-            || typeof destination !== 'object'
-            || Array.isArray(destination)
-            || JSON.stringify(destinationKeys) !== JSON.stringify(['kind', 'teamId'])
-            || (destination as Record<string, unknown>).kind !== 'team_sign_in'
-            || (destination as Record<string, unknown>).teamId !== team.teamId
+            || team.destination.teamId !== team.teamId
+            || (team.draftIntent !== undefined && (!team.returnTo || !matchesTeamSignInDraftIntent(team.returnTo, team.teamId, team.draftIntent)))
         ) return false;
         continuationTeamId = team.teamId;
     }
@@ -1819,6 +1796,14 @@ function isPendingExternalAuthFieldsValid(value: unknown): value is PendingExter
     return maybe.intent === 'signup' || maybe.intent === 'reset';
 }
 
+const TeamAuthContinuationSchema = z.strictObject({
+    v: z.literal(1), purpose: z.literal('team_admission'),
+    admissionReference: z.string(), teamId: z.string(), homeServerIdentityId: z.string(),
+    destination: z.strictObject({ kind: z.literal('team_sign_in'), teamId: z.string() }),
+    returnTo: z.optional(ContinuationEntryReturnSchema),
+    draftIntent: z.optional(TeamSignInDraftIntentSchema),
+});
+
 const PendingExternalAuthSchema = z.strictObject({
     provider: z.string(),
     desktopAttemptId: z.optional(z.string().check(z.minLength(1))),
@@ -1831,11 +1816,7 @@ const PendingExternalAuthSchema = z.strictObject({
     serverUrl: z.optional(z.string()),
     returnTo: z.optional(z.string()),
     accountContinuation: z.optional(AccountHomeAuthenticationContinuationSchema),
-    teamContinuation: z.optional(z.strictObject({
-        v: z.literal(1), purpose: z.literal('team_admission'),
-        admissionReference: z.string(), teamId: z.string(), homeServerIdentityId: z.string(),
-        destination: z.strictObject({ kind: z.literal('team_sign_in'), teamId: z.string() }),
-    })),
+    teamContinuation: z.optional(TeamAuthContinuationSchema),
     postAuthInvitation: zMini.optional(TeamInvitationPostAuthContinuationV1Schema),
     accountEncryptionFirstKey: z.optional(z.strictObject({
         accountId: z.string(), requestDigest: z.string(), requestJson: z.string(),

@@ -27,6 +27,7 @@ import { describeHomeAuthenticationAction, describeOAuthProvider } from '@/compo
 import type { ExternalAuthStartInput, TeamOAuthRequestContext, TeamOAuthStart } from '@/auth/providers/types';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { type AccountHomeAuthenticationContinuation, type AuthCredentials, type PendingExternalAuth, TokenStorage } from '@/auth/storage/tokenStorage';
+import { readTeamSignInContinuationOrigin } from '@/components/teams/entry/teamSignInPath';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { encodeBase64 } from '@/encryption/base64';
@@ -572,6 +573,7 @@ async function runExecutableHomeAuthentication(
                         teamId: options.teamAdmission.teamId,
                         homeServerIdentityId: resolvedTarget.serverIdentityId,
                         destination: { kind: 'team_sign_in' as const, teamId: options.teamAdmission.teamId },
+                        ...readTeamSignInContinuationOrigin(options.teamAdmission.teamId, options.returnTo),
                     },
                 };
             } else {
@@ -889,6 +891,7 @@ async function runExecutableHomeAuthentication(
                         teamId: options.teamAdmission.teamId,
                         homeServerIdentityId: resolvedTarget.serverIdentityId,
                         destination: { kind: 'team_sign_in' as const, teamId: options.teamAdmission.teamId },
+                        ...readTeamSignInContinuationOrigin(options.teamAdmission.teamId, options.returnTo),
                     },
                 };
                 await openBrowserHandoff(pending, startUrl);

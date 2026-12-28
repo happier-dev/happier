@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { teamSignInReturnPath } from '@/components/teams/entry/teamSignInPath';
+import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import { adoptHomeProfile } from '@/sync/domains/server/serverProfiles';
@@ -167,7 +169,15 @@ describe('executeHomeAuthentication Team admission for a signed-in Account', () 
     });
 
     it('keeps the provisioning start for a device with no credential on that Home', async () => {
-        const { request, returnTo, endpoint, credentialTarget } = teamHome('new-device');
+        const { request, endpoint, credentialTarget } = teamHome('new-device');
+        const scope = { serverId: credentialTarget.serverId, accountId: 'draft-account' };
+        const draftIntent = { kind: 'newSessionTeamSignIn', draftId: 'draft-1', draftScope: scope, scope, teamId: 'team-1' };
+        const intentId = storeTempData(draftIntent);
+        const draftReturnTo = '/new?' + new URLSearchParams({
+            draftId: 'draft-1', draftServerId: scope.serverId, draftAccountId: scope.accountId,
+            spawnServerId: scope.serverId, teamSignInIntentId: intentId,
+        });
+        const returnTo = teamSignInReturnPath({ teamId: 'team-1', carrier: 'home-new-device', returnTo: draftReturnTo });
         await executeHomeAuthentication({
             request,
             loginWithCredentials: vi.fn(),
@@ -194,8 +204,11 @@ describe('executeHomeAuthentication Team admission for a signed-in Account', () 
             secret: expect.any(String),
             teamContinuation: {
                 purpose: 'team_admission', admissionReference: 'provision-attempt-1', teamId: 'team-1', homeServerIdentityId: credentialTarget.serverId,
+                returnTo: draftReturnTo,
+                draftIntent,
             },
         });
+        expect(getTempData(intentId)).toEqual(draftIntent);
         expect(boundary.openUrl).toHaveBeenCalledWith('https://github.example.test/authorize?state=provision');
     });
 });
