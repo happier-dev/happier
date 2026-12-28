@@ -40,6 +40,12 @@ import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { formatDeploymentLiveAddress } from './deploymentLiveAddressFacts';
+import { formatServiceCheckMoment } from './formatServiceCheckMoment';
+
+export function checkStaleStateLabel(facts: ServiceCheckListFacts): string | null {
+  const lastObservedAt = facts.recent.bars.at(-1)?.observedAt ?? null;
+  return lastObservedAt === null ? null : t('projects.deployments.monitoring.staleState', { time: formatServiceCheckMoment(lastObservedAt) });
+}
 
 type Checks = Extract<
   ConfiguredHealthResultsState,

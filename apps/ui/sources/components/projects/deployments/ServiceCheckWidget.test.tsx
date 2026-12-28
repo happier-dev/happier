@@ -126,6 +126,56 @@ it('leads one Check with the card summary: its value, what it measures and the t
   expect(loading.findByTestId('l.readings')).not.toBeNull();
 });
 
+it('shows a pinned check’s runs as history while its observer is offline', async () => {
+  const { act } = await import('@/dev/testkit');
+  const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+  const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
+  const { ServiceCheckBars } = await import('./ServiceCheckBars');
+  const now = Date.now();
+  const observer = createMachineFixture({ id: 'collector', active: true, activeAt: now, presenceProtocolVersion: 1, storageMode: 'plain' });
+  const scope = await account.restore({ machines: [observer] });
+  const row = { ...createServiceCheckRowFixture({ key: 'checkout', keyFlow: checkout, state: 'failing',
+    failingValue: 1420, nowMs: NOW }), scope };
+  let setEnabled: React.Dispatch<React.SetStateAction<boolean>> = () => {};
+  function PinnedCheck() {
+    const [enabled, updateEnabled] = React.useState(true);
+    setEnabled = updateEnabled;
+    return <ServiceCheckWidgetView row={enabled ? row : { ...row, native: { ...row.native, enabled } }}
+      environmentName="Production" testID="w" />;
+  }
+  const { element, lent } = framed(<PinnedCheck />);
+  const screen = await renderScreen(element);
+  const meta = await renderScreen(<>{lent.meta}</>);
+  const runHistory = () => screen.findAllByType(ServiceCheckBars)[0]?.props;
+  const summary = () => screen.findAllByType(WidgetSummary)[0]?.props;
+  const updatePresence = async (active: boolean, activeAt: number) => {
+    await act(async () => storage.getState().applyMachineActivityUpdates([{ id: observer.id, active, activeAt }],
+      { sourceServerId: scope.serverId, sourceAccountId: scope.accountId }));
+    await meta.update(<>{lent.meta}</>);
+  };
+  try {
+    expect(meta.getTextContent()).toBe('Failing');
+    expect(summary()?.tone).toBe('warning');
+    const cells = runHistory()?.cells;
+    await updatePresence(false, now + 1);
+    expect(meta.getTextContent()).toContain('Not checked since');
+    expect(summary()).toMatchObject({ figure: formatServiceCheckLatency(1420) });
+    expect(summary()?.tone).toBeUndefined();
+    expect(runHistory()).toMatchObject({ cells, stale: true });
+    await act(async () => setEnabled(false));
+    await meta.update(<>{lent.meta}</>);
+    expect(meta.getTextContent()).toBe('Paused');
+    await act(async () => setEnabled(true));
+    await updatePresence(true, now + 2);
+    expect(meta.getTextContent()).toBe('Failing');
+    expect(summary()?.tone).toBe('warning');
+    expect(runHistory()?.stale).toBe(false);
+  } finally {
+    await meta.unmount();
+    await screen.unmount();
+  }
+});
+
 it('draws one Check’s last runs as dots by their value, the ones past its limit flagged, under the limit as a labelled rule', async () => {
   const { ReadingDots } = await import('@happier-dev/plugin-ui/presentation');
   const row = createServiceCheckRowFixture({ key: 'checkout', keyFlow: checkout, state: 'failing', failingValue: 1420, nowMs: NOW });

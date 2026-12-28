@@ -39,6 +39,7 @@ import { sharedCheckWatcherMachineId, useServiceCheckActions } from './useServic
 import {
   SERVICE_CHECK_ROW_BARS,
   formatServiceCheckLatency,
+  checkStaleStateLabel,
   serviceCheckListFacts,
   serviceCheckMonitorSummary,
   serviceCheckStale,
@@ -583,11 +584,6 @@ function CheckCardFacts(props: Readonly<{ facts: ServiceCheckListFacts; scope: S
       </View>
     </View>
   );
-}
-
-function checkStaleStateLabel(facts: ServiceCheckListFacts): string | null {
-  const lastObservedAt = facts.recent.bars[facts.recent.bars.length - 1]?.observedAt ?? null;
-  return lastObservedAt === null ? null : t(`${m}.staleState`, { time: formatServiceCheckMoment(lastObservedAt) });
 }
 
 const CheckState = React.memo(function CheckState(
