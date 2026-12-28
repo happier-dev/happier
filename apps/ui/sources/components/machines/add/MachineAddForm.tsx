@@ -49,6 +49,7 @@ import { ManagedOneOffMachineFlow, type ManagedMachineFlowRequest } from '@/comp
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { ManagedControllerChoice } from '@/components/settings/machines/managed/useManagedControllerScope';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -157,6 +158,7 @@ type MachineAddFormProps = Readonly<{
     canCreate?: boolean;
     /** An addressed Create entry can use another Home without retargeting a retained connection task. */
     creationServerId?: string;
+    accountBinding?: ServerAccountScopeLifetime | null;
     /** Once, when a machine joins (first-run onboarding advances on it). */
     onArrived?: (machine: Readonly<{ machineId: string; serverId: string }>) => void;
     onUseManagedMachine?: ManagedMachineUse;
@@ -275,7 +277,7 @@ export function MachineAddFormWithFlow(props: MachineAddFormProps & Readonly<{ f
                         />
                     ))}
                 </ItemGroup>
-                <MachineDataDisclosureSection testID={`${props.testID}.disclosure`} />
+                <MachineDataDisclosureSection testID={`${props.testID}.disclosure`} binding={props.accountBinding ?? null} />
             </View>
         );
     }

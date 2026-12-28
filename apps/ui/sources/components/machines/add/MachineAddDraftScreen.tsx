@@ -211,6 +211,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
                         initialPath={initialPath}
                         canCreate={canCreate}
                         creationServerId={serverId}
+                        accountBinding={accountScope.binding}
                         openedWay={routePath}
                         pageLead={pageLead}
                         onOpenWay={openWay}
@@ -235,7 +236,7 @@ export const MachineAddDraftScreen = React.memo(function MachineAddDraftScreen()
                 )}
             </SettingAnchor>
             {/* What leaves the machine stays beneath the ways (lab dConnect #2); a phone's ways list draws its own. */}
-            {pushesWays ? null : <MachineDataDisclosureSection testID="settings.machines.draft.form.disclosure" />}
+            {pushesWays ? null : <MachineDataDisclosureSection testID="settings.machines.draft.form.disclosure" binding={accountScope.binding} />}
         </ItemList>
     );
 });

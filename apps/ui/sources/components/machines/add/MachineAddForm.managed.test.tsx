@@ -44,6 +44,74 @@ beforeEach(async () => { routeBoundary.params = {}; routeBoundary.focused = true
 afterEach(async () => { const { discardMachineAdd } = await import('./useMachineAddFlow'); const { Modal } = await import('@/modal'); await act(async () => { discardMachineAdd(); Modal.hideAll(); }); standardCleanup(); });
 
 describe('Add machine Connect and Create entry', () => {
+    it.each([
+        { foregroundMode: 'e2ee', targetMode: 'plain', width: 1440 },
+        { foregroundMode: 'plain', targetMode: 'e2ee', width: 390 },
+    ] as const)('describes the addressed $targetMode Home while the $foregroundMode Home is focused at $width px',
+        async ({ foregroundMode, targetMode, width }) => {
+            const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+            const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+            const { discardMachineAdd } = await import('./useMachineAddFlow');
+            const credentials = { token: createAccountTokenForTests('foreground-owner') };
+            const active = await harness.addHome({ name: 'Foreground', serverUrl: 'https://foreground.example',
+                accountId: 'foreground-owner', credentials, accountEncryptionMode: foregroundMode });
+            const target = await harness.addHome({ name: 'Target', serverUrl: 'https://target.example',
+                accountId: 'target-owner', active: false, accountEncryptionMode: targetMode });
+            const renderAdd = () => <InjectedAuthProvider credentials={credentials}><MachineAddDraftScreen /></InjectedAuthProvider>;
+            routeBoundary.params = { serverId: active, intent: 'connect' };
+            const screen = await renderScreen(renderAdd());
+            const devicesRead = 'settings.machines.draft.form.disclosure.devicesRead';
+            const serverReads = 'settings.machines.draft.form.disclosure.serverReads';
+            try {
+                await vi.waitFor(() => expect(screen.findAllByTestId(serverReads).length).toBeGreaterThan(0));
+                expect(screen.findAllByTestId(devicesRead).length > 0).toBe(foregroundMode === 'e2ee');
+
+                routeBoundary.params = { serverId: 'unknown-home', intent: 'connect' };
+                await act(async () => { discardMachineAdd(); await screen.update(renderAdd()); });
+                expect(screen.findAllByTestId(serverReads)).toHaveLength(0);
+
+                routeBoundary.params = { serverId: target, intent: 'connect' };
+                await act(async () => { discardMachineAdd(); await screen.update(renderAdd()); });
+                await vi.waitFor(() => expect(screen.findAllByTestId(serverReads).length).toBeGreaterThan(0));
+                expect(screen.findAllByTestId(devicesRead).length > 0).toBe(targetMode === 'e2ee');
+            } finally {
+                await screen.unmount();
+                viewport.mockRestore();
+            }
+        });
+    it('keeps the Inbox Create destination, Home name and disclosure together', async () => {
+        const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1440, height: 900, scale: 1, fontScale: 1 });
+        const { InvestigationPlacementChooser } = await import('@/components/inbox/detail/InvestigationPlacementChooser');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
+        const { MachineAddDraftScreen } = await import('./MachineAddDraftScreen');
+        const { t } = await import('@/text');
+        const credentials = { token: createAccountTokenForTests('inbox-foreground') };
+        await harness.addHome({ name: 'Inbox Foreground', serverUrl: 'https://inbox-foreground.example',
+            accountId: 'inbox-foreground', credentials, accountEncryptionMode: 'e2ee' });
+        const target = await harness.addHome({ name: 'Inbox Destination', serverUrl: 'https://inbox-destination.example',
+            accountId: 'inbox-destination', active: false, accountEncryptionMode: 'plain' });
+        const chooser = await renderScreen(<InvestigationPlacementChooser
+            choice={{ kind: 'placement_choice_required', reason: 'controller_required', candidates: [], agents: [] }}
+            serverId={target} pending={false} onChoose={() => {}} testID="investigation" />);
+        let add: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await chooser.pressByTestIdAsync('investigation.createMachine');
+            const route = new URL(String(routeBoundary.push.mock.lastCall?.[0]), 'https://app.example');
+            routeBoundary.params = Object.fromEntries(route.searchParams);
+            add = await renderScreen(<InjectedAuthProvider credentials={credentials}><MachineAddDraftScreen /></InjectedAuthProvider>);
+            const serverReads = 'settings.machines.draft.form.disclosure.serverReads';
+            await vi.waitFor(() => expect(add?.findAllByTestId(serverReads).length).toBeGreaterThan(0));
+            expect(add.getTextContent()).toContain(t('addFlows.machineJoinsHome', { home: 'Inbox Destination' }));
+            expect(add.findAllByTestId('settings.machines.draft.form.disclosure.devicesRead')).toHaveLength(0);
+        } finally {
+            await add?.unmount();
+            await chooser.unmount();
+            viewport.mockRestore();
+        }
+    });
     it('opens the empty Fleet Create way in the widget Home when another Home is active', async () => {
         await harness.addHome({ name: 'Active Home', serverUrl: 'https://fleet-active.example', accountId: 'active-owner' });
         const target = await harness.addHome({ name: 'Fleet Home', serverUrl: 'https://fleet-target.example',
