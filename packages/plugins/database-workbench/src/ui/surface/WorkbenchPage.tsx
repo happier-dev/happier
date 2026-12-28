@@ -50,7 +50,7 @@ import { RelationStructure } from './RelationStructure.js';
 import { StagedBar, StagedReview } from './StagedChanges.js';
 import { OverviewFacts } from './OverviewFacts.js';
 import { OverviewAccess, OverviewSource } from './OverviewSections.js';
-import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { CatalogueReadFailure, isSameCatalogueReadFailure } from './CatalogueReadFailure.js';
 import { MachineOfflineState, workbenchTargetName, worktreeMachine } from './MachineOfflineState.js';
 import { ConnectDatabaseSheet, DatabaseForget, SaveDatabaseForTeam } from './DatabaseConnection.js';
 import { useWorkbenchReadRecovery, workbenchReadRefusal } from './readRecovery.js';
@@ -255,10 +255,15 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
   const canConnect = accountScope !== undefined && teamId === undefined;
   const connectTitle = t('plugins.database.connect.open', 'Connect a database');
   const error = openError ?? (pending ? undefined : readError);
+  const queries = useSavedQueryList(teamId);
+  // One cause (no computer to ask) stops both reads: say it once, and try both again.
+  const queriesShareFailure = Boolean(error) && queries.status === 'unavailable'
+    && isSameCatalogueReadFailure(error, queries.error, t);
   React.useEffect(() => () => resource.cancel(), [resource]);
   const retry = () => {
     setOpenError(undefined);
     resource.invalidate();
+    if (queriesShareFailure) queries.retry();
   };
   const changeTeam = (nextTeamId: string | undefined) => {
     if (nextTeamId === teamId) return;
@@ -301,19 +306,20 @@ function DatabaseCatalogue({ hostApi, accountScope }: Pick<RenderContext, 'hostA
       {nextCursor ? <Item title={t('plugins.database.catalogue.next', 'More connections')} showChevron
         onPress={() => { setOpenError(undefined); readPage(nextCursor); }} /> : null}
     </ItemGroup>
-    <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} client={client} connections={page?.targets} teamId={teamId} />
+    {queriesShareFailure ? null
+      : <SavedQueryCatalogue key={teamId ?? ''} hostApi={hostApi} client={client} list={queries} connections={page?.targets} teamId={teamId} />}
   </Stack>;
 }
 
 /** The catalogue's saved queries, each once at its latest revision with its trust word; a Team shows what it was given. */
-function SavedQueryCatalogue({ hostApi, client, connections, teamId }: Readonly<{
+function SavedQueryCatalogue({ hostApi, client, list, connections, teamId }: Readonly<{
   hostApi: RenderContext['hostApi'];
   client: ReturnType<typeof createHostTargetCatalogueClient>;
+  list: ReturnType<typeof useSavedQueryList>;
   connections?: readonly DatabaseDescriptorV1[];
   teamId?: string;
 }>) {
   const t = usePluginTranslation();
-  const list = useSavedQueryList(teamId);
   useTeamCatalogueRefresh(teamId, SAVED_DATABASE_QUERY_COLLECTION_ID_V1, list.retry);
   const [failedOpen, setFailedOpen] = React.useState<{ query: SavedQuery; error: unknown }>();
   const connectionFor = (query: SavedQuery) => connections?.find(descriptor => descriptor.target.kind === 'connection'

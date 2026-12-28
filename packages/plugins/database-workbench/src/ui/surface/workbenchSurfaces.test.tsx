@@ -858,6 +858,39 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it.each([
+    { queriesCode: 'offline', notices: 1 },
+    { queriesCode: 'rate_limited', notices: 2 },
+  ])('says once why neither connections nor saved queries could be read, and tries both again ($queriesCode)', async ({ queriesCode, notices }) => {
+    let reachable = false;
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'catalogue-refused', mountNonce: queriesCode },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: defineUiSurface(renderPage),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        executeAction: async request => {
+          const connections = request.action === databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1);
+          if (!reachable && request.action !== TEAM_LIST_ACTION_ID_V1) throw new PluginError({ code: connections ? 'offline' : queriesCode });
+          return connections ? projectNativeJsonValueForTransport({ targets: [], completeness: { complete: true } })
+            : { items: [], nextCursor: null, queries: [] };
+        },
+      },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.queryAllByRole('button', { name: 'Try again' })).toHaveLength(notices);
+      reachable = true;
+      await fixture.press((await fixture.queryAllByRole('button', { name: 'Try again' }))[0]!);
+      await settle(20);
+      expect(await fixture.getByText('No saved connections')).toBeTruthy();
+      expect(Boolean(await fixture.queryByText('No saved queries yet'))).toBe(notices === 1);
+    } finally { await fixture.dispose(); }
+  });
+
   it.each([false, true])('uses target write access for editable relations (canWrite: %s)', async canWrite => {
     const target = canWrite ? descriptor.target
       : { ...scope, source: { kind: 'sqlite_file' as const, path: 'data/preview.sqlite', readOnly: true as const } };
