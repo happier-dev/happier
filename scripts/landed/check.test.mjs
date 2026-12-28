@@ -549,15 +549,6 @@ test('tests that were stopped are named and not green', async t => {
   const { page } = await tests();
   assert.match(page, /\*\*tests\*\*: NOT COMPLETE at /u);
   assert.match(page, /not run: tests of packages\/a[^\n]*no such setup[^\n]*: src\/one\.test\.ts/u);
-
-  // Of a run that ends in the middle, the file that was still running is the one to look at.
-  write('packages/a/vitest.config.ts', 'export default {};\n');
-  file('one', "it('is one', () => expect(value).toBe(1));");
-  file('two', "it('ends the run', async () => { await new Promise(next => setTimeout(next, 4_000)); process.kill(process.ppid, 'SIGKILL'); await new Promise(() => {}); });");
-  commit('test: add one that ends the run', 'THREE');
-  const ended = (await tests()).page;
-  assert.match(ended, /not run: tests of packages\/a: finished, but their run did not[^\n]*, on right: src\/one\.test\.ts\n/u);
-  assert.match(ended, /not run: tests of packages\/a: (?!finished)[^\n]*: src\/two\.test\.ts\n/u);
 });
 
 test('only a file that ran and passed is green: skipped ones and those the configuration leaves out are named', async t => {
@@ -639,6 +630,23 @@ test('what goes wrong outside a test is named at its file, and hides neither a f
   assert.ok(ran['packages/a/src/end.test.ts']);
 });
 
+test('a run that is cut off keeps the files that had passed', async t => {
+  const { commit, file, tests } = await repositoryWithTests(t);
+  file('was', "it('was red', () => expect(value).toBe(2));");
+  commit('test: add one', 'TWO');
+  await tests();
+  file('was', "it('was red', () => expect(value).toBe(1));");
+  file('part', "it('is good', () => {});\nit.skip('is left out', () => {});");
+  file('stuck', "it('ends the run', async () => { await new Promise(done => setTimeout(done, 2_000)); process.kill(process.ppid, 'SIGKILL'); }, 9_000);");
+  commit('test: change one, add two', 'THREE');
+  const { ran, open, failures, sha, page } = await tests();
+  assert.deepEqual([ran['packages/a/src/was.test.ts'], Object.keys(failures)], [sha, []], page);
+  assert.deepEqual(Object.keys(open).sort(), ['packages/a/src/part.test.ts', 'packages/a/src/stuck.test.ts']);
+  assert.match(open['packages/a/src/part.test.ts'].reason, /^finished, but their run did not/u);
+  // The file that was still running is the one to look at.
+  assert.match(page, /not run: tests of packages\/a: (?!finished)[^\n]*: src\/stuck\.test\.ts\n/u);
+});
+
 test('a run that lost a part to memory keeps what was known, adds what failed, and says so', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   file('was', "it('was red', () => expect(value).toBe(2));");
@@ -699,16 +707,19 @@ test('a test file whose own command fails is named with what that command said, 
   assert.doesNotMatch(text, /secret|10\.0\.0\.7/u);
 });
 
-test('ordinary tests of several packages share one run', async t => {
+test('ordinary tests of several packages share two runs', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");
   write('packages/b/package.json', JSON.stringify({ name: 'b' }));
   write('packages/b/vitest.config.ts', 'export default {};\n');
   write('packages/b/src/two.test.ts', "import { expect, it } from 'vitest';\nit('is two', () => expect(1).toBe(2));\n");
+  write('packages/c/package.json', JSON.stringify({ name: 'c' }));
+  write('packages/c/vitest.config.ts', 'export default {};\n');
+  write('packages/c/src/three.test.ts', "import { it } from 'vitest';\nit('is three', () => {});\n");
   commit('test: add one in each', 'TWO');
   const { failures, ran } = await tests();
-  assert.deepEqual([Object.keys(failures), Object.keys(ran).sort()], [['packages/b/src/two.test.ts is two'], ['packages/a/src/one.test.ts', 'packages/b/src/two.test.ts']]);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
+  assert.deepEqual([Object.keys(failures), Object.keys(ran).sort()], [['packages/b/src/two.test.ts is two'], ['packages/a/src/one.test.ts', 'packages/b/src/two.test.ts', 'packages/c/src/three.test.ts']]);
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\n');
 });
 
 test('a round takes the last landed files first, the others keep their turn through a restart', async t => {
@@ -845,12 +856,12 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
     assert.equal(first.open[interrupted].next, 'round');
   }
   assert.equal(first.open[integration].next, 'change');
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\n');
 
   const retried = await tests();
   assert.deepEqual(Object.keys(retried.failures), [`${stack} is red`]);
   assert.equal(retried.ran[unfinished], undefined);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\n');
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\nrun\nrun\n');
   const askedAgain = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1);
   for (const retried of [stack, cut, unfinished]) assert.ok(askedAgain.includes(retried.replace('apps/stack/', '')));
   for (const excluded of [tooling, integration]) assert.ok(!askedAgain.includes(excluded));

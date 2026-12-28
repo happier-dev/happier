@@ -47,6 +47,7 @@ const APPS = [['apps/server', 'apps/ui'], ['apps/cli']];
 export const LARGE = [...APPS, ['packages/tests']]; // each group has a loop of its own
 const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
 const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
+const TEST_PLACES = 2; // runs at the same time with the ordinary tests of a round
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
 
@@ -567,7 +568,12 @@ export async function tests({ entry, sha, tell, quick }) {
     const skipped = new Set();
     const failures = new Map();
     if (!report) {
-      const ended = Map.groupBy(group, file => output.includes(` ${posix.relative(folder, file)} `));
+      // The report comes at the end, but each file has its line: `✓ file (3 tests) 5ms`, with more in the brackets when a case failed or was skipped.
+      const plain = output.replace(/\u001b\[[\d;]*m/gu, '');
+      const passed = new Set([...plain.matchAll(/^ *✓ (?:\|[^|]*\| )?(\S+) \(\d+ tests?\) /gmu)].map(([, file]) => posix.join(folder, file)));
+      for (const file of group) if (passed.has(file)) { seen.add(file); if (same(file)) delete entry.open[file]; }
+      group = group.filter(file => !passed.has(file));
+      const ended = Map.groupBy(group, file => plain.includes(` ${posix.relative(folder, file)} `));
       leave(ended.get(false) ?? [], reason, 'round');
       leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'round');
     }
@@ -612,15 +618,14 @@ export async function tests({ entry, sha, tell, quick }) {
     tell({ events, now: [] });
     return next;
   };
-  // Ordinary tests share a run, behind the question whether the start files load, and wait like everybody. Each other group
+  // Ordinary tests share these runs, behind the question whether the start files load, and wait like everybody. Each other group
   // has its own place and lets all others go first.
   const together = groups.filter(({ kind }) => ordinary(kind)).map(one => [one.folder, command(one), run => finish(one, run), one.group]);
   if (quick !== false && entry.startsSeen !== sha && known.has(ENTRY_LOADS)) together.unshift(['.', `node ${ENTRY_LOADS}`, run => startsLoad({ entry, sha, tell, read }, run), []]);
-  const shared = async () => {
-    if (!together.length) return;
-    const argument = quote(JSON.stringify(together.map(([folder, command]) => [folder, command])));
-    const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { onStart: i => tell({ now: [together[i][0]] }), onEnd: (i, run) => together[i][2](run) });
-    for (const [, , , group] of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
+  const shared = async part => {
+    const argument = quote(JSON.stringify(part.map(([folder, command]) => [folder, command])));
+    const { begun, reason } = await launchAll(sha, `--tests ${argument}`, { onStart: i => tell({ now: [part[i][0]] }), onEnd: (i, run) => part[i][2](run) });
+    for (const [, , , group] of part.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
   };
   const alone = async one => { // what its first setup leaves out goes to the next one; what needs more memory runs again with more
     if (one.kind === 'large') one.large = true;
@@ -633,7 +638,7 @@ export async function tests({ entry, sha, tell, quick }) {
       one = !one.large && noMemory(run) ? { ...one, large: true } : finish(one, run);
     }
   };
-  await Promise.all([shared(), ...groups.filter(({ kind }) => !ordinary(kind)).map(alone)]);
+  await Promise.all([...[...Map.groupBy(together, (_, i) => i % TEST_PLACES).values()].map(shared), ...groups.filter(({ kind }) => !ordinary(kind)).map(alone)]);
   if (!chosen.length) return;
   entry.notes = [`${ran.size} test files ran`, `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`];
   tell();
