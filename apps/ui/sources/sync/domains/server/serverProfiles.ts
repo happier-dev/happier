@@ -2428,7 +2428,9 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
     if (profile.serverIdentityId !== observedIdentity) {
         return { kind: 'conflict', code: 'identity_mismatch', profile };
     }
-    if (isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(profile), descriptor.canonicalServerUrl, profile.canonicalServerUrl)) {
+    if (profile.homeConnectionDescriptor && isHomeApplicationTransportDowngrade(
+        profile.homeConnectionDescriptor.canonicalServerUrl, descriptor.canonicalServerUrl,
+    )) {
         return { kind: 'unchanged', profile };
     }
     if (params.observation === 'public') {
@@ -2581,7 +2583,15 @@ function resolveHomeProfileAdoption(
         throw new Error('Exact Home descriptor is required to change this Home connection');
     }
     let descriptorAdjudication: DescriptorRevisionAdjudication | null;
-    if (existing && isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), url, existing.canonicalServerUrl)) {
+    const selectedUrl = resolveHomeConnectionAddress({
+        serverUrl: url,
+        serverIdentityId: identity,
+        addressSelection: params.addressSelection ?? existing?.addressSelection,
+    });
+    // An address passed with the adoption is the person's choice; only an offered one may not lower the transport.
+    if (existing && ((!params.addressSelection && isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), selectedUrl))
+        || (existing.homeConnectionDescriptor
+            && isHomeApplicationTransportDowngrade(existing.homeConnectionDescriptor.canonicalServerUrl, url)))) {
         descriptorAdjudication = 'unchanged';
     } else if (parsedCanonicalDescriptor.success && existing) {
         if (params.descriptorAuthority === 'advisory') {
