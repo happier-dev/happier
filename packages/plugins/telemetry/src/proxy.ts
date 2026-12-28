@@ -24,6 +24,7 @@ export async function startPostgresProxy(options: PostgresProxyOptions): Promise
         let headerBytes = 0;
         const beginForwarding = (bytes: Buffer) => {
             client.removeListener('data', negotiate);
+            client.removeListener('end', close);
             client.pipe(upstream);
             client.on('data', chunk => tracker?.frontend(chunk));
             upstream.write(bytes);
@@ -44,6 +45,7 @@ export async function startPostgresProxy(options: PostgresProxyOptions): Promise
         };
         client.on('data', negotiate);
         const close = () => { client.destroy(); upstream.destroy(); tracker?.close(); if (tracker) trackers.delete(tracker); sockets.delete(client); sockets.delete(upstream); };
+        client.once('end', close);
         client.on('error', close); upstream.on('error', close); client.on('close', close); upstream.on('close', close);
     });
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.listenPort, options.listenHost, () => { server.removeListener('error', reject); resolve(); }); });

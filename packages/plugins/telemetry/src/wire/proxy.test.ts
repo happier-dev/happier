@@ -26,6 +26,30 @@ async function readBytes(socket: Socket, length: number): Promise<Buffer> {
 }
 
 describe('loopback Postgres proxy', () => {
+    it('releases both sockets when a TCP probe ends before startup', async () => {
+        const upstream = createServer();
+        upstream.listen(0, '127.0.0.1');
+        await once(upstream, 'listening');
+        const address = upstream.address();
+        if (!address || typeof address === 'string') throw new Error('missing upstream address');
+        const proxy = await startPostgresProxy({
+            listenHost: '127.0.0.1', listenPort: 0,
+            upstream: { host: '127.0.0.1', port: address.port }, onObservations: () => {},
+        });
+        const upstreamConnection = once(upstream, 'connection');
+        const client = createConnection(proxy.port, proxy.host);
+        try {
+            const [database] = await upstreamConnection as [Socket];
+            const closed = Promise.all([once(client, 'close'), once(database, 'close')]);
+            client.end();
+            await closed;
+        } finally {
+            client.destroy();
+            await proxy.stop();
+            await new Promise<void>(resolve => upstream.close(() => resolve()));
+        }
+    });
+
     it('retains an exact database member only while the listening socket can distinguish its traffic', async () => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) {
