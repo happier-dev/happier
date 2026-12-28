@@ -148,6 +148,10 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const openWalkThrough = React.useCallback(() => {
         pane.openDetailsTab(createSessionScmReviewDetailsTab({ comparison: { kind: 'workingTree' }, view: 'walkthrough' }), { intent: 'pinned' });
     }, [pane.openDetailsTab]);
+    // Conflicted files are pending changes, so Resolve names that comparison instead of the review's last or automatic one.
+    const openConflictReview = React.useCallback(() => {
+        pane.openDetailsTab(createSessionScmReviewDetailsTab({ comparison: { kind: 'workingTree' }, view: 'files' }), { intent: 'pinned' });
+    }, [pane.openDetailsTab]);
     const scopeAccessory = React.useMemo(() => (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexWrap: 'wrap' }}>
             {displayMenu}
@@ -567,10 +571,10 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     const onRunHeaderAction = React.useCallback((key: SessionGitPaneActionKey) => {
         if (key === 'push' || key === 'pull' || key === 'fetch') void runRemoteOperation(key);
         else if (key === 'publish') void publishBranch();
-        else if (key === 'resolve') onOpenReviewAllChanges();
+        else if (key === 'resolve') openConflictReview();
         else if (key === 'open-pr' && openPullRequestUrl) void openResource({ kind: 'pullRequest', url: openPullRequestUrl });
         else if (key === 'create-pr') requestGitPullRequestForm(props.sessionId, props.serverId);
-    }, [onOpenReviewAllChanges, openPullRequestUrl, openResource, props.serverId, props.sessionId, publishBranch, runRemoteOperation]);
+    }, [openConflictReview, openPullRequestUrl, openResource, props.serverId, props.sessionId, publishBranch, runRemoteOperation]);
     const undoLastCommit = React.useCallback(async (expectedHeadOid: string) => {
         if (!scmWriteEnabled || effectiveScmSnapshot?.capabilities?.writeCommitUndoLast !== true || branchBusy) return;
         await repositoryMutations.undoLastCommit(expectedHeadOid);

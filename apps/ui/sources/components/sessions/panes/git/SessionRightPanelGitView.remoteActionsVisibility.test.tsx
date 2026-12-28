@@ -195,6 +195,9 @@ describe('SessionRightPanelGitView (remote action visibility)', () => {
             rpc.mockClear();
             await act(async () => screen.findByTestId('session-git-header-action:resolve')?.props.onPress());
             expect(runtime.pane.scopeState?.details.activeTabKey).toBe(SESSION_DETAILS_SCM_REVIEW_TAB_KEY);
+            // Conflicted files are pending changes; the review's own first choice can be the latest turn, without them.
+            const reviewTab = runtime.pane.scopeState?.details.tabs.find(tab => tab.key === SESSION_DETAILS_SCM_REVIEW_TAB_KEY);
+            expect(reviewTab?.resource).toMatchObject({ comparison: { kind: 'workingTree' }, view: 'files' });
             expect(rpc.mock.calls.every(([method]) => method === RPC_METHODS.SCM_STATUS_SNAPSHOT || method === RPC_METHODS.SCM_LOG_LIST)).toBe(true);
         } finally {
             await screen.unmount();
