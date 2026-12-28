@@ -1,13 +1,21 @@
-// Round 11 · Sessions: Queue, Steer, Fork, Organize & Navigate.
+// Sessions: one long conversation with an agent that you steer, leave, fork, pass on and find again. A live scene opens each chapter
+// (../scenes/sessions); the working demos, the real screenshot and the facts follow it.
 // Copy grounded in apps/docs/content/docs: sessions/pending-queue, sessions/steering, sessions/session-forking,
 // organize/transcript-navigation, organize/session-organization, organize/tool-timeline, sessions/new-session-shortcuts.
-// Real screenshots only (public/r11/real/*-dark.webp + *-light.webp), so no design-preview tags.
 import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
 import { theme } from '../engines/runtime.ts';
 import { paintMarks } from '../engines/marks-r11.js';
-import { icon as auiIcon, ok as auiOk, mark as auiMark, spin as auiSpin, head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup, btn as auiBtn, choices as auiChoices, toggle as auiToggle, sheet as auiSheet, meter as auiMeter } from '../engines/aui.js';
+import { icon as auiIcon, ok as auiOk, mark as auiMark, spin as auiSpin, head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, row as auiRow, group as auiGroup } from '../engines/aui.js';
 import { stepRailHTML, armStepRail } from '../engines/step-rail.js';
 import { reserveHTML } from '../engines/reserve.js';
+import * as ask from '../scenes/sessions/ask.js';
+import * as crowd from '../scenes/sessions/crowd.js';
+import * as fork from '../scenes/sessions/fork.js';
+import * as pack from '../scenes/sessions/pack.js';
+import * as places from '../scenes/sessions/places.js';
+import * as relay from '../scenes/sessions/relay.js';
+import * as send from '../scenes/sessions/send.js';
+import * as tape from '../scenes/sessions/tape.js';
 
 const esc = (s) =>
   String(s)
@@ -38,10 +46,6 @@ const svg = (d, size = 14, w = 1.8) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const I = {
   send: svg('<path d="M12 19V5M6 11l6-6 6 6"/>', 15, 2),
-  up: svg('<path d="M12 19V5M6 11l6-6 6 6"/>', 13),
-  down: svg('<path d="M12 5v14M6 13l6 6 6-6"/>', 13),
-  x: svg('<path d="M6 6l12 12M18 6L6 18"/>', 13),
-  grip: '<svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true"><circle cx="2.5" cy="3" r="1.3"/><circle cx="7.5" cy="3" r="1.3"/><circle cx="2.5" cy="8" r="1.3"/><circle cx="7.5" cy="8" r="1.3"/><circle cx="2.5" cy="13" r="1.3"/><circle cx="7.5" cy="13" r="1.3"/></svg>',
   pin: svg('<path d="M9 4h6l-1 6 3 3H7l3-3-1-6zM12 13v7"/>', 14),
   fork: svg(
     '<circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="M6 7v2a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M12 12v5"/>',
@@ -50,16 +54,10 @@ const I = {
   plus: svg('<path d="M12 5v14M5 12h14"/>', 14),
   more: '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>',
   back: svg('<path d="M15 6l-6 6 6 6"/>', 14, 2),
-  file: svg('<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/>', 13),
-  search: svg('<circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/>', 13),
-  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16v4z"/>', 13),
-  term: svg('<path d="M5 7l5 5-5 5M12 17h7"/>', 13, 2),
-  diff: svg('<path d="M12 4v8M8 8h8M8 19h8"/>', 13, 2),
   check: svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>', 12, 2.6),
   spaces: svg('<rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/>', 13),
   review: svg('<circle cx="12" cy="12" r="8"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>', 13),
 };
-const LAYERS = svg('<path d="m12 3 9 4.5-9 4.5-9-4.5z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/>', 15);
 const CHEVR = svg('<path d="m9.5 6 6 6-6 6"/>', 14);
 const mark = (id, size) =>
   `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;
@@ -68,267 +66,7 @@ const sxHead = (id, title, meta) =>
   `<span class="sx-eng">${mark(id, 16)}</span><span class="sx-ttl"><b>${esc(title)}</b><small>${esc(meta)}</small></span>`;
 const AGENT_MARK = { 'Claude Code': 'claude', Codex: 'codex', OpenCode: 'opencode' };
 
-/* ── Tab 1 · Queue, Steer & Interrupt ────────────────────────────────────────────────────────────────────────────────── */
-const MODES = [
-  {
-    id: 'steer',
-    label: 'Steer',
-    say: 'The agent reads it right away and keeps working.',
-  },
-  {
-    id: 'queue',
-    label: 'Queue',
-    say: 'It waits in Pending, where you can reorder or remove it, and goes when the turn ends.',
-  },
-  {
-    id: 'interrupt',
-    label: 'Interrupt',
-    say: 'Happier stops the current turn, then sends your message.',
-  },
-];
-const QUEUED = [
-  'Keep the old retry flag until the migration lands.',
-  'Run the checkout e2e suite when you are done.',
-];
-const SUGGEST = [
-  'Also cover the 409 response.',
-  'Write a short note for the reviewer.',
-  'Skip the snapshot tests for now.',
-  'Use the existing logger, not console.',
-];
-
-const qRow = (text) => `<li class="sx-qrow">
-  <span class="sx-grip" title="Drag to reorder">${I.grip}</span>
-  <span class="sx-qrow__txt">${esc(text)}</span>
-  <span class="sx-qrow__acts">
-    <button type="button" class="sx-ib" data-q-act="up" aria-label="Move up">${I.up}</button>
-    <button type="button" class="sx-ib" data-q-act="down" aria-label="Move down">${I.down}</button>
-    <button type="button" class="sx-tb" data-q-act="now">Steer now</button>
-    <button type="button" class="sx-ib" data-q-act="remove" aria-label="Remove">${I.x}</button>
-  </span>
-</li>`;
-
-const queueHTML = () => `<div class="ssx__info" data-quiet>
-    <h3>Keep talking while the agent works</h3>
-    <p>Send a correction mid-turn, line up the next three steps, or stop the turn outright. Every message is saved to Pending first, so nothing is lost if the agent goes offline.</p>
-    <div class="sx-modes" role="radiogroup" aria-label="While the agent is working">
-      ${MODES.map((m, i) => `<button type="button" role="radio" class="sx-mode" data-mode="${m.id}" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}"><b>${m.label}</b><span>${esc(m.say)}</span></button>`).join('')}
-    </div>
-    <p class="sx-note" data-q-note>Pick a default in Settings → Session → Composer and sending. Long-press or right-click Send to change it for one message.</p>
-  </div>
-  <div class="ssx__demo">
-    <div class="sx-win" data-q>
-      <div class="sx-bar">${sxHead('claude', 'Checkout retry', 'Claude Code · shop · studio')}<span class="sx-state" data-q-state><i aria-hidden="true"></i>Working…</span></div>
-      <div class="sx-feed" data-q-feed aria-live="polite">
-        <div class="sx-m sx-m--user"><p>Make the checkout retry idempotent.</p></div>
-        <div class="sx-m sx-m--agent"><p class="sx-by">${mark('claude', 12)}Claude Code</p><p>The retry fires before the first charge settles. Adding an idempotency key to the retry path.</p></div>
-        <p class="sx-tools-h">${LAYERS}<b>Tool calls</b><span>· 3</span><span class="sx-tools-h__end"><em class="sx-tool__spin" role="img" aria-label="Running"></em>${CHEVR}</span></p>
-        <div class="sx-tool"><span class="sx-tool__ic">${I.file}</span><b>Read</b><span>src/checkout/retry.ts</span><em class="sx-tool__ok">${I.check}</em></div>
-        <div class="sx-tool"><span class="sx-tool__ic">${I.edit}</span><b>Edit</b><span>src/checkout/retry.ts</span><em><ins>+9</ins> <del>−2</del></em></div>
-        <div class="sx-tool is-run"><span class="sx-tool__ic">${I.term}</span><b>Bash</b><span>pnpm test checkout</span><em class="sx-tool__spin" role="img" aria-label="Running"></em></div>
-      </div>
-      <div class="sx-pending">
-        <div class="sx-pending__head"><b>Pending</b><span class="sx-count" data-q-count>${QUEUED.length}</span><small>Queued · drag to reorder</small></div>
-        <ol class="sx-pending__list" data-q-list>${QUEUED.map(qRow).join('')}</ol>
-      </div>
-      <form class="sx-composer" data-q-form>
-        <div class="sx-composer__box">
-          <input class="sx-input" data-q-input type="text" value="${esc(SUGGEST[0])}" aria-label="Message to the session" autocomplete="off">
-          <div class="sx-composer__row">
-            <button type="button" class="sx-chip sx-chip--btn" data-q-to aria-label="Recipient: Lead session. Switch recipient">To <b>Lead session</b></button>
-            <span class="sx-chip sx-chip--mode" data-q-modechip>Steer</span>
-            <span class="sx-chip sx-chip--model">${mark('claude', 12)}Opus 5.5</span>
-            <button class="sx-send" type="submit" aria-label="Send">${I.send}</button>
-          </div>
-        </div>
-      </form>
-    </div>
-  </div>`;
-
-function mountQueue(root) {
-  const win = root.querySelector('[data-q]');
-  const feed = win.querySelector('[data-q-feed]');
-  const list = win.querySelector('[data-q-list]');
-  const count = win.querySelector('[data-q-count]');
-  const state = win.querySelector('[data-q-state]');
-  const input = win.querySelector('[data-q-input]');
-  const toBtn = win.querySelector('[data-q-to]');
-  const modeChip = win.querySelector('[data-q-modechip]');
-  const note = root.querySelector('[data-q-note]');
-  const modes = [...root.querySelectorAll('.sx-mode')];
-  let mode = 'steer';
-  let toRun = false;
-  let next = 1;
-
-  const sync = () => {
-    count.textContent = String(list.children.length);
-  };
-  const push = (html) => {
-    feed.insertAdjacentHTML('beforeend', html);
-    while (feed.children.length > 12) feed.firstElementChild.remove();
-    feed.scrollTo({
-      top: feed.scrollHeight,
-      behavior: reduced() ? 'auto' : 'smooth',
-    });
-  };
-  const user = (text, tag) =>
-    push(
-      `<div class="sx-m sx-m--user is-new"><p>${esc(text)}</p>${tag ? `<small>${esc(tag)}</small>` : ''}</div>`,
-    );
-  const agent = (text) =>
-    push(`<div class="sx-m sx-m--agent is-new"><p>${esc(text)}</p></div>`);
-  const flash = (label) => {
-    state.lastChild.textContent = label;
-    state.classList.add('is-flash');
-    later(() => {
-      state.lastChild.textContent = 'Working…';
-      state.classList.remove('is-flash');
-    }, 900);
-  };
-  const setMode = (id, focus = false) => {
-    mode = id;
-    modes.forEach((b) => {
-      const on = b.dataset.mode === id;
-      b.setAttribute('aria-checked', String(on));
-      b.tabIndex = on ? 0 : -1;
-      if (on && focus) b.focus();
-    });
-    modeChip.textContent = toRun
-      ? `Delivery · ${MODES.find((m) => m.id === id).label}`
-      : MODES.find((m) => m.id === id).label;
-  };
-  const setRecipient = (run) => {
-    toRun = run;
-    toBtn.innerHTML = `To <b>${run ? 'Run · Review pass' : 'Lead session'}</b>`;
-    toBtn.setAttribute(
-      'aria-label',
-      `Recipient: ${run ? 'Review pass run' : 'Lead session'}. Switch recipient`,
-    );
-    const q = modes.find((b) => b.dataset.mode === 'queue');
-    q.disabled = run;
-    q.setAttribute('aria-disabled', String(run));
-    if (run && mode === 'queue') setMode('steer');
-    else setMode(mode);
-    note.textContent = run
-      ? 'An active Run takes Steer or Interrupt from the Delivery chip. Interrupting restarts its turn while the Run keeps going.'
-      : 'Pick a default in Settings → Session → Composer and sending. Long-press or right-click Send to change it for one message.';
-  };
-
-  modes.forEach((b, i) => {
-    b.addEventListener('click', () => {
-      if (!b.disabled) setMode(b.dataset.mode);
-    });
-    b.addEventListener('keydown', (e) => {
-      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[
-        e.key
-      ];
-      if (!step) return;
-      e.preventDefault();
-      let k = i;
-      do {
-        k = (k + step + modes.length) % modes.length;
-      } while (modes[k].disabled);
-      setMode(modes[k].dataset.mode, true);
-    });
-  });
-  toBtn.addEventListener('click', () => setRecipient(!toRun));
-
-  win.querySelector('[data-q-form]').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const text = input.value.trim() || SUGGEST[next % SUGGEST.length];
-    input.value = SUGGEST[next++ % SUGGEST.length];
-    const who = toRun ? 'Review pass' : '';
-    if (mode === 'queue') {
-      list.insertAdjacentHTML('beforeend', qRow(text));
-      list.lastElementChild.classList.add('is-new');
-      sync();
-      return;
-    }
-    if (mode === 'interrupt') {
-      push(
-        `<p class="sx-sys is-new">${toRun ? 'Review pass · turn stopped, run still going' : 'Turn stopped'}</p>`,
-      );
-      user(
-        text,
-        toRun ? `To ${who} · new turn` : 'Sent after stopping the turn',
-      );
-      flash('Starting…');
-      later(() => agent('Starting on that now.'), 700);
-      return;
-    }
-    // Steer: lands in Pending for a moment, then the agent picks it up mid-turn.
-    if (toRun) {
-      user(text, `To ${who} · steered`);
-      later(() => agent('Review pass: noted, checking that too.'), 700);
-      return;
-    }
-    list.insertAdjacentHTML('beforeend', qRow(text));
-    const row = list.lastElementChild;
-    row.classList.add('is-landing');
-    sync();
-    later(() => {
-      row.remove();
-      sync();
-      user(text, 'Steered into this turn');
-      later(() => agent('Got it, folding that into this change.'), 600);
-    }, 650);
-  });
-
-  list.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-q-act]');
-    if (!b) return;
-    const row = b.closest('.sx-qrow');
-    const act = b.dataset.qAct;
-    if (act === 'up' && row.previousElementSibling)
-      list.insertBefore(row, row.previousElementSibling);
-    else if (act === 'down' && row.nextElementSibling)
-      list.insertBefore(row.nextElementSibling, row);
-    else if (act === 'remove') row.remove();
-    else if (act === 'now') {
-      const text = row.querySelector('.sx-qrow__txt').textContent;
-      row.remove();
-      user(text, 'Steered from Pending');
-      later(() => agent('Picking that up in this turn.'), 600);
-    }
-    if (act === 'up' || act === 'down') b.focus();
-    sync();
-  });
-
-  // Drag to reorder (pointer); arrows stay the keyboard path.
-  list.addEventListener('pointerdown', (e) => {
-    const grip = e.target.closest('.sx-grip');
-    if (!grip) return;
-    const row = grip.closest('.sx-qrow');
-    e.preventDefault();
-    row.classList.add('is-drag');
-    try {
-      grip.setPointerCapture(e.pointerId);
-    } catch {
-      /* pointer already gone */
-    }
-    const move = (ev) => {
-      const sibs = [...list.children].filter((r) => r !== row);
-      const before = sibs.find((r) => {
-        const b = r.getBoundingClientRect();
-        return ev.clientY < b.top + b.height / 2;
-      });
-      if (before) {
-        if (row.nextElementSibling !== before) list.insertBefore(row, before);
-      } else if (list.lastElementChild !== row) list.appendChild(row);
-    };
-    const up = () => {
-      row.classList.remove('is-drag');
-      grip.removeEventListener('pointermove', move);
-      grip.removeEventListener('pointerup', up);
-      grip.removeEventListener('pointercancel', up);
-    };
-    grip.addEventListener('pointermove', move);
-    grip.addEventListener('pointerup', up);
-    grip.addEventListener('pointercancel', up);
-  });
-}
-
-/* ── Tab 2 · Fork & Navigate ─────────────────────────────────────────────────────────────────────────────────────────── */
+/* ── Back to any turn (#navigate) ─────────────────────────────────────────────────────────────────────────────────────────── */
 const SOURCE = 'Checkout retry';
 const TURNS = [
   {
@@ -369,17 +107,7 @@ const fkMsg = (
   </span>
 </div>`;
 
-const forkHTML = () => `<div class="ssx__info" data-quiet>
-    <h3>Branch from any turn, then jump to the one you need</h3>
-    <p>Fork from any message into a new session that keeps the conversation so far as read-only context. The original stays exactly as it was.</p>
-    <ul class="sx-hints">
-      <li><b>Fork</b> a message of yours to get it back in the new composer, ready to edit and resend.</li>
-      <li><b>Navigate</b> lists every turn. <b>Pin</b> the ones that matter and switch to Pinned.</li>
-      <li><b>Select</b> messages to copy them or send them into another session’s draft.</li>
-    </ul>
-  </div>
-  <div class="ssx__demo">
-    <div class="sx-win sx-fk" data-fk>
+const forkHTML = () => `<div class="sx-win sx-fk" data-fk>
       <aside class="sx-nav" aria-label="Navigate">
         <div class="sx-nav__head"><b>Navigate</b>
           <div class="sx-seg sx-seg--sm" role="radiogroup" aria-label="Navigate list">
@@ -402,7 +130,7 @@ const forkHTML = () => `<div class="ssx__info" data-quiet>
         <div class="sx-child" data-fk-child hidden></div>
       </div>
     </div>
-  </div>`;
+    <ul class="ses-pts"><li><b>Fork</b> a message of yours to get it back in the new composer, ready to edit and resend.</li><li><b>Navigate</b> lists every turn. <b>Pin</b> the ones that matter and switch to Pinned.</li><li><b>Select</b> messages to copy them or send them into another session’s draft.</li></ul>`;
 
 function mountFork(root) {
   const win = root.querySelector('[data-fk]');
@@ -654,7 +382,7 @@ function mountFork(root) {
   renderNav();
 }
 
-/* ── Tab 3 · Tool timeline & Organize ────────────────────────────────────────────────────────────────────────────────── */
+/* ── Tool detail and the session list (#tool-detail) ────────────────────────────────────────────────────────────────────────────────── */
 const LEVELS = ['Title', 'Summary', 'Full'];
 const TOOLS = [
   { name: 'Read', ic: 'file', ms: '0.1s', sum: 'src/checkout/retry.ts', full: '142 lines' },
@@ -692,11 +420,7 @@ const TOOL_GLYPH = { file: 'eye', search: 'search', edit: 'pencil', term: 'termi
 const COLORS = ['blue', 'green', 'orange', 'yellow', 'red', 'indigo', 'purple'];
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
-const organizeHTML = () => `<div class="ssx__info ssx__info--wide" data-quiet>
-    <h3>Choose how much detail you see, and keep a long list in order</h3>
-    <p>Show each tool call as its name, a one-line summary or full detail. Keep related sessions in nested folders, pin the ones you return to, and save filtered views as spaces. Your arrangement follows you to your phone.</p>
-  </div>
-  <div class="ssx__duo">
+const organizeHTML = () => `<div class="ssx__duo">
     <div class="sx-tlw" data-tl data-level="1">
       <div class="sx-tlw__bar"><span>Tool detail</span>
         <div class="sx-seg sx-seg--sm" role="radiogroup" aria-label="Tool detail level">${LEVELS.map((l, i) => `<button type="button" role="radio" aria-checked="${i === 1}" tabindex="${i === 1 ? 0 : -1}" data-tl-lv="${i}">${l}</button>`).join('')}</div>
@@ -937,86 +661,6 @@ function mountOrganize(root) {
     }
   });
   render();
-}
-
-/* ── Showcase shell (3 tabs) ─────────────────────────────────────────────────────────────────────────────────────────── */
-const TABS = [
-  {
-    id: 'queue',
-    icon: 'chat',
-    label: 'Queue, steer & interrupt',
-    sub: 'Talk to a busy agent',
-    html: queueHTML,
-  },
-  {
-    id: 'fork',
-    icon: 'branch',
-    label: 'Fork & navigate',
-    sub: 'Branch, pin, jump, send',
-    html: forkHTML,
-  },
-  {
-    id: 'organize',
-    icon: 'palette',
-    label: 'Tool detail & session list',
-    sub: 'Detail levels, pins, tags, colors',
-    html: organizeHTML,
-  },
-];
-
-const showcaseHTML = () => `<div class="ssx" data-ssx>
-  <div class="ssx__rail" role="tablist" aria-label="Session controls">
-    ${TABS.map(
-      (
-        t,
-        i,
-      ) => `<button type="button" class="ssx__tab" role="tab" id="ssx-t-${t.id}" aria-controls="ssx-p-${t.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}">
-      ${dotIcon(t.icon, 20)}<span><b>${t.label}</b><small>${t.sub}</small></span>
-    </button>`,
-    ).join('')}
-  </div>
-  <div class="ed-plate ssx__plate" data-palette="glacier" data-disc="0.5,0.18,1.05">
-    <canvas class="art" aria-hidden="true"></canvas>
-    ${TABS.map((t, i) => `<div class="ssx__panel ssx__panel--${t.id}" role="tabpanel" id="ssx-p-${t.id}" aria-labelledby="ssx-t-${t.id}"${i === 0 ? ' data-on' : ' hidden'}>${t.html()}</div>`).join('')}
-  </div>
-</div>`;
-
-function mountShowcase(sec) {
-  paintIcons(sec);
-  paintMarks(sec, theme());
-  const tabs = [...sec.querySelectorAll('.ssx__tab')];
-  const panels = [...sec.querySelectorAll('.ssx__panel')];
-  const select = (idx, focus = false) => {
-    const cur = (idx + tabs.length) % tabs.length;
-    tabs.forEach((t, k) => {
-      t.setAttribute('aria-selected', String(k === cur));
-      t.tabIndex = k === cur ? 0 : -1;
-    });
-    panels.forEach((p, k) => {
-      p.toggleAttribute('data-on', k === cur);
-      p.hidden = k !== cur;
-    });
-    if (focus) tabs[cur].focus({ preventScroll: true });
-  };
-  tabs.forEach((t, i) => {
-    t.addEventListener('click', () => select(i));
-    t.addEventListener('keydown', (e) => {
-      const to = {
-        ArrowRight: i + 1,
-        ArrowLeft: i - 1,
-        Home: 0,
-        End: tabs.length - 1,
-      }[e.key];
-      if (to !== undefined) {
-        e.preventDefault();
-        select(to, true);
-      }
-    });
-  });
-  mountQueue(panels[0]);
-  mountFork(panels[1]);
-  mountTimeline(panels[2]);
-  mountOrganize(panels[2]);
 }
 
 /* ── Hand a session a bigger job (#bigger-jobs) ──────────────────────────────────────────────────────────────────────────
@@ -1428,75 +1072,6 @@ function mountSideQuestion(sec) {
   io.observe(root);
 }
 
-/* ── Pick a session up elsewhere (#pick-up) ─────────────────────────────────────────────────────────────────────────────
-   Four ways one session outlives its machine, agent or device, each drawn with the app's own labels:
-   handoff (sessions/session-handoff.mdx: same Session ID; Keep updated · Copy once · Don't move files), Continue with
-   another Agent (sessions/continue-with-another-agent.mdx: send button "Continue with Codex", divider "Continued this
-   Session from Claude to Codex"), resume and attach (session-resume.mdx, attach-to-session.mdx, resume-provider-sessions.mdx)
-   and the offline Pending banner (pending-queue.mdx: Retry · Resume · Process when online). */
-const PU_I = {
-  arrow: svg('<path d="M5 12h14M13 6l6 6-6 6"/>', 14),
-  laptop: svg('<rect x="4" y="5" width="16" height="11" rx="1.6"/><path d="M2.5 19h19"/>', 15),
-  term: svg('<path d="m5 16.5 5-4.5-5-4.5"/><path d="M12.5 18H19"/>', 14, 2),
-  cloudoff: svg('<path d="M3 3l18 18"/><path d="M8.5 6.6A6 6 0 0 1 17.7 10H18a4 4 0 0 1 2.3 7.3M16 19H7a5 5 0 0 1-2.2-9.5"/>', 15),
-};
-const puMove = () => `<div class="aui spu__ui spu__ui--move" aria-hidden="true">
-    <p class="spu__h">Move session</p>
-    <div class="spu__hop"><span>${PU_I.laptop}<b>MacBook Pro</b><small>closing</small></span>${PU_I.arrow}<span>${auiMark('hetzner', 15)}<b>build-box</b><small>Hetzner · online</small></span></div>
-    <p class="spu__lab">Files</p>
-    <span class="ed-seg spu__seg"><span data-on>Keep updated</span><span>Copy once</span><span>Don’t move files</span></span>
-    <span class="aui-btn aui-btn--primary spu__go">Move session</span>
-  </div>`;
-const puSwitch = () => `<div class="aui spu__ui" aria-hidden="true">
-    <p class="spu__div"><span>Continued this Session from Claude to Codex</span></p>
-    ${auiSay('Picking up from the recap: the retry test still flakes on slow runners, so I’ll widen the wait and rerun it.')}
-    <div class="spu__comp"><span class="aui-comp__chip">${auiMark('codex', 14)}<span>Codex</span></span><span class="spu__send">Continue with Codex</span></div>
-  </div>`;
-const puResume = () => `<div class="aui spu__ui spu__ui--term" aria-hidden="true">
-    <code><span class="c-sun">happier</span> resume sess_8f2c</code>
-    <code class="c-dim">Resumed “Checkout retry” on MacBook Pro</code>
-    <code><span class="c-sun">happier</span> attach 8f2c</code>
-    <code class="c-dim">Attached. Ctrl-] detaches, the session keeps running</code>
-  </div>`;
-const puOffline = () => `<div class="aui spu__ui" aria-hidden="true">
-    <div class="spu__banner">${PU_I.cloudoff}<span><b>MacBook Pro is offline</b><small>1 message waiting in Pending</small></span></div>
-    <div class="spu__acts"><span class="aui-btn">Retry</span><span class="aui-btn">Resume</span><span class="aui-btn aui-btn--primary">Process when online</span></div>
-  </div>`;
-const PU = [
-  {
-    ui: puMove,
-    title: 'Move a live session to a bigger machine',
-    text: 'Your laptop has to close but the run must go on. Move the session to a server or a cloud machine: same session, same transcript, and your files follow the way you choose.',
-    link: ['/features/machines#handoff', 'Watch a live handoff'],
-  },
-  {
-    ui: puSwitch,
-    title: 'Hand the next step to another agent',
-    text: 'Pick Codex in the session’s agent picker and send. It gets a recap and carries on in the same session; switch back and Claude resumes its own conversation.',
-    link: ['/features/agents#switch-agent', 'Switch agents mid-thread'],
-  },
-  {
-    ui: puResume,
-    title: 'Resume it from the app, the web or a terminal',
-    text: 'Reopen an inactive session anywhere, attach your terminal to one that is running, or start from a Claude, Codex or OpenCode Resume ID.',
-    link: ['/features/agents#bring-sessions', 'Bring your existing sessions'],
-  },
-  {
-    ui: puOffline,
-    title: 'Send even when the machine is offline',
-    text: 'Messages wait in Pending, so nothing is lost. Resume now, retry, or let Happier send them as soon as the machine is back.',
-    link: ['/features/machines', 'Your machines'],
-  },
-];
-const pickUpHTML = () => `<div class="spu">${PU.map(
-  (c) => `<article class="spu__card ed-glass">
-    <div class="spu__fig">${c.ui()}</div>
-    <h3>${c.title}</h3>
-    <p>${c.text}</p>
-    <p class="spu__link"><a href="${c.link[0]}">${c.link[1]}<span aria-hidden="true"> →</span></a></p>
-  </article>`,
-).join('')}</div>`;
-
 /* ── Same setup, new session: Session info with its facts and the "New session with same setup" action
    (sessions/new-session-shortcuts.mdx). Drawn on the shared .aui settings rows. */
 const sameSetupHTML = () => `<div class="aui sss" aria-label="Session info with New session with same setup (illustration)">
@@ -1511,24 +1086,6 @@ const sameSetupHTML = () => `<div class="aui sss" aria-label="Session info with 
       ${auiGroup({ rows: [auiRow({ g: 'plus', title: 'New session with same setup', sub: 'Same machine, folder, agent, model, profile and permissions', chev: true, attrs: 'data-on' })] })}
     </div>
   </div>`;
-
-/* ── Send to session template (spotlight code panel) ─────────────────────────────────────────────────────────────────── */
-const SEND_CODE = {
-  title: 'Settings → Transcript → Message actions · Send to session',
-  html: `<span class="c-dim"># Your template</span>
-Here are <span class="c-sun">{{SELECTED_COUNT}}</span> messages from <span class="c-sun">{{SOURCE_SESSION_NAME}}</span>.
-Check them against your plan:
-
-<span class="c-sun">{{MESSAGES}}</span>
-
-<span class="c-dim"># What lands in the Release notes draft composer</span>
-Here are 2 messages from Checkout retry.
-Check them against your plan:
-
-**You:** Add an idempotency key to every charge.
-**Agent:** Added a key per checkout attempt and passed
-it to the payment client.`,
-};
 
 /* ── R21 · App-wide Side Chat with screen context ──────────────────────────────────────────────────────────────────────
    Product truth: apps/ui/sources/components/sessions/sideChat/SideChatHost.tsx (docked, floating or a phone sheet) and
@@ -1614,68 +1171,74 @@ function mountSideChat(sec) {
   );
 }
 
-/* ── Blocking and asynchronous agent questions (#agent-questions) ────────────────────────────────────────────────────────
-   One idea: in Work › Needs you, one worker waits on a decision while another states its assumption and keeps going.
-   Truth: the question contract (packages/protocol/src/sessions/permissions/questionV1.ts: mode block | continue, and continue
-   requires an assumption) and the grouped Send (apps/ui/.../renderers/workflow/QuestionSendGroup.tsx). An app recreation on
-   the shared .aui primitives until a capture of both cards together exists. Static. */
-const AQ_NEEDS = '<span class="aui-pill aui-pill--needs"><i></i>Waiting</span>';
-const agentQuestionsHTML = `<div class="aui aui--sheet aq" role="img" aria-label="Work, Needs you: migration-v3 waits on a blocking decision with two choices, docs-sync keeps working on a stated assumption, and Send 1 answer.">
-  <div class="aui-body">
-    <div class="aui-sheet__h"><b>Needs you</b><small>Work · Reconnect overhaul</small></div>
-    ${auiGroup({ rows: [
-      auiRow({ g: 'm:codex', title: 'migration-v3', sub: 'Blocking decision', right: AQ_NEEDS }),
-      `<li class="aq__ask"><p>Backfill the 2.1M legacy rows now, or migrate new rows only?</p>${auiChoices([{ label: 'Backfill now', on: true }, { label: 'New rows only' }])}</li>`,
-    ] })}
-    ${auiGroup({ rows: [
-      auiRow({ g: 'm:claude', title: 'docs-sync', sub: 'Stated assumption', meta: 'Working' }),
-      '<li class="aq__ask"><p class="aq__assume">Using “Workspaces” as the product name. Reply to change it.</p></li>',
-    ] })}
-    <div class="aui-acts">${auiBtn('Send 1 answer', 'primary')}</div>
-  </div>
-</div>`;
-
-/* ── Project Context (#project-context): the Context panel with its entries in order, the budget, and one entry left out
-   for this session only. Drawn on the shared .aui sheet (ItemGroup + Item rows, switch accessories, the usage meter). ── */
-const projectContextHTML = `<div class="aui aui--sheet" role="img" aria-label="Project context for Checkout web: a style guide, the Acme design system and release notes are on, the Q3 pricing draft is off for this session only, and 6.2k of 8k tokens are used.">
-  <div class="aui-body">
-    <div class="aui-sheet__h"><b>Project context</b><small>Checkout web · read top to bottom</small></div>
-    ${auiGroup({ rows: [
-      auiRow({ g: 'book', title: 'Checkout style guide', sub: 'Document · 2.9k tokens', right: auiToggle(true) }),
-      auiRow({ g: 'diagram', title: 'Acme design system', sub: 'Design System · 2.4k tokens', right: auiToggle(true) }),
-      auiRow({ g: 'pin', title: 'Release notes memory', sub: 'Memory · 900 tokens', right: auiToggle(true) }),
-      auiRow({ g: 'book', title: 'Q3 pricing draft', sub: 'Left out of this session only', right: auiToggle(false), attrs: 'data-off' }),
-    ] })}
-    ${auiGroup({ rows: [auiRow({ title: 'Context budget', sub: 'Fills from the top', right: auiMeter(0.78, '6.2k of 8k') })] })}
-  </div>
-</div>`;
-
 export default {
   docs: 'https://docs.happier.dev',
+  look: 'scenes',
+  styles: ['scenes'],
 
   hero: {
     layout: 'center',
-    title: 'Queue, steer, fork and find your way around every session',
-    lede: 'Keep talking while the agent works, ask a side question without interrupting it, branch from any turn, and move a session to another machine or agent. Your sessions stay in order on your laptop and your phone.',
-    desk: {
-      real: 'session-view.hero',
-      crop: 'win',
-      alt: 'Dashboard auth skeleton session still working, with a follow-up message queued under the turn and “Working… · 1 queued” above the composer.',
-    },
-    phone: {
-      phone: 'session-view.phone',
-      alt: 'The same Dashboard auth skeleton session on a phone, working with one message queued.',
-    },
-    cap: 'The agent keeps working while your next message waits in the queue, on desktop and phone.',
-    disc: '0.5,0.14,1.15',
+    title: 'Steer it. Leave it.<br>Pick it up anywhere.',
+    lede: 'A session is one long conversation with a coding agent on your own computer. Keep talking while it works, branch from any turn, and find every session again on your laptop and your phone.',
+    scene: places.html,
+    mount: places.mount,
   },
 
   sections: [
     {
       type: 'custom',
+      id: 'controls',
+      title: 'It’s busy.<br>Talk to it anyway.',
+      lede: 'Queue the next message, steer the turn that is running, or stop it. Every message is saved to Pending first, so nothing is lost if the agent goes offline.',
+      html: tape.html,
+      mount: tape.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'side-questions',
+      title: 'A quick question on&nbsp;the&nbsp;side.',
+      lede: 'Type <code>/btw</code> and a question about the work. The answer rises above the composer while the agent keeps going, its turn, queue and plan untouched. Tuck it away, add the answer to your next message, or continue it as a <a href="#side-chat">side chat</a>.',
+      html: sideQuestionHTML(),
+      mount: mountSideQuestion,
+    },
+
+    {
+      type: 'custom',
+      id: 'agent-questions',
+      title: 'Some questions wait.<br>The rest keep moving.',
+      lede: 'Workers tell you whether they are stopped on a decision or continuing with an explicit assumption, and you answer every waiting worker in one pass.',
+      html: `${ask.html}<ul class="ses-pts"><li><b>Blocking questions.</b> When a worker hits a choice it should not guess on, it pauses its turn and raises a structured question: single choice, multiple choice or free text. Blocking requests surface in the composer tray and under <b>Work › Needs you</b>.</li><li><b>Asynchronous questions.</b> When a worker has a sensible default, it states its assumption and keeps working. Under the <b>Important</b> follow level, assumption-backed questions stay quiet until you inspect Work or step in to steer.</li><li><b>Grouped Send.</b> When several parallel workers are waiting at once, fill in your answers in <b>Work › Needs you</b> and send them together in one gesture. Each answer routes back to its asking worker.</li></ul><p class="ed-more"><a href="/features/agents#orchestrate">See how an orchestrator routes questions <span aria-hidden="true">→</span></a></p>`,
+      mount: ask.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'fork',
+      title: 'What if?<br>Try both.',
+      lede: 'Fork from any message into another session that keeps the conversation so far as read-only context. The original stays exactly as it was.',
+      html: fork.html,
+      mount: fork.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'navigate',
+      title: 'Back to any turn.',
+      lede: 'Jump to the message you need, pin it, or branch from it. Every control below works, so click around.',
+      html: forkHTML(),
+      mount(sec) {
+        paintMarks(sec, theme());
+        mountFork(sec);
+      },
+    },
+
+    {
+      type: 'custom',
       id: 'rich-transcript',
-      eyebrow: 'RICH TRANSCRIPT',
-      title: 'Answers you can see, right in the&nbsp;thread.',
+      title: 'Some answers are better&nbsp;drawn.',
       lede: 'Sessions are more than Markdown. Mermaid diagrams render in the transcript on every client, and agents can post charts, documents and live widgets as Session visuals, then pin them to the session’s <a href="/features/boards">Board</a> or keep them as <a href="/features/artifacts">Artifacts</a>.',
       html: richHTML(),
       mount: mountRich,
@@ -1683,129 +1246,108 @@ export default {
 
     {
       type: 'custom',
-      id: 'controls',
-      eyebrow: 'QUEUE, STEER & FORK',
-      title: 'Talk to a busy agent, fork any turn, and keep long lists&nbsp;tidy.',
-      lede: 'Add to an active turn when supported, wait for the turn to finish, or explicitly Stop and send; branch a new idea from any message, dial tool detail up or down, and file sessions with Spaces, tags and pins. Every control below works, so click around. Choose Open in Side Chat to keep any session beside the page you are working on—see <a href="#side-chat">Side Chat</a>.',
-      html: showcaseHTML(),
-      mount(sec) {
-        mountShowcase(sec);
-      },
-    },
-
-    {
-      type: 'custom',
-      id: 'side-questions',
-      eyebrow: 'SIDE QUESTION · QUICK ASIDE',
-      title: 'Ask a quick question without stopping the&nbsp;agent.',
-      lede: 'Type <code>/btw</code> and a question about the work. The answer rises above the composer while the agent keeps going, its turn, queue and plan untouched. Tuck it away, add the answer to your next message, or continue it as a side chat.',
-      html: sideQuestionHTML(),
-      mount: mountSideQuestion,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'agent-questions',
-      label: 'Blocking and asynchronous agent questions',
-      items: [
-        {
-          flip: true,
-          eyebrow: 'AGENT QUESTIONS',
-          title: 'Blocking questions wait; async questions keep moving',
-          text: 'Workers tell you whether they are stopped on a decision or continuing with an explicit assumption, and you answer every waiting worker in one pass.',
-          points: [
-            '<b>Blocking questions.</b> When a worker hits a choice it should not guess on, it pauses its turn and raises a structured question: single choice, multiple choice or free text. Blocking requests surface in the composer tray and under <b>Work › Needs you</b>.',
-            '<b>Asynchronous questions.</b> When a worker has a sensible default, it states its assumption and keeps working. Under the <b>Important</b> follow level, assumption-backed questions stay quiet until you inspect Work or step in to steer.',
-            '<b>Grouped Send.</b> When several parallel workers are waiting at once, fill in your answers in <b>Work › Needs you</b> and send them together in one gesture. Each answer routes back to its asking worker.',
-          ],
-          link: { href: '/features/agents#orchestrate', label: 'See how an orchestrator routes questions →' },
-          pic: { html: agentQuestionsHTML, ar: 0.95, w: 460 },
-        },
-      ],
-    },
-
-    {
-      type: 'custom',
-      id: 'side-chat',
-      eyebrow: 'SIDE CHAT & SCREEN CONTEXT',
-      title: 'Side Chat · keep a conversation beside your work',
-      lede: 'Open a docked or floating Side Chat anywhere in the app with scoped context, while each conversation stays tied to its intended work.',
-      html: sideChatHTML(),
-      mount: mountSideChat,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'project-context',
-      label: 'Project Context',
-      items: [
-        {
-          flip: false,
-          eyebrow: 'PROJECT CONTEXT',
-          title: 'Set the context each project session starts&nbsp;with',
-          text: 'Attach documents, a Design System and saved memory to a Project once. Every new session there reads them in your order, within the budget you set.',
-          points: [
-            '<b>Leave one out for one session.</b> Switch an entry off before you send; the Project keeps it for the next session.',
-            '<b>Access stays separate.</b> Attaching a document never shares it. Teammates still need their own access to read it.',
-            '<b>Check before you send.</b> The panel shows what the session will read and what waits past the budget.',
-          ],
-          link: { href: '/features/teams#team-context', label: 'Share Project Context with a Team →' },
-          pic: { html: projectContextHTML, ar: 1.12, w: 460 },
-          cap: 'One Project, four entries, one left out of this session.',
-        },
-      ],
+      id: 'bigger-jobs',
+      title: 'Hand it a bigger&nbsp;job.',
+      lede: 'Ask for a multi-stage job, start a Background Run (delegate a bounded task and inspect its result), or let the agent chain your tools in a single script. Either way, one clean answer lands back in the conversation.',
+      html: biggerHTML(),
+      mount: mountBigger,
     },
 
     {
       type: 'custom',
       id: 'pick-up',
-      eyebrow: 'HANDOFF, SWITCH & RESUME',
-      title: 'Pick a session up on another machine, agent or&nbsp;device.',
-      lede: 'A session is not tied to the laptop, the agent or the window it started in. Move it, hand it on, resume it, or keep sending while its machine is away.',
-      html: pickUpHTML(),
-      mount(sec) {
-        paintMarks(sec, theme());
-      },
+      title: 'Pass it on.<br>It never starts over.',
+      lede: 'A session is not tied to the laptop, the agent or the window it started in. Hand it to another machine, agent or device, resume it, or keep sending while its machine is away.',
+      html: relay.html,
+      mount: relay.mount,
+      bleed: true,
     },
-
 
     {
       type: 'spotlights',
       id: 'spotlights',
-      label: 'Same setup, Send to session, and organized lists',
+      label: 'Same setup, another session',
       items: [
         {
           id: 'same-setup',
           flip: false,
-          eyebrow: 'SAME SETUP, NEW SESSION',
-          title: 'Start a second agent on the same problem in one click',
-          text: 'Hit a side issue? Open <b>Session info</b> and choose <b>New session with same setup</b>, or use a project’s <b>+</b>. The new session starts on the same machine and folder, with the same agent, model, profile and permission mode. Only the conversation is left behind.',
+          title: 'Same setup. A clean&nbsp;page.',
+          text: 'Hit a side issue? Start a second agent on the same problem in one click. Open <b>Session info</b> and choose <b>New session with same setup</b>, or use a project’s <b>+</b>. It starts on the same machine and folder, with the same agent, model, profile and permission mode. Only the conversation is left behind.',
           points: [
             '<b>Keeps your prompt.</b> If you already typed one, it stays; only the launch settings change.',
             '<b>Project + uses the newest session there.</b> Not whatever you last picked in another project.',
             '<b>Nothing runs on its own.</b> It prepares the new-session screen, and you still review and send.',
           ],
           pic: { html: sameSetupHTML(), ar: 0.98, w: 440 },
-          cap: 'Session info: the setup you are in, and one press to start another session with it.',
         },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'send-to-session',
+      title: 'Take the good part with&nbsp;you.',
+      lede: 'Select messages in one session and send them into another session’s draft. You land there with the messages already in the composer, ready to add a line of context before you send.',
+      html: `${send.html}<ul class="ses-pts"><li><b>Your own template.</b> Wrap the selection in an instruction with three placeholders, under <b>Settings → Transcript → Message actions</b>.</li><li><b>Copy keeps who said what.</b> Markdown with role labels by default, or plain text.</li></ul>`,
+      mount: send.mount,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'send-to-many',
+      label: 'One message for several sessions',
+      items: [
         {
-          id: 'send-to-session',
           flip: true,
-          eyebrow: 'SEND TO SESSION',
-          title: 'Move the useful part of one session into another',
-          text: 'Select messages in a transcript and send them into another session’s draft. You land there with the messages already in the composer, ready to add a line of context before you send.',
+          title: 'Say it once.<br>Send it to many.',
+          text: 'Send one instruction to several sessions. Review who will get it before you send, then see what was skipped or needs a retry.',
           points: [
-            '<b>Your own template.</b> Wrap the selection in an instruction with three placeholders.',
-            '<b>Copy keeps who said what.</b> Markdown with role labels by default, or plain text.',
+            '<b>Each one answers for itself.</b> Sent, waiting for you, restarting or not sent, with the reason beside it.',
+            '<b>Retry what failed.</b> One press sends it again to those sessions, and only to those.',
           ],
-          fact: 'Send one instruction to several sessions. Review who will get it before you send, then see what was skipped or needs a retry.',
-          code: SEND_CODE,
+          link: { href: '/features/agents#session-tools', label: 'Compose to many sessions →' },
+          pic: { r11: 'agents/bulk-compose', size: [2880, 1880], crop: [994, 148, 1586, 1330], mcrop: [996, 432, 1090, 756], alt: 'One message sent to six sessions: two not sent with Retry, one waiting for approval, one restarting, two sent and one skipped, with Retry failed.' },
         },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'project-context',
+      title: 'Read this first.',
+      lede: 'Set the context each project session starts with. Attach documents, a Design System and saved memory to a Project once: every session there reads them in your order, within the budget you set.',
+      html: `<div class="ses-duo">${pack.html}<div><ul class="ses-pts ses-pts--one"><li><b>Leave one out for one session.</b> Switch an entry off before you send; the Project keeps it for the next session.</li><li><b>Access stays separate.</b> Attaching a document never shares it. Teammates still need their own access to read it.</li><li><b>Check before you send.</b> The panel shows what the session will read and what waits past the budget.</li></ul><p><a class="ed-quiet" href="/features/teams#team-context">Share Project Context with a Team <span class="arrow" aria-hidden="true">→</span></a></p></div></div>`,
+      mount: pack.mount,
+    },
+
+    {
+      type: 'custom',
+      id: 'side-chat',
+      title: 'Keep it beside&nbsp;you.',
+      lede: 'Open a docked or floating Side Chat anywhere in the app with scoped context, while each conversation stays tied to its intended work. Choose Open in Side Chat to keep any session beside the page you are working on.',
+      html: sideChatHTML(),
+      mount: mountSideChat,
+    },
+
+    {
+      type: 'custom',
+      id: 'find',
+      title: 'Hundreds of sessions.<br>None of them lost.',
+      lede: 'File them in nested folders, pin the ones you return to, and save filtered views as spaces. Your arrangement follows you to your phone.',
+      html: `${crowd.html}<p class="ed-more"><a href="/features/search">More on Search <span aria-hidden="true">→</span></a></p>`,
+      mount: crowd.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'my-work',
+      label: 'My work and the Sessions page',
+      items: [
         {
           id: 'organize',
-          flip: false,
-          eyebrow: 'MY WORK & SESSIONS',
-          title: 'One list for your work, one page for every session',
+          wide: true,
+          title: 'One list for your work.',
           text: 'My work keeps your sessions, Workflow runs, discussions and reviews in one list, and you choose which kinds it shows. The Sessions page holds every session you can open, on every machine, under Active, All and Archived.',
           points: [
             '<b>Reuse a Session preset.</b> Choose a saved Session preset from Start as and review the session choices before sending.',
@@ -1813,31 +1355,34 @@ export default {
             '<b>File work in folders.</b> Create a Section for work across Projects, nest folders under a Section or Project, move sessions by drag or keyboard, archive a branch, or delete a folder and promote its children.',
             '<b>Bring in sessions from elsewhere.</b> External sessions shows what an agent ran outside Happier on each machine, and Direct sessions start in external mode from the beginning.',
             '<b>Select several.</b> Archive, move or mark read in one go; Shift-click for a range.',
+            '<b>Session Resources</b> shows CPU, memory, processes and ports for a running session. Stop a process while the session stays open.',
           ],
-          fact: '<b>Session Resources</b> shows CPU, memory, processes and ports for a running session. Stop a process while the session stays open.',
           pic: {
-            phone: 'sessions-list.hero-phone',
-            alt: 'My work on a phone: the Bots rail with Deploy, Triage and Review Bots, one session under Needs you, three under Working and four more under Sessions.',
+            real: 'session-view.hero',
+            crop: 'win',
+            alt: 'Happier on a desktop: My work with Deploy, Triage and Review Bots, one session under Needs you, three under Working and four more under Sessions. Beside it, Make webhook retries idempotent is open and still working.',
+            narrow: { real: 'sessions-list.hero-phone', size: [1179, 2556], density: 3, crop: [0, 200, 1179, 1600], alt: 'My work on a phone: the Bots rail, one session under Needs you, three under Working and four more under Sessions.' },
           },
-          cap: 'My work on a phone, one tap away in the tab bar.',
         },
       ],
     },
 
     {
       type: 'custom',
-      id: 'bigger-jobs',
-      eyebrow: 'BEYOND ONE TURN',
-      title: 'Hand any session a bigger&nbsp;job',
-      lede: 'Ask for a multi-stage job, start a Background Run · delegate a bounded task and inspect its result, or let the agent chain your tools in a single script. Either way, one clean answer lands back in the conversation.',
-      html: biggerHTML(),
-      mount: mountBigger,
+      id: 'tool-detail',
+      title: 'As much detail as you&nbsp;like.',
+      lede: 'Show each tool call as its name, a one-line summary or full detail. In the list beside it, pin a session, give it a color, press a tag or open a space.',
+      html: organizeHTML(),
+      mount(sec) {
+        paintMarks(sec, theme());
+        mountTimeline(sec);
+        mountOrganize(sec);
+      },
     },
 
     {
       type: 'extras',
       id: 'more-in-sessions',
-      eyebrow: 'MORE IN EVERY SESSION',
       title: 'Everything else a session can&nbsp;do.',
       items: [
         { icon: 'subagents', href: '/features/agents#subagents-vs-sessions', title: 'Subagents on any engine', text: 'Run a Codex or Antigravity review inside a Claude Code session and steer it live from Work.' },
@@ -1938,7 +1483,7 @@ export default {
   ],
 
   close: {
-    title: 'Keep every session moving',
+    title: 'Keep every session&nbsp;moving.',
     text: 'Join the alpha to queue, steer, fork and organize your agent sessions from any device.',
     gaTitle: 'Keep every session moving',
     gaText:
