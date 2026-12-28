@@ -710,6 +710,138 @@ describe('workflow detached Execution Run step executor', () => {
     expect(approvals).toBe(1);
   });
 
+  it.each(['during replay', 'after the receipt', 'before reclaim'] as const)(
+    'ends detached observation at the native acceptance deadline when acceptance is %s',
+    async acceptance => {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_000);
+      try {
+        const store = createInMemoryWorkflowCoordinatorStore();
+        const origin = { kind: 'direct' as const, originSessionId: 'origin',
+          actionRequestAttributionV1: { requestRef: 'request', requester: { serverId: 'home', accountId: 'account-1' },
+            persona: { serverId: 'home', sessionId: 'origin' }, origin: null },
+          actionPolicy: { authority: 'account_automation' as const, approvalProfileId: 'builtin:apply-safe' } };
+        const params = baseParams({ origin, originSessionId: 'origin', execution: { agentTarget: CLAUDE_TARGET,
+          permissionMode: 'default', approvalProfileId: null, conversation: { kind: 'fresh' } } });
+        const stepRow = () => store.list().find(row => row.blockId === params.step.id);
+        let approval: ApprovalRequestV2 | undefined;
+        let actionRequestId = '';
+        let localInputId = '';
+        let runId = '';
+        let sink: ExecutionRunWorkflowObservationSink | null = null;
+        const acceptNativeInput = async () => {
+          if (!sink) throw new Error('Expected the replayed Run to receive the held Workflow observer');
+          await sink.commit({ kind: 'input_accepted', runId, localInputId, acceptedAtMs: Date.now() });
+        };
+        const decideApproval = Promise.withResolvers<void>();
+        const deliverApprovalReceipt = Promise.withResolvers<void>();
+        const finishNativeInput = Promise.withResolvers<void>();
+        let observing = false;
+        const executionRunStart = vi.fn<NonNullable<ActionExecutorDeps['executionRunStart']>>(async (_sessionId, request) => {
+          localInputId = String(request.localInputId);
+          runId = deriveExecutionRunIdFromActionRequestId(actionRequestId);
+          // The native transport receives the exact interaction lent to this approval replay.
+          sink = readExecutionRunWorkflowObservationSink(
+            readHeldWorkflowStepInteraction({ executionRunWorkflowRunId: params.runId, actionRequestId })
+              ?.executionRunWorkflowObservationSink,
+          );
+          if (acceptance !== 'after the receipt') await acceptNativeInput();
+          return { runId, callId: 'call', sidechainId: 'side' };
+        });
+        const executionRunStop = vi.fn(async () => ({ ok: true }));
+        const actionExecutor = createActionExecutor({
+          readApprovalProfile: async id => bindApprovalProfileV1([], id),
+          approvalsCreate: async ({ request }) => {
+            approval = ApprovalRequestV2Schema.parse(request);
+            return { artifactId: 'detached-timeout-review' };
+          },
+          approvalsGet: async () => approval ?? null,
+          approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+          isApprovalExecutionOriginCurrent: async () => true,
+          executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+          executionRunStart,
+          executionRunStop,
+          executionRunGet: async (_sessionId, request, options) => {
+            expect(request).toMatchObject({ runId, waitForInputId: localInputId });
+            observing = true;
+            return await new Promise<ReturnType<typeof completedRun>>((resolve, reject) => {
+              void finishNativeInput.promise.then(() => resolve(completedRun(runId, localInputId, { done: true })));
+              const abort = () => reject(new Error('Observation cancelled'));
+              if (options?.signal?.aborted) abort();
+              else options?.signal?.addEventListener('abort', abort, { once: true });
+            });
+          },
+        });
+        const buildContext: WorkflowActionExecutor['buildContext'] = execution => ({
+          ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: 'account-1', defaultSessionId: 'origin',
+          sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+        });
+        const executeStep = createWorkflowDetachedExecutionRunStepExecutor({
+          actionExecutor, buildActionContext: buildContext, workDepth: 0,
+          resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
+        });
+        const coordinator = () => createWorkflowCoordinator({
+          store, executeStep, resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }),
+          action: { executor: actionExecutor, buildContext, observeRun: async () => { throw new Error('No external Action Run'); },
+            observeApproval: async approvalInput => {
+              actionRequestId = approvalInput.actionRequestId;
+              await decideApproval.promise;
+              expect(await actionExecutor.execute('approval.request.decide', { artifactId: approvalInput.artifactId, decision: 'approve' },
+                { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
+                  actionCaller: { kind: 'host' }, actionRequestId: 'decision' })).toMatchObject({ ok: true });
+              if (acceptance === 'before reclaim') throw new WorkflowRuntimeInterruption();
+              if (acceptance === 'during replay') await deliverApprovalReceipt.promise;
+              return { ok: true, result: { ok: true } };
+            } },
+        });
+        const input = { runId: params.runId, definition: { version: 1 as const, inputs: [], defaults: params.execution,
+          blocks: [{ ...params.step, timeoutMs: 500 }] }, inputs: {}, executionTarget: params.executionTarget,
+          origin, originSessionId: 'origin', authorization: params.authorization };
+        let running = coordinator().run(input);
+        void running.catch(() => {});
+        try {
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(stepRow()).toMatchObject({ lifecycle: 'waiting_for_approval' });
+          expect(stepRow()?.observationDeadline).toBeUndefined();
+          decideApproval.resolve();
+          if (acceptance === 'before reclaim') {
+            await expect(running).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+            await vi.advanceTimersByTimeAsync(300);
+            running = coordinator().run(input);
+          }
+          let outcome: Awaited<typeof running> | undefined;
+          void running.then(result => { outcome = result; }, () => {});
+          await vi.advanceTimersByTimeAsync(0);
+          expect(observing).toBe(acceptance !== 'during replay');
+          if (acceptance === 'after the receipt') {
+            expect(approval).toMatchObject({ status: 'executed' });
+            expect(stepRow()?.observationDeadline).toBeUndefined();
+            await vi.advanceTimersByTimeAsync(1_000);
+            await acceptNativeInput();
+          }
+          const expiresAt = acceptance === 'after the receipt' ? 7_500 : 6_500;
+          expect(stepRow()?.observationDeadline).toEqual({ kind: 'at', expiresAt: new Date(expiresAt).toISOString() });
+          await vi.advanceTimersByTimeAsync(expiresAt - Date.now() - 1);
+          expect(outcome).toBeUndefined();
+          await vi.advanceTimersByTimeAsync(1);
+          deliverApprovalReceipt.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(outcome).toMatchObject({ state: 'interrupted', reason: 'workflow_step_timeout' });
+          expect(stepRow()).toMatchObject({ reason: 'workflow_step_timeout', execution: { kind: 'detached_run', runId, localInputId } });
+          expect(executionRunStart).toHaveBeenCalledTimes(1);
+          expect(executionRunStop).not.toHaveBeenCalled();
+        } finally {
+          decideApproval.resolve();
+          deliverApprovalReceipt.resolve();
+          finishNativeInput.resolve();
+          await running.catch(() => {});
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it.each(['builtin:full-trust', null] as const)('retains the accepted starter and step approval reference through detached Action admission (%s)', async approvalProfileId => {
     const origin = { kind: 'direct' as const, authenticatedStarterV1: {
       requestRef: 'starter', requester: { serverId: 'home', accountId: 'account-1' },

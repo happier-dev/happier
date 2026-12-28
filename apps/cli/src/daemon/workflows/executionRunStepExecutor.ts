@@ -681,9 +681,12 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       ? Date.parse(params.invocation.observationDeadline.expiresAt) : null;
     const deadline = expiresAt !== null || params.step.timeoutMs !== undefined
       ? createWorkflowObservationDeadline(expiresAt) : null;
-    try {
-      return await execute({
+    const onApprovalHeld = params.onApprovalHeld;
+    let approvalOwnsDeadline = false;
+    const resume = (invocation: WorkflowProgressEnvelopeV1): Promise<WorkflowStepExecutionResult> =>
+      execute({
         ...params,
+        invocation,
         onInputAccepted: async (execution, acceptedAtMs) => {
           if (acceptedAtMs === undefined) await params.onInputAccepted(execution);
           else await params.onInputAccepted(execution, acceptedAtMs);
@@ -691,21 +694,27 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             deadline?.arm(acceptedAtMs + params.step.timeoutMs);
           }
         },
-      }, deadline);
-    } catch (error) {
-      // Nothing started: the token this Run began with can't carry this step.
-      if (error instanceof WorkflowExecutionRunCompositionError && error.code === 'credential_scope_denied') {
-        return { kind: 'failed', code: error.code, message: error.message };
-      }
-      throw error;
+      }, deadline, onApprovalHeld && (release => {
+        approvalOwnsDeadline = true;
+        onApprovalHeld(() => { release(); deadline?.dispose(); }, resume);
+      })).catch((error: unknown) => {
+        // Nothing started: the token this Run began with can't carry this step.
+        if (error instanceof WorkflowExecutionRunCompositionError && error.code === 'credential_scope_denied') {
+          return { kind: 'failed', code: error.code, message: error.message };
+        }
+        throw error;
+      });
+    try {
+      return await resume(params.invocation);
     } finally {
-      deadline?.dispose();
+      if (!approvalOwnsDeadline) deadline?.dispose();
     }
   };
 
   async function execute(
     params: Parameters<WorkflowStepExecutor>[0],
     deadline: WorkflowObservationDeadline | null,
+    holdForApproval?: (release: () => void) => void,
   ): Promise<WorkflowStepExecutionResult> {
     const existing = params.invocation.execution;
     if (existing) {
@@ -723,7 +732,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
             return observed.ok ? observed.result : null;
           } });
         if (!settlement || settlement.kind === 'unresolved') {
-          params.onApprovalHeld?.(holdWorkflowStepInteraction({ runId: params.runId, actionRequestId: existing.actionRequestId, context }));
+          holdForApproval?.(holdWorkflowStepInteraction({ runId: params.runId, actionRequestId: existing.actionRequestId, context }));
           return { kind: 'needs_attention', code: settlement?.code ?? 'approval_unavailable' };
         }
         if (settlement.kind === 'outcome_uncertain') return settlement;
@@ -807,7 +816,7 @@ export function createWorkflowDetachedExecutionRunStepExecutor(
       const approval = ActionApprovalRequestCreatedResultSchema.safeParse(value);
       if (!approval.success || approval.data.actionId !== actionId) return false;
       const actionRequestId = `${localInputId}:${actionId === 'execution.run.start' ? 'execution-run-start' : 'execution-run-send'}`;
-      params.onApprovalHeld?.(holdWorkflowStepInteraction({ runId: params.runId, actionRequestId, context }));
+      holdForApproval?.(holdWorkflowStepInteraction({ runId: params.runId, actionRequestId, context }));
       await params.onExecutionObservation?.({ execution: { kind: 'action', actionId, actionRequestId, localInputId,
         input: { runtimeSelection: projectNativeJsonValueForTransport(runtimeSelection),
           ...(retainedRunId ? { runId: retainedRunId } : {}),

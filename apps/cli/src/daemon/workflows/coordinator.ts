@@ -260,6 +260,8 @@ export type WorkflowStepExecutionResult = (
   | Readonly<{ kind: 'outcome_uncertain'; code: string; failureCause?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['failureCause']; usage?: WorkflowUsageV1 }>
 ) & Readonly<{ replyOutcome?: WorkflowProgressEnvelopeV1['replyOutcome'] }>;
 
+type WorkflowStepApprovalResume = (invocation: WorkflowProgressEnvelopeV1) => Promise<WorkflowStepExecutionResult>;
+
 export type WorkflowStepExecutor = (params: Readonly<{
   runId: string;
   reviewVerification?: ReviewVerificationScopeV1;
@@ -324,8 +326,8 @@ export type WorkflowStepExecutor = (params: Readonly<{
     execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'session' }>;
     sessionInputAttention: SessionInputAttention;
   }>) => Promise<void>;
-  /** The step lends its question store to the approval it waits for. The coordinator ends the loan with the wait. */
-  onApprovalHeld?: (release: () => void) => void;
+  /** Keeps the detached step's question store and observation alive through approval settlement. */
+  onApprovalHeld?: (release: () => void, resume: WorkflowStepApprovalResume) => void;
   signal?: AbortSignal;
 }>) => Promise<WorkflowStepExecutionResult>;
 
@@ -4576,9 +4578,9 @@ async function executeStepBlock(
     // A refused, steered or interrupted input can settle without a provable new turn.
     let awaitsTurn = context.turnObservation.fromStart && step.inputMode !== 'none';
     if (awaitsTurn) context.turnObservation.unresolvedLeaves += 1;
-    const heldForApproval: Array<() => void> = [];
+    const heldForApproval: Array<{ release: () => void; resume: WorkflowStepApprovalResume }> = [];
     const stepExecution: Parameters<WorkflowStepExecutor>[0] = {
-      onApprovalHeld: release => { heldForApproval.push(release); },
+      onApprovalHeld: (release, resume) => { heldForApproval.push({ release, resume }); },
       ...(context.turnObservation.fromStart ? { onAgentTurnStarted: (conversationId: string, turnId: string) => {
         if (awaitsTurn) {
           awaitsTurn = false;
@@ -4823,13 +4825,15 @@ async function executeStepBlock(
           actionRequestId: pending.held.actionRequestId, actionId: pending.approval.actionId,
           authorization: context.authorization, signal: context.signal ?? new AbortController().signal }));
         assertWorkflowAbortSignal(context);
-        execution = await context.deps.executeStep({ ...stepExecution, invocation: { ...stepExecution.invocation, execution: pending.held } });
+        const invocation = { ...stepExecution.invocation, execution: pending.held };
+        const held = heldForApproval.at(-1);
+        execution = held ? await held.resume(invocation) : await context.deps.executeStep({ ...stepExecution, invocation });
       }
       const unsettled = readPendingApproval();
       // Without an answer the same existing Artifact stays with the parked Run.
       if (unsettled) throw new WorkflowControlBoundary('paused', unsettled.code);
     } finally {
-      for (const release of heldForApproval) release();
+      for (const { release } of heldForApproval) release();
     }
     if (execution.kind === 'completed') {
       let result: WorkflowJsonValue;
