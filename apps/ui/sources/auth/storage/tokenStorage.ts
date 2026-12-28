@@ -179,6 +179,8 @@ export type HomeCredentialMutationEvent = Readonly<{
     credentials?: AuthCredentials;
     /** The credential a `credentials_set` replaced, as read under the writer's scope lock. */
     previousCredentials?: AuthCredentials | null;
+    /** Account identified by the credential withdrawn in a scoped sign-out. Local only. */
+    removedAccountId?: string;
     /** Local proof that the exact previous credential was renewed by a key challenge. */
     keyChallengeRenewal?: true;
 }>;
@@ -720,6 +722,9 @@ function emitHomeCredentialMutation(
         if (options.keyChallengeRenewal && options.expectedCredentials && previousCredentials) {
             Object.defineProperty(event, 'keyChallengeRenewal', { value: true, enumerable: false });
         }
+    } else if (kind === 'credentials_removed' && previousCredentials) {
+        const scope = homeAccountCredentialScope(target.serverId, previousCredentials.token);
+        if (scope) Object.defineProperty(event, 'removedAccountId', { value: scope.accountId, enumerable: false });
     }
     replayHomeCredentialMutation(event);
     return event;
@@ -3539,7 +3544,10 @@ export async function removeHomeCredentialsUnderMutationAuthority(
         try {
             await options.commitProfileRemoval?.(owned);
         } finally {
-            const mutation = emitHomeCredentialMutation('credentials_removed', serverUrl, options, undefined, undefined, target);
+            const mutation = emitHomeCredentialMutation(
+                'credentials_removed', serverUrl, options, undefined,
+                options.deliberateSignOut ? options.expectedCredentials : undefined, target,
+            );
             retireIrohHomeTransportDiagnostics(target?.serverId ?? '');
             if (mutation) await publishDesktopAccountCredentialMutation([mutation]);
         }

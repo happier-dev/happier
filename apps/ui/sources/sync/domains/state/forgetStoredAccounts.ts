@@ -6,7 +6,7 @@ import { getServerProfileLegacyServerIds } from '@/sync/domains/server/serverPro
 import { deleteBrowserRecordsWhere } from './browserRecordStorage';
 import { getPersistenceStorage, publishPersistenceStorageCleared, usesVolatileBrowserStorage } from './persistenceStorage';
 import { prepareWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
-import { forgetWarmCacheWhere } from './warmCachePersistence';
+import { forgetAccountWarmCache, forgetWarmCacheWhere } from './warmCachePersistence';
 
 /** Every Account of these Homes, or one Account when it is named; never those in `except`. */
 export type StoredAccounts = Readonly<{ homeIds: readonly string[]; accountId?: string; except?: readonly ServerAccountScope[] }>;
@@ -29,7 +29,11 @@ function storedKeysOf(accounts: StoredAccounts): (key: string) => boolean {
  * Removes only the saved lists (Sessions, computers, usage): copies the Home gives again after the next sign-in.
  * Best effort: leaving never waits for them.
  */
-export function forgetStoredLists(accounts: StoredAccounts): void {
+export function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>): void {
+    if (Platform.OS === 'web') {
+        for (const homeId of accounts.homeIds) forgetAccountWarmCache(homeId, accounts.accountId);
+        return;
+    }
     forgetWarmCacheWhere(storedKeysOf(accounts));
 }
 

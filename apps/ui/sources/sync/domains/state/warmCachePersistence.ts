@@ -269,6 +269,7 @@ const SESSION_LIST_WARM_CACHE_PREFIX = 'session-list-warm-cache-v1';
  */
 const SESSION_LIST_QUERY_WARM_CACHE_PREFIX = 'session-list-query-warm-cache-v1';
 const MACHINE_DISPLAY_WARM_CACHE_PREFIX = 'machine-display-warm-cache-v1';
+const FOUND_WARM_CACHE_PREFIX = 'found-warm-cache-v1:';
 /**
  * The Account-qualified last-confirmed plugin UI admission snapshot, one entry
  * per described machine. It is deliberately absent from the legacy plaintext
@@ -332,7 +333,7 @@ function forgetSessionListQueryWarmCache(serverId: string, accountId: string): v
     }
 }
 
-/** Its Home refused this Account's sign-in: nothing it showed may paint before the Home answers again. All of it is refetched. */
+/** Forget the projections the Home can supply again before this Account next opens. */
 export function forgetAccountWarmCache(serverId: string, accountId: string): void {
     retireHomeHubLayoutWarmCache(serverId, accountId);
     forgetSessionListQueryWarmCache(serverId, accountId);
@@ -343,6 +344,9 @@ export function forgetAccountWarmCache(serverId: string, accountId: string): voi
         const key = buildScopedKey(prefix, serverId, accountId);
         if (key) forgetScopedRecord(key);
     }
+    const scopeSuffix = buildScopedKey('', serverId, accountId);
+    if (scopeSuffix) forgetWarmCacheWhere(key => key.startsWith(FOUND_WARM_CACHE_PREFIX)
+        && key.slice(FOUND_WARM_CACHE_PREFIX.length).replace(/^[^:]+:[^:]*:/u, ':') === scopeSuffix);
 }
 
 /**
@@ -370,6 +374,10 @@ subscribeHomeCredentialMutations(event => {
             retireHomeHubLayoutWarmCache(previous.serverId, previous.accountId);
             forgetSessionListQueryWarmCache(previous.serverId, previous.accountId);
         }
+        return;
+    }
+    if (isWebRuntime() && event.removedAccountId) {
+        forgetAccountWarmCache(event.serverId, event.removedAccountId);
         return;
     }
     retireHomeHubLayoutWarmCache(event.serverId);
@@ -588,7 +596,7 @@ export type FoundCacheEntryV1 = z.infer<typeof FoundCacheEntryV1Schema>;
 const foundCacheListeners = new Map<string | null, Set<() => void>>();
 function foundCacheKey(serverId: string | null | undefined, accountId: string | null | undefined,
     kind: FoundCacheEntryV1['kind'], machineId: string) {
-    return buildScopedKey(`found-warm-cache-v1:${kind}:${encodeURIComponent(machineId)}`, serverId, accountId);
+    return buildScopedKey(`${FOUND_WARM_CACHE_PREFIX}${kind}:${encodeURIComponent(machineId)}`, serverId, accountId);
 }
 export function loadFoundWarmCacheEntry(serverId: string | null | undefined, accountId: string | null | undefined,
     kind: FoundCacheEntryV1['kind'], machineId: string): FoundCacheEntryV1 | null {

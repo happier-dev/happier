@@ -800,7 +800,7 @@ cursor through `warmCachePersistence`, written by `syncArtifacts.ts`. It uses th
 incumbent encrypted native MMKV store; web and Tauri retain the existing plaintext
 browser-cache policy, where credentials already live in local storage. Home,
 Account and a digest of the current credential identity and content material bind the cache;
-sign-out removes that Home's inventory. It contains opened headers and structural
+sign-out removes that Account's inventory. It contains opened headers and structural
 row metadata, never bodies, content keys, key envelopes or private revision provenance.
 Hydration publishes last-known rows without complete/current coverage. The writer
 captures the existing Account cursor as its read frontier and revalidates changed
