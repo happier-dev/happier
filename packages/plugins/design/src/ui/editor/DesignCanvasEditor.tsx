@@ -201,6 +201,14 @@ export type DesignEditorAgent = Readonly<{
 
 export type DesignChipAnchor = Readonly<{ x: number; y: number; width: number; height: number }>;
 
+type SavedMarkupScene = Readonly<{
+  work: DesignWorkV1;
+  repoTokenModes?: readonly DesignTokenModeV1[];
+  rasterMedia?: Pick<Parameters<typeof rasterizeMountedDesignFrame>[1], 'assets' | 'fontFaces'>;
+  title: string;
+  revision: DesignMarkupImage['revision'];
+}>;
+
 export type DesignCanvasEditorProps = Readonly<{
   work: DesignWorkV1;
   repoTokenModes?: readonly DesignTokenModeV1[];
@@ -258,7 +266,8 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Markup drawn on the design, in design pixels, with the person's note. */
   markupDraftDevice?: DesignDraftDevice;
   onSettleMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) => Promise<DesignMarkupApprovalObservation>;
-  onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string, image: DesignMarkupImage) => Promise<DesignHandoff>;
+  onSendMarkup?: (strokes: readonly DesignMarkupStroke[], note: string,
+    capture: (scene: SavedMarkupScene) => Promise<DesignMarkupImage>) => Promise<DesignHandoff>;
   history?: DesignHistoryActions;
   /** Write a mode's tokens (`tokens/set`); token values are editable only when present. */
   onSetTokens?: (modeId: string, tokens: Readonly<Record<string, string>>) => void;
@@ -1764,14 +1773,21 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         if (markupSending || markupApprovalPending) return;
         setMarkupSending(true);
         try {
-          if (exportRevision === undefined) throw new Error(say('plugins.design.ui.theWorkRevisionIsUnavailable', 'This version is unavailable. Reopen this design before sending.'));
-          const captured = await rasterizeMountedDesignMarkup(document, placements.map(placement => {
-            const frame = work.frames[placement.frameId]!;
-            return { x: placement.x, y: placement.y, frameId: placement.frameId, title: placement.title, frameRevision: frame.frameRevision,
-              scene: { frame, viewport: placement.viewport, tokens: tokensForFrame(frame.modeId), ...props.rasterMedia } };
-          }), strokes.map(stroke => ({ ...stroke, color: stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color })));
-          const result = await sendMarkup(strokes, markNote, { frames: captured.frames, title: props.title, revision: exportRevision,
-            pngBase64: encodeBase64(new Uint8Array(await captured.blob.arrayBuffer()), 'base64') });
+          const result = await sendMarkup(strokes, markNote, async saved => {
+            const modes = projectDesignSceneTokenModes(saved.work, saved.repoTokenModes);
+            const baseMode = designDefaultModeId(saved.work, props.appearance);
+            const inherited = resolveDesignSceneTokens(undefined, saved.repoTokenModes);
+            const captured = await rasterizeMountedDesignMarkup(document, placements.flatMap(placement => {
+              const frame = saved.work.frames[placement.frameId];
+              if (!frame) return [];
+              const modeId = resolveDesignFrameModeId(frame.modeId, modeOverride, baseMode);
+              const tokens = modes.find(mode => mode.id === modeId)?.tokens ?? inherited ?? {};
+              return [{ x: placement.x, y: placement.y, frameId: placement.frameId, title: placement.title, frameRevision: frame.frameRevision,
+                scene: { frame, viewport: placement.viewport, tokens, ...saved.rasterMedia } }];
+            }), strokes.map(stroke => ({ ...stroke, color: stroke.color ?? DEFAULT_DESIGN_MARKUP_STYLE.color })));
+            return { frames: captured.frames, title: saved.title, revision: saved.revision,
+              pngBase64: encodeBase64(new Uint8Array(await captured.blob.arrayBuffer()), 'base64') };
+          });
           markupDrafts.recordHandoff(markupScene, result);
         } catch (error) {
           markupDrafts.edit(markupScene, { set: { failure: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) } });

@@ -10,11 +10,12 @@ import { designFramePlacements } from './editor/designWorkProjection.js';
 import type { ActionExecuteResult } from '@happier-dev/plugin-sdk/actions';
 import { readDesignHandoff } from './designMessages.js';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { DesignLayerEditBatchV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 
 // Action transport and the browser's image decoder/encoder are genuine boundaries.
 // Real Work parsing, page placement, SVG compilation and Draw interaction remain live.
 describe('Draw → Send', () => {
-  it.each(['handoff', 'rejected', 'canceled', 'executed', 'legacy'] as const)('keeps Draw until Clear through Studio reopen and %s', async decision => {
+  it.each(['handoff', 'saved edit', 'peer frame insert', 'rejected', 'canceled', 'executed', 'legacy'] as const)('keeps Draw until Clear through Studio reopen and %s', async decision => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const host = document.createElement('div');
     document.body.append(host);
@@ -27,6 +28,9 @@ describe('Draw → Send', () => {
     work.frames.checkout = { ...work.frames.checkout!, modeId: 'dark' };
     const opened: DesignArtifactEditorOpened = { artifactId: 'work-markup', revision: { headerVersion: 1, bodyVersion: 7 },
       title: 'Pricing review', work, canEdit: true };
+    const peerInsert = decision === 'peer frame insert';
+    const pendingEdit = decision === 'saved edit' || peerInsert;
+    let head = opened;
     const image = HTMLImageElement.prototype as { decode?: () => Promise<void> };
     const previousDecode = image.decode;
     image.decode = async () => undefined;
@@ -40,6 +44,8 @@ describe('Draw → Send', () => {
       done(Object.assign(new Blob([png], { type: mime }), { arrayBuffer: async () => png.buffer }));
     });
     const requests: unknown[] = [];
+    const commit = Promise.withResolvers<void>();
+    const editStarted = vi.fn();
     const onStatus = vi.fn<(message: string) => void>();
     const existing = { serverId: 'home', sessionId: 'existing' };
     let redesignSessionId: string | undefined;
@@ -78,12 +84,26 @@ describe('Draw → Send', () => {
     };
     const mount = async () => {
       await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
-        opened, reopen: async () => opened, onStatus, waitForMarkupApproval,
+        opened, reopen: async () => head, onStatus, waitForMarkupApproval,
         hostApi: { deviceState, openSideChat: async () => { throw new Error('Unexpected Side Chat'); },
           publishCurrentUiContext() {},
           watchCurrentUiAction: async () => ({ dispose() {} }) },
         async executeAction(id, value) {
           if (id === 'discussion.list') return { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
+          if (id === DESIGN_ACTION_IDS.edit && pendingEdit) {
+            editStarted(value);
+            await commit.promise;
+            const revision = { headerVersion: 1, bodyVersion: 8 };
+            if (peerInsert) {
+              const next = editDesignWorkLayers(work, 'pricing-page',
+                DesignLayerEditBatchV1Schema.parse((value as { operations: unknown }).operations), 8).work;
+              next.nodes.pricing = { ...next.nodes.pricing!, children: ['peer-page', ...next.nodes.pricing!.children] };
+              next.nodes['peer-page'] = { kind: 'frame', title: 'Peer page', children: [] };
+              next.frames['peer-page'] = { ...next.frames.connect!, frameId: 'peer-page' };
+              head = { ...opened, work: next, revision };
+            }
+            return { artifactId: 'work-markup', revision, frameRevision: 8, rebased: peerInsert };
+          }
           if (id === DESIGN_ACTION_IDS.settings) return { preferences: { redesignSessionId } };
           if (id === 'session.input.handoff') {
             requests.push(value);
@@ -106,6 +126,16 @@ describe('Draw → Send', () => {
     };
     try {
       await mount();
+      if (pendingEdit) {
+        const heading = host.querySelector('[data-dce-placement]')?.shadowRoot?.querySelector('h1')!;
+        await act(async () => {
+          heading.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+          expect(heading.getAttribute('contenteditable')).toBe('plaintext-only');
+          heading.textContent = 'Saved pricing headline';
+          heading.dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(editStarted).toHaveBeenCalledOnce();
+      }
       await act(async () => button('Draw')!.click());
       const svg = host.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
       Object.defineProperty(svg, 'setPointerCapture', { configurable: true, value: () => {} });
@@ -116,7 +146,7 @@ describe('Draw → Send', () => {
       const transform = svg.querySelector('g')!.getAttribute('transform')!;
       const camera = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(transform)!;
       const [tx, ty, zoom] = camera.slice(1).map(Number) as [number, number, number];
-      if (decision === 'handoff') {
+      if (decision === 'handoff' || pendingEdit) {
         await act(async () => {
           for (const [type, wx, wy] of [['pointerdown', first.x + 10, first.y + 20],
             ['pointermove', second.x + 80, second.y + 60], ['pointerup', second.x + 80, second.y + 60]] as const) {
@@ -140,6 +170,26 @@ describe('Draw → Send', () => {
         await act(async () => page('Pricing').click());
         expect(host.querySelector('.dce-markbar input')).toHaveProperty('value', 'Give this more room');
         await act(async () => drawHandoff()!.click());
+        if (pendingEdit) {
+          expect.soft(drawn).toHaveLength(0);
+          expect.soft(requests).toHaveLength(0);
+          await act(async () => commit.resolve());
+          await vi.waitFor(() => expect(requests).toHaveLength(1));
+          expect(requests[0]).toMatchObject({
+            defaults: { destination: { seed: { currentUiContext: { detail: { revision: 8,
+              frames: expect.arrayContaining([expect.objectContaining({ frameId: first.frameId, frameRevision: 8 }),
+                expect.objectContaining({ frameId: second.frameId })]),
+            } } } } },
+            input: { mediaSource: { name: expect.stringMatching(/^Pricing review .* revision 8\.png$/u) } },
+          });
+          expect(requests[0]).not.toMatchObject({
+            defaults: { destination: { seed: { currentUiContext: { detail: {
+              frames: expect.arrayContaining([expect.objectContaining({ frameId: 'peer-page' })]),
+            } } } } },
+          });
+          expect(decodeURIComponent(drawn[0]!.src)).toContain('Saved pricing headline');
+          return;
+        }
         await vi.waitFor(() => expect(requests).toHaveLength(1));
         expect(SessionInputHandoffInputV1Schema.safeParse(requests[0]).success).toBe(true);
         expect(requests[0]).toMatchObject({ defaults: { destination: { kind: 'new', seed: { currentUiContext: { entity: { reference: { artifactId: 'work-markup' } },

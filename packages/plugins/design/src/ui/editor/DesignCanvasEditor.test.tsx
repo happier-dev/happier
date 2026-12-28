@@ -307,7 +307,12 @@ describe('DesignCanvasEditor', () => {
     const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done, mime) => {
       done(Object.assign(new Blob([png], { type: mime }), { arrayBuffer: async () => png.buffer }));
     });
-    const onSendMarkup = vi.fn<NonNullable<DesignCanvasEditorProps['onSendMarkup']>>(async () => ({ delivered: false, outcome: 'Keep this draft' }));
+    let capturedFrames: readonly string[] = [];
+    const onSendMarkup = vi.fn<NonNullable<DesignCanvasEditorProps['onSendMarkup']>>(async (_strokes, _note, capture) => {
+      const result = await capture({ work, title: 'Pricing', revision: 9 });
+      capturedFrames = result.frames.map(frame => frame.frameId);
+      return { delivered: false, outcome: 'Keep this draft' };
+    });
     const editor = await mount({ work, chrome: 'details', showLevels: true, exportRevision: 9, onSendMarkup,
       focusNodeId: 'payment-error-card-declined-v1', initialSelection: null });
     const pointer = (type: string, wx: number, wy: number) => {
@@ -338,7 +343,7 @@ describe('DesignCanvasEditor', () => {
       });
       await act(async () => editor.button('Tell the agent')!.click());
       expect(onSendMarkup).toHaveBeenCalledOnce();
-      expect(onSendMarkup.mock.calls[0]?.[2].frames.map(frame => frame.frameId)).toEqual(['welcome']);
+      expect(capturedFrames).toEqual(['welcome']);
       expect(renderedSvg).toContain('Welcome');
       expect(renderedSvg).not.toContain('Try again');
     } finally {

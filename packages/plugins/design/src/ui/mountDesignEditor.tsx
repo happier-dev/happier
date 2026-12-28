@@ -3330,7 +3330,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       ? { ref: repo.ref, repoSaveBasis: repo.basis }
       : { ref: savedArtifact!.ref, revision: savedArtifact!.revision };
     return {
-      basis: mutationBasis(), artifact: savedArtifact, work: committed, exportTarget,
+      basis: mutationBasis(), artifact: savedArtifact, work: committed, title, exportTarget,
       scene: {
         work: work === committed ? displayWork : projectWork(committed), repoTokenModes,
         rasterMedia: media ? { assets: media.assets, fontFaces: media.fontFaces } : undefined,
@@ -3382,12 +3382,18 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   /** Draw → Send: the note and the marked areas go to the Session this is open in, else to the one the person set. */
-  async function sendMarkup(...[strokes, note, image]: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onSendMarkup']>>) {
+  async function sendMarkup(...[strokes, note, capture]: Parameters<NonNullable<Parameters<typeof DesignCanvasEditor>[0]['onSendMarkup']>>) {
+    const saved = await savedWork();
+    if (!saved) throw new Error(say('plugins.design.ui.theWorkRevisionIsUnavailable', 'This version is unavailable. Reopen this design before sending.'));
+    const target = saved.exportTarget;
+    const image = await capture({ ...saved.scene, title: saved.title,
+      revision: 'revision' in target ? target.revision.bodyVersion : target.repoSaveBasis });
+    input.signal.throwIfAborted();
     const settings = input.sessionId ? undefined : await input.executeAction(DESIGN_ACTION_IDS.settings, {}, options);
     input.signal.throwIfAborted();
     const redesignSessionId = input.sessionId
       ?? DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined).redesignSessionId;
-    const handoff = designMarkupHandoff({ title: image.title, artifactId: recordId, reference: workRef, note, strokes, image, redesignSessionId });
+    const handoff = designMarkupHandoff({ title: saved.title, artifactId: recordId, reference: workRef, note, strokes, image, redesignSessionId });
     let result: DesignHandoff;
     try {
       result = readDesignHandoff(await input.executeAction(handoff.actionId, handoff.input, options));
