@@ -19,7 +19,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ActionOperationSudoQuestion } from '@/components/inbox/actionOperations/ActionOperationSudoQuestion';
 import { AgentIsolationEffectsGroup } from '@/components/inbox/actionOperations/agentIsolationEffects';
-import { requestActionOperationStop } from '@/components/inbox/actionOperations/requestActionOperationStop';
 import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
@@ -117,10 +116,14 @@ export function useSeparateUsersChange(
   // Until the password is accepted nothing has changed, so the person can still take the change back.
   const withdrawable = question && asking?.snapshot.cancellation === 'supported' ? asking : null;
   const stop = useActionOperationStopControl(withdrawable);
-  const left = React.useRef(withdrawable);
-  left.current = withdrawable;
-  // Leaving the review (its Close) is the same as Cancel: a question nobody can see is not left waiting.
-  React.useEffect(() => () => { if (left.current) void requestActionOperationStop(left.current).catch(() => {}); }, []);
+  const applyController = React.useRef<AbortController | null>(null);
+  const attendedQuestion = React.useRef(question);
+  attendedQuestion.current = question;
+  // Close withdraws a password request through the Apply that opened it.
+  // After admission the Machine owns the setup and finishes it.
+  React.useEffect(() => () => {
+    if (attendedQuestion.current) applyController.current?.abort();
+  }, []);
 
   const review = React.useCallback(async () => {
     lifetime.current?.abort();
@@ -158,6 +161,8 @@ export function useSeparateUsersChange(
   const apply = React.useCallback(
     async (preview: ReadyPreview) => {
       const requestId = randomUUID();
+      const controller = new AbortController();
+      applyController.current = controller;
       setPhase({ kind: 'applying', preview, requestId });
       // Confirmation admits finite setup. Its own policy publication can
       // retire this offer while the Machine still owns the operation.
@@ -165,8 +170,10 @@ export function useSeparateUsersChange(
         ? t('machines.sharing.fallback.failed')
         : t('machineDetailPage.security.admin.agentsRunAsFailed');
       const result = await guestExecution
-        .applySeparateUsers(preview, undefined, target, requestId)
+        .applySeparateUsers(preview, controller.signal, target, requestId)
         .catch(() => null);
+      if (applyController.current === controller) applyController.current = null;
+      if (controller.signal.aborted) return;
       if (!result?.ok) {
         setPhase({ kind: 'settled', tone: 'error', message: resolveActionExecutionErrorMessage(result, failed) });
         return;
