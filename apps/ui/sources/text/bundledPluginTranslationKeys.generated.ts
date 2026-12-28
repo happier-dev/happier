@@ -8882,6 +8882,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.crawl'
     | 'plugins.seo.ui.crawl2'
     | 'plugins.seo.ui.crawlAfterEachDeploy'
+    | 'plugins.seo.ui.crawlAllowed'
     | 'plugins.seo.ui.crawlComparisonCouldNotBe'
     | 'plugins.seo.ui.crawlEvidenceForRedirectSuggestions'
     | 'plugins.seo.ui.crawlFailed'
@@ -8925,6 +8926,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.deployWithCriticalIssues'
     | 'plugins.seo.ui.deploymentEnvironment'
     | 'plugins.seo.ui.desktop'
+    | 'plugins.seo.ui.desktopCrawler'
     | 'plugins.seo.ui.details'
     | 'plugins.seo.ui.device'
     | 'plugins.seo.ui.difficulty'
@@ -8950,6 +8952,13 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.experimental'
     | 'plugins.seo.ui.fallsBackToSummary'
     | 'plugins.seo.ui.fetchAPageWhenSomeone'
+    | 'plugins.seo.ui.fetchClientError'
+    | 'plugins.seo.ui.fetchForbidden'
+    | 'plugins.seo.ui.fetchInternalCrawlError'
+    | 'plugins.seo.ui.fetchNeedsAuthentication'
+    | 'plugins.seo.ui.fetchRedirectError'
+    | 'plugins.seo.ui.fetchServerError'
+    | 'plugins.seo.ui.fetchedSuccessfully'
     | 'plugins.seo.ui.finalDataThrough'
     | 'plugins.seo.ui.finalSearchConsoleDataIs'
     | 'plugins.seo.ui.findBrokenBacklinks'
@@ -9005,6 +9014,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.indexable'
     | 'plugins.seo.ui.indexablePagesInYourSitemap'
     | 'plugins.seo.ui.indexing'
+    | 'plugins.seo.ui.indexingAllowed'
+    | 'plugins.seo.ui.indexingBlockedByHttpHeader'
+    | 'plugins.seo.ui.indexingBlockedByMetaTag'
     | 'plugins.seo.ui.indexnowAfterEachDeploy'
     | 'plugins.seo.ui.indexnowIsOffForThis'
     | 'plugins.seo.ui.indexnowKey'
@@ -9015,6 +9027,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.install2'
     | 'plugins.seo.ui.installed'
     | 'plugins.seo.ui.installed2'
+    | 'plugins.seo.ui.invalidInspectionUrl'
     | 'plugins.seo.ui.investigateAndDraftFixPr'
     | 'plugins.seo.ui.issue'
     | 'plugins.seo.ui.itsHomeMachine'
@@ -9064,6 +9077,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.missing'
     | 'plugins.seo.ui.mo'
     | 'plugins.seo.ui.mobile'
+    | 'plugins.seo.ui.mobileCrawler'
     | 'plugins.seo.ui.modelTraining'
     | 'plugins.seo.ui.monthlyOnTheFirst'
     | 'plugins.seo.ui.monthlySearches'
@@ -9165,6 +9179,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.pageDetailComparedFromBoth'
     | 'plugins.seo.ui.pageDetailForThisOlder'
     | 'plugins.seo.ui.pageFetch'
+    | 'plugins.seo.ui.pageNotFound'
     | 'plugins.seo.ui.pageShareImage'
     | 'plugins.seo.ui.pageViews'
     | 'plugins.seo.ui.pages'
@@ -9308,6 +9323,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.seo.ui.socialPost'
     | 'plugins.seo.ui.socialReferrals'
     | 'plugins.seo.ui.socialReferralsByPost'
+    | 'plugins.seo.ui.soft404'
     | 'plugins.seo.ui.somePlaybooksCouldNotBe'
     | 'plugins.seo.ui.speed'
     | 'plugins.seo.ui.speedHistoryCouldNotBe'
@@ -9560,14 +9576,19 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.previewLinks'
     | 'plugins.social.compose.previewUnavailable'
     | 'plugins.social.compose.project'
+    | 'plugins.social.compose.project.add'
     | 'plugins.social.compose.project.cloudDescription'
     | 'plugins.social.compose.project.description'
+    | 'plugins.social.compose.project.loading'
     | 'plugins.social.compose.project.prepare'
+    | 'plugins.social.compose.project.readFailed'
     | 'plugins.social.compose.publicLink'
     | 'plugins.social.compose.publicLink.field'
     | 'plugins.social.compose.publicLinks'
     | 'plugins.social.compose.published'
     | 'plugins.social.compose.reconnect'
+    | 'plugins.social.compose.refused.many'
+    | 'plugins.social.compose.refused.one'
     | 'plugins.social.compose.removeMedia'
     | 'plugins.social.compose.removed'
     | 'plugins.social.compose.retry'
@@ -9575,6 +9596,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.retryOne'
     | 'plugins.social.compose.schedule'
     | 'plugins.social.compose.scheduleOne'
+    | 'plugins.social.compose.schedulePrompt'
     | 'plugins.social.compose.scheduled'
     | 'plugins.social.compose.site.add'
     | 'plugins.social.compose.site.empty'
@@ -9590,6 +9612,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.compose.when.now'
     | 'plugins.social.compose.when.schedule'
     | 'plugins.social.description'
+    | 'plugins.social.detail.failed.reason'
     | 'plugins.social.detail.partial'
     | 'plugins.social.detail.partial.description'
     | 'plugins.social.detail.partial.part'
@@ -20730,6 +20753,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.crawl",
   "plugins.seo.ui.crawl2",
   "plugins.seo.ui.crawlAfterEachDeploy",
+  "plugins.seo.ui.crawlAllowed",
   "plugins.seo.ui.crawlComparisonCouldNotBe",
   "plugins.seo.ui.crawlEvidenceForRedirectSuggestions",
   "plugins.seo.ui.crawlFailed",
@@ -20773,6 +20797,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.deployWithCriticalIssues",
   "plugins.seo.ui.deploymentEnvironment",
   "plugins.seo.ui.desktop",
+  "plugins.seo.ui.desktopCrawler",
   "plugins.seo.ui.details",
   "plugins.seo.ui.device",
   "plugins.seo.ui.difficulty",
@@ -20798,6 +20823,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.experimental",
   "plugins.seo.ui.fallsBackToSummary",
   "plugins.seo.ui.fetchAPageWhenSomeone",
+  "plugins.seo.ui.fetchClientError",
+  "plugins.seo.ui.fetchForbidden",
+  "plugins.seo.ui.fetchInternalCrawlError",
+  "plugins.seo.ui.fetchNeedsAuthentication",
+  "plugins.seo.ui.fetchRedirectError",
+  "plugins.seo.ui.fetchServerError",
+  "plugins.seo.ui.fetchedSuccessfully",
   "plugins.seo.ui.finalDataThrough",
   "plugins.seo.ui.finalSearchConsoleDataIs",
   "plugins.seo.ui.findBrokenBacklinks",
@@ -20853,6 +20885,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.indexable",
   "plugins.seo.ui.indexablePagesInYourSitemap",
   "plugins.seo.ui.indexing",
+  "plugins.seo.ui.indexingAllowed",
+  "plugins.seo.ui.indexingBlockedByHttpHeader",
+  "plugins.seo.ui.indexingBlockedByMetaTag",
   "plugins.seo.ui.indexnowAfterEachDeploy",
   "plugins.seo.ui.indexnowIsOffForThis",
   "plugins.seo.ui.indexnowKey",
@@ -20863,6 +20898,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.install2",
   "plugins.seo.ui.installed",
   "plugins.seo.ui.installed2",
+  "plugins.seo.ui.invalidInspectionUrl",
   "plugins.seo.ui.investigateAndDraftFixPr",
   "plugins.seo.ui.issue",
   "plugins.seo.ui.itsHomeMachine",
@@ -20912,6 +20948,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.missing",
   "plugins.seo.ui.mo",
   "plugins.seo.ui.mobile",
+  "plugins.seo.ui.mobileCrawler",
   "plugins.seo.ui.modelTraining",
   "plugins.seo.ui.monthlyOnTheFirst",
   "plugins.seo.ui.monthlySearches",
@@ -21013,6 +21050,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.pageDetailComparedFromBoth",
   "plugins.seo.ui.pageDetailForThisOlder",
   "plugins.seo.ui.pageFetch",
+  "plugins.seo.ui.pageNotFound",
   "plugins.seo.ui.pageShareImage",
   "plugins.seo.ui.pageViews",
   "plugins.seo.ui.pages",
@@ -21156,6 +21194,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.seo.ui.socialPost",
   "plugins.seo.ui.socialReferrals",
   "plugins.seo.ui.socialReferralsByPost",
+  "plugins.seo.ui.soft404",
   "plugins.seo.ui.somePlaybooksCouldNotBe",
   "plugins.seo.ui.speed",
   "plugins.seo.ui.speedHistoryCouldNotBe",
@@ -21408,14 +21447,19 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.previewLinks",
   "plugins.social.compose.previewUnavailable",
   "plugins.social.compose.project",
+  "plugins.social.compose.project.add",
   "plugins.social.compose.project.cloudDescription",
   "plugins.social.compose.project.description",
+  "plugins.social.compose.project.loading",
   "plugins.social.compose.project.prepare",
+  "plugins.social.compose.project.readFailed",
   "plugins.social.compose.publicLink",
   "plugins.social.compose.publicLink.field",
   "plugins.social.compose.publicLinks",
   "plugins.social.compose.published",
   "plugins.social.compose.reconnect",
+  "plugins.social.compose.refused.many",
+  "plugins.social.compose.refused.one",
   "plugins.social.compose.removeMedia",
   "plugins.social.compose.removed",
   "plugins.social.compose.retry",
@@ -21423,6 +21467,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.retryOne",
   "plugins.social.compose.schedule",
   "plugins.social.compose.scheduleOne",
+  "plugins.social.compose.schedulePrompt",
   "plugins.social.compose.scheduled",
   "plugins.social.compose.site.add",
   "plugins.social.compose.site.empty",
@@ -21438,6 +21483,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.compose.when.now",
   "plugins.social.compose.when.schedule",
   "plugins.social.description",
+  "plugins.social.detail.failed.reason",
   "plugins.social.detail.partial",
   "plugins.social.detail.partial.description",
   "plugins.social.detail.partial.part",
