@@ -1,4 +1,3 @@
-import { AccountErasureReviewV1Schema } from '../auth/accountErasureReviewBindingV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { SessionGoalControlFailureV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
@@ -8,8 +7,9 @@ import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/inte
 import { isRpcError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { ActionErrorClassV1Schema, readActionErrorCodeV1, type ActionErrorClassV1 } from './actionErrorClassV1.js';
 import { isPluginError } from '../plugins/errorPredicate.js';
-import { ApprovalProfileResolutionV1Schema } from './approvalProfileIdV1.js';
-import { BrowserReviewedFormV1Schema } from '../browser/automation/reviewedForm.js';
+import { ActionApprovalRequestCreatedResultSchema } from './actionApprovalRequestCreatedResultV1.js';
+export { ActionApprovalRequestCreatedResultSchema, ActionApprovalRequestCreatedResultProtocolSchema,
+  type ActionApprovalRequestCreatedResult } from './actionApprovalRequestCreatedResultV1.js';
 import { ActionOperationIdentifierV1Schema } from './operations/identifierV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { MachineSetupRetryV1Schema } from '../machines/setup/machineSetupOperationV1.js';
@@ -166,22 +166,6 @@ export const ActionOperationAcceptedResultSchema = lazyZodSchema(() => z.strictO
   machineId: z.string().check(z.trim(), z.minLength(1)),
 }));
 export type ActionOperationAcceptedResult = z.infer<typeof ActionOperationAcceptedResultSchema>;
-
-/** A policy-deferred Action has not failed or executed; the present user owns the next step. */
-export const ActionApprovalRequestCreatedResultSchema = lazyZodSchema(() => z.strictObject({
-  approvalProfile: z.optional(ApprovalProfileResolutionV1Schema),
-  accountErasure: z.optional(AccountErasureReviewV1Schema),
-  /** The draft a Voice Browser submit is waiting on, as the page holds it. */
-  browserForm: z.optional(BrowserReviewedFormV1Schema),
-  kind: z.literal('approval_request_created'),
-  artifactId: z.string().check(z.trim(), z.minLength(1)),
-  actionId: z.string().check(z.trim(), z.minLength(1)),
-}));
-
-export type ActionApprovalRequestCreatedResult = Readonly<
-  z.infer<typeof ActionApprovalRequestCreatedResultSchema>
->;
-export const ActionApprovalRequestCreatedResultProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(ActionApprovalRequestCreatedResultSchema));
 
 /** Content-free diagnosis of a Home mutation whose acknowledgement was lost. */
 export const AccountActionHttpFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
