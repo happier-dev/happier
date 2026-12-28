@@ -24,6 +24,7 @@ beforeEach(() => {
 });
 
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit';
+import { DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR } from '@happier-dev/protocol/daemon/voiceInference';
 import type {
     DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
 import type {
@@ -42,6 +43,7 @@ import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailabi
 import { buildModelCatalogRows } from './panels/modelCatalog/buildModelCatalogRows';
 import {
     projectVoiceDaemonExecutionMachineReadinessFact,
+    projectVoiceDaemonModelReadinessFact,
     projectVoiceDaemonRuntimeReadinessFact,
     resolveVoiceDaemonDirectRouteAvailability,
     resolveVoiceDaemonHeavyAudioReadiness,
@@ -144,6 +146,19 @@ function modelStatus(
 }
 
 describe('resolveVoiceProviderLocalAvailability', () => {
+    it('offers installation again when a compatible speech pack download was stopped', () => {
+        const status = modelStatus('tts_sherpa', {
+            installState: 'error',
+            runtimeState: undefined,
+            lastError: DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR,
+        });
+        const availability = resolveVoiceDaemonModelKindAvailabilityFromCatalogState({
+            statuses: [status], loading: false, errorCode: null, kind: 'tts_sherpa', selectedPackId: status.packId,
+        });
+        expect(availability.runtimeState).toBe('available');
+        expect(projectVoiceDaemonModelReadinessFact(availability)).toBe('missing');
+    });
+
     it('agrees with the model picker about an installed streaming plugin pack', () => {
         const status = modelStatus('stt_sherpa', {
             packId: 'example.speech/recognizer', model: 'Plugin Recognizer',

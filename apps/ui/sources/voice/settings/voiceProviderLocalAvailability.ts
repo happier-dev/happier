@@ -6,8 +6,10 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { getDefaultModelPackId, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { resolveMachineRpcRelayFallbackDecision, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
-import type {
-    DaemonVoiceInferenceModelStatus} from '@happier-dev/protocol/daemon/voiceInference';
+import {
+    DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR,
+    type DaemonVoiceInferenceModelStatus,
+} from '@happier-dev/protocol/daemon/voiceInference';
 import type {
     FeaturesResponse} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import type {
@@ -279,7 +281,7 @@ function resolveModelStateForStatus(status: DaemonVoiceInferenceModelStatus | nu
         return 'installing';
     }
     if (status.installState === 'error') {
-        return 'error';
+        return status.lastError === DAEMON_VOICE_INFERENCE_INSTALL_CANCELLED_ERROR ? 'missing' : 'error';
     }
     return 'ready';
 }
