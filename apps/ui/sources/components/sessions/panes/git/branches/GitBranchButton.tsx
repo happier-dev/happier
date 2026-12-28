@@ -15,7 +15,7 @@ import { scmStatusSync } from '@/scm/scmStatusSync';
 import { sessionScmBranchCheckout, sessionScmBranchCreate, sessionScmStashCreate } from '@/sync/ops';
 import { storage, useSetting } from '@/sync/domains/state/storage';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
-import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionMachineDisplayTarget, useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
@@ -71,6 +71,8 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
     const snapshot = props.snapshot;
     const currentBranch = snapshot?.branch.detached ? null : (snapshot?.branch.head ?? null);
     const machineTarget = useSessionMachineTarget(props.sessionId, props.serverId);
+    const displayTarget = useSessionMachineDisplayTarget(props.sessionId, props.serverId);
+    const draftTarget = machineTarget ?? displayTarget;
     const legacyServerId = usePreferredServerIdForSession(
         { sessionId: props.sessionId },
         props.serverId === undefined,
@@ -78,14 +80,14 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
     const targetServerId = props.serverId ?? legacyServerId;
     const repoPath = machineTarget?.basePath ?? snapshot?.repo.rootPath ?? null;
     const shouldContinue = useMountedShouldContinue();
-    const currentTargetRef = React.useRef({ sessionId: props.sessionId, machineTarget, targetServerId });
-    currentTargetRef.current = { sessionId: props.sessionId, machineTarget, targetServerId };
+    const currentTargetRef = React.useRef({ sessionId: props.sessionId, draftTarget, targetServerId });
+    currentTargetRef.current = { sessionId: props.sessionId, draftTarget, targetServerId };
     const isCurrentDraftTarget = React.useCallback(() => shouldContinue()
         && currentTargetRef.current.sessionId === props.sessionId
         && currentTargetRef.current.targetServerId === targetServerId
-        && currentTargetRef.current.machineTarget?.machineId === machineTarget?.machineId
-        && currentTargetRef.current.machineTarget?.basePath === machineTarget?.basePath,
-    [machineTarget?.basePath, machineTarget?.machineId, props.sessionId, shouldContinue, targetServerId]);
+        && currentTargetRef.current.draftTarget?.machineId === draftTarget?.machineId
+        && currentTargetRef.current.draftTarget?.basePath === draftTarget?.basePath,
+    [draftTarget?.basePath, draftTarget?.machineId, props.sessionId, shouldContinue, targetServerId]);
 
     const branchSwitchSetting = normalizeBranchSwitchSetting(useSetting('scmUncommittedChangesStrategy'));
     const askBeforeOverwrite = useSetting('scmAskBeforeOverwritingBranchStash') !== false;
@@ -154,15 +156,15 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
         const lifetime = preparedLifetime ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime) return;
         openSessionAuthoringSeed({
-            seed: { ...(machineTarget?.machineId ? { placement: { kind: 'exactTarget' as const, serverId: targetServerId || lifetime.scope.serverId, machineId: machineTarget.machineId, ...(directory ? { directory } : {}) } } : directory ? { placement: { kind: 'currentTarget' as const, directory } } : {}) },
+            seed: { ...(draftTarget?.machineId ? { placement: { kind: 'exactTarget' as const, serverId: targetServerId || lifetime.scope.serverId, machineId: draftTarget.machineId, ...(directory ? { directory } : {}) } } : directory ? { placement: { kind: 'currentTarget' as const, directory } } : {}) },
             scope: lifetime.scope,
             isCurrent: () => lifetime.isCurrent() && isCurrentDraftTarget(),
             navigateToNewSession: ({ draftId }) => router.push({
                 pathname: '/new', params: buildNewSessionLaunchRouteParams({ draftId,
-                    ...(!machineTarget?.machineId ? { targetServerId } : {}) }),
+                    ...(!draftTarget?.machineId ? { targetServerId } : {}) }),
             }),
         });
-    }, [isCurrentDraftTarget, machineTarget?.machineId, router, targetServerId]);
+    }, [draftTarget?.machineId, isCurrentDraftTarget, router, targetServerId]);
 
     const readCachedBranches = React.useCallback(() => {
         return repoScmBranchService.readCachedBranchesForSession({
@@ -397,7 +399,7 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
         await scmStatusSync.invalidateFromMutationAndAwait(props.sessionId, props.serverId);
     }, [canCreateWorktrees, closeMenu, machineTarget, props.sessionId, props.serverId, targetServerId]);
 
-    const directoryFallback = machineTarget?.basePath ?? snapshot?.repo.rootPath ?? '.';
+    const directoryFallback = draftTarget?.basePath ?? snapshot?.repo.rootPath ?? '.';
     const onOpenStashDetails = props.onOpenStashDetails;
 
     const onSelect = React.useCallback(async (itemId: string) => {
@@ -419,7 +421,7 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
             closeMenu,
             createWorktreeFromCurrentBranch,
             directoryFallback,
-            machineTarget: machineTarget ? { machineId: machineTarget.machineId, basePath: machineTarget.basePath } : null,
+            machineTarget: draftTarget,
             openNewSessionForDirectory,
             pruneWorktrees,
             removeWorktree,
@@ -430,7 +432,7 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
             targetServerId,
         });
     }, [
-        closeMenu, createWorktreeFromCurrentBranch, directoryFallback, keepChangesAside, machineTarget,
+        closeMenu, createWorktreeFromCurrentBranch, directoryFallback, draftTarget, keepChangesAside,
         onOpenStashDetails, openNewSessionForDirectory, pruneWorktrees, removeWorktree, router, switchBranch, targetServerId,
     ]);
 
