@@ -35,6 +35,21 @@ describe('extractFrontMatter', () => {
         expect(reattachFrontMatter(frontmatter, body)).toBe(raw);
     });
 
+    it('leaves a delimiter prefix inside a body line untouched', () => {
+        const raw = '---\ntitle: Checklist\n---not a delimiter';
+        const { frontmatter, body } = extractFrontMatter(raw);
+        expect(frontmatter).toBeNull();
+        expect(reattachFrontMatter(frontmatter, body)).toBe(raw);
+    });
+
+    it.each(['\n', '\r\n'])('separates the first body from an EOF header (%j)', (newline) => {
+        const raw = ['---', 'title: Checklist', '---'].join(newline);
+        const { frontmatter, body } = extractFrontMatter(raw);
+        expect(reattachFrontMatter(frontmatter, body)).toBe(raw);
+        expect(reattachFrontMatter(frontmatter, 'Pack gloves')).toBe(raw + newline + 'Pack gloves');
+        expect(reattachFrontMatter(frontmatter, newline + 'Pack gloves')).toBe(raw + newline + 'Pack gloves');
+    });
+
     it('reattach is a no-op when frontmatter is null', () => {
         expect(reattachFrontMatter(null, '# Body')).toBe('# Body');
     });
