@@ -31,7 +31,7 @@ import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useMemorySearchProvider } from '@/sync/domains/memory/useMemorySearchProvider';
 import { MemoryMachineChoice } from './MemoryMachineChoice';
 import { useMemoryOffline } from './useMemoryOffline';
-import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useServerScopedMachine, useSession } from '@/sync/store/hooks';
 import { getMachineDisplayName, getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
@@ -87,7 +87,7 @@ export function useMemorySearchPanelModel(props: Readonly<{
     normalized: string;
 }> {
     const { serverId } = props;
-    const accountScope = useActiveServerAccountScope();
+    const { binding: account } = useServerCredentialAccountScopeBinding(serverId);
     const scope = props.scope ?? GLOBAL_SCOPE;
     const scopeKey = JSON.stringify(scope);
     const stableScope = React.useMemo(() => scope, [scopeKey]);
@@ -98,7 +98,7 @@ export function useMemorySearchPanelModel(props: Readonly<{
     const [attempt, setAttempt] = React.useState(0);
     const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
     const normalized = query.trim();
-    const accountId = accountScope?.accountId ?? null;
+    const accountId = account?.scope.accountId ?? null;
     const machineId = target?.machineId ?? null;
     const targetServerId = target?.serverId ?? null;
     const contextKey = JSON.stringify([serverId, accountId, scopeKey,

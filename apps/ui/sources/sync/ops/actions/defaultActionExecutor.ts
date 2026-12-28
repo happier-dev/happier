@@ -6684,32 +6684,29 @@ function deferActionPort<T>(create: () => T): () => T {
       });
     },
 
-    daemonMemorySearch: async ({ machineId, query, serverId, signal }) => {
-      const accountLifetime = captureActiveServerAccountScopeLifetime();
+    daemonMemorySearch: ({ machineId, query, serverId, signal }) => withAccountLifetime(signal, async signal => {
+      const accountLifetime = accountContext?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
       if (!accountLifetime) {
         return { v: 1, ok: false, errorCode: 'memory_invalid_query', error: 'Account scope is unavailable.' };
       }
-      const exactServerId = String(serverId ?? accountLifetime.scope.serverId).trim();
-      if (!exactServerId || !areServerProfileIdentifiersEquivalent(exactServerId, accountLifetime.scope.serverId)) {
+      const { serverId: exactServerId, accountId } = accountLifetime.scope;
+      if (serverId != null && !areServerProfileIdentifiersEquivalent(serverId, exactServerId)) {
         return { v: 1, ok: false, errorCode: 'memory_invalid_query', error: 'Exact Account scope is unavailable.' };
       }
-      const authority = await captureMemorySearchSessionReadAuthority({
-        serverId: exactServerId,
-        accountId: accountLifetime.scope.accountId,
-      });
+      const authority = await captureMemorySearchSessionReadAuthority({ serverId: exactServerId, accountId });
       try {
         const result = await searchDaemonMemory({
           ...query,
           machineId,
           serverId: exactServerId,
-          accountId: accountLifetime.scope.accountId,
+          accountId,
           ...(signal ? { signal } : {}),
         });
         if (!result.ok) return result;
         return await authorizeMemorySearchResult({
           result,
           serverId: exactServerId,
-          accountId: accountLifetime.scope.accountId,
+          accountId,
           authority,
           accountLifetime,
           concurrencyLimit: readMemorySearchSessionHydrationConcurrencyLimit(),
@@ -6718,7 +6715,7 @@ function deferActionPort<T>(create: () => T): () => T {
       } finally {
         await releaseCompletedServerRequest(authority);
       }
-    },
+    }),
 
     daemonMemoryGetWindow: async ({ machineId, serverId, signal, ...request }) => {
       const accountLifetime = accountContext?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
