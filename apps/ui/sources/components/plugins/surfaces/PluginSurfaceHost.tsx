@@ -716,7 +716,7 @@ function DeclarativePluginSurfaceDocumentContent(
     if (inactivePlaceholder) {
         return claimedMachineNotice
             ? <SurfaceStateCard kind="unavailable" size="line" title={claimedMachineNotice.sentence}
-                accessibilitySemantics="status" action={claimedMachineNotice.action} />
+                accessibilitySemantics="status" action={claimedMachineNotice.action ?? undefined} />
             : props.renderInactiveDocument();
     }
     const documentSurfacePresentation = resolvePluginSurfaceStatePresentation({

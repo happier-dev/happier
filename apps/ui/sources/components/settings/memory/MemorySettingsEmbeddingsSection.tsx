@@ -283,7 +283,7 @@ export const MemorySettingsEmbeddingsSection = React.memo(function MemorySetting
                                 );
                                 if (!dimensions.success) {
                                     setInvalidDimensions(true);
-                                    return false;
+                                    return undefined;
                                 }
                                 setInvalidDimensions(false);
                                 return updateRemote({ dimensions: dimensions.data });
