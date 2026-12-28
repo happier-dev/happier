@@ -14,8 +14,9 @@ import { buildDeepSecCommand, DEEPSEC_REVIEW_PROJECT_ID, type DeepSecReviewMode,
 import { resolveDeepSecExecutable } from './executable.js';
 import { checkDeepSecReadiness, type DeepSecReadiness } from './readiness.js';
 import type { DeepSecProviderRoute } from '../providerBinding.js';
-import { normalizeSafeOutputPath, parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
-import { readDeepSecCoverage } from './tempFiles.js';
+import { normalizeSafeOutputPath, parseDeepSecExport, record, type DeepSecExportFinding } from './exportOutput.js';
+import { latestDeepSecAnalysis, readDeepSecCoverage, readDeepSecFileRecords } from './tempFiles.js';
+import { projectDeepSecRecordFindings } from './fileRecordFindings.js';
 import type { FileSystemService } from '@happier-dev/plugin-sdk/fs';
 
 import { deepSecAuditStatePath, openDeepSecAuditState, selectDeepSecAuditFiles } from './auditState.js';
@@ -60,6 +61,7 @@ export type DeepSecReviewRunResult = Readonly<{
   incompletePaths?: readonly string[];
   scannedFileHashes?: ReadonlyMap<string, string>;
   auditReuse?: Readonly<{ retained: number; previous: 'available' | 'missing' | 'unavailable' }>;
+  restoredPaths?: ReadonlySet<string>;
   limitedCoverage?: Readonly<{ reviewed: number; total: number }>;
 }> & (
   | Readonly<{
@@ -123,8 +125,10 @@ export type RunDeepSecReviewParams = Readonly<{
     agentCli?: 'claude' | 'codex' | 'both' | null;
   }>;
   signal?: AbortSignal;
+  invocationSignal?: AbortSignal;
   observeUsage?: (event: DeepSecUsageEvent) => void;
   onProgress?: (label: string) => void;
+  onFindings?: (entries: readonly DeepSecExportFinding[], hashes: ReadonlyMap<string, string>) => Promise<void>;
   /** Report cleanup separately so it cannot replace the review result. */
   onCleanupFailure?: () => void;
 }>;
@@ -166,6 +170,7 @@ const PROCESS_PROJECT = /^(?:Direct process|Processing) project ([A-Za-z0-9][A-Z
 const PROCESS_RUN = /^Processing complete\. Run: (\d{14}-[a-f0-9]{16})\r?$/mu;
 const OPENAI_SECURITY_REFUSAL_TEXT = 'This content was flagged for possible cybersecurity risk.';
 
+const BATCH_COMPLETE = /^[ \t]*Batch \d+\/\d+ complete:/u;
 const BATCH_FAILURE = /^[ \t]*Batch \d+\/\d+ failed: (.+)$/mu;
 const DIRECT_FINDING_EXIT = /^\d+ new finding\(s\) \u2014 exiting 1\r?$/mu;
 
@@ -437,6 +442,45 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       env: environment,
     });
     const run = (args: readonly string[]) => params.exec.run(launch(args), { signal: params.signal });
+    const project = join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID);
+    const files = join(project, 'files');
+    const restoredRecords = new Map<string, Record<string, unknown>>();
+    const restoredPaths = new Set<string>();
+    const publishedFiles = new Set<string>();
+    async function readFinishedBatch() {
+      if (!params.onFindings) return;
+      const config = await params.tempFiles.readText(join(project, 'project.json'))
+        .then(value => record(JSON.parse(value))).catch(() => undefined);
+      const repoUrl = typeof config?.githubUrl === 'string' ? config.githubUrl : undefined;
+      const completed: { path: string; file: Record<string, unknown>; at: string }[] = [];
+      for await (const { path, file } of readDeepSecFileRecords(files, { skipPaths: publishedFiles })) {
+        params.signal?.throwIfAborted();
+        if (restoredRecords.has(path) || file.status !== 'analyzed') continue;
+        const at = latestDeepSecAnalysis(file)?.investigatedAt;
+        if (typeof at === 'string') completed.push({ path, file, at });
+      }
+      const accepted: string[] = [];
+      const entries: DeepSecExportFinding[] = [];
+      const hashes = new Map<string, string>();
+      const append = (path: string, file: Record<string, unknown>) => {
+        if (publishedFiles.has(path)) return;
+        try {
+          const findings = projectDeepSecRecordFindings(file, DEEPSEC_REVIEW_PROJECT_ID, repoUrl);
+          if (typeof file.fileHash === 'string') {
+            for (const entry of findings) hashes.set(entry.anchor.filePath, file.fileHash);
+          }
+          entries.push(...findings);
+          accepted.push(path);
+        } catch { /* Leave an unreadable native record for the final export. */ }
+      };
+      for (const [path, file] of restoredRecords) append(path, file);
+      // The notification has no filenames. Native investigation timestamps
+      // retain the delivery order when another batch finishes during this read.
+      completed.sort((a, b) => a.at.localeCompare(b.at));
+      for (const { path, file } of completed) append(path, file);
+      if (entries.length) await params.onFindings(entries, hashes);
+      for (const path of accepted) publishedFiles.add(path);
+    }
     const runProcess = async (args: readonly string[]) => {
       const child = await params.exec.spawn({ ...launch(args), stdin: new Uint8Array() }, { signal: params.signal });
       const decoder = new TextDecoder();
@@ -446,6 +490,19 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       let batchFailure: string | undefined;
       let openAiSecurityRefusal = false;
       let directFindingExit = false;
+      let finishedBatch = false;
+      let batchReadPending = false;
+      let batchRead: Promise<void> | undefined;
+      const readBatch = () => {
+        if (!params.onFindings) return;
+        batchReadPending = true;
+        batchRead ??= (async () => {
+          while (batchReadPending && !params.signal?.aborted) {
+            batchReadPending = false;
+            await readFinishedBatch().catch(() => { /* Keep the final exporter authoritative. */ });
+          }
+        })().finally(() => { batchRead = undefined; });
+      };
       const consume = (text: string) => {
         pending += text;
         let end: number;
@@ -460,6 +517,10 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
           directFindingExit ||= DIRECT_FINDING_EXIT.test(line);
           const batch = /^Batch \d+\/\d+(?=:)/u.exec(line)?.[0];
           if (batch) params.onProgress?.(batch);
+          if (BATCH_COMPLETE.test(line)) {
+            finishedBatch = true;
+            readBatch();
+          }
         }
       };
       const subscription = child.onOutput(chunk => {
@@ -473,6 +534,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         subscription.dispose();
         try { await child.dispose(); }
         catch { params.onCleanupFailure?.(); }
+        await batchRead;
       }
       // A child can emit its initial project line before the subscription is attached.
       // Capture can restore an early line, while streaming retains the final Run ID.
@@ -488,13 +550,12 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
           BATCH_FAILURE.exec(line)?.[1]?.includes(OPENAI_SECURITY_REFUSAL_TEXT));
       }
       const usage = await readProcessUsage(projectId, runId, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText);
-      const observation = { result, batchFailure, directFindingExit, openAiSecurityRefusal };
+      const observation = { result, batchFailure, directFindingExit, openAiSecurityRefusal, finishedBatch };
       if (typeof usage === 'string') return { ...observation, usageUnavailable: usage };
       params.observeUsage?.(usage);
       return { ...observation, usageUnavailable: undefined };
     };
     const audit = params.mode === 'repository_security_audit';
-    const files = join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files');
     const folder = params.folder ? normalizeSafeOutputPath(params.folder) ?? undefined : undefined;
     const state = audit ? await getAuditState(params).catch(() => {
       params.signal?.throwIfAborted();
@@ -518,14 +579,22 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         if (previous) {
           previousStatus = 'available';
           ({ retained } = await selectDeepSecAuditFiles({
-            directory: files, folder, previous, restore: params.tempFiles.writeText, signal: params.signal,
+            directory: files, folder, previous, signal: params.signal,
+            async restore(path, file) {
+              await params.tempFiles.writeText(path, JSON.stringify(file));
+              restoredRecords.set(path, file);
+              if (typeof file.filePath === 'string') {
+                const relative = normalizeSafeOutputPath(file.filePath);
+                if (relative) restoredPaths.add(relative);
+              }
+            },
           }));
         }
         auditReuse = { retained, previous: previousStatus };
       }
       await work?.markPrepared();
     }
-    const { result: processResult, usageUnavailable, batchFailure, directFindingExit, openAiSecurityRefusal } = await runProcess(buildDeepSecCommand({
+    const { result: processResult, usageUnavailable, batchFailure, directFindingExit, openAiSecurityRefusal, finishedBatch } = await runProcess(buildDeepSecCommand({
       mode: audit ? 'repository_security_audit_process' : params.mode,
       filesFromPath,
       provider: params.provider,
@@ -541,6 +610,11 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       rootPath: params.cwd,
     }));
     if (processResult.termination.requestedBy.kind !== 'none') {
+      if (processResult.termination.requestedBy.kind === 'abort' && finishedBatch && state && params.invocationSignal) {
+        const { coverage, checkpoint } = readCoverage([]);
+        const partial = await coverage.catch(() => undefined);
+        if (partial) await saveAudit(partial, checkpoint, params.invocationSignal);
+      }
       return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable };
     }
     // DeepSec direct mode exits 1 after successful findings as well as on batch
@@ -560,22 +634,8 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         if (!blockedByOpenAi) throw error;
       }
     }
-    const checkpoint: Record<string, unknown>[] = [];
-    const coverageRead = readDeepSecCoverage(
-      files,
-      audit && (params.limit !== undefined || params.changedOnly) ? { folder, countIncomplete: params.changedOnly } : undefined,
-      new Set(exportedEntries.filter(entry => entry.ruleId && entry.anchor.kind === 'line').map(entry => entry.anchor.filePath)),
-      state ? file => {
-        if (typeof file.filePath === 'string' && (!folder || file.filePath.startsWith(`${folder}/`))) {
-          checkpoint.push(file);
-        }
-      } : undefined,
-    );
-    async function saveAudit(coverage: Awaited<typeof coverageRead>) {
-      if (!state || !params.auditStorage) return;
-      try { await state.save(checkpoint, new Set(coverage.incompletePaths), params.auditStorage); }
-      catch { if (!params.signal?.aborted) params.onAuditStateFailure?.(); }
-    }
+    const { coverage: coverageRead, checkpoint } = readCoverage(exportedEntries);
+    const restored = restoredPaths.size ? { restoredPaths } : {};
     if (blockedByOpenAi) {
       const diagnostic = {
         code: 'deepsec_openai_security_refusal',
@@ -585,11 +645,11 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       };
       // Optional coverage must not replace the typed refusal.
       const coverage = await coverageRead.catch(() => undefined);
-      if (coverage) await saveAudit(coverage);
-      return { status: 'failed', diagnostic, result: processResult, exportedEntries, usageUnavailable, auditReuse, ...coverage };
+      if (coverage) await saveAudit(coverage, checkpoint);
+      return { status: 'failed', diagnostic, result: processResult, exportedEntries, usageUnavailable, auditReuse, ...restored, ...coverage };
     }
     const coverage = await coverageRead;
-    await saveAudit(coverage);
+    await saveAudit(coverage, checkpoint);
     if (processFailed) {
       if (!audit && exportedEntries.length === 0) {
         return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable };
@@ -602,10 +662,33 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
         exportedEntries,
         usageUnavailable,
         auditReuse,
+        ...restored,
         ...coverage,
       };
     }
-    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable, auditReuse, ...coverage };
+    return { status: 'completed', result: exportResult, exportedEntries, usageUnavailable, auditReuse, ...restored, ...coverage };
+
+    function readCoverage(entries: readonly DeepSecExportFinding[]) {
+      const checkpoint: Record<string, unknown>[] = [];
+      const coverage = readDeepSecCoverage(
+        files,
+        audit && (params.limit !== undefined || params.changedOnly) ? { folder, countIncomplete: params.changedOnly } : undefined,
+        new Set(entries.filter(entry => entry.ruleId && entry.anchor.kind === 'line').map(entry => entry.anchor.filePath)),
+        state ? file => {
+          if (typeof file.filePath === 'string' && (!folder || file.filePath.startsWith(`${folder}/`))) {
+            checkpoint.push(file);
+          }
+        } : undefined,
+      );
+      return { checkpoint, coverage };
+    }
+
+    async function saveAudit(coverage: Awaited<ReturnType<typeof readDeepSecCoverage>>,
+      checkpoint: readonly Record<string, unknown>[], signal = params.signal) {
+      if (!state || !params.auditStorage) return;
+      try { await state.save(checkpoint, new Set(coverage.incompletePaths), params.auditStorage, signal); }
+      catch { if (!signal?.aborted) params.onAuditStateFailure?.(); }
+    }
   } finally {
     try { await params.tempFiles.cleanup(); }
     catch { params.onCleanupFailure?.(); }

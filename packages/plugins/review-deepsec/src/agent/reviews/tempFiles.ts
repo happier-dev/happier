@@ -40,7 +40,9 @@ export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
   };
 }
 
-export async function* readDeepSecFileRecords(directory: string): AsyncGenerator<{
+export async function* readDeepSecFileRecords(directory: string, options?: Readonly<{
+  skipPaths: ReadonlySet<string>;
+}>): AsyncGenerator<{
   path: string; file: Record<string, unknown>;
 }> {
   const entries = await readdir(directory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
@@ -49,14 +51,14 @@ export async function* readDeepSecFileRecords(directory: string): AsyncGenerator
   });
   for (const entry of entries) {
     const path = join(directory, entry.name);
-    if (entry.isDirectory()) yield* readDeepSecFileRecords(path);
-    else if (entry.isFile() && entry.name.endsWith('.json')) {
+    if (entry.isDirectory()) yield* readDeepSecFileRecords(path, options);
+    else if (entry.isFile() && entry.name.endsWith('.json') && !options?.skipPaths.has(path)) {
       try {
         const file = record(JSON.parse(await readFile(path, 'utf8')));
         if (file) yield { path, file };
       } catch (error) {
         // DeepSec's exporter also skips malformed native records.
-        if (!(error instanceof SyntaxError)) throw error;
+        if (!(error instanceof SyntaxError) && !options) throw error;
       }
     }
   }

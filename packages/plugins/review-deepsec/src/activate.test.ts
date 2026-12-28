@@ -249,12 +249,14 @@ async function watchToTerminal(runtime: AgentExecutionRunRuntime): Promise<reado
   return events;
 }
 
+function assistantText(events: readonly AgentExecutionRunEvent[]): string {
+  return events.flatMap(event => event.kind === 'output-delta' && event.channel === 'assistant' ? [event.text] : []).join('');
+}
+
 function readStructuredOutput(events: readonly AgentExecutionRunEvent[]) {
-  const output = events.find((event): event is Extract<AgentExecutionRunEvent, { kind: 'output-delta' }> => (
-    event.kind === 'output-delta' && event.channel === 'assistant'
-  ));
+  const output = assistantText(events);
   if (!output) throw new Error(`Expected DeepSec output event; terminal: ${JSON.stringify(events.at(-1))}`);
-  return ReviewFindingsV2Schema.parse(JSON.parse(output.text));
+  return ReviewFindingsV2Schema.parse(JSON.parse(output));
 }
 
 describe('activate', () => {
@@ -1052,7 +1054,7 @@ describe('activate', () => {
       const reused = await audit(true);
       expect(attempted[2]).toEqual(['changed.ts', 'failed.ts', 'skipped.ts']);
       expect(reused).toMatchObject({ reviewOutcome: 'complete', overviewMarkdown: expect.stringMatching(/2 files from the last audit/i) });
-      expect(reused.findings.map(finding => finding.filePath)).toEqual(['added.ts', 'changed.ts', 'failed.ts', 'skipped.ts', 'unchanged.ts']);
+      expect(reused.findings.map(finding => finding.filePath)).toEqual(['added.ts', 'unchanged.ts', 'changed.ts', 'failed.ts', 'skipped.ts']);
       expect(reused.findings.find(finding => finding.filePath === 'changed.ts')?.summary).toContain('Content: new');
 
       expect(await audit(true, 'another-model')).toMatchObject({ overviewMarkdown: expect.stringMatching(/No earlier audit/i) });
@@ -1087,7 +1089,7 @@ describe('activate', () => {
       await expect(count('ada')).resolves.toEqual({ count: 1, unit: 'files' });
       const merged = await audit(true);
       expect(attempted.at(-1)).toEqual(['failed.ts']);
-      expect(merged.findings.map(finding => finding.filePath)).toEqual([...files.keys()].sort());
+      expect(merged.findings.map(finding => finding.filePath)).toEqual(['added.ts', 'changed.ts', 'unchanged.ts', 'failed.ts']);
 
       const retryRoot = join(temporary.path, 'retry-scan');
       const retryRecords = join(retryRoot, 'happier-review', 'files');
@@ -1764,6 +1766,222 @@ describe('activate', () => {
     await opened.dispose();
     expect(events.at(-1)).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'deepsec_scope_failed' } });
     expect(fixture.run).not.toHaveBeenCalled();
+  });
+
+  it('streams complete native records once and keeps the first finished batch on Stop', async () => {
+    const source = 'export const value = 1;\nreturn value;\n';
+    const fileHash = createHash('sha256').update(source).digest('hex');
+    const encoder = new TextEncoder();
+    const first = { title: 'First finding', severity: 'MEDIUM', vulnSlug: 'CWE-20', description: 'First description.',
+      recommendation: 'First recommendation.', confidence: 'high', lineNumbers: [2, 1, 2] };
+    const second = { title: 'Later finding', severity: 'HIGH', vulnSlug: 'other', description: 'Later description.',
+      recommendation: 'Later recommendation.', confidence: 'medium', lineNumbers: [0] };
+    const earlier = { ...first, title: 'Previous audit finding', description: 'Previous description.' };
+    const projectId = 'happier-review';
+    const repoUrl = 'https://github.com/example/repo/blob/stable';
+    const temporary = createSecureTempDirectorySync({ prefix: 'deepsec-stream-audit' });
+    const dataDirectory: PluginServices['fs']['getPluginDataDirectory'] = async () => temporary.path;
+    const cases = { 'z-previous.ts': earlier, 'a-first.ts': first, 'b-later.ts': second };
+    let runFiles = Object.entries(cases).slice(1);
+    let stream = false;
+    let corruptIntermediateRecord = false;
+    let processStarted = Promise.withResolvers<void>();
+    let releaseBatch = Promise.withResolvers<void>();
+    let releaseFinish = Promise.withResolvers<void>();
+    const fixture = createRuntimeContext({
+      getPluginDataDirectory: dataDirectory,
+      readWorkspaceFile: async () => encoder.encode(source),
+      spawn: spawnFromDeepSecRun(async (request, options, emit) => {
+        const records = join(request.env!.DEEPSEC_DATA_ROOT!, projectId, 'files');
+        const after = async (gate: Promise<void>) => {
+          const signal = options?.signal;
+          if (!signal || signal.aborted) return;
+          const abort = Promise.withResolvers<void>();
+          signal.addEventListener('abort', abort.resolve, { once: true });
+          try { await Promise.race([gate, abort.promise]); }
+          finally { signal.removeEventListener('abort', abort.resolve); }
+        };
+        const finishFile = async (filePath: string, entry: typeof first) => {
+          const path = join(records, filePath + '.json');
+          const file = JSON.parse(await readFile(path, 'utf8'));
+          if (file.status === 'analyzed') return;
+          await writeFile(path, JSON.stringify({
+            ...file, status: 'analyzed',
+            analysisHistory: [{ runId: 'native', phase: 'process', investigatedAt: '2026-12-28T15:00:00Z' }],
+            findings: [entry],
+          }));
+        };
+        const cancelled = (): PluginProcessResult => ({
+          ...processResult(),
+          termination: { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'abort' } },
+        });
+        for (const [filePath] of runFiles) {
+          const path = join(records, filePath + '.json');
+          const file = JSON.parse(await readFile(path, 'utf8'));
+          if (file.status !== 'analyzed') await writeFile(path, JSON.stringify({ ...file, status: 'processing' }));
+        }
+        processStarted.resolve();
+        if (stream) await after(releaseBatch.promise);
+        if (options?.signal?.aborted) return cancelled();
+        await finishFile(runFiles[0][0], runFiles[0][1]);
+        if (stream) {
+          if (corruptIntermediateRecord && runFiles.length > 1) {
+            // An incomplete write visible at the first finished-batch notification.
+            const path = join(records, runFiles[1][0] + '.json');
+            if (JSON.parse(await readFile(path, 'utf8')).status !== 'analyzed') await writeFile(path, '{');
+          }
+          emit('stdout', encoder.encode('  Batch 2/2 comp'));
+          emit('stdout', encoder.encode('lete: 1 analyses, 1 findings (1 in flight, 1/2 done)\n'));
+          await after(releaseFinish.promise);
+        }
+        if (options?.signal?.aborted) return cancelled();
+        for (const [filePath, entry] of runFiles.slice(1)) {
+          const path = join(records, filePath + '.json');
+          try { JSON.parse(await readFile(path, 'utf8')); }
+          catch { await writeFile(path, JSON.stringify({ filePath, projectId, fileHash, status: 'processing', analysisHistory: [], findings: [] })); }
+          await finishFile(filePath, entry);
+        }
+        // The exporter still supplies any finding the live pass could not read.
+        return processResult();
+      }),
+      async run(request) {
+        const project = join(request.env!.DEEPSEC_DATA_ROOT!, projectId);
+        const records = join(project, 'files');
+        if (request.args?.[0] === 'scan') {
+          await mkdir(records, { recursive: true });
+          await writeFile(join(project, 'project.json'), JSON.stringify({ githubUrl: repoUrl }));
+          for (const [filePath] of runFiles) {
+            await writeFile(join(records, filePath + '.json'), JSON.stringify({
+              filePath, projectId, fileHash, status: 'pending', analysisHistory: [], findings: [],
+            }));
+          }
+          return processResult();
+        }
+        expect(request.args?.[0]).toBe('export');
+        const exported = [];
+        for (const filename of await readdir(records)) {
+          const { filePath, findings } = JSON.parse(await readFile(join(records, filename), 'utf8'));
+          for (const entry of findings as typeof first[]) {
+            const lines = entry.lineNumbers;
+            const anchor = lines[0] === lines.at(-1) ? `#L${lines[0]}` : `#L${lines[0]}-L${lines.at(-1)}`;
+            exported.push({
+              title: `[${entry.severity}] ${entry.title}`,
+              severity: entry.severity,
+              metadata: { filePath, lineNumbers: lines, vulnSlug: entry.vulnSlug },
+              description: `**File:** [\`${filePath}\`](${repoUrl}/${filePath}${anchor}) (lines ${lines.join(', ')})\n**Project:** ${projectId}\n**Severity:** ${entry.severity}  •  **Confidence:** ${entry.confidence}  •  **Slug:** \`${entry.vulnSlug}\`\n\n## Finding\n\n${entry.description}\n\n## Recommendation\n\n${entry.recommendation}`,
+            });
+          }
+        }
+        exported.sort((a, b) => Number(b.severity === 'HIGH') - Number(a.severity === 'HIGH'));
+        await writeFile(request.args![request.args!.indexOf('--out') + 1], JSON.stringify(exported));
+        return processResult();
+      },
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    const countRemaining = () => kit.invokeAction('count', { cwd: '/repo', options: { changedOnly: true },
+      reviewer: { agentId: 'claude', modelId: 'claude-opus-4-8' } }, {
+      surface: 'plugin', services: { exec: fixture.context.services.exec, fs: fixture.context.services.fs },
+      requesterAccount: { accountId: 'ada' },
+    });
+    const open = async (changedOnly = false) => {
+      processStarted = Promise.withResolvers<void>();
+      releaseBatch = Promise.withResolvers<void>();
+      releaseFinish = Promise.withResolvers<void>();
+      const request = createOpenRequest({ mode: 'repository_security_audit', profileLocalId: 'repository-security-audit' });
+      const opened = await runtime.executionRuns?.open({
+        ...request, input: { ...request.input, structuredInput: { ...request.input.structuredInput,
+          engines: { deepsec: { confirmedCostWarning: true, changedOnly } } } },
+      }, { ...fixture.context, requesterAccount: { accountId: 'ada' } });
+      if (!opened) throw new Error('Expected native DeepSec review');
+      const events: AgentExecutionRunEvent[] = [];
+      opened.watch(event => events.push(event));
+      await processStarted.promise;
+      return { opened, events };
+    };
+    const nativeFinish = (events: readonly AgentExecutionRunEvent[], kind = 'run-complete') =>
+      vi.waitFor(() => expect(events.at(-1)?.kind).toBe(kind));
+    const readPartial = (text: string) => {
+      expect(text).toMatch(/^\{"findings":\[/u);
+      return JSON.parse(text + '],"reviewOutcome":"partial","summary":"Cancelled"}') as Pick<
+        ReturnType<typeof readStructuredOutput>, 'findings' | 'reviewOutcome'
+      >;
+    };
+
+    let active: AgentExecutionRunRuntime | undefined;
+    try {
+      const baseline = await open();
+      active = baseline.opened;
+      await nativeFinish(baseline.events);
+      const old = readStructuredOutput(baseline.events);
+      expect(old.findings.map(finding => finding.title)).toEqual([second.title, first.title]);
+      await baseline.opened.waitForSettlement?.();
+      await expect(countRemaining()).resolves.toEqual({ count: 0, unit: 'files' });
+
+      stream = true;
+      const stopped = await open();
+      active = stopped.opened;
+      releaseBatch.resolve();
+      await vi.waitFor(() => expect(assistantText(stopped.events)).toContain(first.title));
+      await stopped.opened.stop();
+      await nativeFinish(stopped.events, 'run-cancelled');
+      const stoppedResult = readPartial(assistantText(stopped.events));
+      expect(stoppedResult).toMatchObject({ reviewOutcome: 'partial',
+        findings: [{ id: 'deepsec-1', title: first.title, toolFindingKey: expect.any(String) }] });
+
+      await stopped.opened.waitForSettlement?.();
+      await expect(countRemaining()).resolves.toEqual({ count: 0, unit: 'files' });
+
+      const before = await open();
+      active = before.opened;
+      await before.opened.stop();
+      await nativeFinish(before.events, 'run-cancelled');
+      expect(assistantText(before.events)).toBe('');
+
+      corruptIntermediateRecord = true;
+      const completed = await open();
+      active = completed.opened;
+      releaseBatch.resolve();
+      await vi.waitFor(() => expect(assistantText(completed.events)).toContain(first.title));
+      const firstDelivery = readPartial(assistantText(completed.events)).findings;
+      releaseFinish.resolve();
+      await nativeFinish(completed.events);
+      const final = readStructuredOutput(completed.events);
+      expect(final.findings.map(finding => finding.title)).toEqual([first.title, second.title]);
+      expect(final.findings[0]).toEqual(firstDelivery[0]);
+      const byContent = (review: typeof final) => {
+        const { generatedAtMs: _time, findings, proposedComments, ...fields } = review;
+        const comments = new Map(proposedComments?.map(({ findingId, ...comment }) => [findingId, comment]));
+        return { ...fields, findings: Object.fromEntries(findings.map(({ id, ...finding }) => [
+          finding.title, { finding, comment: comments.get(id) },
+        ])) };
+      };
+      expect(byContent(final)).toEqual(byContent(old));
+
+      // Seed a partial predecessor through Stop, then add a file.
+      corruptIntermediateRecord = false;
+      runFiles = [['z-previous.ts', earlier]];
+      const seed = await open();
+      active = seed.opened;
+      releaseBatch.resolve();
+      await vi.waitFor(() => expect(assistantText(seed.events)).toContain(earlier.title));
+      await seed.opened.stop();
+      await nativeFinish(seed.events, 'run-cancelled');
+      await seed.opened.waitForSettlement?.();
+      runFiles = [['a-first.ts', first], ...runFiles];
+      const reused = await open(true);
+      active = reused.opened;
+      releaseBatch.resolve();
+      await vi.waitFor(() => expect(assistantText(reused.events)).toContain(first.title));
+      expect(readPartial(assistantText(reused.events)).findings.map(finding => finding.title)).toEqual([earlier.title, first.title]);
+      await reused.opened.stop();
+      await nativeFinish(reused.events, 'run-cancelled');
+    } finally {
+      await active?.stop();
+      await active?.waitForSettlement?.();
+      await active?.dispose();
+      temporary.cleanup();
+    }
   });
 
   it('cancels the managed process and publishes one native terminal event', async () => {

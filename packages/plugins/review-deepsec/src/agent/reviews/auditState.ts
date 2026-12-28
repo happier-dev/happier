@@ -23,8 +23,8 @@ export async function openDeepSecAuditState(
 ) {
   const directory = await fs.getPluginDataDirectory({ signal });
   const path = join(directory, relativePath, 'files.json');
-  async function read() {
-    const contents = await readFile(path, { encoding: 'utf8', signal }).catch((error: NodeJS.ErrnoException) => {
+  async function read(readSignal = signal) {
+    const contents = await readFile(path, { encoding: 'utf8', signal: readSignal }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return undefined;
       throw error;
     });
@@ -41,26 +41,27 @@ export async function openDeepSecAuditState(
   return {
     read,
     async save(scanned: readonly Record<string, unknown>[], skipped: ReadonlySet<string>,
-      sourceFs: Pick<FileSystemService, 'readFile'>) {
+      sourceFs: Pick<FileSystemService, 'readFile'>, saveSignal = signal) {
       const queued = pendingWrites.get(path) ?? Promise.resolve();
       const write = queued.catch(() => undefined).then(async () => {
-        signal?.throwIfAborted();
-        const previous = await read().catch(() => undefined);
+        saveSignal?.throwIfAborted();
+        const previous = await read(saveSignal).catch(() => undefined);
         const files = [];
         for (const file of scanned) {
           const nativePath = file.filePath;
           if (typeof nativePath !== 'string' || skipped.has(nativePath)) continue;
           const relativePath = normalizeSafeOutputPath(nativePath);
           if (!relativePath) continue;
-          const accepted = file.status === 'pending' ? previous?.get(nativePath) : file;
+          const unfinished = file.status === 'pending' || file.status === 'processing';
+          const accepted = unfinished ? previous?.get(nativePath) : file;
           if (!accepted || !canReuseDeepSecFile(accepted) || accepted.fileHash !== file.fileHash) continue;
           // Retry can process a stale scan, and the workspace can change
           // while DeepSec reads it. Only save work proven against today's bytes.
-          if (await readMatchingDeepSecSource(sourceFs, relativePath, accepted.fileHash, signal) !== undefined) {
+          if (await readMatchingDeepSecSource(sourceFs, relativePath, accepted.fileHash, saveSignal) !== undefined) {
             files.push(accepted);
           }
         }
-        signal?.throwIfAborted();
+        saveSignal?.throwIfAborted();
         await writeAtomicJsonFile({ path, value: files, mode: 0o600, space: 0 });
       });
       pendingWrites.set(path, write);
@@ -83,7 +84,7 @@ export async function selectDeepSecAuditFiles(params: Readonly<{
   directory: string;
   folder?: string;
   previous?: ReadonlyMap<string, Record<string, unknown>>;
-  restore?: (path: string, contents: string) => Promise<void>;
+  restore?: (path: string, file: Record<string, unknown>) => Promise<void>;
   signal?: AbortSignal;
 }>): Promise<Readonly<{ candidates: number; retained: number }>> {
   let candidates = 0;
@@ -107,7 +108,7 @@ export async function selectDeepSecAuditFiles(params: Readonly<{
           const { refusal: _batchCoverage, ...analysis } = last;
           return analysis;
         }) : previous.analysisHistory;
-      await params.restore(path, JSON.stringify({ ...file, findings: previous.findings, analysisHistory, status: 'analyzed' }));
+      await params.restore(path, { ...file, findings: previous.findings, analysisHistory, status: 'analyzed' });
     }
   }
   return { candidates, retained };

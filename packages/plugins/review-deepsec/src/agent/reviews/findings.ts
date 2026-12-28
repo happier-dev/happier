@@ -84,7 +84,7 @@ function taxonomyFamily(ruleId: string | undefined): string | undefined {
   return undefined;
 }
 
-export function normalizeDeepSecFindings(entries: readonly DeepSecExportFinding[]): readonly ReviewFinding[] {
+export function normalizeDeepSecFindings(entries: readonly DeepSecExportFinding[], offset = 0): readonly ReviewFinding[] {
   return entries.map((entry, index): ReviewFinding => {
     const { filePath } = entry.anchor;
     const line = entry.anchor.kind === 'line' ? entry.anchor.line : undefined;
@@ -93,7 +93,7 @@ export function normalizeDeepSecFindings(entries: readonly DeepSecExportFinding[
     const category = severity === 'high_bug' || severity === 'bug' ? 'correctness' : 'security';
     const taxonomy = category === 'security' ? ruleId : undefined;
     return {
-      id: `deepsec-${index + 1}`,
+      id: `deepsec-${offset + index + 1}`,
       title: firstLine(entry.body),
       severity: mapSeverity(severity),
       category,

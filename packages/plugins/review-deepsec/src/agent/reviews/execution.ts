@@ -12,10 +12,11 @@ import {
   type ReviewScmScopeV1,
   ReviewStartInputSchema,
   readReviewEngineOptionsV1,
+  type ReviewFinding,
   type ReviewFindingsV2,
 } from '@happier-dev/plugin-sdk/reviews';
 
-import { parseDeepSecExport } from './exportOutput.js';
+import { markdownCode, parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
 import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
 import { DEEPSEC_DEFAULT_CONCURRENCY } from './profile.js';
 import { resolveDeepSecProfileMode } from './profileMode.js';
@@ -26,7 +27,6 @@ import {
   type DeepSecReviewRunResult,
   type DeepSecScopedPathListDiagnostic,
 } from './run.js';
-import { markdownCode } from './exportOutput.js';
 import { createDeepSecTempFiles } from './tempFiles.js';
 import { prepareDeepSecModelAccess, resolveAgentCliReadiness, readDeepSecAgentCli, DeepSecProviderHarnessMismatchError, type DeepSecAgentCli } from './modelAccess.js';
 import { isPluginError } from '@happier-dev/plugin-sdk';
@@ -215,7 +215,7 @@ function createOutput(params: Readonly<{
   runResult: DeepSecReviewRunResult;
   folder?: string;
   configuredAgentCli?: DeepSecAgentCli | null;
-}>): string {
+}>): ReviewFindingsV2 {
   const count = params.findings.length;
   const readiness = params.runResult.status === 'readiness_failed'
     ? params.runResult.readiness
@@ -319,7 +319,7 @@ function createOutput(params: Readonly<{
       ? { limits: { findingsTruncated: true, patchesTruncated: false } }
       : {}),
   };
-  return JSON.stringify(output);
+  return output;
 }
 
 
@@ -387,7 +387,7 @@ function createRuntime(
         emit({
           kind: 'output-delta',
           channel: 'assistant',
-          text: createOutput({ runId: request.runId, findings: normalizeDeepSecFindings([]), runResult }),
+          text: JSON.stringify(createOutput({ runId: request.runId, findings: [], runResult })),
         });
         const unreadable = selectedScope.diagnostics.find(diagnostic => diagnostic.path)?.path;
         return { status: 'failed', diagnostic: { code: DEEPSEC_SCOPE_FAILED, severity: 'error', message: unreadable
@@ -402,6 +402,21 @@ function createRuntime(
         workspaceId: startInput.workspaceId,
         signal,
       });
+      const findings: ReviewFinding[] = [];
+      const delivered = new Map<string, number>();
+      const normalize = async (entries: readonly DeepSecExportFinding[], hashes?: ReadonlyMap<string, string>) => {
+        const normalized = normalizeDeepSecFindings(entries, findings.length);
+        return hashes && context.services.availability('fs').status === 'available'
+          ? await withDeepSecFindingKeys(normalized, hashes, context.services.fs, signal)
+          : normalized;
+      };
+      const publish = (next: readonly ReviewFinding[]) => {
+        for (const finding of next) {
+          const prefix = findings.length ? ',' : '{"findings":[';
+          emit({ kind: 'output-delta', channel: 'assistant', text: prefix + JSON.stringify(finding) });
+          findings.push(finding);
+        }
+      };
       const runResult = await runDeepSecReview({
         cwd: request.cwd,
         mode,
@@ -431,10 +446,20 @@ function createRuntime(
           agentCli,
         },
         signal,
+        invocationSignal: context.signal,
         observeUsage: emit,
         onProgress: label => {
           emit({ kind: 'run-progress' });
           emit({ kind: 'output-delta', channel: 'reasoning', text: `${label}\n` });
+        },
+        onFindings: async (entries, hashes) => {
+          const next = await normalize(entries, hashes);
+          signal.throwIfAborted();
+          publish(next);
+          for (const entry of entries) {
+            const key = JSON.stringify(entry);
+            delivered.set(key, (delivered.get(key) ?? 0) + 1);
+          }
         },
         onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
           text: 'DeepSec temporary-file cleanup failed. The original review result is preserved.\n' }),
@@ -443,16 +468,26 @@ function createRuntime(
         return { status: 'cancelled' };
       }
 
-      const normalizedFindings = normalizeDeepSecFindings('exportedEntries' in runResult ? runResult.exportedEntries ?? [] : []);
-      const findings = runResult.scannedFileHashes && context.services.availability('fs').status === 'available'
-        ? await withDeepSecFindingKeys(normalizedFindings, runResult.scannedFileHashes, context.services.fs, signal)
-        : normalizedFindings;
-      emit({
-        kind: 'output-delta',
-        channel: 'assistant',
-        text: createOutput({ runId: request.runId, findings, runResult, folder: startInput.folder,
-          configuredAgentCli: modelAccess.agentCli }),
+      const exported = 'exportedEntries' in runResult ? runResult.exportedEntries ?? [] : [];
+      const remaining = exported.filter(entry => {
+        const key = JSON.stringify(entry);
+        const count = delivered.get(key) ?? 0;
+        if (count > 0) delivered.set(key, count - 1);
+        return count === 0;
       });
+      const restored = runResult.restoredPaths;
+      if (restored?.size) remaining.sort((a, b) =>
+        Number(restored.has(b.anchor.filePath)) - Number(restored.has(a.anchor.filePath)));
+      const next = await normalize(remaining, runResult.scannedFileHashes);
+      signal.throwIfAborted();
+      const streamed = findings.length > 0;
+      if (streamed) publish(next);
+      else findings.push(...next);
+      const output = createOutput({ runId: request.runId, findings, runResult, folder: startInput.folder,
+        configuredAgentCli: modelAccess.agentCli });
+      const { findings: _published, ...fields } = output;
+      emit({ kind: 'output-delta', channel: 'assistant',
+        text: streamed ? '],' + JSON.stringify(fields).slice(1) : JSON.stringify(output) });
       if (runResult.status === 'failed') {
         return { status: 'failed', diagnostic: runResult.diagnostic };
       }
