@@ -28,6 +28,26 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     } finally { await conversation.dispose(); }
   }));
 
+  it('returns the exact native select value for the chosen option', () => withPiEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      const id = 'select-workspace';
+      const selectedValue = 'Workspace' + ' '.repeat(505);
+      await engine.vendor.replay!([
+        { type: 'extension_ui_request', id, method: 'select', title: 'Choose a workspace', options: ['Workspace', selectedValue] },
+      ]);
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await conversation.answerQuestions!({ answers: { [id]: ['choice-1'] } });
+      await vi.waitFor(() => expect(engine.vendor.extensionUiResponses).toEqual([
+        { type: 'extension_ui_response', id, value: selectedValue },
+      ]));
+      await engine.vendor.say('Local model answered.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    } finally { await conversation.dispose(); }
+  }));
+
   it('uses the message as the question and returns the answer to Pi when the title is empty', () => withPiEngine(async engine => {
     const conversation = await start(engine, 'First message');
     try {
