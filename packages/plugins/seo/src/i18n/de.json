@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "{count} kritische mit Agent beheben",
   "plugins.seo.ui.openAudit": "Audit öffnen",
   "plugins.seo.ui.crawlsAndDeploys": "Crawls und Deployments",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Jedes Deployment startet einen Crawl.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "Crawl nach jedem Deployment eingestellt.",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "Der Verlauf liegt auf {machine}, derzeit offline.",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "Der Crawl-Verlauf liegt auf {machine}, derzeit offline.",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "Der Crawl-Verlauf ist verfügbar, sobald {machine} wieder verbunden ist (zuletzt online {time}).",

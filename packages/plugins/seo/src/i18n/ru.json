@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "Исправить критические с агентом: {count}",
   "plugins.seo.ui.openAudit": "Открыть аудит",
   "plugins.seo.ui.crawlsAndDeploys": "Обходы и деплои",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Каждый деплой запускает обход.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "Настроен обход после каждого деплоя.",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "История хранится на {machine}, сейчас не в сети.",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "История обходов хранится на {machine}, сейчас не в сети.",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "История обходов появится, когда {machine} снова подключится (последний раз в сети {time}).",

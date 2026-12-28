@@ -162,7 +162,7 @@ describe('the site surface', () => {
       return boundary.executeAction(call);
     } }, { siteId: site.id });
     await vi.waitFor(() => expect(mounted!.byTestId('seo-crawls')).not.toBeNull());
-    expect(mounted.byTestId('seo-crawls')?.textContent?.includes('Each deploy starts a crawl.')).toBe(placementKind === 'machine');
+    expect(mounted.byTestId('seo-crawls')?.textContent?.includes('Set to crawl after each deploy.')).toBe(placementKind === 'machine');
   });
 
   it.each(['cloud', 'machine'] as const)('shows a failed daily Search Console run on the %s beside the last available data, and clears it after recovery', async placementKind => {
@@ -1987,7 +1987,7 @@ describe('the site surface', () => {
     expect(mounted.byTestId('seo-site-health')?.querySelector('[aria-label="Reading the latest crawl"]')).not.toBeNull();
     expect(health()).not.toContain('No finished crawl yet');
     // This site has no Environment, so no deploy starts a crawl.
-    expect(mounted.byTestId('seo-crawls')?.textContent).not.toContain('Each deploy starts a crawl.');
+    expect(mounted.byTestId('seo-crawls')?.textContent).not.toContain('Set to crawl after each deploy.');
 
     await act(async () => failAudit());
     await settle(mounted, 'The latest crawl could not be read');
@@ -2914,9 +2914,9 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({ action: query }));
       expect(mounted!.byTestId('seo-referrals-ai')).toBeNull();
       expect(mounted!.byTestId('seo-referrals-social')).toBeNull();
+      expect(mounted!.byTestId('seo-bots')).toBeNull();
     });
     expect(mounted.byTestId('seo-referrals-organic')).not.toBeNull();
-    expect(mounted.byTestId('seo-bots')).toBeNull();
     expect(await mounted.queryByRole('button', { name: 'Retry' })).toBeUndefined();
     const queryId = typeof query === 'string' ? query : 'happier.telemetry/actions/events/referral-channels';
     expect(executeAction).not.toHaveBeenCalledWith(expect.objectContaining({
@@ -2985,6 +2985,7 @@ describe('the Growth v2 tabs on the mounted site page', () => {
         if (++reads === 1) throw new PluginError({ code: 'analytics_store_unavailable', message: 'Analytics history read failed' });
         return json({ ok: true, result: { rows: [] } });
       }
+      if (isAnalyticsRead(call, 'botTraffic')) return json({ ok: true, result: { source: 'script', rows: [], hasMore: false } });
       return boundary.executeAction(call);
     });
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });

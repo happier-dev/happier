@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "用智能体修复 {count} 个严重问题",
   "plugins.seo.ui.openAudit": "打开审核",
   "plugins.seo.ui.crawlsAndDeploys": "抓取和部署",
-  "plugins.seo.ui.eachDeployStartsACrawl": "每次部署都会启动一次抓取。",
+  "plugins.seo.ui.eachDeployStartsACrawl": "已设为每次部署后抓取。",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "历史记录位于 {machine}，目前离线。",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "抓取历史位于 {machine}，目前离线。",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "{machine} 重新连接后即可查看抓取历史（上次在线：{time}）。",

@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "Corriger {count} critiques avec un agent",
   "plugins.seo.ui.openAudit": "Ouvrir l’audit",
   "plugins.seo.ui.crawlsAndDeploys": "Explorations et déploiements",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Chaque déploiement lance une exploration.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "Exploration réglée après chaque déploiement.",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "L’historique se trouve sur {machine}, actuellement hors ligne.",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "L’historique d’exploration se trouve sur {machine}, actuellement hors ligne.",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "L’historique d’exploration sera disponible quand {machine} se reconnectera (dernière connexion {time}).",

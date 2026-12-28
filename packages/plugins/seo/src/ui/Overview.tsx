@@ -762,7 +762,7 @@ function CrawlsSection(
   return (
     <ItemGroup
       title={text('plugins.seo.ui.crawlsAndDeploys', 'Crawls and deploys')}
-      description={props.ready.crawlsAfterDeploy ? text('plugins.seo.ui.eachDeployStartsACrawl', 'Each deploy starts a crawl.') : undefined}
+      description={props.ready.crawlsAfterDeploy ? text('plugins.seo.ui.eachDeployStartsACrawl', 'Set to crawl after each deploy.') : undefined}
       testID="seo-crawls"
     >
       {props.ready.crawls.map((crawl) => (

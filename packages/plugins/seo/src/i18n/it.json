@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "Correggi {count} critici con un agente",
   "plugins.seo.ui.openAudit": "Apri l’audit",
   "plugins.seo.ui.crawlsAndDeploys": "Scansioni e deploy",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Ogni deploy avvia una scansione.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "Impostato per la scansione dopo ogni deploy.",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "La cronologia si trova su {machine}, al momento offline.",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "La cronologia delle scansioni si trova su {machine}, al momento offline.",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "La cronologia delle scansioni sarà disponibile quando {machine} si ricollegherà (ultima volta online {time}).",

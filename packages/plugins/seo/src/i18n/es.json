@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "Corregir {count} críticos con un agente",
   "plugins.seo.ui.openAudit": "Abrir la auditoría",
   "plugins.seo.ui.crawlsAndDeploys": "Rastreos y despliegues",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Cada despliegue inicia un rastreo.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "Configurado para rastrear después de cada despliegue.",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "El historial está en {machine}, ahora sin conexión.",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "El historial de rastreos está en {machine}, ahora sin conexión.",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "El historial de rastreos estará disponible cuando {machine} vuelva a conectarse (última conexión {time}).",

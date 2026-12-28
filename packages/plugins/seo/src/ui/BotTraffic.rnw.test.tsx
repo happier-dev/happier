@@ -99,6 +99,32 @@ describe('Bots that visited', () => {
     expect(page.text()).toContain("Happier Analytics isn't on this site");
   });
 
+  it('keeps the bots on the page while product events cannot be read and after Retry', async () => {
+    let failing = true;
+    const site = { ...FATHOM, ...address };
+    const page = mounted = await mountSeo(() => <SeoSiteReferrals site={site} now={TODAY} report={null}
+      searchRevision={null} onAgent={() => {}} onChooseGoal={() => {}} />, {
+      executeAction: async ({ action }) => {
+        if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1)
+          return { ok: true, environment: { telemetryMachineId: 'collector' } };
+        if ((action as { localId?: string }).localId === referralChannelsAction.localId) {
+          if (failing) throw new PluginError({ code: 'analytics_store_unavailable', message: 'The event store is stopped' });
+          return { rows: [{ channel: 'ai_referrals', entries: 17 }] } as unknown as JsonValue;
+        }
+        expect(action).toEqual(collectorAction);
+        return { source: 'traces', requestTracesEnabled: true, rows: [row(TODAY - DAY, 'gptbot', 'training', 1)], hasMore: false };
+      },
+    });
+    await vi.waitFor(() => {
+      expect(page.text()).toContain('The event store is stopped');
+      expect(group(page, 'ai')).toContain('GPTBot');
+    });
+    failing = false;
+    await page.pressByName('Retry');
+    await vi.waitFor(() => expect(page.byTestId('seo-referrals-ai')?.textContent).toContain('17'));
+    expect(group(page, 'ai')).toContain('GPTBot');
+  });
+
   it.each([true, false])('shows one saved GPTBot visit when request traces enabled is %s', async requestTracesEnabled => {
     const { page } = await mountBots(() => ({
       source: 'traces', requestTracesEnabled, hasMore: false, rows: [row(TODAY, 'gptbot', 'training', 1)],

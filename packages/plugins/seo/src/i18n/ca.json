@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "Arregla {count} crítics amb un agent",
   "plugins.seo.ui.openAudit": "Obre l’auditoria",
   "plugins.seo.ui.crawlsAndDeploys": "Rastreigs i desplegaments",
-  "plugins.seo.ui.eachDeployStartsACrawl": "Cada desplegament inicia un rastreig.",
+  "plugins.seo.ui.eachDeployStartsACrawl": "El rastreig està configurat després de cada desplegament.",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "L’historial és a {machine}, ara fora de línia.",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "L’historial de rastreigs és a {machine}, ara fora de línia.",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "L’historial de rastreigs estarà disponible quan {machine} es torni a connectar (última vegada en línia {time}).",

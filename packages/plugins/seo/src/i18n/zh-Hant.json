@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "用代理修正 {count} 個嚴重問題",
   "plugins.seo.ui.openAudit": "開啟稽核",
   "plugins.seo.ui.crawlsAndDeploys": "爬取和部署",
-  "plugins.seo.ui.eachDeployStartsACrawl": "每次部署都會啟動一次爬取。",
+  "plugins.seo.ui.eachDeployStartsACrawl": "已設為每次部署後爬取。",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "歷程位於 {machine}，目前離線。",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "爬取歷程位於 {machine}，目前離線。",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "{machine} 重新連線後即可查看爬取歷程（上次在線上：{time}）。",

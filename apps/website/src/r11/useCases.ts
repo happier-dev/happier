@@ -2284,7 +2284,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 title: HOSTED ? 'Choose Happier Voice or your own Voice setup' : 'Choose who hears, thinks and speaks',
                 detail: HOSTED
-                    ? 'Use Happier Voice with Pro or a paid Team plan, or run Voice on your own Machine or provider keys. Plans shows your remaining hosted minutes and offers prepaid packs when available.'
+                    ? 'Use Happier Voice with a paid plan, or run Voice on your own Machine or provider keys. Plans shows your remaining hosted minutes and offers prepaid packs when available.'
                     : 'Let your own agent or a local model do the thinking. Speech runs on your own Machine or with your own provider keys, on every plan.',
                 featureSlug: '/features/voice',
                 featureLabel: 'Voice',

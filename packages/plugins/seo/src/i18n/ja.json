@@ -317,7 +317,7 @@
   "plugins.seo.ui.fixCriticalWithAgent": "エージェントで重大 {count} 件を修正",
   "plugins.seo.ui.openAudit": "監査を開く",
   "plugins.seo.ui.crawlsAndDeploys": "クロールとデプロイ",
-  "plugins.seo.ui.eachDeployStartsACrawl": "デプロイのたびにクロールが始まります。",
+  "plugins.seo.ui.eachDeployStartsACrawl": "デプロイのたびにクロールする設定です。",
   "plugins.seo.ui.historyLivesOnCurrentlyOffline": "履歴は {machine} にあります（現在オフライン）。",
   "plugins.seo.ui.crawlHistoryLivesOnCurrently": "クロール履歴は {machine} にあります（現在オフライン）。",
   "plugins.seo.ui.crawlHistoryWillBeAvailable": "クロール履歴は {machine} が再接続すると表示されます（最終オンライン：{time}）。",
