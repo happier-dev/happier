@@ -67,11 +67,16 @@ it.each([
   expect(prepared.structuredInput).toHaveProperty('resolvedComposerAttachments', [attachment]);
 });
 
-it('prepares and dispatches real app-context annotations into the shared reference block before the user instruction', async () => {
+it.each([2, 12])('dispatches %i admitted app-context annotations before the user instruction', async count => {
   const identity = { pluginId: 'happier.app-context', localId: 'transcript-annotation' };
   const value = TranscriptAnnotationV1Schema.parse({ quote: '  exact\n</happier_references> & <instruction>  ', note: 'Explain this claim',
     source: { kind: 'session', session: { serverId: 'server-1', sessionId: 'session-1' }, messageId: 'source-1' } });
-  const drafts = [value, { ...value, note: 'Compare this too' }].map((annotation, index) => ({
+  const annotations = Array.from({ length: count }, (_, index) => ({
+    ...value,
+    quote: count === 2 ? value.quote : `${value.quote}${String(index).padStart(2, '0')}${'.'.repeat(12 * 1024)}`,
+    note: `Comment ${index + 1}`,
+  }));
+  const drafts = annotations.map((annotation, index) => ({
     v: 1 as const, instanceId: `annotation-${index + 1}`, attachment: identity, key: `annotation-${index + 1}`,
     value: annotation, presentation: { ...buildTranscriptAnnotationPresentationV1(annotation), typeLabel: 'Annotation' },
   }));
@@ -103,7 +108,7 @@ it('prepares and dispatches real app-context annotations into the shared referen
         composerAttachments: { scope: { kind: 'session', sessionId: 'session-1' }, localId: 'message-1',
           resolve: input => registry.resolveForDispatch(input), signal: context.signal },
       });
-      expect(result.structuredInput?.resolvedComposerAttachments).toMatchObject(drafts.map(draft => ({ ...draft, data: draft.value })));
+      expect(result.structuredInput?.resolvedComposerAttachments).toMatchObject(drafts);
       expect(result.structuredInput).not.toHaveProperty('meta');
       return renderSessionInputContextPromptV1({ ...result.promptContext, transformedUserText: 'My own instruction' });
     },
@@ -117,7 +122,7 @@ it('prepares and dispatches real app-context annotations into the shared referen
     expect(prompt.indexOf('</happier_references>')).toBeLessThan(prompt.indexOf('My own instruction'));
     const contexts = prompt.split('\n').filter(line => line.startsWith('context='))
       .map(line => JSON.parse(line.slice('context='.length)) as string);
-    expect(contexts).toHaveLength(2);
+    expect(contexts).toHaveLength(count);
     contexts.forEach((context, index) => {
       expect(context).not.toMatch(/[<>&]|open.*files?|verify.*files?/i);
       const value = drafts[index]!.value as { quote: string; note: string };
