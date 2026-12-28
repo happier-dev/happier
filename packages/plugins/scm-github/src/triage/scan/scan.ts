@@ -151,18 +151,14 @@ function resolvePartialEvidence(
     ...readGithubScanWalkHealth(frontier),
     ...health.reasons,
   ]);
-  for (const reason of PARTIAL_REASON_PRIORITY) {
-    if (!reasons.has(reason)) continue;
-    return Object.freeze(
-      health.omittedItemCount > 0
-        ? { kind: 'partial', reason, omittedItemCount: health.omittedItemCount }
-        : { kind: 'partial', reason },
-    );
-  }
-  if (health.checksFailure !== null) {
-    return Object.freeze({ kind: 'partial', reason: health.checksFailure.code });
-  }
-  return null;
+  const reason = PARTIAL_REASON_PRIORITY.find(candidate => reasons.has(candidate)) ?? health.checksFailure?.code;
+  if (reason === undefined) return null;
+  return Object.freeze({
+    kind: 'partial',
+    reason,
+    ...(health.omittedItemCount > 0 ? { omittedItemCount: health.omittedItemCount } : {}),
+    ...(health.checksFailure === null ? {} : { failure: health.checksFailure }),
+  });
 }
 
 /** `x-ratelimit-remaining: 0` means the next request would be rejected; settle now. */

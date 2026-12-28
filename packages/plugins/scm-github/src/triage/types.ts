@@ -187,6 +187,7 @@ export type GithubTriageScanEvidenceV1 =
     kind: 'partial';
     /** Walk reason or an already-classified optional Checks read failure code. */
     reason: string;
+    failure?: GithubTriageFailureV1;
     omittedItemCount?: number;
   }>;
 

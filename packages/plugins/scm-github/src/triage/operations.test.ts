@@ -455,6 +455,37 @@ describe('registered GitHub REST → Triage source contract', () => {
     expect(transport.requests).toHaveLength(0);
   });
 
+  it.each([undefined, { field: 'updated', direction: 'asc' } as const])('keeps Search retry evidence alongside readable alerts with sort=%j', async (sort) => {
+    const instance = configuredInstance({ scope: 'repository' });
+    const enabled = { ...instance, configuration: { v: 1 as const, token: JSON.stringify({ v: 1,
+      selection: { kind: 'selected', unitIds: [REPOSITORY_KEY] }, alerts: { dependabot: true, codeScanning: false } }) } };
+    const transport = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/search/issues') return { status: 429, headers: {
+        'retry-after': '60', 'x-ratelimit-remaining': '0', 'x-ratelimit-resource': 'search',
+      }, body: { message: 'API rate limit exceeded' } };
+      if (path.endsWith('/dependabot/alerts')) return { status: 200, body: [{ number: 2, state: 'open',
+        created_at: new Date(1000).toISOString(), updated_at: new Date(1000).toISOString(),
+        security_advisory: { summary: 'Finding', severity: 'high' } }] };
+      return undefined;
+    } });
+    const input = { v: 1, instance: enabled, ...(sort === undefined ? {} : { sort }) };
+    const now = () => 1_800_000_000_000;
+    let current = TriageScanResultV1Schema.parse(await scanGithubTriageSource({ ...input,
+      page: { kind: 'initial', limit: 64 } }, transport.context, { now }));
+    const observations = [];
+    while (current.kind === 'page') {
+      observations.push(...current.observations);
+      current = TriageScanResultV1Schema.parse(await scanGithubTriageSource({ ...input,
+        page: { kind: 'continuation', continuation: current.continuation } }, transport.context, { now }));
+    }
+    expect(current).toMatchObject({ kind: 'complete',
+      evidence: { kind: 'partial', failure: { class: 'rateLimit', code: 'github_rate_limited',
+        retryNotBeforeMs: now() + 60_000 } } });
+    if (current.kind !== 'complete') throw new Error('Expected the scan to finish');
+    expect([...observations, ...current.observations]).toMatchObject([{ kind: 'present', localRef: { entryId: '2' } }]);
+  });
+
   it('orders equal timestamp heads by stable entry id across alert families', async () => {
     const instance = configuredInstance({ scope: 'repository' });
     const enabled = { ...instance, configuration: { v: 1 as const, token: JSON.stringify({ v: 1,
@@ -911,8 +942,8 @@ describe('registered GitHub REST → Triage source contract', () => {
       expect(row.snapshot.facts.find(fact => fact.id === 'github/review-decision')?.value).toEqual(
         headStatus === 403 ? undefined : { kind: 'status', value: 'Approved', tone: 'success' },
       );
-      expect(result.evidence).toEqual(failureCode === null
-        ? { kind: 'walkFinished' } : { kind: 'partial', reason: failureCode });
+      expect(result.evidence).toMatchObject(failureCode === null
+        ? { kind: 'walkFinished' } : { kind: 'partial', reason: failureCode, failure: { code: failureCode } });
       expect(transport.requests.filter((request) => new URL(request.url).pathname === '/graphql')).toHaveLength(1);
       expect(transport.materializeCount()).toBe(1);
     } finally {
@@ -920,7 +951,7 @@ describe('registered GitHub REST → Triage source contract', () => {
     }
   });
 
-  it('keeps every searched lane when the page batch of optional Checks parks the account', async () => {
+  it.each([false, true])('keeps every readable lane and its retry evidence with a Search failure=%s', async (searchFails) => {
     const startedAtMs = 1_800_000_000_000;
     const clock = vi.spyOn(Date, 'now').mockReturnValue(startedAtMs);
     let batchReads = 0;
@@ -929,6 +960,7 @@ describe('registered GitHub REST → Triage source contract', () => {
       if (url.pathname === '/search/issues') {
         const query = url.searchParams.get('q') ?? '';
         const review = query.includes('review-requested:');
+        if (searchFails && query.includes('assignee:')) return { status: 503, body: { message: 'Service unavailable' } };
         const first = url.searchParams.get('page') === '1';
         const next = new URL(url); next.searchParams.set('page', '2');
         return { status: 200, ...(review && first ? { headers: { link: `<${next}>; rel="next"` } } : {}),
@@ -950,7 +982,9 @@ describe('registered GitHub REST → Triage source contract', () => {
       const first = await invoke({ kind: 'initial', limit: 200 });
       // The page's one Checks batch follows its last search, so the park refuses no
       // search: the walk finishes and every lane's rows survive as partial evidence.
-      expect(first).toMatchObject({ kind: 'complete', evidence: { kind: 'partial', reason: 'github_rate_limited' },
+      expect(first).toMatchObject({ kind: 'complete', evidence: { kind: 'partial',
+        failure: searchFails ? { class: 'transient' }
+          : { class: 'rateLimit', code: 'github_rate_limited', retryNotBeforeMs: startedAtMs + 60_000 } },
         observations: [{ kind: 'present', localRef: { entryId: '1284' }, viewer: { involvement: ['reviewRequested'] } },
           { kind: 'present', localRef: { entryId: '1284' }, viewer: { involvement: ['mentioned'] } }] });
       if (first.kind === 'failed') throw new Error('Optional Checks must retain the searched rows');
