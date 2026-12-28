@@ -45,6 +45,13 @@ import { GITHUB_PLUGIN } from '../../../../scm-github/src/manifest.js';
 import { GITHUB_TRIAGE_ACTION_IDS_V1, GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../../scm-github/src/triage/contribution.js';
 import { GITHUB_REPOSITORY_RESPONSE, GITHUB_SEARCH_PULL_REQUEST_ITEM, githubSearchResponse } from '../../../../scm-github/src/triage/__fixtures__/githubResponses.js';
 import { createStubGithubTransport, GITHUB_TEST_ACCOUNT, githubChecksBatchResponse } from '../../../../scm-github/src/triage/testkit/githubTriage.test-support.js';
+import { readTriageSourceDiscovery } from '../../../../../triage-sources/src/settings/model.js';
+import organizationsCloudPage from '../../../../sentry/src/fixtures/organizationsCloudPage.json' with { type: 'json' };
+import { listSentryInstances } from '../../../../sentry/src/source/operations.js';
+import {
+    SENTRY_ACTION_IDS, SENTRY_CONNECTED_ACCOUNT_ID, SENTRY_CONNECTED_ACCOUNT_PURPOSE,
+    SENTRY_CONTRIBUTION_ID, SENTRY_PLUGIN_ID, SENTRY_TRIAGE_SETTINGS_PAGE_ID,
+} from '../../../../sentry/src/sentryContracts.js';
 import { filterMenuItem, pressToolbarMenuItem, toolbarMenuItem } from './toolbarMenus.test-support.js';
 
 /**
@@ -522,6 +529,59 @@ describe('the unconfigured PRs & Issues screen', () => {
         await act(async () => { await vi.waitFor(async () => { expect(await storedSources(corpus)).toMatchObject([
             { sourceInstanceId: writer.mintSourceInstanceId(), token: 'everything' }]); }); });
         expect(opened).toEqual([]);
+    });
+
+    it('opens Settings with a discovery warning when the next organization page fails', async () => {
+        const corpus = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+        const account = { service: { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_CONNECTED_ACCOUNT_ID }, accountId: 'account-1' };
+        const origin = 'https://us.sentry.io';
+        const listInstances = { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_ACTION_IDS.listInstances };
+        const base = contribution(SENTRY_PLUGIN_ID, SENTRY_CONTRIBUTION_ID, 'Sentry', SENTRY_TRIAGE_SETTINGS_PAGE_ID);
+        const request = vi.fn(async ({ url }: { url: string }) => {
+            const laterPage = new URL(url).searchParams.has('cursor');
+            return {
+                status: laterPage ? 503 : 200,
+                finalUrl: url,
+                headers: laterPage ? {} : {
+                    link: '<https://us.sentry.io/api/0/organizations/?cursor=0:1:0>; rel="next"; results="true"; cursor="0:1:0"',
+                },
+                body: new TextEncoder().encode(JSON.stringify(laterPage ? { detail: 'Unavailable' } : organizationsCloudPage.body)),
+            };
+        });
+        const discover = async (input: unknown) => listSentryInstances(input, {
+            signal: new AbortController().signal,
+            services: {
+                connectedAccounts: {
+                    listAccounts: async () => ({ status: 'complete', accounts: [{ account, displayName: 'Sentry',
+                        state: 'connected', connectedAccountOrigins: [origin], connectedAccountBases: [origin] }] }),
+                    materializeListedAccount: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }),
+                },
+                http: { request },
+            },
+        } as unknown as Parameters<typeof listSentryInstances>[1]);
+        const shell = await mountShell({ connect: { corpus,
+            sheet: async () => ({ kind: 'connected', account }) as unknown as JsonValue,
+            source: {
+                contribution: { ...base,
+                    descriptor: { ...(base.descriptor as Record<string, JsonValue>), purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE },
+                    operations: [{
+                        point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol: base.protocol },
+                        contributor: base.contributor, role: 'listInstances', action: listInstances,
+                    }] as never,
+                },
+                execute: async (action, input) => pluginJsonValuesEqual(action as JsonValue, listInstances)
+                    ? await discover(input) as unknown as JsonValue : undefined,
+            },
+        } });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Connect Sentry' })); });
+        await act(async () => { await vi.waitFor(() => expect(opened[0]?.view)
+            .toEqual({ pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_TRIAGE_SETTINGS_PAGE_ID })); });
+        expect(await storedSources(corpus)).toEqual([]);
+        expect(request).toHaveBeenCalledTimes(2);
+        const discovery = readTriageSourceDiscovery({ status: 'success', result: await discover({ v: 1 }) });
+        expect(discovery).toMatchObject({ kind: 'listed', complete: false, listingFailure: { code: expect.any(String) } });
+        if (discovery.kind !== 'listed') throw new Error('expected retained discovery results');
+        expect(discovery.candidates).toHaveLength(1);
     });
 
     it.each([
