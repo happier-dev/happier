@@ -270,7 +270,7 @@ export function SeoSiteLearning({ site, machineName, connectedAccount, placement
     [host],
   );
   const plan = planRead.kind === 'ready' ? planRead.value : null;
-  const offer = resolveAlwaysOnOffer({ plan, homeName: text('plugins.seo.ui.yourHome', 'your Home') });
+  const offer = resolveAlwaysOnOffer({ plan, locale: words.locale, homeName: text('plugins.seo.ui.yourHome', 'your Home') });
   const review = useExecutePluginAction({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.deployLearning });
 
   async function runReview() {

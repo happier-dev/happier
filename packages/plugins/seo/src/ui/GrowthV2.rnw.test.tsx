@@ -290,13 +290,17 @@ describe('Keywords library', () => {
           prompt: 'low KD terms',
           onPromptChange: () => undefined,
           onSearch,
-          added: [list.terms[1]!],
-          onUndo,
-          undoing: false,
+          addition: { id: 'ai-add', terms: [list.terms[1]!] },
+          onUndoSettled: onUndo,
           onResearchConnected: () => undefined,
         }}
       />
-    ));
+    ), {
+      executeAction: ({ input }) => {
+        expect(input).toEqual({ listId: 'core', operation: { kind: 'undo', id: 'ai-add' } });
+        return {};
+      },
+    });
     expect(mounted.byTestId('seo-keywords-ai-cost')!.textContent).toContain(
       'asks you before it runs',
     );
@@ -304,7 +308,7 @@ describe('Keywords library', () => {
     expect(mounted.text()).toContain('Search Console');
     expect(mounted.text()).toContain('Added 1 keyword in 1 cluster');
     await mounted.pressByName('Undo');
-    expect(onUndo).toHaveBeenCalledTimes(1);
+    expect(onUndo).toHaveBeenCalledExactlyOnceWith('ai-add', true);
     expect(onSearch).not.toHaveBeenCalled();
   });
 });

@@ -301,7 +301,7 @@ export function speedLanes(
             { icon: 'pulse', text: labMetric === 'tbt' ? text('plugins.seo.ui.blockingTimeStandsInFor', 'Blocking time stands in for INP') : labRunLabel(labLast.source, words) },
             { icon: 'waiting', text: ago(labLast.observedAt, now, text) },
           ] : [],
-    points: runs.map((run) => ({
+    points: runs.filter((run) => run.source === labLast?.source).map((run) => ({
       at: run.observedAt,
       value: run.metrics[labMetric] ?? null,
     })),

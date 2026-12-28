@@ -2552,7 +2552,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     await mounted.getByRole('button', { name: 'Run deploy review' });
   });
 
-  it('explains the hosted Always-On offer as Pro $19/mo and Team $24 a seat', async () => {
+  it.each([
+    ['en-US', '$19', '$24'],
+    ['fr-FR', '19 $US', '24 $US'],
+  ])('uses %s prices for Pro and Team in the Always-On offer', async (locale, pro, team) => {
     const boundary = handlers(false, []);
     const limits = { sessionRetentionDays: 30, subagentRetentionDays: 7, toolOutputRetentionDays: 7, pinnedSessions: 3,
       artifactStorageBytes: null, includedManagedServers: null, includedServerMonitors: null };
@@ -2570,10 +2573,11 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     mounted = await mountSeoSurface(renderSeoSurface, { ...boundary, executeAction }, { siteId: SITES[0]!.id });
     await settle(mounted, '11.7k');
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Learning' })));
+    await act(async () => mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', locale })));
     await settle(mounted, 'Always-On is included in Pro');
     const card = mounted.byTestId('seo-learning-always-on')!.textContent;
-    expect(card).toContain('$19/mo');
-    expect(card).toContain('$24 a seat');
+    expect(card).toContain(`${pro}/mo`);
+    expect(card).toContain(`${team} a seat`);
     expect(mounted.text()).not.toContain('$15');
     expect(await mounted.queryByRole('radio')).toBeUndefined();
   });
@@ -2920,6 +2924,31 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     }));
   });
 
+  it.each(['unlinked', 'events disabled'])('starts Analytics setup when %s from one control', async scenario => {
+    const sessions: unknown[] = [];
+    const boundary = handlers(false, sessions);
+    mounted = await mountSeoSurface(renderSeoSurface, {
+      ...boundary,
+      async executeAction(call) {
+        if ((call.action as { localId?: string }).localId === SEO_ACTION_IDS.sitesList)
+          return json({ items: [{ ...SITES[0], environmentId: scenario === 'unlinked' ? undefined : 'referral-environment' }] });
+        if (call.action === 'action.spec.get') return json({ actionSpec: {} });
+        if (isAnalyticsRead(call, 'referralChannels')) throw new PluginError({ code: 'events_disabled' });
+        return boundary.executeAction(call);
+      },
+    }, { siteId: SITES[0]!.id });
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' })));
+    await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Referrals' })));
+    await mounted.kit.findByRole('button', { name: 'Add Analytics with agent' });
+    const buttons = await mounted.kit.getAllByRole('button', { name: 'Add Analytics with agent' });
+    expect(buttons).toHaveLength(1);
+    expect(mounted.byTestId('seo-referrals-organic')).not.toBeNull();
+    expect(mounted.byTestId('seo-referrals-ai')).toBeNull();
+    expect(mounted.byTestId('seo-referrals-social')).toBeNull();
+    await act(async () => mounted!.kit.press(buttons[0]!));
+    expect(sessions).toEqual([expect.objectContaining({ skills: ['seo-growth'] })]);
+  });
+
   it('reads Analytics again when the computer that keeps it comes back', async () => {
     const boundary = handlers(false, []);
     let online = false;
@@ -3199,12 +3228,18 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     const selectedUrl = new URL('/late-report-page', SITES[0]!.baseUrl).href;
     const report = Promise.withResolvers<JsonValue>();
     const run = { ...LAB_RUN, id: `${source}-retained`, url: selectedUrl, source };
+    const earlierRun = {
+      ...run,
+      id: 'other-runner',
+      source: source === 'local' ? 'psi' : 'local',
+      observedAt: run.observedAt - 86_400_000,
+    };
     const executeAction = async (call: { action: unknown; input?: unknown }) => {
       const { localId } = call.action as { localId?: string };
       if (localId === SEO_ACTION_IDS.gscReport) return report.promise;
       if (localId === SEO_ACTION_IDS.cwvRead) {
         const { url } = call.input as { url: string };
-        return json({ ...CWV, lab: url === selectedUrl ? [run] : [] });
+        return json({ ...CWV, lab: url === selectedUrl ? [run, earlierRun] : [] });
       }
       if (call.action === 'deployments.environments.analytics.query') {
         const { input } = call.input as { input: { until: number; path: string } };
@@ -3227,6 +3262,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(mounted.byTestId('seo-speed-value-lab')?.textContent).toContain('2.4 s');
     expect(mounted.byTestId(`seo-lab-row-${run.id}`)?.textContent)
       .toContain(source === 'local' ? 'Local Chrome' : 'PageSpeed Insights');
+    expect(mounted.byTestId(`seo-lab-row-${earlierRun.id}`)?.textContent)
+      .toContain(source === 'local' ? 'PageSpeed Insights' : 'Local Chrome');
   });
 
   it.each([false, true])('discovers DataForSEO without paying for a request (available %s)', async (available) => {
@@ -3294,8 +3331,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     });
     const retained: GrowthRow[] = [
       { kind: 'site', id: growthGscSyncStateRowId(property), value: { ...current, property, syncedAt: NOW } },
-      query(prior, 4, 32, 11),
-      query(current, 12, 96, 8),
+      query(prior, 234, 2_320, 11),
+      query(current, 1_234, 9_600, 8.5),
     ];
     type Placement = NonNullable<PluginAccountActionContext['services']['growthPlacement']>;
     const providerFetch = vi.fn(() => { throw new Error('Viewing retained evidence must not contact the provider'); });
@@ -3330,10 +3367,12 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           return boundary.executeAction(call);
         },
       }, { siteId: site.id });
+      await act(async () => mounted!.kit.updateSurface(createSurfaceContextFixture({ colorScheme: 'light', locale: 'fr-FR' })));
       await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
       await vi.waitFor(() => {
         expect(mounted!.text()).toContain('2026-11-08 to 2026-12-05 vs 2026-10-11 to 2026-11-07');
-        expect(mounted!.text()).toContain('12 clicks (+8), 96 impressions (+64)');
+        expect(mounted!.text()).toContain('position 8,5 (-2,5)');
+        expect(mounted!.text()).toContain('1\u202f234 clicks (+1\u202f000), 9\u202f600 impressions (+7\u202f280)');
         expect(mounted!.text()).toContain('Competing pages appear after the next Search Console sync.');
       });
       expect(mounted.text()).not.toContain('pages compete');
@@ -3425,6 +3464,8 @@ describe('the Growth v2 tabs on the mounted site page', () => {
   });
 
   it('keeps one shared Site inventory while refreshing the keyword library after its research Session', async () => {
+    let refuseUndo = true;
+    const refusal = 'The keyword list changed. Try Undo again.';
     const sessions: Array<{ prompt?: string }> = [];
     const boundary = handlers(false, sessions);
     let active = true;
@@ -3477,7 +3518,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           if (call.action === 'action.spec.get') throw new PluginError({ code: 'plugin_action_unavailable' });
           const localId = (call.action as { localId?: string }).localId;
           if (localId === SEO_ACTION_IDS.keywordsList) return readLibrary();
-          if (localId === SEO_ACTION_IDS.keywordsSave) return owner.invokeAction(localId, call.input as JsonValue, { surface: 'ui' });
+          if (localId === SEO_ACTION_IDS.keywordsSave) {
+            if (refuseUndo) throw new PluginError({ code: 'revision_conflict', message: refusal });
+            return owner.invokeAction(localId, call.input as JsonValue, { surface: 'ui' });
+          }
           return directSiteRead(call);
         },
       }, { view: 'keywords' });
@@ -3509,6 +3553,12 @@ describe('the Growth v2 tabs on the mounted site page', () => {
           terms: [{ id: 'proposed', keyword: 'pricing optimization', priority: 1, source: 'agent' }] }, { surface: 'agent' });
       });
       await vi.waitFor(() => expect(mounted!.text()).toContain('pricing optimization'));
+      await mounted.pressByName('Undo');
+      await vi.waitFor(() => {
+        expect(mounted!.text()).toContain('pricing optimization');
+        expect(mounted!.text()).toContain(refusal);
+      });
+      refuseUndo = false;
       await mounted.pressByName('Undo');
       await vi.waitFor(() => expect(mounted!.text()).not.toContain('pricing optimization'));
       expect(stored.value.terms).toEqual([manual]);

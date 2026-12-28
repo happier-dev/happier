@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SeoFirstRun, SeoSitePage } from './SitePage.js';
 import {
@@ -122,6 +123,31 @@ describe('the site page', () => {
     }
     await mounted.pressByName('Crawl now');
     expect(onCrawlNow).toHaveBeenCalledTimes(1);
+  });
+
+  it('only offers switches for the Clicks and Impressions series', async () => {
+    mounted = await mountSeo(page(overview()));
+    const search = mounted.byTestId('seo-search-card')!;
+    const switches = [...search.querySelectorAll<HTMLElement>('[role="switch"]')];
+    expect(switches.map(tile => tile.getAttribute('aria-label'))).toEqual([
+      expect.stringMatching(/^Clicks /), expect.stringMatching(/^Impressions /),
+    ]);
+    for (const [id, value] of [['ctr', '2.5%'], ['position', '14.3']]) {
+      const tile = mounted.byTestId(`seo-kpi-${id}`);
+      expect(tile?.textContent).toContain(value);
+      expect(tile?.querySelector('[aria-hidden="true"]')).not.toBeNull();
+    }
+    const plotNames = () => mounted!.byTestId('seo-overview-chart')?.getAttribute('aria-label')?.split('; ').at(-1);
+    await act(async () => switches[0]!.click());
+    expect(switches[0]?.getAttribute('aria-checked')).toBe('false');
+    expect(plotNames()).toMatch(/Impressions [\d,.]+/);
+    expect(plotNames()).not.toMatch(/Clicks [\d,.]+/);
+    await act(async () => switches[1]!.click());
+    expect(switches[1]?.getAttribute('aria-checked')).toBe('false');
+    expect(mounted.byTestId('seo-overview-chart')).toBeNull();
+    await act(async () => switches[0]!.click());
+    expect(plotNames()).toMatch(/Clicks [\d,.]+/);
+    expect(plotNames()).not.toMatch(/Impressions [\d,.]+/);
   });
 
   it('marks each deploy on the plot by its version', async () => {

@@ -247,12 +247,25 @@ function KpiTile(
     kpi: SeoKpi | null;
     label: string;
     plotted: boolean;
-    onToggle: () => void;
+    onToggle?: (() => void) | undefined;
   }>,
 ) {
   const text = usePluginTranslation();
   const theme = usePluginTheme();
   const { kpi } = props;
+  const testID = `seo-kpi-${kpi?.id ?? props.label}`;
+  const style = {
+    flexGrow: 1,
+    flexBasis: 0,
+    minWidth: 140,
+    padding: theme.spacing.medium,
+    gap: theme.spacing.xsmall,
+  };
+  if (!props.onToggle) return (
+    <Stack testID={testID} style={style}>
+      <SeoKpiFigure kpi={kpi} label={props.label} plotted />
+    </Stack>
+  );
   return (
     <HappierPressable
       onPress={props.onToggle}
@@ -260,14 +273,8 @@ function KpiTile(
       checked={props.plotted}
       disabled={!kpi}
       accessibilityLabel={text('plugins.seo.ui.plotted', '{measure}, plotted', { measure: kpi ? `${props.label} ${kpi.value}` : props.label })}
-      testID={`seo-kpi-${kpi?.id ?? props.label}`}
-      style={{
-        flexGrow: 1,
-        flexBasis: 0,
-        minWidth: 140,
-        padding: theme.spacing.medium,
-        gap: theme.spacing.xsmall,
-      }}
+      testID={testID}
+      style={style}
     >
       {/* The plotted mark spans this tile's content only, so two plotted neighbours read as two tiles (lab R3). */}
       <Stack
@@ -551,7 +558,7 @@ function SearchCard(props: SeoOverviewProps) {
             label={kpiLabel(id, text)}
             kpi={ready?.kpis.find((kpi) => kpi.id === id) ?? null}
             plotted={ready !== null && plotted.includes(id)}
-            onToggle={() => toggle(id)}
+            onToggle={DEFAULT_PLOTTED.includes(id) ? () => toggle(id) : undefined}
           />
         ))}
       </Row>

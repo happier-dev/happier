@@ -65,7 +65,7 @@ export type SeoReferralsProps = Readonly<{
 }>;
 
 function Column(
-  props: Readonly<{ column: SeoReferralColumn; onAddAnalytics: () => void; conversionLabel: string }>,
+  props: Readonly<{ column: SeoReferralColumn; conversionLabel: string }>,
 ) {
   const words = useSeoWords();
   const { text } = words;
@@ -92,35 +92,18 @@ function Column(
           <Text variant="meta" tone="secondary" value={column.unit} />
         ) : null}
       </Row>
-      {column.total.kind === 'unknown' &&
-      column.total.reason === 'notInstalled' ? (
-        <Stack gap="xsmall" align="flex-start">
+      {column.rows.map((row) => (
+        <Row key={row.name} gap="medium">
+          <Stack grow>
+            <Text variant="meta" value={row.name} />
+          </Stack>
           <Text
             variant="meta"
             tone="secondary"
-            value={sourceSetup(text).analytics.line}
+            value={measureText(row.value, words)}
           />
-          <Button
-            title={sourceSetup(text).analytics.action}
-            variant="plain"
-            size="small"
-            onPress={props.onAddAnalytics}
-          />
-        </Stack>
-      ) : (
-        column.rows.map((row) => (
-          <Row key={row.name} gap="medium">
-            <Stack grow>
-              <Text variant="meta" value={row.name} />
-            </Stack>
-            <Text
-              variant="meta"
-              tone="secondary"
-              value={measureText(row.value, words)}
-            />
-          </Row>
-        ))
-      )}
+        </Row>
+      ))}
       <Text
         variant="meta"
         tone="secondary"
@@ -151,7 +134,6 @@ export function SeoReferrals(props: SeoReferralsProps) {
             <Column
               key={column.id}
               column={column}
-              onAddAnalytics={props.onAddAnalytics}
               conversionLabel={conversionLabel}
             />
           ))}
@@ -170,6 +152,11 @@ export function SeoReferrals(props: SeoReferralsProps) {
         }
         testID="seo-referral-posts"
       >
+        {props.analyticsMissing ? (
+          <Row style={SECTION_INSET}>
+            <Button title={sourceSetup(text).analytics.action} variant="plain" size="small" onPress={props.onAddAnalytics} />
+          </Row>
+        ) : null}
         {props.onChooseGoal ? (
           <Row align="center" gap="small" style={SECTION_INSET}>
             {props.goalEvent ? <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.goalEvent', 'Goal event: {goalEvent}', { goalEvent: props.goalEvent })} /> : null}

@@ -45,6 +45,7 @@ import type { SeoAgentIntent } from './model.js';
 import { SOURCE_NAMES } from './sources.js';
 import { useSeoWords } from './useSeoWords.js';
 import type { SeoWords } from './words.js';
+import { formatSeoNumber } from './seoIntlCache.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 const growthView = { pluginId: SEO_PLUGIN_ID, localId: 'growth' };
@@ -87,7 +88,6 @@ export function SeoKeywordLibrarySurface(
   const [creating, setCreating] = React.useState(false);
   const [prompt, setPrompt] = React.useState('');
   const [addition, setAddition] = React.useState<{ listId: string; id: string } | null>(null);
-  const [undoing, setUndoing] = React.useState(false);
   const [read, retry] = useSeoRead(
     (signal) => readAll<SeoKeywordList>(exec(SEO_ACTION_IDS.keywordsList), signal),
     [exec],
@@ -172,22 +172,9 @@ export function SeoKeywordLibrarySurface(
                   skills: ['seo-growth'],
                 });
               },
-              added: added?.length ? added : null,
-              undoing,
-              onUndo: async () => {
-                if (!addition || !added?.length) return;
-                setUndoing(true);
-                const outcome = await host
-                  .executeAction(
-                    action(SEO_ACTION_IDS.keywordsSave),
-                    { listId: addition.listId, operation: { kind: 'undo', id: addition.id } } as never,
-                  )
-                  .then(
-                    () => true,
-                    () => false,
-                  );
-                setUndoing(false);
-                if (outcome) setAddition(current => current === addition ? null : current);
+              addition: addition && added?.length ? { id: addition.id, terms: added } : null,
+              onUndoSettled: (id, succeeded) => {
+                if (succeeded) setAddition(current => current?.id === id ? null : current);
                 retry();
               },
               onResearchConnected: retryDiscovery,
@@ -248,17 +235,17 @@ function NewKeywordList({ onSave, onCancel }: Readonly<{ onSave: (list: SeoKeywo
 }
 
 type Tracking = Awaited<ReturnType<typeof readPlacedSiteKeywordTracking>>;
-const formatChange = (value: number | null | undefined) => value == null ? ''
-  : ` (${value > 0 ? '+' : ''}${Math.round(value * 10) / 10})`;
+const formatChange = (value: number | null | undefined, locale: string) => value == null ? ''
+  : ` (${value > 0 ? '+' : ''}${formatSeoNumber(Math.round(value * 10) / 10, locale)})`;
 
-function keywordDetails(term: KeywordTracking['terms'][number], { text }: SeoWords) {
+function keywordDetails(term: KeywordTracking['terms'][number], { text, locale }: SeoWords) {
   const { current, delta } = term;
   if (!current) return term.coverage === 'pending' ? text('plugins.seo.ui.awaitingSearchData', 'Awaiting search data') : text('plugins.seo.ui.notObserved', 'Not observed');
   const metrics = [
     current.position === null ? null
-      : `${text('plugins.seo.ui.position3', 'position {value}', { value: current.position.toFixed(1) })}${formatChange(delta?.position)}`,
-    `${text('plugins.seo.ui.clicks2', '{count} clicks', { count: current.clicks })}${formatChange(delta?.clicks)}`,
-    `${text('plugins.seo.ui.impressions2', '{count} impressions', { count: current.impressions })}${formatChange(delta?.impressions)}`,
+      : `${text('plugins.seo.ui.position3', 'position {value}', { value: formatSeoNumber(Number(current.position.toFixed(1)), locale) })}${formatChange(delta?.position, locale)}`,
+    `${text('plugins.seo.ui.clicks2', '{count} clicks', { count: formatSeoNumber(current.clicks, locale) })}${formatChange(delta?.clicks, locale)}`,
+    `${text('plugins.seo.ui.impressions2', '{count} impressions', { count: formatSeoNumber(current.impressions, locale) })}${formatChange(delta?.impressions, locale)}`,
   ].filter(Boolean).join(', ');
   return term.coverage === 'omitted' ? `${metrics} · ${text('plugins.seo.ui.priorPeriodNotObserved', 'Prior period not observed')}` : metrics;
 }
