@@ -36,6 +36,7 @@ import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.tes
 import type { TrackedSession } from '../types';
 import { cleanupSessionResources, retireUpstreamAuthorityBeforeProcessStop, type SpawnResourceCleanupByKey } from './cleanupSessionResources';
 import { reattachTrackedSessionsFromMarkers } from './reattachFromMarkers';
+import { publishOrphanedStartupSessionEnds } from './publishOrphanedStartupSessionEnds';
 import { createRequesterSessionAccessLossEnd } from './requesterSessionAccessLossEnd';
 import { createSessionProcessActionLifecycle } from './sessionProcessActionLifecycle';
 import { adoptSessionSecretFiles, createSessionSecretRequestTargetResolver, projectSessionCommandSecretCustody } from './sessionSecretRequests';
@@ -46,12 +47,14 @@ const sessionId = 'live-session';
 const machineId = 'machine';
 
 /** A Session's own process that outlives the daemon that started it, tracked and recorded by that daemon. */
-async function withLiveSession(facts: Pick<TrackedSession, 'commandSecretCustody' | 'requesterWorkAttributionV1'>,
+type SessionFacts = Pick<TrackedSession, 'commandSecretCustody' | 'requesterWorkAttributionV1'>;
+async function withLiveSession(inputFacts: SessionFacts | ((homeDir: string) => SessionFacts),
   run: (daemon: Readonly<{ sessions: Map<SessionTrackingKey, TrackedSession>;
     restart(): Promise<Map<SessionTrackingKey, TrackedSession>>;
     /** The Session's own process ends without a daemon to see it. */
     exit(): Promise<void>; exited: Promise<unknown> }>) => Promise<void>): Promise<void> {
   await withConfiguredDaemonTestHome({ prefix: 'session-secret-restart-' }, async ({ homeDir }) => {
+    const facts = typeof inputFacts === 'function' ? inputFacts(homeDir) : inputFacts;
     const entrypoint = join(homeDir, 'versions', '0.0.1', 'package-dist', 'index.mjs');
     await mkdir(join(entrypoint, '..'), { recursive: true });
     await writeFile(entrypoint, "process.send('ready'); setInterval(() => {}, 1000);\n");
@@ -390,4 +393,63 @@ it('deletes at its start the secrets of a Session that ended while no daemon ran
       expect([await exists(ended), await exists(kept)]).toEqual([false, true]);
       expect(await readdir(join(configuration.activeServerDir, 'session-command-secrets'))).toHaveLength(1);
     });
+}, 60_000);
+
+it.each(['already_inactive', 'not_found', 'resumed'] as const)('uses the recorded command file custody after runner exit when the Session is %s', async state => {
+  await withLiveSession(homeDir => ({ commandSecretCustody: { kind: 'local', accountId: 'guest',
+    stateRoot: join(homeDir, 'recorded-command-file-root') } }), async ({ sessions, exit }) => {
+    const tracked = [...sessions.values()][0]!;
+    const folder = join(tracked.commandSecretCustody!.stateRoot, 'session-secret-' + encodeURIComponent(sessionId));
+    await mkdir(folder, { recursive: true });
+    const file = join(folder, 'fixture');
+    await writeFile(file, 'fixture');
+    await exit();
+    const { orphanedDeadDaemonSessions } = await reattachTrackedSessionsFromMarkers({
+      trackedSessionsByKey: new Map(), credentials: null,
+    });
+    expect(orphanedDeadDaemonSessions).toHaveLength(1);
+    const remaining = await publishOrphanedStartupSessionEnds({
+      serverId: configuration.activeServerId, orphanedDeadDaemonSessions,
+      isSessionAlreadyRunning: async () => state === 'resumed',
+      apiMachine: {
+        enqueueDaemonTerminalExactTurnEnd: async () => {},
+        captureMachineSessionTerminal: async sessionId => state === 'not_found'
+          ? { v: 1, status: 'rejected', reason: 'not_found' }
+          : { v: 1, status: 'already_inactive', sessionId },
+        finalizeMachineSessionTerminal: async () => { throw new Error('Unexpected finalize'); },
+      },
+    });
+    expect(remaining).toEqual([]);
+    expect(await exists(file)).toBe(state === 'resumed');
+  });
+}, 60_000);
+
+it.each(['not_found', 'resumed'] as const)('uses the recorded member identity for orphan cleanup when the Session is %s', async state => {
+  const requesterIdentity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: 'srv_home',
+    requester: { serverId: 'home', accountId: 'guest', machineId, installationId: 'installation' } };
+  const identity = { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 2_001, agentGid: 2_001 };
+  const commandSecretCustody = projectSessionCommandSecretCustody({ accountId: 'guest', daemonAccountId: 'person',
+    native: { kind: 'member', requesterIdentity, identity, snapshot: undefined }, nativeStateRoot: join(identity.home, 'state') });
+  expect(commandSecretCustody?.kind).toBe('member');
+  await withLiveSession({ commandSecretCustody }, async ({ exit }) => {
+    await exit();
+    const { orphanedDeadDaemonSessions } = await reattachTrackedSessionsFromMarkers({
+      trackedSessionsByKey: new Map(), credentials: null,
+    });
+    expect(orphanedDeadDaemonSessions).toHaveLength(1);
+    // The test host has no provisioned member OS account. Observe the native preparation boundary.
+    const prepareNativeOperation = vi.fn(async () => { throw new Error('Fixture OS member unavailable'); });
+    expect(await publishOrphanedStartupSessionEnds({
+      serverId: configuration.activeServerId, orphanedDeadDaemonSessions,
+      isSessionAlreadyRunning: async () => state === 'resumed',
+      apiMachine: { prepareNativeOperation, enqueueDaemonTerminalExactTurnEnd: async () => {},
+        captureMachineSessionTerminal: async () => ({ v: 1, status: 'rejected', reason: 'not_found' }),
+        finalizeMachineSessionTerminal: async () => { throw new Error('Unexpected finalize'); } },
+    })).toEqual([]);
+    if (state === 'resumed') expect(prepareNativeOperation).not.toHaveBeenCalled();
+    else {
+      expect(prepareNativeOperation).toHaveBeenCalledTimes(1);
+      expect(prepareNativeOperation).toHaveBeenCalledWith(expect.objectContaining({ requesterIdentity, allowMemberPreparation: false }));
+    }
+  });
 }, 60_000);

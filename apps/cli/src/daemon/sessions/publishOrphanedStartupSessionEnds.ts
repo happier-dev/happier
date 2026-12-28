@@ -5,6 +5,7 @@ import type {
   MachineSessionTerminalFinalizeResponseV1,
 } from '@happier-dev/protocol';
 import { logger } from '@/ui/logger';
+import type { ApiMachineClient } from '@/api/apiMachine';
 
 import {
   removeSessionMarker,
@@ -14,10 +15,12 @@ import {
 import { stageObservedExit } from './stageObservedExit';
 import type { OrphanedDeadDaemonSession } from './reattachFromMarkers';
 import { isSessionTerminalPermanentlyUnavailable } from './sessionTerminalSettlement';
+import { removeSessionCommandSecretFiles } from './sessionSecretRequests';
 
 export async function publishOrphanedStartupSessionEnds(params: Readonly<{
   serverId: string;
   apiMachine: {
+    prepareNativeOperation?: ApiMachineClient['prepareNativeOperation'];
     enqueueDaemonTerminalExactTurnEnd: (mutation: ExactSessionTurnEndMutationV1) => Promise<void>;
     captureMachineSessionTerminal: (sessionId: string) => Promise<MachineSessionTerminalCaptureResponseV1>;
     finalizeMachineSessionTerminal: (
@@ -119,11 +122,15 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
         return;
       }
       if (isShuttingDown()) return;
+      const removeSecretFiles = async () => {
+        const custody = evidence.find(marker => marker.commandSecretCustody)?.commandSecretCustody;
+        if (custody) await removeSessionCommandSecretFiles({ custody, sessionId,
+          prepareNativeOperation: params.apiMachine.prepareNativeOperation?.bind(params.apiMachine) });
+      };
       const captured = await params.apiMachine.captureMachineSessionTerminal(sessionId);
       if (captured.status === 'rejected') {
         if (isSessionTerminalPermanentlyUnavailable(captured.reason)) {
-          // The Session or peer cannot accept terminal retirement; repeating it
-          // cannot acquire authority. Only the dead runner's marker is released.
+          if (captured.reason !== 'unsupported') await removeSecretFiles();
           if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
           return;
         }
@@ -138,6 +145,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       if (!await stageEvidence(evidence)) return;
       if (captured.status === 'already_inactive') {
         if (!await retireEvidence(evidence)) return;
+        await removeSecretFiles();
         await params.onSessionEnded?.(evidence[0]!, 'already_inactive');
         if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
         return;
@@ -154,6 +162,7 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       });
       if (finalized.status === 'rejected') {
         if (isSessionTerminalPermanentlyUnavailable(finalized.reason)) {
+          if (finalized.reason !== 'unsupported') await removeSecretFiles();
           if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
           return;
         }
@@ -168,7 +177,10 @@ export async function publishOrphanedStartupSessionEnds(params: Readonly<{
       if (isShuttingDown()) return;
       if (!await retireEvidence(evidence)) return;
       // A superseded end belongs to a new runner, which takes the messages itself.
-      if (finalized.status !== 'superseded') await params.onSessionEnded?.(evidence[0]!, 'closed');
+      if (finalized.status !== 'superseded') {
+        await removeSecretFiles();
+        await params.onSessionEnded?.(evidence[0]!, 'closed');
+      }
       if (await removeEvidence(evidence)) evidence.forEach(marker => settledMarkers.add(marker));
     } catch (error) {
       logger.debug('[DAEMON] Startup orphan settlement failed; retaining marker evidence', {

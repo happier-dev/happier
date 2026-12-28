@@ -593,6 +593,7 @@ export type OrphanedDeadDaemonSession = Readonly<{
   hostedCommandEnded?: true;
   recoveredLiveSession?: boolean;
   requesterWorkAttributionV1?: DaemonSessionMarker['requesterWorkAttributionV1'];
+  commandSecretCustody?: DaemonSessionMarker['commandSecretCustody'];
 }>;
 
 function projectOrphanedDeadDaemonSession(marker: DaemonSessionMarker): OrphanedDeadDaemonSession {
@@ -601,6 +602,7 @@ function projectOrphanedDeadDaemonSession(marker: DaemonSessionMarker): Orphaned
     ...(marker.processCommandHash ? { processCommandHash: marker.processCommandHash } : {}),
     ...(marker.processStartTimeMs !== undefined ? { processStartTimeMs: marker.processStartTimeMs } : {}),
     ...(marker.hostedCommandEnded ? { hostedCommandEnded: true } : {}),
+    ...(marker.commandSecretCustody ? { commandSecretCustody: marker.commandSecretCustody } : {}),
     ...(marker.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: marker.requesterWorkAttributionV1 } : {}) };
 }
 
