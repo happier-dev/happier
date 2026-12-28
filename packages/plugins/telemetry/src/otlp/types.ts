@@ -144,7 +144,8 @@ export interface NormalizedTelemetryBatch {
     spans: readonly NormalizedSpan[];
     logs: readonly NormalizedLog[];
     metrics?: readonly NormalizedMetricPoint[];
-    rejectedRecords: number;
+    invalidRecords: number;
+    unsupportedMetricPoints?: number;
     rejectionMessage?: string;
 }
 

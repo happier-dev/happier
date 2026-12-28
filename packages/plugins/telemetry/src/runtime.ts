@@ -161,8 +161,8 @@ export async function createCaptureRuntime(input: {
      const result = await ingest.exclusive(async () => {
       const refusal = options.admit && checkWriter(context);
       if (refusal) return { accepted: false as const, retryable: true, ...refusal };
-      return ingest.write(events, batch.rejectedRecords ? {
-       partition: context.partition, count: batch.rejectedRecords, physicalRootIdentity: context.physicalRootIdentity,
+      return ingest.write(events, batch.invalidRecords ? {
+       partition: context.partition, count: batch.invalidRecords, physicalRootIdentity: context.physicalRootIdentity,
       } : undefined);
      });
      if (result.accepted) {

@@ -92,6 +92,22 @@ describe('authored key-flow measured health', () => {
         expect(evaluateKeyFlow(measured, { operator: 'above', value: 50 }, 2000, 'collector').status).toBe('unknown');
     });
 
+    it.each(['p50', 'p95'] as const)('leaves a runtime Sum %s unknown instead of evaluating its total', statistic => {
+        const points: NormalizedMetricPoint[] = [1, 3].map((value, index) => ({
+            metricType: 'sum', name: 'queue.completed', unit: '1', temporality: 'delta', isMonotonic: true,
+            startTimeUnixNano: String((1000 + index * 500) * 1_000_000),
+            timeUnixNano: String((1500 + index * 500) * 1_000_000), dimensions: {}, value,
+        }));
+        const measure = { kind: 'runtime' as const, metricName: 'queue.completed', statistic };
+        const selection = { window, points, spans: [] };
+        const measured = analyzeKeyFlow({ ...selection, measure });
+        expect(evaluateKeyFlow(measured, { operator: 'above', value: 3.5 }, window.until, 'collector')).toMatchObject({
+            status: 'unknown', cause: { reason: 'unsupported_statistic' },
+        });
+        expect(measured).not.toHaveProperty('value');
+        expect(analyzeKeyFlow({ ...selection, measure: { ...measure, statistic: 'sum' } })).toMatchObject({ value: 4 });
+    });
+
     it('measures a selected runtime dimension and exposes expired cumulative baselines', () => {
         const point: NormalizedMetricPoint = { metricType: 'gauge', name: 'nodejs.memory.heap.used', unit: 'By',
             temporality: 'unspecified', startTimeUnixNano: '0', timeUnixNano: '2000000000',

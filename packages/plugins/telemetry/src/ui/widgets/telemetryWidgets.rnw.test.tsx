@@ -515,6 +515,9 @@ describe('Metric widget: route, comparison and Show', () => {
         name: 'p95 request time: 412 ms, was 188 ms before the last deploy',
       })).resolves.toBeDefined();
     });
+    expect(await page.queryAllByRole('group')).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: expect.stringMatching(/^p95 request time.*400 ms/s) }),
+    ]));
     const routeMeasure = { kind: 'route', routes: [CHECKOUT], statistic: 'p95' };
     const reads = calls.filter((call) => call.localId === 'capture/metrics/read');
     expect(reads).toHaveLength(1);
@@ -558,7 +561,7 @@ describe('Metric widget: route, comparison and Show', () => {
     await expect(page.queryByText('POST /checkout')).resolves.toBeUndefined();
   });
 
-  it('draws only the line when Show is Chart', async () => {
+  it('exposes the chart reading when Show is Chart', async () => {
     const { page, calls } = await mount(renderMetric,
       { environment: ENVIRONMENT, metric: 'p95', show: 'chart' }, comparing({ status: 'inconclusive', reasons: [] }));
     await vi.waitFor(() => {
@@ -566,6 +569,11 @@ describe('Metric widget: route, comparison and Show', () => {
     });
     await vi.waitFor(async () => {
       await expect(page.queryByText('Waiting for traffic')).resolves.toBeUndefined();
+    });
+    await vi.waitFor(async () => {
+      expect(await page.queryAllByRole('group')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: expect.stringMatching(/^p95 request time.*400 ms/s) }),
+      ]));
     });
     await expect(page.queryByRole('group', { name: 'p95 request time: 412 ms' })).resolves.toBeUndefined();
   });

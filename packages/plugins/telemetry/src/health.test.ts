@@ -201,6 +201,50 @@ describe('published selected key-flow reads', () => {
         } finally { await host.dispose(); await lease.release(); fixture.close(); }
     });
 
+    it('discovers widget services from the requested metric, window and version', async () => {
+        const fixture = createCaptureSqliteFixture();
+        for (const migration of captureMigrations) await migration.up(fixture.db);
+        const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+        const deploymentDatabases = { admitTelemetryRead: async () => ({
+            environment: { serverId: 'home', environmentId: 'app', revision: 1 }, collectorMachineId: 'collector',
+            capabilities: resolveDeploymentTelemetryCapabilitiesV1({ metrics: true }),
+        }) } as unknown as PluginServices['deploymentDatabases'];
+        const lease = await localCaptureBackground.acquireRuntime({ signal: new AbortController().signal, services: { storage } });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { storage, deploymentDatabases } });
+        try {
+            const heap = { metricType: 'gauge', name: 'v8js.memory.heap.used', unit: 'By', dimensions: {},
+                timeUnixNano: '1500000000', serviceName: 'worker', serviceVersion: 'v2', value: 128 } as const;
+            const metric = (point: NormalizedMetricPoint) => ({ kind: 'metric' as const, worktree: 'environment:app', metric: point });
+            await lease.runtime.store.write([
+                metric(heap),
+                metric({ ...heap, serviceName: 'a-old-version', serviceVersion: 'v1', value: 16 }),
+                metric({ ...heap, serviceName: 'a-before-window', timeUnixNano: '500000000', value: 32 }),
+                metric(histogram(200, ['1', '0', '0'])),
+            ]);
+            const action = databaseActionLocalIdV1(database.TELEMETRY_METRICS_READ_ACTION_ID_V1);
+            const input = { serverId: 'home', environmentId: 'app', since: 1000, until: 2000 };
+            const runtimeRead = { ...input, serviceVersion: 'v2',
+                measure: { kind: 'runtime', metricName: heap.name, statistic: 'latest' } };
+            const vitals = { ...input, measure: { kind: 'http', statistic: 'p95' } };
+            await expect.soft(host.invokeAction(action, runtimeRead)).resolves.toMatchObject({
+                selectedServiceName: 'worker', result: { measurements: { value: 128 } },
+            });
+            await expect.soft(host.invokeAction(action, vitals)).resolves.toMatchObject({
+                selectedServiceName: 'checkout', result: { measurements: { value: expect.any(Number) } },
+            });
+
+            await lease.runtime.store.write([{ id: 'request', worktree: 'environment:app', kind: 'span', source: 'otlp',
+                at: 1500, serviceName: 'a-http', spanKind: 2, endpointMethod: 'GET', endpointRoute: '/', durationMs: 42 }]);
+            await expect.soft(host.invokeAction(action, runtimeRead)).resolves.toMatchObject({
+                selectedServiceName: 'worker', result: { measurements: { value: 128 } },
+            });
+            await expect(host.invokeAction(action, { ...runtimeRead, serviceName: 'a-old-version', serviceVersion: 'v1' }))
+                .resolves.toMatchObject({ result: { measurements: { value: 16 } } });
+            await expect(host.invokeAction(action, vitals)).resolves.toMatchObject({ selectedServiceName: 'a-http' });
+        } finally { await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
     it('opens a selected Environment metrics overview for a metrics-only service version', async () => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);

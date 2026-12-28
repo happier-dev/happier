@@ -114,20 +114,31 @@ export function createMetricStore(queryPage: <T extends DaemonDatabaseRow>(state
   }
  }
  return {
-  async metricServices(input: Pick<MetricPointsInput, 'worktree' | 'since' | 'until'>) {
-   const { worktree, since, until } = input;
+  async metricServices(input: Pick<MetricPointsInput, 'worktree' | 'since' | 'until' | 'serviceVersion'> & {
+   name?: string; metricType?: NormalizedMetricPoint['metricType'];
+  }) {
+   const { worktree, since, until, name, serviceVersion, metricType } = input;
    const metricSince = metricWindowBoundMs(since), metricUntil = metricWindowBoundMs(until);
+   const params: DaemonDatabaseValue[] = [worktree, metricSince, metricUntil];
+   if (name !== undefined) params.push(name);
+   if (serviceVersion !== undefined) params.push(serviceVersion);
+   if (metricType !== undefined) params.push(metricType);
+   // The overview also lists services that only emitted spans. Metric selection requires the requested series.
+   if (name === undefined) params.push(worktree, since, until);
    const services = new Map<string, string[]>();
    let afterService = '', afterVersion = '';
    while (true) {
     const page = await queryPage(`WITH producers AS (
       SELECT serviceName,coalesce(serviceVersion,'') AS version FROM metricPoints
       WHERE worktree=? AND at>? AND at<=? AND serviceName<>''
-      UNION
+      ${name === undefined ? '' : 'AND name=?'}
+      ${serviceVersion === undefined ? '' : 'AND serviceVersion=?'}
+      ${metricType === undefined ? '' : "AND json_extract(body,'$.metricType')=?"}
+      ${name === undefined ? `UNION ALL
       SELECT serviceName,'' AS version FROM captureSummaries
-      WHERE worktree=? AND at>=? AND at<? AND kind='span' AND spanKind=2 AND serviceName<>''
-    ) SELECT serviceName,version FROM producers WHERE (serviceName,version)>(?,?) ORDER BY serviceName,version LIMIT ?`,
-    [worktree, metricSince, metricUntil, worktree, since, until, afterService, afterVersion], limits.maximumResultRows);
+      WHERE worktree=? AND at>=? AND at<? AND kind='span' AND spanKind=2 AND serviceName<>''` : ''}
+    ) SELECT DISTINCT serviceName,version FROM producers WHERE (serviceName,version)>(?,?) ORDER BY serviceName,version LIMIT ?`,
+    [...params, afterService, afterVersion], limits.maximumResultRows);
     for (const row of page.rows) {
      afterService = String(row.serviceName);
      afterVersion = String(row.version);
@@ -209,7 +220,7 @@ SELECT id,at,body FROM selected ORDER BY at,id LIMIT ?`,[...windowParams,since],
     const last=selected.rows.at(-1);
     if (last) {
      cursor={at:Number(last.at),id:String(last.id)};
-     readingWindow ||= cursor.at > input.since;
+     readingWindow ||= cursor.at > since;
     }
    }
    return result;

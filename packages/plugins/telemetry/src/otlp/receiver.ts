@@ -201,7 +201,7 @@ export function createOtlpRequestHandler<Context>(options: OtlpReceiverOptions<C
                 const batch = normalizeOtlpEnvelope(signal, decodeOtlpRequest(signal, body, json), options.normalizeStatement);
                 const result = await options.onBatch(batch, admission.context);
                 if (!result.accepted) { failure(response, result.status ?? (result.retryable ? 503 : 400), result.message, json); return; }
-                const rejected = batch.rejectedRecords + (result.rejectedRecords ?? 0);
+                const rejected = batch.invalidRecords + (batch.unsupportedMetricPoints ?? 0) + (result.rejectedRecords ?? 0);
                 response.statusCode = 200;
                 response.setHeader('content-type', json ? 'application/json' : 'application/x-protobuf');
                 response.end(encodeOtlpResponse(signal, rejected, result.message ?? batch.rejectionMessage ?? (rejected > 0 ? 'Invalid telemetry records were rejected' : undefined), json));

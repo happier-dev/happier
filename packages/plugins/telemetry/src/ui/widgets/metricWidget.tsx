@@ -267,6 +267,7 @@ function TelemetryMetricContent({ inputs, state, caption, retry }: Readonly<{
                 variant="area"
                 height={lineHeight}
                 testID={`${TEST_ID}.line`}
+                reading={show === 'chart' ? { label, formatValue: value => formatTelemetryMetric(metric.value, value, locale) } : undefined}
               />
             </Stack>
           )}

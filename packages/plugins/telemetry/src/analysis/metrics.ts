@@ -51,7 +51,7 @@ function summarize(intervals:readonly IntervalPoint[],statistic:MetricWindowOpti
  const first=intervals[0]?.point;
  if(!first)return {};
  if(first.metricType!=='histogram') {
-  if(statistic==='count'){reasons.add('unsupported_statistic');return {};}
+  if(statistic==='count'||statistic==='p50'||statistic==='p95'){reasons.add('unsupported_statistic');return {};}
   const values=intervals.map(item=>item.point.metricType==='histogram'?undefined:numeric(item.point.value,reasons));
   if(values.some(value=>value===undefined))return {};
   const numbers=values as number[];

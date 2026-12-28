@@ -20,7 +20,7 @@ import {
 
 import type { TelemetryWidgetReadState } from './useTelemetryWidgetRead.js';
 
-/** A decorative line at a fixed box; the number beside it is what assistive technology reads. */
+/** The inline chart exposes its reading when the widget has no separate number. */
 export function TelemetryWidgetLine(
   props: Readonly<{
     series: HappierSeries | null;
@@ -29,6 +29,7 @@ export function TelemetryWidgetLine(
     height: number;
     color?: string;
     testID?: string;
+    reading?: Readonly<{ label: string; formatValue: (value: number) => string }>;
   }>,
 ): React.ReactElement {
   const theme = usePluginTheme();
@@ -58,8 +59,10 @@ export function TelemetryWidgetLine(
       {drawn ? (
         <StackedSeriesChart
           theme={theme}
-          label=""
+          label={props.reading?.label ?? ''}
           series={series}
+          valueFormatter={props.reading?.formatValue}
+          formattedReadings={props.reading?.formatValue}
           variant={props.variant}
           size="inline"
           {...(props.width === undefined ? {} : { width: props.width })}
@@ -69,7 +72,7 @@ export function TelemetryWidgetLine(
           showLegend={false}
           showGrid={false}
           showReadout={false}
-          decorative
+          decorative={props.reading === undefined}
         />
       ) : null}
     </Stack>
