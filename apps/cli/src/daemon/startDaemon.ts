@@ -5426,17 +5426,6 @@ export async function startDaemon(
         };
         const previousResumeQuiescedMachineSyncStartup = resumeQuiescedMachineSyncStartup;
         resumeQuiescedMachineSyncStartup = resumeMachineSyncStartup;
-        try {
-          await completeMachineSyncStartup();
-        } catch (error) {
-          // This continuation must be present while a lock handoff interrupts
-          // recovery, but a rejected attempt must not remain resumable after
-          // its registration owner retires it.
-          if (resumeQuiescedMachineSyncStartup === resumeMachineSyncStartup) {
-            resumeQuiescedMachineSyncStartup = previousResumeQuiescedMachineSyncStartup;
-          }
-          throw error;
-        }
 
         const attemptedApiMachine = machineSyncRuntime.apiMachine;
         const attemptedApiMachineForSessions = machineSyncRuntime.apiMachineForSessions;
@@ -5452,6 +5441,10 @@ export async function startDaemon(
           () => machineSyncRuntime.sessionSpawnDirectTargetTransport;
         let attemptedManagedMachinePolicyRuntime: ReturnType<typeof createDaemonManagedMachinePolicyRuntime> | null = null;
         try {
+          // The Machine can publish reachability during recovery. Its signed Session
+          // actions must already be able to use the client serving that connection.
+          apiMachineForSessions = attemptedApiMachineForSessions;
+          await completeMachineSyncStartup();
           await managedMachinePolicyRuntime?.stop();
           managedMachinePolicyRuntime = null;
           apiMachine = attemptedApiMachine;
@@ -5483,7 +5476,6 @@ export async function startDaemon(
           if (homeTransportReplacementPending && attemptedApiMachine) {
             homeTransportReplacementPending = !attemptedApiMachine.requestServerTransportReconnect();
           }
-          apiMachineForSessions = attemptedApiMachineForSessions;
           agentIsolationReadiness.notifyChanged();
           machineRpcRouteAttachments.attachApiMachineForSessions(apiMachineForSessions);
           await retireRestartedSessions();
@@ -5592,6 +5584,10 @@ export async function startDaemon(
               })
             : null;
         } catch (error) {
+          // A rejected registration attempt must not remain resumable after retirement.
+          if (resumeQuiescedMachineSyncStartup === resumeMachineSyncStartup) {
+            resumeQuiescedMachineSyncStartup = previousResumeQuiescedMachineSyncStartup;
+          }
           await attemptedManagedMachinePolicyRuntime?.stop();
           if (managedMachinePolicyRuntime === attemptedManagedMachinePolicyRuntime) managedMachinePolicyRuntime = null;
           if (apiMachine === attemptedApiMachine) apiMachine = null;
