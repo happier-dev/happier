@@ -23,6 +23,7 @@ import { type ExternalActionExecutionAuthorizationV1, ExternalActionExecutionAut
 import * as z from 'zod/mini';
 import { isProjectWorkspaceSyncPreparationActionV1, isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isWorkspaceSyncRelationshipWriteActionId, readWorkspaceSyncSeedProofKindV1 } from '@happier-dev/protocol/actions/actionIds';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { buildRequesterTargetPhaseContext, buildSignedCopyTargetPhaseContext, projectRequesterStandingAdmission } from './requesterTargetPhaseContext';
 import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -854,7 +855,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   const targetAuthorityDependencies: Parameters<typeof createWorkspaceSyncTargetAuthority>[0] = {
     localServerId: semanticServerId,
     localMachineId: input.localMachineId,
-    localAccountId: readAccountIdFromToken(input.credentials.token) ?? undefined,
+    localAccountId: installedAccountId ?? undefined,
+    admitInstalledPlainAccountMode: async () => { await admitCliReportedAccountMode('plain', input.credentials); },
     ...(input.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: async request => {
       if (request.actorAccountId === installedAccountId) return input.readExpectedMachineEndpoint!(request, input.credentials);
       const capture = resolvePrivateExecutionByOperationOrRelationship(request.operationId)?.execution;

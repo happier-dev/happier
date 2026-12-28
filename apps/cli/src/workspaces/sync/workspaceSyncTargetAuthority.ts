@@ -324,6 +324,7 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
   localManagedTarget?: WorkspaceSyncLocalManagedTarget;
   /** Account whose installed or captured rows this authority owns. */
   localAccountId?: string;
+  admitInstalledPlainAccountMode?(): Promise<void>;
   /** Captured native child owns this one admitted local endpoint. */
   localWorkspaceRefId?: string;
   readScmRegistry?(): Promise<ScmBackendRegistry>;
@@ -2933,11 +2934,12 @@ export function createWorkspaceSyncTargetAuthority(
    * The one decision that a signed request itself names the folder here, so this owner's Projects are neither
    * read nor listed: a direct Sync link, or a handoff that carries its original request, from somebody with Manage.
    */
-  const namesTargetFolderBySignature = async (context?: RpcHandlerContext): Promise<boolean> => {
+  const namesTargetFolderBySignature = async (context?: RpcHandlerContext): Promise<'relationship' | 'handoff' | false> => {
     const binding = context?.callerInputAuthorization?.binding;
     if (!context?.workspaceSyncSourceWriterTargetRouting || !binding || context.workspaceSyncTargetRouting) return false;
-    return (await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(binding.actionId)
-      || context.workspaceSyncSourceWriterTargetRouting.source.originalActionEnvelope !== undefined && isForeignManagedHandoff(context);
+    if ((await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(binding.actionId)) return 'relationship';
+    return context.workspaceSyncSourceWriterTargetRouting.source.originalActionEnvelope !== undefined && isForeignManagedHandoff(context)
+      ? 'handoff' : false;
   };
   const localAdmittedTarget = (
     workspace: WorkspaceRefV1 | null,
@@ -3664,9 +3666,18 @@ export function createWorkspaceSyncTargetAuthority(
       if (unsignedFolder && (!writerTarget || request.owner.kind === 'relationship')) throw unsignedFolder;
       const normalRelationship = writerTarget && signedFolder && request.owner.kind === 'relationship'
         ? request.transientRelationship : undefined;
+      const accountMode = sourceAuthorization?.binding.accountEncryptionMode;
+      const installedRelationshipAction = signedFolder === 'relationship'
+        && sourceAuthorization?.binding.accountId === dependencies.localAccountId;
+      if (installedRelationshipAction && accountMode === 'plain') await dependencies.admitInstalledPlainAccountMode?.();
+      const sealedRelationship = installedRelationshipAction && accountMode === 'e2ee';
+      let installedRelationshipAdmitted = false;
       let sourceInvocation: ActiveProjectAccountRowsSnapshot | undefined;
       if (writerTarget && signedFolder && sourceAuthorization && request.owner.kind === 'copy_once') {
-        const accountMode = sourceAuthorization.binding.accountEncryptionMode;
+        // A relationship Action authorizes a persistent link. Only a copy-capable Action can supply this authority.
+        if (sealedRelationship) {
+          throw authorityError('bootstrap_definition_conflict', 'A Sync relationship Action does not prepare a one-time copy');
+        }
         if (!accountMode || writerTarget.target.targetMachineId !== localMachineId || writerTarget.target.targetManaged) {
           throw authorityError('workspace_sync_unavailable', 'Workspace sync target bootstrap is unavailable');
         }
@@ -3683,7 +3694,6 @@ export function createWorkspaceSyncTargetAuthority(
         }
         const sourceId = request.endpointRole === 'beta' ? normalRelationship.alphaWorkspaceRefId : normalRelationship.betaWorkspaceRefId;
         const targetId = request.endpointRole === 'beta' ? normalRelationship.betaWorkspaceRefId : normalRelationship.alphaWorkspaceRefId;
-        const accountMode = sourceAuthorization.binding.accountEncryptionMode;
         if (!accountMode) throw authorityError('workspace_sync_unavailable', 'Workspace sync target bootstrap is unavailable');
         sourceInvocation = dependencies.localManagedTarget || writerTarget.target.targetManaged ? getSnapshot(request.bootstrapOperationId) : { source: 'network', workspaceRefs: [
           { id: sourceId, serverId: localServerId, machineId: writerTarget.source.sourceMachineId,
@@ -3692,18 +3702,27 @@ export function createWorkspaceSyncTargetAuthority(
             rootPath: writerTarget.target.targetRootPath, createdAtMs: normalRelationship.createdAtMs },
         ], relationships: [normalRelationship], organizations: [], rows: [], graphRevision: 'absent',
           loadedAtMs: 0, scopeKey: sourceAuthorization.binding.accountId, accountMode };
-        // The other computer may still hold the permit of a link the person stopped. Their Account says whether it exists;
-        // an encrypted Account's row, sealed with their key, also says they made it.
-        if (sourceAuthorization.binding.accountId === dependencies.localAccountId && dependencies.refreshProjectSnapshot
-          && writerTarget.source.sourceContext.machineAdmission.custodianAccountId !== dependencies.localAccountId) {
-          const own = await dependencies.refreshProjectSnapshot(signal);
-          const row = own.relationships.find(value => value.relationshipId === normalRelationship.relationshipId);
-          const namesFolder = (id: string, machineId: string, rootPath: string) => own.workspaceRefs.some(value => value.id === id
-            && normalizeWorkspaceRootPathV1(value.rootPath) === normalizeWorkspaceRootPathV1(rootPath)
-            && resolveWorkspaceSyncExecutionMachineIdV1(value) === machineId);
-          if (!(row && areWorkspaceSyncRelationshipDefinitionsEqual(row, normalRelationship)
-            && namesFolder(sourceId, writerTarget.source.sourceMachineId, writerTarget.source.sourceRootPath)
-            && namesFolder(targetId, localMachineId, writerTarget.target.targetRootPath))) {
+        const refreshInstalledRelationship = sourceAuthorization.binding.accountId === dependencies.localAccountId
+          && writerTarget.source.sourceContext.machineAdmission.custodianAccountId !== dependencies.localAccountId;
+        if (sealedRelationship || refreshInstalledRelationship && dependencies.refreshProjectSnapshot) {
+          const matchesInstalledRelationship = (own: ActiveProjectAccountRowsSnapshot | null): boolean => {
+            if (!own || sealedRelationship && own.accountMode !== 'e2ee') return false;
+            const row = own.relationships.find(value => value.relationshipId === normalRelationship.relationshipId);
+            const namesFolder = (id: string, machineId: string, rootPath: string) => own.workspaceRefs.some(value => value.id === id
+              && value.serverId === localServerId
+              && normalizeWorkspaceRootPathV1(value.rootPath) === normalizeWorkspaceRootPathV1(rootPath)
+              && resolveWorkspaceSyncExecutionMachineIdV1(value) === machineId);
+            return !!row && areWorkspaceSyncRelationshipDefinitionsEqual(row, normalRelationship)
+              && (!sealedRelationship || areWorkspaceSyncWorkerCopyProvenancesEqual(row, normalRelationship))
+              && namesFolder(sourceId, writerTarget.source.sourceMachineId, writerTarget.source.sourceRootPath)
+              && namesFolder(targetId, localMachineId, writerTarget.target.targetRootPath);
+          };
+          // An encrypted row proves the link's authorship. Refresh a foreign source's loan so stopping the link withdraws it.
+          installedRelationshipAdmitted = !refreshInstalledRelationship && matchesInstalledRelationship(readSnapshot());
+          if (!installedRelationshipAdmitted && dependencies.refreshProjectSnapshot) {
+            installedRelationshipAdmitted = matchesInstalledRelationship(await dependencies.refreshProjectSnapshot(signal));
+          }
+          if (!installedRelationshipAdmitted) {
             throw authorityError('relationship_not_owned', 'The person has no such Sync link in their Account');
           }
         }
@@ -3788,7 +3807,7 @@ export function createWorkspaceSyncTargetAuthority(
       const admittedCopy = sourceWriterTargetRouting && admittedTarget?.endpoint && request.owner.kind === 'copy_once'
         ? { target: admittedTarget.endpoint, sourceWriterMachineId: sourceWriterTargetRouting.sourceWriter.machineId } : undefined;
       const installedWriterTarget = sourceWriterTargetRouting && admittedTarget?.endpoint;
-      if (!admitted) {
+      if (!admitted && !installedRelationshipAdmitted) {
         await admitInstalledWriterLoan({ relationshipId: request.owner.kind === 'relationship' ? request.owner.relationshipId : null,
           ...(sourceWriterTargetRouting ? { sourceWriterTargetRouting } : {}), ...(targetRouting ? { targetRouting } : {}) }, signal);
       }

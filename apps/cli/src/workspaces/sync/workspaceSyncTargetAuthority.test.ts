@@ -12,6 +12,9 @@ import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema,
   projectExternalActionManagedAdmissionV1, deriveWorkspaceSyncRelationshipId,
   type ExternalActionRequesterAccountProjectionV1, type ExternalActionRequesterHttpProjectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -33,7 +36,8 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { composeBindChildSourcePhaseTestRuntime, composeInstalledBindTargetTransport } from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime.testkit';
 import * as productionWorkspaceSync from '@/daemon/startup/createProductionDaemonWorkspaceSyncRuntime';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
+import { authorizeMachineRpcRequest, doesWorkspaceSyncSourceWriterTargetRootMatchRouting,
+  doesWorkspaceSyncTargetRequestMatchRouting, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SocketRpcMachineAdmissionContextV1Schema, WorkspaceSyncSourceRoutingV1Schema,
   WorkspaceSyncSourceWriterTargetRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
@@ -1697,6 +1701,7 @@ function ownedRootedAgent(stream = new PassThrough()) {
 }
 
 function createAuthorityHarness(options: Readonly<{
+  localServerId?: string;
   localMachineId?: string;
   localAccountId?: string;
   getProjectSnapshot: () => ActiveProjectAccountRowsSnapshot | null;
@@ -1728,7 +1733,7 @@ function createAuthorityHarness(options: Readonly<{
     readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: null }, source: 'default', metadataVersion: 1 }),
   });
   const authority = createWorkspaceSyncTargetAuthority({
-    localServerId: 'server-1',
+    localServerId: options.localServerId ?? 'server-1',
     localMachineId: options.localMachineId ?? 'machine-b',
     ...(options.localAccountId ? { localAccountId: options.localAccountId } : {}),
     getProjectSnapshot: options.getProjectSnapshot,
@@ -1824,6 +1829,100 @@ function copyOncePrepareRequest(overrides: Record<string, unknown> = {}) {
     ...overrides,
   });
 }
+
+function ownEncryptedLinkSnapshot(alphaRoot: string, betaRoot: string, options: Parameters<typeof snapshot>[2]): ActiveProjectAccountRowsSnapshot {
+  const rows = snapshot(alphaRoot, betaRoot, options);
+  return { ...rows, accountMode: 'e2ee', workspaceRefs: rows.workspaceRefs.map(ref => ({ ...ref, serverId: 'srv_sync' })) };
+}
+
+function ownEncryptedLinkPrepareContext(alphaRoot: string, betaRoot: string, operationId: string, bootstrapOperationId: string) {
+  const binding = {
+    accountId: 'account-1', serverIdentityId: 'srv_sync',
+    authentication: { kind: 'account' as const, tokenEpoch: 0 },
+    actionId: 'workspace.sync.relationship.create' as const, requestId: operationId,
+    target: { kind: 'machine' as const, machineId: 'machine-a' },
+  };
+  const envelope = sealExternalActionRequestV2({
+    binding,
+    input: { v: 1, sourceWorkspaceRefId: 'workspace-alpha', targetMachineId: 'machine-b',
+      targetPath: betaRoot, mode: 'keep_both_in_sync', contentPolicy, destinationIntent: 'use_existing' },
+    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+    material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(17) },
+    randomBytes: tweetnacl.randomBytes,
+  });
+  const callerInputAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'verified-link-root', binding: { ...binding, custodianAccountId: binding.accountId,
+      accountEncryptionMode: 'e2ee', admittedMachineRole: 'manage', machineId: binding.target.machineId,
+      installationId: 'installation-a', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
+  });
+  const sourceAdmission = SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: binding.accountId,
+    custodianAccountId: binding.accountId, machineId: binding.target.machineId,
+    installationId: 'installation-a', role: 'manage', encryptionMode: 'e2ee' });
+  const machineAdmission = { ...sourceAdmission, machineId: 'machine-b', installationId: 'installation-b' };
+  const workspaceSyncSourceWriterTargetRouting = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({
+    v: 1,
+    sourceWriter: { machineId: sourceAdmission.machineId, installationId: sourceAdmission.installationId },
+    source: { v: 1, phase: 'prepare', operationId, accountServerId: binding.serverIdentityId, sourceMachineId: sourceAdmission.machineId,
+      sourceRootPath: alphaRoot, originalActionEnvelope: envelope,
+      sourceContext: { callerAuthority: 'present_user', machineAdmission: sourceAdmission } },
+    target: { v: 1, phase: 'prepare', operationId: bootstrapOperationId, accountServerId: binding.serverIdentityId,
+      targetMachineId: machineAdmission.machineId, targetRootPath: betaRoot },
+  });
+  expect(doesWorkspaceSyncSourceWriterTargetRootMatchRouting(callerInputAuthorization, workspaceSyncSourceWriterTargetRouting, machineAdmission)).toBe(true);
+  return {
+    signal: new AbortController().signal, callerAuthority: 'present_user', callerInputAuthorization,
+    machineAdmission, verifyMachineAdmissionCurrent: async () => true, workspaceSyncSourceWriterTargetRouting,
+  } satisfies RpcHandlerContext;
+}
+
+it('does not prepare a finite copy from an encrypted relationship Action', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'workspace-sync-link-owner-')));
+  const alphaRoot = join(root, 'alpha');
+  const betaRoot = join(root, 'beta');
+  await mkdir(alphaRoot);
+  await mkdir(betaRoot);
+  const ownRows = ownEncryptedLinkSnapshot(alphaRoot, betaRoot, { includeRelationship: false });
+  const harness = createAuthorityHarness({ localServerId: 'srv_sync', localAccountId: 'account-1', getProjectSnapshot: () => ownRows });
+  try {
+    const operationId = 'copy-op-1';
+    const request = copyOncePrepareRequest({ bootstrapOperationId: operationId, targetBootstrap: 'use_existing' });
+    const context = ownEncryptedLinkPrepareContext(alphaRoot, betaRoot, operationId, operationId);
+    expect(doesWorkspaceSyncTargetRequestMatchRouting(request, {
+      ...context.workspaceSyncSourceWriterTargetRouting.target,
+      targetContext: { callerAuthority: context.callerAuthority, machineAdmission: context.machineAdmission },
+    })).toBe(true);
+    await expect(harness.authority.prepareBootstrapHere(request, undefined, context))
+      .rejects.toMatchObject({ code: 'bootstrap_definition_conflict' });
+  } finally {
+    await harness.authority.releaseAllRetainedBootstraps();
+    await harness.cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('matches a same-Account encrypted link prepare with its Account row', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'workspace-sync-account-link-')));
+  const alphaRoot = join(root, 'alpha');
+  const betaRoot = join(root, 'beta');
+  await mkdir(alphaRoot);
+  await mkdir(betaRoot);
+  const ownRows = ownEncryptedLinkSnapshot(alphaRoot, betaRoot, { relationshipEnabled: false });
+  const harness = createAuthorityHarness({ localServerId: 'srv_sync', localAccountId: 'account-1', getProjectSnapshot: () => ownRows });
+  try {
+    const context = ownEncryptedLinkPrepareContext(alphaRoot, betaRoot, handoffOperationId, relationshipId);
+    const request = prepareRequest({ targetBootstrap: 'use_existing' });
+    await expect(harness.authority.prepareBootstrapHere({
+      ...request, transientRelationship: { ...request.transientRelationship, mode: 'keep_synced' },
+    }, undefined, context)).rejects.toMatchObject({ code: 'relationship_not_owned' });
+    await expect(harness.authority.prepareBootstrapHere(request, undefined, context))
+      .resolves.toMatchObject({ state: 'ready', targetWorkspaceRefId: 'workspace-beta' });
+  } finally {
+    await harness.authority.releaseAllRetainedBootstraps();
+    await harness.cleanup();
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it.each([{ contentOnly: true, git: false }, { contentOnly: false, git: true }, { contentOnly: false, git: false }])('retains the remote copied base and includes portable Git only for a forward copy (%j)', async ({ contentOnly, git }) => {
   const root = await mkdtemp(join(tmpdir(), 'content-only-target-base-'));
