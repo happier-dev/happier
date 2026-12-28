@@ -126,6 +126,7 @@
   "plugins.database.insights.findingGroup": "证据",
   "plugins.database.insights.nothingFound": "未发现问题",
   "plugins.database.insights.reason": "问题",
+  "plugins.database.insights.reasonHighTotalTime": "调用 {count} 次，共耗时 {time}，占此列表总耗时的 {share}",
   "plugins.database.insights.reasonSlow": "平均耗时 {time}",
   "plugins.database.insights.nextSlow": "让智能体找出变慢的原因，例如缺少索引。",
   "plugins.database.insights.reasonDeadRows": "此表有很多死行",

@@ -126,6 +126,7 @@
   "plugins.database.insights.findingGroup": "Evidências",
   "plugins.database.insights.nothingFound": "Nada encontrado",
   "plugins.database.insights.reason": "O que há de errado",
+  "plugins.database.insights.reasonHighTotalTime": "{count} chamadas levaram {time}, o que representa {share} do tempo desta lista",
   "plugins.database.insights.reasonSlow": "Leva {time} em média",
   "plugins.database.insights.nextSlow": "Peça a um agente para descobrir o que a deixa lenta, como um índice ausente.",
   "plugins.database.insights.reasonDeadRows": "Esta tabela tem muitas linhas mortas",

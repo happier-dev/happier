@@ -127,6 +127,7 @@
   "plugins.database.insights.findingGroup": "Evidence",
   "plugins.database.insights.nothingFound": "Nothing found",
   "plugins.database.insights.reason": "What’s wrong",
+  "plugins.database.insights.reasonHighTotalTime": "{count} calls took {time}, {share} of the time in this list",
   "plugins.database.insights.reasonSlow": "Takes {time} on average",
   "plugins.database.insights.nextSlow": "Ask an agent to find what slows it down, such as a missing index.",
   "plugins.database.insights.reasonDeadRows": "This table has many dead rows",

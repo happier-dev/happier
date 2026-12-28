@@ -126,6 +126,7 @@
   "plugins.database.insights.findingGroup": "Dowody",
   "plugins.database.insights.nothingFound": "Nic nie znaleziono",
   "plugins.database.insights.reason": "Co jest nie tak",
+  "plugins.database.insights.reasonHighTotalTime": "{count} wywołań zajęło {time}, czyli {share} łącznego czasu na tej liście",
   "plugins.database.insights.reasonSlow": "Trwa średnio {time}",
   "plugins.database.insights.nextSlow": "Poproś agenta o znalezienie przyczyny spowolnienia, na przykład brakującego indeksu.",
   "plugins.database.insights.reasonDeadRows": "Ta tabela zawiera wiele martwych wierszy",

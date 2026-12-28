@@ -111,11 +111,11 @@ export function createDatabaseRuntime(options: Readonly<{
             }
         }
         let projectFinding: CompletedOperation['projectFinding'];
-        if (result.ok && result.operation === 'stats.read' && result.observation.status === 'available'
+        if (input.operation === 'stats.read' && result.ok && result.operation === 'stats.read' && result.observation.status === 'available'
             && result.observation.group !== 'indexAdvice') {
             const stats = result.observation;
             let finding: ReturnType<typeof projectDatabaseFinding> | undefined;
-            const project = () => finding ??= projectDatabaseFinding(stats, sourceScope, context);
+            const project = () => finding ??= projectDatabaseFinding(stats, input.request, sourceScope, context);
             projectFinding = project;
             // Size is a single measurement. The other groups need at least one row to supply Event evidence.
             if (stats.group === 'size' || stats.data.length > 0) {

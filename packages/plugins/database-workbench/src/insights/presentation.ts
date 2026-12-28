@@ -54,10 +54,13 @@ const HIGH_TOTAL_SHARE = 0.25;
 const BIG_SCAN_BYTES = 8n * 1024n * 1024n;
 
 /** A repeated statement: one slow call, such as a person's own query, is not worth changing. */
-export function readStatementFindingReason({ calls, totalTimeMs }: StatsRow<'statements'>[number], listTimeMs: number): DatabaseFindingReason | undefined {
-    if (totalTimeMs >= HIGH_TOTAL_MS && totalTimeMs >= listTimeMs * HIGH_TOTAL_SHARE) return 'slow';
+export function readStatementFindingReason({ calls, totalTimeMs }: StatsRow<'statements'>[number], listTimeMs?: number): DatabaseFindingReason | undefined {
     const count = BigInt(calls);
-    return count > 1n && (databaseMeanTimeMs(count, totalTimeMs) ?? 0) >= NOTICEABLE_MS ? 'slow' : undefined;
+    if (count > 1n && (databaseMeanTimeMs(count, totalTimeMs) ?? 0) >= NOTICEABLE_MS) return 'slow';
+    if (listTimeMs !== undefined && totalTimeMs >= HIGH_TOTAL_MS && totalTimeMs >= listTimeMs * HIGH_TOTAL_SHARE) {
+        return 'high_total_time';
+    }
+    return undefined;
 }
 
 export function readTableFindingReason(table: StatsRow<'tables'>[number]): DatabaseFindingReason | undefined {

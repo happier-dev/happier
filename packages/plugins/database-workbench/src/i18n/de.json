@@ -126,6 +126,7 @@
   "plugins.database.insights.findingGroup": "Belege",
   "plugins.database.insights.nothingFound": "Nichts gefunden",
   "plugins.database.insights.reason": "Was nicht stimmt",
+  "plugins.database.insights.reasonHighTotalTime": "{count} Aufrufe dauerten {time}, das sind {share} der Zeit in dieser Liste",
   "plugins.database.insights.reasonSlow": "Dauert im Schnitt {time}",
   "plugins.database.insights.nextSlow": "Lass einen Agenten herausfinden, was es bremst, etwa ein fehlender Index.",
   "plugins.database.insights.reasonDeadRows": "Diese Tabelle enthält viele tote Zeilen",

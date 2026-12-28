@@ -126,6 +126,7 @@
   "plugins.database.insights.findingGroup": "Свидетельства",
   "plugins.database.insights.nothingFound": "Ничего не найдено",
   "plugins.database.insights.reason": "Что не так",
+  "plugins.database.insights.reasonHighTotalTime": "{count} вызовов заняли {time}, что составляет {share} времени в этом списке",
   "plugins.database.insights.reasonSlow": "В среднем занимает {time}",
   "plugins.database.insights.nextSlow": "Попросите агента найти, что его замедляет, например отсутствующий индекс.",
   "plugins.database.insights.reasonDeadRows": "В этой таблице много мёртвых строк",

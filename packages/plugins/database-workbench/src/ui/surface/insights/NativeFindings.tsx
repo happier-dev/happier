@@ -21,7 +21,7 @@ import { Action, Button, CodeBlock, ContentInset, ErrorState, Icon, IconButton, 
 import { type PluginActionExecution, useExecutePluginAction } from '@happier-dev/plugin-ui/hostApi';
 import { databaseMeanTimeMs, type DatabaseFindingReason } from '../../../insights/presentation.js';
 import { workbenchTargetKey } from '../../../targetIdentity.js';
-import { useDatabaseInsights, useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
+import { useWorkbenchInstance, WorkbenchProvider } from '../../hooks.js';
 import { databaseFailureDetails } from '../../operationError.js';
 import { createResource } from '../../resource.js';
 import { useResource } from '../../resourceHooks.js';
@@ -30,7 +30,7 @@ import { describeTableFigures, tableFigureFields } from './TablesView.js';
 import { useDetailIsPage } from './detailIsPage.js';
 import { InsightsSetup } from './InsightsSetup.js';
 import { MountedNativeFindingBrief, type FindingBriefMenuEntry } from './FindingBrief.js';
-import { formatCount, formatDuration, formatMoment } from './format.js';
+import { formatCount, formatDuration, formatMoment, formatPercent, ratio } from './format.js';
 import { useCopyText } from './CopyText.js';
 import { STATEMENTS_BY_TOTAL_TIME } from './statements.js';
 import { InsightsSchemaSelection, insightsSchemaStatsSelection } from './TablesView.js';
@@ -79,13 +79,6 @@ export function NativeFindings({ target, targetKey, onOpenConsole, onDetailIsPag
 }>) {
   const t = usePluginTranslation();
   const [group, setGroup] = React.useState<EvidenceGroup>('statements');
-  // The list carries no statement text, so the statistics name its rows.
-  const { observation: statements, refresh: refreshStatements } = useDatabaseInsights(targetKey, STATEMENTS_BY_TOTAL_TIME, group === 'statements');
-  const shapes = React.useMemo(() => new Map(
-    statements?.status === 'available' && statements.group === 'statements'
-      ? statements.data.flatMap(row => row.shape === undefined ? [] : [[row.key, displayDatabaseStatementShape(row.shape)] as const])
-      : [],
-  ), [statements]);
   const groups = [
     { value: 'statements', label: t('plugins.database.insights.statements', 'Statements') },
     { value: 'tables', label: t('plugins.database.insights.tables', 'Tables') },
@@ -94,25 +87,17 @@ export function NativeFindings({ target, targetKey, onOpenConsole, onDetailIsPag
   ] as const;
   const choice = <Select presentation="segmented" label={t('plugins.database.insights.findingGroup', 'Evidence')} options={groups} value={group}
     onChange={value => { const selected = groups.find(option => option.value === value); if (selected) setGroup(selected.value); }} />;
-  const instance = useWorkbenchInstance();
-  const shared = { target, shapes, choice, onOpenConsole, onDetailIsPageChange };
-  // Without the statistics there is nothing to find: say what turns them on, as the Statements tab does.
-  if (group === 'statements' && statements?.status === 'unavailable') return <Stack gap="medium" grow>
-    <FindingsLead choice={choice} refresh={refreshStatements} />
-    <InsightsSetup observation={statements} descriptor={instance.target(targetKey)} onRetry={refreshStatements} />
-  </Stack>;
+  const shared = { target, choice, onOpenConsole, onDetailIsPageChange };
   return group === 'tables' || group === 'indexes' ? (
     <InsightsSchemaSelection targetKey={targetKey}>
       {schema => <SchemaFindings key={JSON.stringify([group, schema])} {...shared} group={group} schema={schema} />}
     </InsightsSchemaSelection>
-  ) : <FindingsGroup key={group} {...shared} {...(group === 'statements' ? { onRefresh: refreshStatements } : {})}
+  ) : <FindingsGroup key={group} {...shared}
     request={group === 'statements' ? STATEMENTS_BY_TOTAL_TIME : ACTIVITY_READ} />;
 }
 
 type FindingsView = Readonly<{
   target: DatabaseTargetV1;
-  /** The statement behind a finding, where the page has already loaded it. */
-  shapes: ReadonlyMap<string, string>;
   /** Which evidence the list reads, at the list's head. */
   choice: React.ReactNode;
   onOpenConsole?: (sql: string) => void;
@@ -128,9 +113,17 @@ function SchemaFindings({ group, schema, ...view }: FindingsView & Readonly<{
   return <FindingsGroup {...view} request={request} />;
 }
 
-/** Why a finding is listed, in one short sentence, and what to do about it. */
-function describeReason(reason: DatabaseFindingReason, summary: Finding['summary'], t: PluginTranslate) {
+/** The figures behind a finding and any advice they support. */
+function describeReason(reason: DatabaseFindingReason, summary: Finding['summary'], t: PluginTranslate, listTimeMs?: number): {
+  why: string; next?: string;
+} {
   switch (reason) {
+    case 'high_total_time':
+      return { why: t('plugins.database.insights.reasonHighTotalTime', '{count} calls took {time}, {share} of the time in this list', {
+        count: formatCount(summary.calls, { full: true }) ?? '—',
+        time: formatDuration(summary.totalTimeMs) ?? '—',
+        share: formatPercent(ratio(summary.totalTimeMs, listTimeMs)) ?? '—',
+      }) };
     case 'slow': {
       const time = formatDuration(databaseMeanTimeMs(BigInt(summary.calls ?? '0'), summary.totalTimeMs ?? 0)) ?? '';
       return { why: t('plugins.database.insights.reasonSlow', 'Takes {time} on average', { time }),
@@ -173,10 +166,8 @@ function FindingsLead({ choice, asOfMs, refresh }: Readonly<{ choice: React.Reac
   </ContentInset>;
 }
 
-function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetailIsPageChange, onRefresh }: FindingsView & Readonly<{
+function FindingsGroup({ target, request, choice, onOpenConsole, onDetailIsPageChange }: FindingsView & Readonly<{
   request: DatabaseStatsReadV1;
-  /** Reads again what names the rows, so a new statement isn't left without its name. */
-  onRefresh?: ReturnType<typeof useDatabaseInsights>['refresh'];
 }>) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
@@ -193,6 +184,11 @@ function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetai
     [execution],
   );
   const listed = parsed?.success && parsed.data.ok ? parsed.data : null;
+  const setup = request.group === 'statements' && parsed?.success && !parsed.data.ok && 'observation' in parsed.data
+    ? parsed.data.observation : undefined;
+  const listTimeMs = listed?.observation.summary.totalTimeMs;
+  const listReason = React.useCallback((finding: Finding) => describeReason(finding.reason, finding.summary, t, listTimeMs),
+    [listTimeMs, t]);
   const findings = React.useMemo(
     () => listed?.findings.filter(finding => !finding.dismissalKey || !hidden.has(finding.dismissalKey)) ?? NO_FINDINGS,
     [hidden, listed],
@@ -204,15 +200,13 @@ function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetai
   const anatomy = React.useMemo<CollectionAnatomy<Finding>>(() => {
     const calls = ({ summary }: Finding) => summary.calls === undefined ? null : formatCount(summary.calls, { full: true }) ?? summary.calls;
     const time = ({ summary }: Finding) => formatDuration(summary.totalTimeMs);
-    const callsLine = (finding: Finding) => {
-      const count = calls(finding);
-      return count === null ? null : t('plugins.database.insights.findingCalls', '{count} calls', { count });
-    };
-    const name = ({ object, recordKey }: Finding) => object ? object.kind === 'index' ? object.name : object.relation.name : shapes.get(recordKey);
+    const name = ({ object, normalizedShape }: Finding) => object ? object.kind === 'index' ? object.name : object.relation.name
+      : normalizedShape ? displayDatabaseStatementShape(normalizedShape) || undefined : undefined;
     const title = (finding: Finding) => name(finding)
-      ?? (finding.summary.blocking ? t('plugins.database.insights.findingBlockers', '{count} blockers', { count: String(finding.summary.blocking.blockers) })
-        : callsLine(finding) ?? t('plugins.database.insights.sourceRecords', '{count} records', { count: String(finding.summary.records) }));
-    const why = (finding: Finding) => describeReason(finding.reason, finding.summary, t).why;
+      ?? (request.group === 'statements' ? t('plugins.database.insights.shapeHiddenTitle', 'Statement text hidden')
+        : finding.summary.blocking ? t('plugins.database.insights.findingBlockers', '{count} blockers', { count: String(finding.summary.blocking.blockers) })
+          : t('plugins.database.insights.sourceRecords', '{count} records', { count: String(finding.summary.records) }));
+    const why = (finding: Finding) => listReason(finding).why;
     return {
       glyph: () => null,
       loadingGlyph: false,
@@ -233,16 +227,16 @@ function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetai
           render: finding => <Text variant="body" numberOfLines={1} value={time(finding) ?? '—'} /> },
       ] satisfies CollectionField<Finding>[]],
     };
-  }, [request.group, shapes, t]);
-  const lead = detailIsPage ? null : <FindingsLead choice={choice} asOfMs={listed?.observation.observedWindow.toMs}
-    refresh={() => Promise.all([onRefresh?.(), refresh()])} />;
+  }, [request.group, listReason, t]);
+  const lead = detailIsPage ? null : <FindingsLead choice={choice} asOfMs={listed?.observation.observedWindow.toMs} refresh={refresh} />;
   const failure = demandError ? <Failure details={demandError.details} retry={refresh} />
     : execution.status === 'idle' || execution.status === 'pending' || listed ? null
       : execution.status !== 'success' ? <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />
         : <Failure {...(parsed?.success && !parsed.data.ok ? { details: databaseFailureDetails(parsed.data) } : {})} retry={refresh} />;
   return <Stack gap="medium" grow>
     {lead}
-    {failure ?? <Collection
+    {setup ? <InsightsSetup observation={setup} descriptor={instance.target(workbenchTargetKey(target))} onRetry={refresh} />
+      : failure ?? <Collection
       testID="database-insights-findings"
       accessibilityLabel={t('plugins.database.insights.findings', 'Findings')}
       model={model}
@@ -269,6 +263,7 @@ function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetai
         const finding = byKey.get(key);
         return finding === undefined ? null : <WorkbenchProvider instance={instance}>
           <NativeFinding key={key} target={target} request={request} recordKey={key} isPage={pushed}
+            statementReason={request.group === 'statements' ? listReason(finding) : undefined}
             onOpenConsole={onOpenConsole} onDetailIsPageChange={reportDetailIsPage} relation={finding.object?.relation} dismissalKey={finding.dismissalKey}
             onDismiss={dismissed => {
               setHidden(current => new Set([...current, dismissed]));
@@ -280,7 +275,8 @@ function FindingsGroup({ target, request, shapes, choice, onOpenConsole, onDetai
   </Stack>;
 }
 
-function NativeFinding({ target, request, recordKey, isPage, onOpenConsole, onDetailIsPageChange, relation, dismissalKey, onDismiss }: Readonly<{
+function NativeFinding({ target, request, recordKey, isPage, onOpenConsole, onDetailIsPageChange, relation, dismissalKey, onDismiss,
+  statementReason }: Readonly<{
   target: DatabaseTargetV1; request: DatabaseStatsReadV1; recordKey: string;
   /** Pushed over its list (a phone): the finding is the page. */
   isPage: boolean;
@@ -288,6 +284,7 @@ function NativeFinding({ target, request, recordKey, isPage, onOpenConsole, onDe
   onDetailIsPageChange: (isPage: boolean) => void;
   relation?: DatabaseRelationV1;
   dismissalKey?: string; onDismiss: (key: string) => void;
+  statementReason?: ReturnType<typeof describeReason>;
 }>) {
   const t = usePluginTranslation();
   useDetailIsPage(isPage, onDetailIsPageChange);
@@ -317,8 +314,8 @@ function NativeFinding({ target, request, recordKey, isPage, onOpenConsole, onDe
   if (!parsed?.success) return <Failure retry={refresh} />;
   if (!parsed.data.ok) return <Failure details={databaseFailureDetails(parsed.data)} retry={refresh} />;
   const { finding } = parsed.data;
-  // A finding still open after its cause is gone says only what the figures are now.
-  const reason = finding.reason ? describeReason(finding.reason, finding.summary, t) : null;
+  // Only the ranked list can explain a statement's share of time.
+  const reason = statementReason ?? (finding.reason ? describeReason(finding.reason, finding.summary, t) : null);
   const table = finding.object?.kind === 'table' ? describeTableFigures(tableFigures(finding), t) : null;
   const { calls, totalTimeMs } = finding.summary;
   const mean = calls === undefined || totalTimeMs === undefined ? null : formatDuration(databaseMeanTimeMs(BigInt(calls), totalTimeMs));
@@ -352,7 +349,7 @@ function NativeFinding({ target, request, recordKey, isPage, onOpenConsole, onDe
         {!shape && finding.omittedTextReason ? <Text tone="secondary" value={t('plugins.database.insights.shapeHidden', 'The database didn’t share this statement’s text.')} /> : null}
         {reason ? <Stack gap="xsmall">
           <Text variant="title" value={reason.why} />
-          <Text tone="secondary" value={reason.next} />
+          {reason.next ? <Text tone="secondary" value={reason.next} /> : null}
         </Stack> : null}
         {table === null ? null : table.byline === null
           ? <Text tone="secondary" value={t('plugins.database.insights.findingNoFigures', 'This database reports no figures for it')} />

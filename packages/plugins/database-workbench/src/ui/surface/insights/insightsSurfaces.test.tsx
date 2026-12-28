@@ -37,15 +37,18 @@ import {
 import type { PluginUiResourceReference, PluginUiResourceWatchReference } from '@happier-dev/plugin-sdk/ui';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import { TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import {
+  createPluginTestkit,
   createPluginUiActionControlTestHost,
   createPluginUiTestkit,
   createSurfaceContextFixture,
+  createTestResourceInvocationContext,
+  type PluginTestServicesFixture,
   type PluginUiTestkit,
   type PluginUiTestkitExecuteActionInput,
   type PluginUiTestkitHostHandlers,
@@ -69,6 +72,11 @@ import { statementByKey } from './statements.js';
 import * as captureQueryComponents from './WorktreeCaptureQueries.js';
 import { FindingBrief } from './FindingBrief.js';
 import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
+import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
+import { createDatabaseActions } from '../../../actions.js';
+import { createDatabaseRuntime } from '../../../runtime.js';
+import { createDatabaseInsightProducers } from '../../../insights/findings.js';
+import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID, databaseFindingEventSetupAction } from '../../../insights/events.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -1187,6 +1195,125 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it('uses one observation per Findings Refresh and explains the listed statement in detail', async () => {
+    const statsId = databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1);
+    const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
+    const detailId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
+    const sourceScope = { serverId: descriptor.placement.serverId, machineId: descriptor.placement.machineId };
+    const source = { v: 1, subject: projectAutomationDatabaseFindingSubjectV1(sourceScope.serverId, descriptor.target), sourceScope } as const;
+    const invocation = { chosenMachine: { machineId: sourceScope.machineId, installationId: descriptor.placement.installationId } };
+    const frequent = { ...statements().data[0]!, calls: '100000', totalTimeMs: 5_000_000 };
+    const competitor = { ...statements().data[1]!, calls: '300000', totalTimeMs: 14_000_000 };
+    const expensiveCall = { ...competitor, calls: '100000', totalTimeMs: 16_000_000 };
+    const admissions: unknown[] = [];
+    let rankingReads = 0;
+    let selectedReads = 0;
+    let unavailable = true;
+    let overtaken = false;
+    let changeBetweenReads = false;
+
+    const resources: NonNullable<PluginTestServicesFixture['resources']> = {
+      ...createTestResourceInvocationContext(invocation).resources,
+      async invokeDemand({ input }) {
+        const operation = DatabaseOperationInputV1Schema.parse(input);
+        if (operation.operation !== 'stats.read' || operation.request.group !== 'statements') throw new Error('Expected statement statistics');
+        if (unavailable) return { sourceScope, result: { ok: true, operation: 'stats.read', observation: extensionMissing } };
+        const key = operation.request.selection.statementKey;
+        if (key !== undefined) selectedReads++;
+        else rankingReads++;
+        const data = key === frequent.key ? [frequent]
+          : overtaken || (changeBetweenReads && rankingReads > 1) ? [expensiveCall, frequent]
+          : [competitor, frequent];
+        return { sourceScope, result: { ok: true, operation: 'stats.read', observation: { ...statements(), observedAtMs: Date.now(), data } } };
+      },
+    };
+    const admit = async () => ({ access: { canRead: true, canWrite: false } });
+    const runtime = createDatabaseRuntime({ admit, async resolve() { throw new Error('Expected held database demand'); } });
+    const plugin = definePlugin({ id: 'happier.database', version: '0.0.0',
+      actions: { ...createDatabaseActions({ ...runtime, ...createDatabaseInsightProducers({ executeResolvedOperation: runtime.executeResolvedOperation, admit }) }),
+        [DATABASE_FINDING_SETUP_LOCAL_ID]: databaseFindingEventSetupAction },
+    });
+    let definition: object;
+    const actions = {
+      async execute(action: string, input: unknown) {
+        if (action === 'automation.event.sources.list') return { kind: 'page', nextCursor: null, revision: '1', definitions: [definition] };
+        if (action === 'automation.event.admit') {
+          admissions.push(input);
+          return { results: [{ kind: 'admitted', checkpointSafe: true, runId: 'run-' + admissions.length }] };
+        }
+        throw new Error('Unexpected Home Action ' + action);
+      },
+    } as NonNullable<PluginTestServicesFixture['actions']>;
+    const unexpectedEvent = (): never => { throw new Error('Expected checkpointed event admission'); };
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+      logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+      resources, actions, events: { plugin: { emit: unexpectedEvent, subscribe: unexpectedEvent },
+        host: { subscribe: unexpectedEvent }, readCheckpointedSourceAutomation: () => true },
+    } });
+    try {
+      const { sourceInstanceId, sourceContractVersion, sourceConfig } = await kit.invokeAction(
+        DATABASE_FINDING_SETUP_LOCAL_ID, source, invocation,
+      ) as { sourceInstanceId: string; sourceContractVersion: number; sourceConfig: unknown };
+      definition = { sourceInstanceId, sourceContractVersion, sourceConfig, automationId: '11111111-1111-4111-8111-111111111111', triggerId: 'findings', triggerRevision: 1,
+        eventRef: DATABASE_FINDING_EVENT_REF, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: { pluginId: 'happier.database',
+          machineId: sourceScope.machineId, materializationId: 'fixture' } }, filter: null, maximumObservationAgeMs: null };
+      const fallback = daemon(statements);
+      const page = await createPluginUiTestkit({
+        identity: { instanceId: 'findings-refresh', mountNonce: 'findings-refresh' },
+        authorPlugin: plugin.manifest, surface: renderPage, subPath: 'insights', surfaceContext: pageContext(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+        launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+        handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
+          executeAction: async call => [statsId, listId, detailId].some(id => id === call.action)
+            ? projectNativeJsonValueForTransport(await kit.invokeAction(String(call.action), call.input ?? null, invocation))
+            : fallback(call) },
+      });
+      try {
+        await page.press(await page.getByRole('tab', { name: 'Findings' }));
+        await settle();
+        expect(await page.queryByText('This needs PostgreSQL’s pg_stat_statements extension. Add it to this database and this list fills in.')).toBeTruthy();
+        expect(admissions).toHaveLength(0);
+
+        unavailable = false;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await settle();
+        rankingReads = 0;
+        admissions.length = 0;
+        changeBetweenReads = true;
+        await page.press(await page.getByRole('button', { name: 'Refresh' }));
+        await settle();
+        const shape = displayDatabaseStatementShape(SLOW);
+        const row = (await page.getAllByRole('button')).find(button => button.name?.includes(shape));
+        const reason = row?.name?.slice(shape.length + 2);
+        expect.soft(rankingReads, 'one ranked sample per Refresh').toBe(1);
+        expect.soft(admissions, 'one occurrence offered to the armed Workflow').toHaveLength(1);
+        expect.soft(admissions[0]).toMatchObject({ payload: { observation: { kind: 'statements', summary: { records: 2 } } } });
+        expect.soft(reason ?? '').toMatch(/100,000 calls.*26/);
+
+        overtaken = true;
+        if (row) {
+          await page.press(row);
+          await settle();
+          expect.soft(await page.queryByText(reason ?? 'missing reason')).toBeTruthy();
+          expect.soft(selectedReads).toBe(1);
+        }
+        expect.soft(rankingReads, 'opening detail reads only the selected key').toBe(1);
+
+        const request = { kind: 'stats.read', group: 'statements', selection: { page: { rows: 80 }, order: 'totalTime' } } as const;
+        const belowQuarter = DatabaseFindingsListResultV1Schema.parse(await kit.invokeAction(listId, {
+          target: descriptor.target, subscriptionId: 'fixture', request,
+        }, invocation));
+        expect.soft(belowQuarter).toMatchObject({ ok: true, findings: [{ recordKey: expensiveCall.key, reason: 'slow' }] });
+        const selected = DatabaseFindingReadResultV1Schema.parse(await kit.invokeAction(detailId, {
+          target: descriptor.target, subscriptionId: 'fixture', request, recordKey: frequent.key,
+        }, invocation));
+        if (!selected.ok) throw new Error(selected.code);
+        expect.soft(selected.finding.reason, 'an isolated statement does not establish a share').toBeUndefined();
+      } finally { await page.dispose(); }
+    } finally { await kit.dispose(); }
+  });
+
   it.each(['workbench', 'session'] as const)('loads native findings and composes only the selected detail from %s', async entry => {
     const nativeRead = daemon(statements);
     const sample = statements();
@@ -1212,8 +1339,8 @@ describe('Database Insights surfaces', () => {
       return resources.watchResource();
     });
     const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, findings: [
-      { recordKey: 'q-slow', reason: 'slow', summary: { records: 1, calls: demandVersion === '1.10' ? '18420' : '18421', totalTimeMs: demandVersion === '1.10' ? 758904 : 761904 } },
-      { recordKey: 'q-lines', reason: 'slow', dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
+      { recordKey: 'q-slow', reason: 'slow', normalizedShape: SLOW, summary: { records: 1, calls: demandVersion === '1.10' ? '18420' : '18421', totalTimeMs: demandVersion === '1.10' ? 758904 : 761904 } },
+      { recordKey: 'q-lines', reason: 'slow', normalizedShape: LINES, dismissalKey, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 } },
     ] }));
     const dismiss = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => ({ ok: true }));
     const openAutomationEvent = vi.fn(async (_request: unknown) => {});
@@ -1271,7 +1398,7 @@ describe('Database Insights surfaces', () => {
         await act(async () => { await page.updateSurface(surfaceContext); });
         await settle();
       } else {
-        expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(1);
+        expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(0);
       }
       for (const shown of [false, true, false, true]) {
         active = shown;
@@ -1961,6 +2088,8 @@ describe('Database Insights surfaces', () => {
     ['instrumentation_disabled', /Performance Schema.*statements_digest.*restart/i],
   ] as const)('shows MySQL statement statistics recovery for %s', async (reason, nextStep) => {
     const selected: DatabaseDescriptorV1 = { ...descriptor, engine: 'mysql' };
+    const observation = { ...extensionMissing, engineId: 'mysql', reason, remediation: undefined } as const;
+    const nativeRead = daemon(() => observation);
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'mysql-statistics', mountNonce: 'mysql-statistics' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
@@ -1971,7 +2100,10 @@ describe('Database Insights surfaces', () => {
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         ...resourceHandlers(selected),
-        executeAction: daemon(() => ({ ...extensionMissing, engineId: 'mysql', reason, remediation: undefined })),
+        executeAction: call => call.action === databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1)
+          ? Promise.resolve(projectNativeJsonValueForTransport({ ok: false, status: 'unavailable',
+            code: 'database_stats_unavailable', reason, observation }))
+          : nativeRead(call),
         replacePageLocation: async ({ subPath }) => subPath,
       },
     });

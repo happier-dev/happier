@@ -126,6 +126,7 @@
   "plugins.database.insights.findingGroup": "根拠",
   "plugins.database.insights.nothingFound": "見つかりませんでした",
   "plugins.database.insights.reason": "問題点",
+  "plugins.database.insights.reasonHighTotalTime": "{count} 回の呼び出しに {time} かかり、この一覧の合計時間の {share} を占めます",
   "plugins.database.insights.reasonSlow": "平均 {time} かかっています",
   "plugins.database.insights.nextSlow": "インデックスの不足など、遅い原因の調査をエージェントに依頼してください。",
   "plugins.database.insights.reasonDeadRows": "このテーブルには不要行が多数あります",
