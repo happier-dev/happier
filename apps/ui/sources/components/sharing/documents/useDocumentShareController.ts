@@ -202,10 +202,12 @@ export function useDocumentShareController(input: Readonly<{ artifactId: string;
     const [state, setState] = React.useState<State>({ phase: 'initial', response: null, operations: {}, confirmingRemoval: null });
     const response = input === null ? null : state.response;
     const grants = response?.grants ?? NO_GRANTS;
-    // The offer names and shares with the same people: somebody added and removed again gets nothing linked.
-    const newAudience = React.useMemo(() => linkedAudience?.identity === identity ? linkedAudience.audience.filter(principal =>
-        grants.some(row => sessionAccessSubjectKey(row.principal) === sessionAccessSubjectKey(principal))) : NO_AUDIENCE,
-    [linkedAudience, identity, grants]);
+    // The offer names and shares with the same people: somebody added and removed again gets nothing linked, from the
+    // moment the removal is confirmed. If it fails they still have the document and are offered again.
+    const newAudience = React.useMemo(() => linkedAudience?.identity === identity ? linkedAudience.audience.filter(principal => {
+        const key = sessionAccessSubjectKey(principal);
+        return state.operations[key]?.kind !== 'removing' && grants.some(row => sessionAccessSubjectKey(row.principal) === key);
+    }) : NO_AUDIENCE, [linkedAudience, identity, grants, state.operations]);
     // What a Crew uses matters once someone new can open it; until then nothing is read.
     const crewRead = useCrewReferencedDocuments(scope, reviewCrew && newAudience.length > 0 ? artifactId : null);
     const crewDocuments = React.useMemo((): readonly LinkedDocument[] => crewRead.documents.map(document => ({

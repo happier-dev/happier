@@ -131,6 +131,7 @@ const host = vi.hoisted(() => ({
     reviewedMissingAudience: undefined as readonly import('@happier-dev/protocol/teams/principal').PrincipalRefV1[] | undefined,
     rejectedReviewAccountId: null as string | null,
     grantGate: null as Promise<void> | null,
+    removeGate: null as Promise<void> | null,
     grantReadGate: null as Promise<void> | null,
     document: { header: {} as Record<string, unknown>, body: '' },
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
@@ -565,6 +566,7 @@ async function serveHome(): Promise<void> {
                 return Response.json({ error: 'artifact_subject_ineligible' }, { status: 403 });
             }
             if (request.method === 'PUT' && host.grantGate) await host.grantGate;
+            if (request.method === 'DELETE' && host.removeGate) await host.removeGate;
             const same = (row: any) => JSON.stringify(row.principal) === JSON.stringify(input.principal);
             if (request.method === 'PUT') {
                 const display = host.grants.find(same)?.display ?? (input.principal.kind === 'team' ? { name: 'Payments squad' } : { name: 'Someone' });
@@ -1232,6 +1234,33 @@ describe('DocumentShareSheet', () => {
             await waitForHomeGovernance(() => expect(hook.getCurrent().model.grants).toHaveLength(left.length));
             expect(hook.getCurrent().linked?.audience).toEqual(left);
         }
+        await hook.unmount();
+    });
+
+    it('offers linked Workflows to nobody whose removal is still under way, and again if it fails', async ({ onTestFinished }) => {
+        host.document = { header: { kind: 'approval-profile.v1', name: 'Release' },
+            body: JSON.stringify({ kind: 'approval-profile.v1', profile: { name: 'Release' } }) };
+        host.grants = [];
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const hook = await renderHook(() => useDocumentShareController({ artifactId: 'profile-1', kind: 'approval-profile.v1',
+            scope: { serverId: host.serverId, accountId: 'owner' }, reviewLinked: true }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().loading).toBe(false));
+        const stays = { kind: 'team' as const, teamId: 'studio' };
+        const leaving = { kind: 'account' as const, accountId: 'ana' };
+        for (const principal of [stays, leaving]) await act(async () => hook.getCurrent().actions.addPrincipal(principal));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().linked?.audience).toEqual([stays, leaving]));
+        const answer = createDeferred<void>();
+        host.removeGate = answer.promise;
+        onTestFinished(() => { host.removeGate = null; });
+        await act(async () => hook.getCurrent().actions.requestRemove(leaving));
+        await act(async () => { hook.getCurrent().actions.confirmRemove(leaving); });
+        // The Home has not answered: the row is still there, being removed.
+        expect(hook.getCurrent().model.grants.map(row => row.operation.kind)).toEqual(['idle', 'removing']);
+        expect(hook.getCurrent().linked?.audience).toEqual([stays]);
+        await act(async () => answer.reject(new TypeError('Failed to fetch')));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().model.grants[1]?.operation.kind).toBe('error'));
+        expect(hook.getCurrent().linked?.audience).toEqual([stays, leaving]);
         await hook.unmount();
     });
 
