@@ -358,6 +358,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
 
 vi.mock('@/sync/sync', () => ({
   sync: {
+    refreshMachines: async () => {},
     patchSessionMetadataWithRetry: (
       sessionId: string,
       updater: (metadata: any) => any,
