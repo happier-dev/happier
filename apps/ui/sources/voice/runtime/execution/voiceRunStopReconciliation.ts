@@ -55,12 +55,12 @@ export async function observeVoiceRunEnd(input: Readonly<{
   return state === 'gone' || state === 'stopped' ? state : 'unreachable';
 }
 
-/** The Run behind this handle is gone, so its work goes to a new one. A Run somebody stopped, or any other refusal, stays refused. */
-export async function isVoiceRunGone(error: unknown, handle: VoiceAgentHandle | null, signal?: AbortSignal): Promise<boolean> {
-  if (isVoiceAgentNotFoundError(error)) return true;
+/** Recover the end of the exact Run behind a refusal when the refusal alone cannot explain it. */
+export async function readRefusedVoiceRunEnd(error: unknown, handle: VoiceAgentHandle | null, signal?: AbortSignal): ReturnType<typeof observeVoiceRunEnd> {
+  if (isVoiceAgentNotFoundError(error)) return 'gone';
   const code = readRpcErrorCode(error);
   // The Home answers target_unavailable without passing the request on when the Session has no process.
-  if (!handle || code !== 'execution_run_not_allowed' && code !== 'target_unavailable') return false;
+  if (!handle || code !== 'execution_run_not_allowed' && code !== 'target_unavailable') return 'unreachable';
   return await observeVoiceRunEnd({ accountLifetime: handle.accountLifetime, rpcSessionId: handle.rpcSessionId,
-    runId: handle.voiceAgentId, signal: signal ?? handle.signal }) === 'gone';
+    runId: handle.voiceAgentId, signal: signal ?? handle.signal });
 }

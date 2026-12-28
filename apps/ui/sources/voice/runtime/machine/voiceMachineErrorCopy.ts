@@ -1,5 +1,6 @@
 import type { VoiceMachineError, VoiceMachineErrorKind } from './voiceConversationRuntimeTypes';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { HOSTED_VOICE_LLM_PROVIDER_UNAVAILABLE, isHostedVoiceConversationStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -110,6 +111,7 @@ export const VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS = {
     source_runtime_reload_required: 'session.startFailure.cause.SOURCE_RUNTIME_RELOAD_REQUIRED',
     observation_unavailable: 'hunkReview.imageUnreadable',
     outcome_unknown: 'errors.scmOutcomeUnknown',
+    [INPUT_STOPPED_BEFORE_READ]: 'session.runtimeFailure.inputStopped',
 } as const;
 
 export type VoiceMachineErrorTranslationKey =
@@ -131,7 +133,7 @@ export function resolveVoiceMachineErrorTranslationKey(
     if (isActionOutcomeUnknownErrorCodeV1(reason) || reason === 'VOICE_CONVERSATION_SPAWN_PENDING') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS.outcome_unknown;
     // Capture retains the public error code; Send retains the safe message.
     const copyReason = reason?.toLowerCase();
-    if (copyReason === 'observation_unavailable') return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
+    if (copyReason === 'observation_unavailable' || copyReason === INPUT_STOPPED_BEFORE_READ) return VOICE_MACHINE_ERROR_REASON_TRANSLATION_KEYS[copyReason];
     if ((copyReason === 'machine_offline'
         || (kind === 'tts_failed' && copyReason === 'speech_endpoint_unreachable')
         || ((kind === 'provider_error' || kind === 'tts_failed') && copyReason?.startsWith('daemon_'))

@@ -15,7 +15,7 @@ import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString'
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createRpcCallError, readRpcErrorCode } from '@/sync/runtime/rpcErrors';
-import { isVoiceRunGone, observeVoiceRunEnd, readVoiceRunState, VoiceRunStopUnconfirmedError } from './voiceRunStopReconciliation';
+import { readRefusedVoiceRunEnd, observeVoiceRunEnd, readVoiceRunState, VoiceRunStopUnconfirmedError } from './voiceRunStopReconciliation';
 import {
   clearVoiceAgentRunMetadata,
   persistVoiceAgentRunMetadata,
@@ -140,7 +140,7 @@ export function createVoiceRunRecovery(
     try {
       return await commitWithHandle();
     } catch (error) {
-      if (!await isVoiceRunGone(error, lastHandle)) throw error;
+      if (await readRefusedVoiceRunEnd(error, lastHandle) !== 'gone') throw error;
       resetCachedHandle(sessionId);
       return await commitWithHandle();
     }

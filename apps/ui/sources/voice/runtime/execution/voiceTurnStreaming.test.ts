@@ -12,7 +12,7 @@ import {
     ExecutionRunTurnStreamStartResponseSchema, ExecutionRunTurnStreamReadResponseSchema, ExecutionRunTurnStreamCancelRequestSchema,
     type ExecutionRunTurnStreamEvent,
 } from '@happier-dev/protocol/execution/runs/streaming';
-import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/index';
+import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunGetRequestSchema, ExecutionRunPublicStateSchema, ExecutionRunStopRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { AgentRuntimeFacetsV1Schema } from '@happier-dev/protocol/sessions/metadata/agentRuntimeFacetsV1';
 import { convertBackendTargetRefV2ToV1, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -224,6 +224,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     const { createBackgroundTaskRuntime } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/runtime/backgroundTaskRuntime');
     const { startExecutionRun } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/startExecutionRun');
     const { ensureExecutionRun } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/ensureExecutionRun');
+    const { stopExecutionRun } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/executionRunStop');
     const { projectExecutionRunHostLoss, projectIdleEndedExecutionRun, projectRetainedExecutionRunState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/retainedState');
     const { projectExecutionRunPublicState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/publicState');
     const { startVoiceAgentTurnStream, readVoiceAgentTurnStream, cancelVoiceAgentTurnStream } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/voiceAgentTurnStreams');
@@ -395,7 +396,11 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
                 return await cancelVoiceAgentTurnStream({ ...bridge, runId: params.runId, params });
             }
             if (method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return { runs: [] };
-            if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) return await manager.stop({ voiceAgentId: runId });
+            if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STOP) {
+                return await stopExecutionRun({ ...bridge, runId: ExecutionRunStopRequestSchema.parse(input).runId, async finishRun(id, terminal) {
+                    runs.set(id, { ...runs.get(id)!, ...terminal });
+                } });
+            }
             throw new Error(`Unexpected Voice daemon method: ${method}`);
         },
         dispose: () => manager.dispose(),
@@ -673,6 +678,38 @@ describe('Voice streaming through retained initialization, execution transport a
         } finally {
             await f.close();
         }
+    });
+
+    it('says the turn was stopped when somebody stopped its retained Run before input', async () => {
+        const daemon = await createPictureTurnDaemon('unsupported');
+        const f = await createStreamingFixture({ daemon });
+        const runId = daemon.readRunId();
+        await expect(daemon.dispatch(SESSION_RPC_METHODS.EXECUTION_RUN_STOP, { runId }))
+            .resolves.toMatchObject({ ok: true, status: 'cancelled' });
+
+        const { sendLocalVoiceAgentTextTurn } = await import('@/voice/local/localVoiceEngine');
+        await expect(sendLocalVoiceAgentTextTurn(f.controlSessionId, 'After Stop.', {
+            localId: 'stopped-voice-input', deliveryCommand: 'interrupt_and_send',
+        }, async () => {})).rejects.toThrow();
+
+        const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        const { deriveLocalVoiceSessionSnapshot } = await import('@/voice/runtime/machine/deriveLocalVoiceSessionSnapshot');
+        const { projectVoiceAttemptPresentation } = await import('@/components/voice/attempt/projectVoiceAttemptPresentation');
+        const { resolveVoiceAttemptControl } = await import('@/components/voice/attempt/resolveVoiceAttemptControl');
+        const { t } = await import('@/text');
+        const snapshot = deriveLocalVoiceSessionSnapshot('local_conversation', 'local', voiceConversationRuntimeMachine.getSnapshot());
+        const presentation = projectVoiceAttemptPresentation({
+            ...snapshot, attemptId: 'stopped-voice', ended: false,
+            control: resolveVoiceAttemptControl({ status: snapshot.status, startAdmitted: false, canStop: snapshot.canStop,
+                muted: false, capturing: false, surfaceState: 'error', tone: 'error', sessionId: f.controlSessionId, hasRecovery: false }),
+            recoveryAction: snapshot.errorRecoveryAction ?? null,
+            recoveryContext: { connectRecoveryTarget: { kind: 'default' }, runtimeRecoveryTarget: null,
+                attemptSessionId: f.controlSessionId, startSessionId: f.controlSessionId, globalStartAuthorized: false },
+            serviceTitle: 'Voice', agentTitle: null, agentMachineLabel: null,
+        });
+        expect(daemon.bodies).toHaveLength(0);
+        expect(daemon.readRunId()).toBe(runId);
+        expect(presentation.failureMessage).toBe(t('session.runtimeFailure.inputStopped'));
     });
 
     it.each(['still thinks', 'finished unread'] as const)('answers the next words after the Home was away during a turn (%s)', async progress => {

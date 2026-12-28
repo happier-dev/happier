@@ -9,7 +9,7 @@ import { readVoiceAgentRunMetadataFromSession } from '@/voice/persistence/voiceA
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { preloadVoiceWelcomeText, resolveVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText';
 import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceConversationRuntimeMachine';
-import { isVoiceRunGone } from './voiceRunStopReconciliation';
+import { readRefusedVoiceRunEnd } from './voiceRunStopReconciliation';
 
 function readPersistedWelcomedEpoch(metadataSessionId: string | null, serverId: string): number | undefined {
     if (!metadataSessionId) return undefined;
@@ -78,9 +78,9 @@ export function createVoiceWelcomePolicy(args: Readonly<{
                 return assistantText;
             } catch (error) {
                 if (!isCurrent()) return null;
-                const gone = await isVoiceRunGone(error, handle).catch(() => false);
+                const end = await readRefusedVoiceRunEnd(error, handle).catch(() => null);
                 if (!isCurrent()) return null;
-                if (gone) {
+                if (end === 'gone') {
                     args.resetCachedHandle(sessionId);
                 }
                 throw error;

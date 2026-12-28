@@ -2,6 +2,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { storage } from '@/sync/domains/state/storage';
 import { readStoredSessionMessages } from '@happier-dev/session-core/messages';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import {
@@ -25,7 +26,7 @@ import { readLocalConversationSettingsFromAccountSettings } from '@/voice/local/
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getGlobalVoiceVisualAttemptId, getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
 import { createVoiceTextTurnRejectedBeforeEffectError } from '@/voice/session/types';
-import { isVoiceRunGone } from './voiceRunStopReconciliation';
+import { readRefusedVoiceRunEnd } from './voiceRunStopReconciliation';
 
 export function createVoiceTurnStreaming(args: Readonly<{
     getVoiceAgentHandle: (sessionId: string) => Promise<VoiceAgentHandle>;
@@ -260,7 +261,12 @@ export function createVoiceTurnStreaming(args: Readonly<{
                 args.resetCachedHandle(sessionId);
                 return await sendWithHandle(userText);
             }
-            if (!await isVoiceRunGone(error, lastHandle, options?.signal)) throw error;
+            const end = await readRefusedVoiceRunEnd(error, lastHandle, options?.signal);
+            if (end === 'stopped') {
+                const stopped = Object.assign(new Error(INPUT_STOPPED_BEFORE_READ, { cause: error }), { rpcErrorCode: INPUT_STOPPED_BEFORE_READ });
+                throw createVoiceTextTurnRejectedBeforeEffectError(stopped, PROVIDER_REJECTED_BEFORE_ACCEPTANCE);
+            }
+            if (end !== 'gone') throw error;
             args.resetCachedHandle(sessionId);
             return await sendWithHandle(userText);
         }
