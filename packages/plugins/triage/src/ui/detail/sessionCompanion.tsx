@@ -11,7 +11,7 @@ import {
 
 import { parseTriageEntryDetailLaunchInput } from '../../composer/entryDetailLaunchInput.js';
 import type { TriageListLaneV1 } from '../../projection/listWindow.js';
-import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
+import { parseTriageRouteSubPathV1, readTriageResourceSubPathV1 } from '../navigation/location.js';
 import { sameTriageEntryRefV1 } from '../state/surface.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { useTriageEntryDetail } from './useTriageEntryDetail.js';
@@ -34,10 +34,13 @@ function TriageEntrySessionCompanion(): React.ReactElement {
   const subPath = openedFrom?.subPath ?? null;
   const launchInput = openedFrom?.launchInput;
   const selection = React.useMemo(() => {
-    const entryRef = parseTriageRouteSubPathV1(subPath ?? undefined).selection;
     const parsed = parseTriageEntryDetailLaunchInput(launchInput);
-    if (entryRef === null || parsed.status !== 'valid' || !sameTriageEntryRefV1(entryRef, parsed.input.entryRef)) return null;
-    return { sectionId: null, entryRef, sourceInstanceId: parsed.input.sourceInstance.sourceInstanceId };
+    if (parsed.status !== 'valid') return null;
+    if (readTriageResourceSubPathV1(subPath) === null) {
+      const selection = parseTriageRouteSubPathV1(subPath ?? undefined).selection;
+      if (selection === null || !sameTriageEntryRefV1(selection, parsed.input.entryRef)) return null;
+    }
+    return { sectionId: null, entryRef: parsed.input.entryRef, sourceInstanceId: parsed.input.sourceInstance.sourceInstanceId };
   }, [launchInput, subPath]);
   const { row, readFailed } = useTriagePostMutationRow(null, EMPTY_LANES, selection);
   const source = React.useMemo(() => {

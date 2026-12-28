@@ -4,6 +4,7 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 
 import { parseTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
 import { TriageListShell } from './shell/root.js';
+import { buildTriageResourceSubPathV1, readTriageResourceSubPathV1 } from './navigation/location.js';
 import { PluginUiResourceIntentV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { TriageActionEditorLaunchInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { TriageResourceSurface } from './resourceSurface.js';
@@ -46,18 +47,14 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
     const input = context.launchInput;
     const parsed = PluginUiResourceIntentV1Schema.safeParse(typeof input === 'object' && input !== null && 'resource' in input ? input.resource : undefined);
     if (parsed.success) return parsed.data;
-    if (context.subPath?.startsWith('resource/')) {
-      try {
-        const restored = PluginUiResourceIntentV1Schema.safeParse(JSON.parse(decodeURIComponent(context.subPath.slice('resource/'.length))));
-        if (restored.success) return restored.data;
-      } catch { /* A different or malformed page route retains the ordinary list. */ }
-    }
+    const restored = readTriageResourceSubPathV1(context.subPath);
+    if (restored !== null) return restored;
     const mount = context.surface.mount;
     return mount.kind === 'destination' && mount.instanceKey !== undefined ? readTriageResourceIntent(mount.instanceKey) ?? null : null;
   }, [context.launchInput, context.subPath, context.surface.mount]);
   React.useEffect(() => {
     if (resource === null || context.surface.mount.kind !== 'destination' || context.surface.mount.container !== 'appPage') return;
-    const subPath = `resource/${encodeURIComponent(JSON.stringify(resource))}`;
+    const subPath = buildTriageResourceSubPathV1(resource);
     if (context.subPath === subPath) return;
     void context.hostApi.replacePageLocation(subPath, { signal: context.signal }).catch(() => {
       if (!context.signal.aborted) return context.hostApi.openExternalLink(resource.url, { signal: context.signal });

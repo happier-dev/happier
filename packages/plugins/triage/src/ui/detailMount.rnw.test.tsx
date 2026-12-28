@@ -3058,6 +3058,24 @@ describe('opening a row into the source detail', () => {
         expect(currentHarness!.readDetailInstanceIds.slice(afterPageRead)).toEqual([INSTANCE]);
     });
 
+    it('opens the linked Session on the resolved resource connection', async () => {
+        const resource = { kind: 'pullRequest', url: 'https://example.test/pull/17' };
+        const subPath = `resource/${encodeURIComponent(JSON.stringify(resource))}`;
+        await mountShell({ resource: true, subPath, activeSurface: true,
+            tabbedDetail: true, secondInstance: true, linkedSessionCount: 1 });
+        await vi.waitFor(() => expect(lastPageNavigation?.companionInput).toMatchObject({
+            sourceInstance: { source: SOURCE, sourceInstanceId: INSTANCE },
+        }));
+        const before = currentHarness!.readDetailInstanceIds.length;
+        const companion = await mountEntrySessionCompanion({
+            subPath, launchInput: lastPageNavigation!.companionInput!,
+        }, { ownScope: true });
+        await vi.waitFor(async () => {
+            await expect(companion.getByRole('group', { name: 'Session session-linked-001' })).resolves.toBeDefined();
+        });
+        expect(currentHarness!.readDetailInstanceIds.slice(before)).toEqual([INSTANCE]);
+    });
+
     it('continues linked Sessions in the companion and selects one beyond the first page', async () => {
         const shell = await mountShell({ activeSurface: true, linkedSessionCount: MAX_TRIAGE_LINKED_SESSIONS_PAGE_SIZE_V1 + 1 });
         await openTheRow(shell);

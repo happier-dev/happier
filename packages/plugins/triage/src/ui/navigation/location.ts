@@ -2,6 +2,7 @@ import type { TriageListSortV1 } from '@happier-dev/triage-protocol/v1';
 import { TriageListSortV1Schema } from '@happier-dev/triage-protocol/v1';
 import { normalizePluginUiSubPathV1, type PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/plugin-sdk/manifest';
+import { PluginUiResourceIntentV1Schema, type PluginUiResourceIntentV1 } from '@happier-dev/plugin-sdk/protocol';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -29,6 +30,22 @@ import {
   TriageListSourceFilterValueV1Schema,
   TriageListScopeFilterValueV1Schema,
 } from '../../actions/listEntriesProtocol.js';
+
+const RESOURCE_ROUTE_PREFIX = 'resource/';
+
+export function buildTriageResourceSubPathV1(resource: PluginUiResourceIntentV1): string {
+  return `${RESOURCE_ROUTE_PREFIX}${encodeURIComponent(JSON.stringify(resource))}`;
+}
+
+export function readTriageResourceSubPathV1(subPath: string | null | undefined): PluginUiResourceIntentV1 | null {
+  if (!subPath?.startsWith(RESOURCE_ROUTE_PREFIX)) return null;
+  try {
+    const parsed = PluginUiResourceIntentV1Schema.safeParse(JSON.parse(decodeURIComponent(subPath.slice(RESOURCE_ROUTE_PREFIX.length))));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The ONE PRs & Issues route owner (`core/SURFACE.md` §3.2).
