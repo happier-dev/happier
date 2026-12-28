@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { ScmWorkingEntrySchema } from '@happier-dev/protocol/scm';
+import { ScmStatusSnapshotRequestSchema, ScmWorkingEntrySchema, ScmWorkspaceWatchRequestSchema, type ScmWorkspaceWatchResponse } from '@happier-dev/protocol/scm';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { renderScreen, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { createSessionFilesViewFixture, fileViewSnapshot, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
@@ -33,6 +33,15 @@ let fileDiff: string | null;
 let fileSize: number;
 let stageFails: boolean;
 let nextDiff: (() => string) | null;
+type OutsideWrites = {
+    revision: number;
+    connected: boolean;
+    observers: Set<(result: ScmWorkspaceWatchResponse) => void>;
+    waiting: { sinceRevision: number; reply: (result: ScmWorkspaceWatchResponse) => void } | null;
+    statusReads: number;
+    unchangedReads: number;
+};
+let outsideWrites: OutsideWrites | null;
 
 function enableFileFeature(key: 'files.editor' | 'files.reviewComments') {
     const state = fixture.storage.getState();
@@ -58,6 +67,7 @@ beforeEach(async () => {
     standardCleanup();
     activeFilePath = 'src/a.txt'; fileText = 'hello'; fileDiff = null; fileSize = 5; stageFails = false; nextDiff = null;
     workspaceCommitSelectionPatches = [];
+    outsideWrites = null;
     workspaceSnapshot = fileViewSnapshot({ rootPath: '/repo', capabilities: {
         readDiffFile: true, writeInclude: true, writeExclude: true, writeCommitPathSelection: true, writeCommitLineSelection: true,
     }, entries: [ScmWorkingEntrySchema.parse({ path: activeFilePath, kind: 'modified', includeStatus: '.', pendingStatus: 'M',
@@ -67,9 +77,30 @@ beforeEach(async () => {
             'scm.change.include': ['ui'], 'scm.change.discard': ['ui'],
         } }),
     }, rpc: request => {
+        if (outsideWrites && request.method === RPC_METHODS.SCM_WORKSPACE_WATCH) {
+            const watch = ScmWorkspaceWatchRequestSchema.parse(request.payload);
+            const network = outsideWrites;
+            if (!network.connected) return { status: 'cancelled' };
+            if (watch.observationOnly) return new Promise<ScmWorkspaceWatchResponse>(reply => network.observers.add(reply));
+            if (watch.sinceRevision === undefined) return { status: 'ready', revision: network.revision };
+            if (watch.sinceRevision !== network.revision) return { status: 'changed', revision: network.revision };
+            const sinceRevision = watch.sinceRevision;
+            return new Promise<ScmWorkspaceWatchResponse>(reply => { network.waiting = { sinceRevision, reply }; });
+        }
         if (request.method === RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE) return { success: true, content: Buffer.from(fileText).toString('base64') };
         if (request.method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'file', sizeBytes: fileSize };
-        if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: workspaceSnapshot };
+        if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) {
+            if (!outsideWrites) return { success: true, snapshot: workspaceSnapshot };
+            const scan = ScmStatusSnapshotRequestSchema.parse(request.payload);
+            const fetchedAt = ++outsideWrites.statusReads;
+            if (scan.detail) return { success: true, snapshot: { ...workspaceSnapshot, entries: [], detail: scan.detail, fetchedAt } };
+            const listRevision = 'unchanged-list';
+            if (scan.knownListRevision === listRevision) {
+                outsideWrites.unchangedReads++;
+                return { success: true, unchanged: true };
+            }
+            return { success: true, snapshot: { ...workspaceSnapshot, fetchedAt, listRevision } };
+        }
         if (request.method === RPC_METHODS.SCM_DIFF_FILE) return { success: true, diff: nextDiff ? nextDiff() : fileDiff ?? '' };
         if (request.method === RPC_METHODS.SCM_CHANGE_INCLUDE) return stageFails
             ? { success: false, error: 'Machine fixture could not write the index', errorCode: 'COMMAND_FAILED' }
@@ -549,6 +580,74 @@ describe('WorkspaceFileDetailsView (workspace SCM snapshot)', () => {
         await act(async () => {});
 
         expect(screen.findAllByType(FileContentPanel)[0]?.props.diffContent).toBe(refreshedDiff);
+    });
+
+    it('follows consecutive equal-count writes and a reconnect when the full status list is unchanged', async () => {
+        const { WorkspaceFileDetailsView } = await import('./WorkspaceFileDetailsView');
+        const { useWorkspaceScmSnapshot } = await import('@/sync/store/scmHooks');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const machine = fixture.storage.getState().machines[fixture.scope.machineId]!;
+        const publishMachine = async (active: boolean) => {
+            const row = { ...machine, active, daemonStateVersion: active ? 2 : 1,
+                daemonState: active ? { status: 'running' as const, runtimeId: 'replacement-daemon' } : null };
+            await publishMachineInventoryForTest({ serverId: fixture.scope.serverId, accountId: 'alice' }, [row]);
+        };
+        const network: OutsideWrites = outsideWrites = { revision: 1, connected: true, observers: new Set(), waiting: null, statusReads: 0, unchangedReads: 0 };
+        fileText = 'zero';
+        // A co-present Changes list retains full-list demand, as it does beside an open file.
+        function OpenFileAndChanges() {
+            useWorkspaceScmSnapshot(fixture.scope);
+            return <WorkspaceFileDetailsView scopeId="project:follow" scope={fixture.scope} filePath={activeFilePath} sessionIdForAugmentation={null} initialView={{ view: 'view' }} />;
+        }
+        const screen = await fixture.render(<KeyboardShortcutProvider handlers={{}}><PluginSurfaceFocusEligibilityProvider active>
+            <OpenFileAndChanges />
+        </PluginSurfaceFocusEligibilityProvider></KeyboardShortcutProvider>);
+        const readShownText = () => screen.findAllByType(FileContentPanel)[0]?.props.fileContent;
+        const waitForRead = async (after: number) => {
+            await vi.waitFor(() => {
+                expect(network.waiting?.sinceRevision).toBe(network.revision);
+                expect(network.unchangedReads).toBeGreaterThan(after);
+            });
+            await flushHookEffects({ cycles: 20 });
+        };
+        try {
+            await vi.waitFor(() => {
+                expect(network.waiting?.sinceRevision).toBe(network.revision);
+                expect(network.statusReads).toBeGreaterThan(0);
+            });
+            await flushHookEffects({ cycles: 20 });
+            await vi.waitFor(() => expect(readShownText()).toBe(fileText));
+            for (const text of ['eins', 'zwei', 'drei']) {
+                const before = network.unchangedReads;
+                await act(async () => {
+                    fileText = text;
+                    network.waiting?.reply({ status: 'changed', revision: ++network.revision });
+                });
+                await waitForRead(before);
+                expect.soft(readShownText()).toBe(fileText);
+            }
+
+            const before = network.unchangedReads;
+            await act(async () => {
+                network.connected = false;
+                network.waiting?.reply({ status: 'cancelled' });
+                network.waiting = null;
+                for (const reply of network.observers) reply({ status: 'cancelled' });
+                network.observers.clear();
+            });
+            await vi.waitFor(() => expect(fixture.storage.getState().getWorkspaceScmSnapshotError(fixture.scope)?.errorCode).toBe('cancelled'));
+            await act(async () => { await publishMachine(false); });
+            fileText = 'vier';
+            network.revision++;
+            await act(async () => {
+                network.connected = true;
+                await publishMachine(true);
+            });
+            await waitForRead(before);
+            expect(readShownText()).toBe(fileText);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('does not switch away from file mode while the file editor is active during an SCM refresh', async () => {

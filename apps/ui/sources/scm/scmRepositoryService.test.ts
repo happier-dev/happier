@@ -13,6 +13,7 @@ import { storage } from '@/sync/domains/state/storage';
 import type { ScmWorkingSnapshot as UiScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { EMPTY_SCM_CAPABILITIES } from './core/snapshotMappers';
 import { ScmRepositoryService, snapshotToScmStatus } from './scmRepositoryService';
+import { selectScmChangedFiles } from './scmStatusFiles';
 
 type ScmTransportRequest = Readonly<{
     machineId: string;
@@ -268,7 +269,7 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
         await vi.waitFor(() => expect(statusRpcMock).toHaveBeenCalledTimes(2));
     });
 
-    it('re-reads a held full list by its revision and keeps the held snapshot when the Machine answers unchanged', async () => {
+    it('refreshes the Session observation and retains its file rows when the full list is unchanged', async () => {
         setScmState({ sessions: { session_1: createSessionFixture({ id: 'session_1',
             metadata: { machineId: 'machine-a', path: '/repo', host: 'tester.local' } }) } });
         const listed = makeScmSnapshot({ listRevision: 'rev-1' });
@@ -278,7 +279,11 @@ describe('ScmRepositoryService.fetchSnapshotForSession', () => {
         expect(statusRpcMock.mock.calls[0]?.[0].payload.knownListRevision).toBeUndefined();
 
         statusRpcMock.mockResolvedValueOnce({ success: true, unchanged: true });
-        await expect(service.fetchSnapshotForSession('session_1')).resolves.toBe(held);
+        const observed = await service.fetchSnapshotForSession('session_1');
+        expect(observed!.fetchedAt).toBeGreaterThan(held!.fetchedAt);
+        expect(observed?.entries).toBe(held?.entries);
+        expect(selectScmChangedFiles(observed!)).toBe(selectScmChangedFiles(held!));
+        expect(service.readCachedSnapshotForSession('session_1')).toBe(observed);
         expect(statusRpcMock.mock.calls[1]?.[0].payload.knownListRevision).toBe('rev-1');
         // A poorer delivery is another answer: it never offers the full list's revision.
         statusRpcMock.mockResolvedValueOnce({ success: true, snapshot: makeScmSnapshot({ detail: 'summary', entries: [] }) });
@@ -907,15 +912,17 @@ describe('ScmRepositoryService.fetchSnapshotForMachinePath', () => {
         expect(statusRpcMock.mock.calls[3]?.[0].payload.entriesPage).toEqual({ limit: 1, cursor: 1, path: 'second.ts' });
     });
 
-    it('re-reads a held machine-path full list by its revision and keeps the held snapshot when unchanged', async () => {
+    it('refreshes the machine-path observation and retains its file rows when the full list is unchanged', async () => {
         statusRpcMock.mockResolvedValueOnce({ success: true, snapshot: makeScmSnapshot({ projectKey: '', repo: { rootPath: '/Users/tester/repo' }, listRevision: 'rev-1' }) });
         const service = new ScmRepositoryService();
         const target = { machineId: 'machine-a', path: '~/repo' };
         const held = await service.fetchSnapshotForMachinePath(target);
         statusRpcMock.mockResolvedValueOnce({ success: true, unchanged: true });
-        await expect(service.fetchSnapshotForMachinePath(target)).resolves.toBe(held);
+        const observed = await service.fetchSnapshotForMachinePath(target);
+        expect(observed!.fetchedAt).toBeGreaterThan(held!.fetchedAt);
+        expect(observed?.entries).toBe(held?.entries);
         expect(statusRpcMock.mock.calls[1]?.[0].payload.knownListRevision).toBe('rev-1');
-        expect(service.readCachedSnapshotForMachinePath(target)).toBe(held);
+        expect(service.readCachedSnapshotForMachinePath(target)).toBe(observed);
     });
 
     it('does not retain a standalone page as a complete snapshot', async () => {
