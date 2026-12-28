@@ -635,13 +635,15 @@ export function summarizeUsageWork(
     const admittedSelection = selectionByContribution
       ? selectResolvedUsageCost(contribution.cost, basis.costBasis) : undefined;
     if (admittedSelection) selectionByContribution!.set(contribution.id, admittedSelection);
-    const amount = admittedSelection
-      ? (admittedSelection.available ? admittedSelection.selected?.amountUsd ?? null : null)
-      : usageWorkContributionAmount(row, basis);
+    const scopedCost = admittedCosts?.[index];
+    const scopedSelection = scopedCost && selectResolvedUsageCost(scopedCost, basis.costBasis);
+    const missing = scopedSelection ? scopedSelection.missing !== undefined
+      : admittedSelection ? !admittedSelection.available || admittedSelection.selected === null
+      : usageWorkContributionAmount(row, basis) === null;
     outcomeByContribution.set(contribution.id, row);
     accumulate(total, row, basis, hasReportedTotalScope, admittedSelection);
     addPart(agentAmounts, contribution.agentId, row, basis, hasReportedTotalScope, admittedSelection);
-    if (basis.metric === 'cost' && amount === null) missingMoneyCount += 1;
+    if (basis.metric === 'cost' && missing) missingMoneyCount += 1;
     const projectKey = displayProjectKey(contribution.projectKey);
     const state = row.reason === 'allocated' && row.outcome ? readUsageWorkPullRequestState(row.outcome.pullRequest) : null;
     const projectPart = projectKey === null ? 'n' : `s${projectKey.length}:${projectKey}`;
@@ -649,8 +651,9 @@ export function summarizeUsageWork(
     const agentPart = agentId === null ? 'n' : `s${agentId.length}:${agentId}`;
     const flowKey = `${agentPart}|${projectPart}|${state ?? ''}`;
     const flow = flowRows.get(flowKey) ?? { agentId: contribution.agentId, projectKey, state, amount: newAmount(), missingCount: 0 };
-    accumulate(flow.amount, admittedCosts ? { contribution: { ...contribution, cost: admittedCosts[index]! } } : row, basis, false, admittedSelection);
-    if (amount === null) flow.missingCount += 1;
+    accumulate(flow.amount, scopedCost ? { contribution: { ...contribution, cost: scopedCost } } : row,
+      basis, false, scopedSelection ?? admittedSelection);
+    if (missing) flow.missingCount += 1;
     flowRows.set(flowKey, flow);
     const project = projectRows.get(projectKey) ?? {
       amount: newAmount(),

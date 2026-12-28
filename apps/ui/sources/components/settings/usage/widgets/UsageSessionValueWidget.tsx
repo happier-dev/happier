@@ -32,7 +32,7 @@ import {
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { useUsageWork, useUsageWorkSessionCommands } from './useUsageWork';
-import { partitionUsageWorkMoneyRows, projectUsageSessionValuePlots, type UsageWorkSessionRow } from './usageWorkPresentation';
+import { partitionUsageWorkMoneyRows, projectUsageSessionValuePlots, readUsageWorkOutcomesEvidence, type UsageWorkSessionRow } from './usageWorkPresentation';
 import { UsageOutsideSessions } from './UsageExternalSessionCandidates';
 import { UsageWorkAutopsyBody } from './UsageWorkAutopsy';
 import {
@@ -67,6 +67,9 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   const merged = (row: UsageWorkSessionRow) =>
     row.outcomes.filter((outcome) => outcome.pullRequest.state === 'merged')
       .length;
+  const linksRead = readUsageWorkOutcomesEvidence(props.slice, 'work') === 'observed';
+  const outcomeLine = (row: UsageWorkSessionRow) =>
+    linksRead || row.outcomes.length > 0 ? usageWorkSessionOutcomeLine(row) : undefined;
   const groups = summary && !props.query.session ? [
     {
       id: 'merged',
@@ -82,7 +85,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
     },
     {
       id: 'unlinked',
-      title: t('usage.board.work.unlinkedTitle'),
+      title: t(linksRead ? 'usage.board.work.unlinkedTitle' : 'usage.board.work.funnelSessions'),
       rows: summary.sessions.filter((row) => row.outcomes.length === 0),
     },
   ].flatMap(group => partitionUsageWorkMoneyRows(group.rows, props.query.metric)
@@ -183,7 +186,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
               : t('usage.board.work.xTokens')
           }
           yLabel={t('usage.board.work.yMerged')}
-          unknownLabel={t('usage.board.work.noOutcome')}
+          unknownLabel={linksRead ? t('usage.board.work.noOutcome') : format(null)}
           size="full"
           formatX={value => captioned(value, plot.moneyBasis)}
           formatY={count => t('usage.board.work.mergedCount', { count })}
@@ -212,10 +215,10 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
               id: row.sessionId,
               label: sessionLabel(row.sessionId),
               x: row.amount,
-              // Unlinked Sessions stay in the ledger; an open witnessed outcome is zero merged.
-              y: merged(row),
+              // A witnessed open outcome is zero merged. An unread link set cannot establish a zero.
+              y: linksRead || row.outcomes.length > 0 ? merged(row) : null,
               color: slot === null ? other : agentColor(slot),
-              annotation: usageWorkSessionOutcomeLine(row),
+              annotation: outcomeLine(row),
               labelled: row === costliest || row === mostMerged,
             };
           })}
@@ -223,7 +226,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
       ); }) : null}
       {groups.map((group, index) => {
         // A caveat every row shares is said once under the group title.
-        const notes = group.rows.map(row => [usageWorkSessionOutcomeLine(row)].filter(Boolean) as string[]);
+        const notes = group.rows.map(row => [outcomeLine(row)].filter(Boolean) as string[]);
         const shared = (notes[0] ?? []).filter(note => notes.every(rowNotes => rowNotes.includes(note)));
         // The group title may already be that caveat ("No linked outcome yet"); it is not said twice.
         const said = [...shared.filter(note => note.toLocaleLowerCase() !== group.title.toLocaleLowerCase())];
@@ -261,7 +264,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
                 label: sessionLabel(row.sessionId),
                 value: row.amount,
                 color: group.id === 'unlinked' ? quiet : accent,
-                annotation: [usageWorkSessionOutcomeLine(row)]
+                annotation: [outcomeLine(row)]
                   .filter((note): note is string => Boolean(note) && !shared.includes(note!))
                   .join(' · ') || undefined,
               }))}

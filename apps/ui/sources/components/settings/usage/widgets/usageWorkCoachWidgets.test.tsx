@@ -924,6 +924,48 @@ describe('Work and Coach widget bodies', () => {
     expect(claims).not.toContain(t('usage.board.work.noOutcome'));
     if (linked) expect(claims).toContain('Retry relay handshake');
   });
+  it('keeps witnessed PRs and branch rows while an unread Machine leaves other outcomes unknown', async () => {
+    const rows = [
+      contribution('linked', 's1', 't1'),
+      { ...contribution('branch', 's2', 't2'), projectKey: 'p2', machineId: 'offline' },
+    ];
+    const work = allocateFixtureWork({ contributions: rows, evidence: [evidence('s1', 't1', 2493)],
+      branchEvidence: [{ sessionId: 's2', turnId: 't2', repositoryKey: 'second-repo', checkpointRef: 'checkpoint/s2/t2',
+        checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed',
+        branch: { ref: 'refs/heads/branch-only', headSha: 'c'.repeat(40) } }] });
+    for (const complete of [false, true]) {
+      const shown = withFixtureWorkAccounting({ ...slice, work,
+        workSummary: projectUsageWorkSummary(work.outcomes, complete, { work, contributions: rows }),
+        sources: [...slice.sources.filter(source => source.source !== 'work'), complete
+          ? { source: 'work' as const, status: 'available' as const }
+          : { source: 'work' as const, status: 'partial' as const, unreadSessions: { machine_unavailable: 1 } }],
+      });
+      const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+        footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
+        geometry: { width: 1100, height: 600 } }}>
+        <UsageProjectLedgerWidget {...props} slice={shown} id="usage_project_ledger" testID="coverage-ledger" />
+        <UsageSessionValueWidget {...props} slice={shown} id="usage_session_value" testID="coverage-value" />
+        <UsageWorkAutopsy {...props} slice={shown} id="usage_session_value" testID="coverage-autopsy"
+          query={normalizeUsageQuery({ ...query, session: 's2' })} />
+      </WidgetPresentationProvider>);
+      const table = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'coverage-ledger.projects')!;
+      const prColumn = table.props.columns.findIndex((column: { label: string }) => column.label === t('usage.board.work.linkedPrs'));
+      expect(prColumn).toBeGreaterThanOrEqual(0);
+      expect.soft(table.props.rows[0][prColumn]).toBe(1);
+      expect.soft(table.props.rows[1][prColumn]).toBe(complete ? 0 : '—');
+      expect.soft(table.props.totalRow[0]).toContain(complete ? t('usage.board.work.allProjects') : t('usage.board.work.workPartialTitle'));
+      expect.soft(screen.getTextContent()).toContain('branch-only');
+      expect.soft(screen.getTextContent().includes(t('usage.board.work.noOutcome'))).toBe(complete);
+      const unlinked = screen.findAllByType(RankedRows).find(node => node.props.rows.some((row: { id: string }) => row.id === 's2'));
+      expect.soft(unlinked?.props.label === t('usage.board.work.unlinkedTitle')).toBe(complete);
+      expect.soft(unlinked?.props.rows.some((row: { id: string }) => row.id === 's2')).toBe(true);
+      const autopsy = screen.findByTestId('coverage-autopsy.summary');
+      expect.soft(autopsy !== null).toBe(true);
+      expect.soft(screen.getTextContent().split(t('usage.board.work.unlinkedTitle')).length - 1).toBe(complete ? 2 : 0);
+      await screen.unmount();
+    }
+  });
+
   it('leads a Project’s Sessions with the largest six behind Show all · n and keeps the Project total (acceptance r224 #48)', async () => {
     const rows = Array.from({ length: 10 }, (_, index) => ({ ...contribution(`c${index}`, `s${index}`, `t${index}`),
       tokens: { ...tokens, total: 10 + index } }));

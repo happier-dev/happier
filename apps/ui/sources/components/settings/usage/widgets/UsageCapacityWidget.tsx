@@ -437,7 +437,11 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const accountsStatement = readPlanAccountsStatement(projection.accounts, nameOf);
   const timeInStateLine = accountsStatement?.asOf != null && planAccountStatesMode(accountsStatement.kind, pageHasDetail,
     drawn.length === 0, projection.accounts.map((account) => account.state)) === 'line';
-  const oldestReadMs = everyStale && !timeInStateLine ? Math.min(...drawn.map((account) => account.observedAtMs!)) : null;
+  const tightestReadAt = pooledHeadline === null && next === null && tightest?.account.stale
+    ? tightest.account.observedAtMs : null;
+  const oldestReadMs = everyStale
+    ? timeInStateLine ? null : Math.min(...drawn.map((account) => account.observedAtMs!))
+    : tightestReadAt;
   // Until the first allowance answers there is no tightest to name, but the headline's room is held: the
   // figure it will be and one quiet line ("Reading 5 accounts…"), so its arrival moves nothing below it.
   const pendingAccounts = readPendingPlanAccountCount(projection.accounts);
@@ -876,14 +880,15 @@ function LimitsAccountRows(props: Readonly<{
         const passed = resetAtMs !== null && resetAtMs <= props.nowMs;
         const notGiven = resetAtMs === null && remaining === 0;
         const resetAt = notGiven ? t('usage.board.plans.resetNotGiven') : resetAtMs === null ? '' : passed ? t('usage.board.plans.resetPassed') : formatMoment(resetAtMs, props.nowMs);
+        const amount = remaining == null ? readCapacityAmounts(account, account.headline).figure?.amount : undefined;
         const left = remaining != null ? formatPlanPercent(remaining)
-          : account.source && isUsageOff(account.source.ref, props.groups) ? t('connectedServicesSettings.usageOff')
-          : t('usage.board.plans.cellUnknown');
+          : amount ?? (account.source && isUsageOff(account.source.ref, props.groups) ? t('connectedServicesSettings.usageOff')
+          : t('usage.board.plans.cellUnknown'));
         // One line per account, columns shared down the list: identity, meter, what is left, when it starts over. Without
         // room for two readable columns (a phone) the meter moves under its line, which keeps the name whole.
         // At risk is one tone, amber, said by the meter and the figure alike (U7b D-4); the order above keeps danger first.
         const meter = <CapacityMeter window={account.headline} stale={account.stale} fillColor={undefined} tone={risk ? 'warning' : 'neutral'} height={5} />;
-        // An account with no reported allowance says so once across both columns, quietly: it is not a figure.
+        // The two columns share an amount-only reading or its unavailable value.
         const figures = remaining == null ? <Text style={[text.detail, styles.limitsCell, styles.limitsReset, { width: figureWidth + theme.space.s12 + resetWidth }]} numberOfLines={1}>{left}</Text> : <>
           <Text style={[text.title, styles.limitsCell, styles.limitsFigure, { width: figureWidth }, risk ? styles.warning : null]} numberOfLines={1}>{left}</Text>
           <Text testID={`${props.instanceTestID}.account.${account.accountId}.reset`} style={[text.detail, styles.limitsCell, styles.limitsReset, { width: resetWidth }]} numberOfLines={passed || notGiven ? 2 : 1}>
@@ -1053,6 +1058,16 @@ function windowNote(window: UsagePlanWindow): string {
   }`;
 }
 
+/** Amount-only readings can still show a figure without entering percentage comparisons. */
+function readCapacityAmounts(account: UsagePlanAccount, window: UsagePlanWindow | null) {
+  const amountWindows = account.windows.flatMap((entry) => {
+    const amount = formatConnectedServiceQuotaAllowance(entry.reportedAmount);
+    return amount == null ? [] : [{ window: entry, amount }];
+  });
+  const figure = window ? amountWindows.find((entry) => entry.window === window) : amountWindows[0];
+  return { amountWindows, figure };
+}
+
 function CapacityCell(
   props: Readonly<{
     cell: Cell;
@@ -1077,12 +1092,7 @@ function CapacityCell(
   const fillOf = useCapacityFill();
   const window = cell.window ?? cell.account.headline;
   const tone = capacityTone(window, cell.quotaBlocked);
-  // Amount-only observations still have a figure even when there is no comparable window.
-  const amountWindows = cell.account.windows.flatMap((entry) => {
-    const amount = formatConnectedServiceQuotaAllowance(entry.reportedAmount);
-    return amount == null ? [] : [{ window: entry, amount }];
-  });
-  const figure = window ? amountWindows.find((entry) => entry.window === window) : amountWindows[0];
+  const { amountWindows, figure } = readCapacityAmounts(cell.account, window);
   // An amount-only tile has one figure. The values disclosure keeps its other reported windows.
   const secondaryAmounts = window ? amountWindows
     .filter((entry) => entry !== figure || props.lone)

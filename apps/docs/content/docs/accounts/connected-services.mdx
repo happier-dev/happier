@@ -1234,8 +1234,9 @@ different from quota history, which retains its account-mode protection. See
 
 In **Plans**, current capacity and recorded quota history are separate readings.
 When allowances cannot be combined, the headline can show what is left on the
-account with the lowest remaining percentage. **The tightest** identifies that
-account.
+account with the lowest remaining percentage. In the 0.3 development build,
+**The tightest** also considers allowances available through your Team pools.
+An older allowance is labeled with its read time when it leads the headline.
 Happier retains accepted allowance observations, so the history describes what
 was actually recorded. Missing earlier readings remain missing. Quota and
 subscription history follows your account's encryption mode; authorized clients
@@ -1263,8 +1264,10 @@ before reset** to receive one notification when current usage first projects
 that the allowance will run out before it resets.
 
 An optional **Personal pace target** expresses how much of a window you aim to
-use. It is advice: it does not limit spending or switch accounts. Plan-fit
-history shows how recorded, comparable ended windows finished. If there is
+use. This advice leaves spending and account selection under your control. In the
+0.3 development build, Projections names windows expected to exceed your target
+and confirms that you’re within target only when every window has a forecast.
+Plan-fit history shows how recorded, comparable ended windows finished. If there is
 too little evidence to assess a plan, its row or the shared note explains why.
 Partial history does not establish your complete past usage or how a different
 plan would have behaved. When every eligible pool member is blocked by exhausted

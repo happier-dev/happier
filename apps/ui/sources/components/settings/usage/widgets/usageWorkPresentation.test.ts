@@ -302,14 +302,24 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(spent.summary.flow.reduce((sum, row) => sum + known(row.amount), 0)).toBe(spent.summary.total);
     expect(spent.summary.missingMoneyCount).toBe(1);
   });
-  it('counts a report over several records once across the split, where each part alone could not place it', () => {
+  it.each(['auto', 'reported'] as const)('counts scoped report coverage across the split in %s', (costBasis) => {
     const earlier: UsageWorkContribution = { ...contribution('earlier', 's1', 't1'), observedAtMs: 10,
       cost: { reportedUsd: 0, estimatedUsd: 1, currency: 'USD', costSource: 'pricing_estimate', reportedTotalId: 'final' } };
     const final: UsageWorkContribution = { ...contribution('final', 's1', null), observedAtMs: 20,
       cost: { reportedUsd: 0.12, estimatedUsd: 0, currency: 'USD', costSource: 'provider_reported', reportedTotalContributionIds: ['earlier'] } };
-    const summary = summarize(allocate({ contributions: [earlier, final], evidence: [evidence('s1', 't1', 7)] }), { metric: 'cost', costBasis: 'auto' });
-    expect(summary.flow).toHaveLength(2);
-    expect(summary.flow.reduce((sum, row) => sum + (row.amount ?? 0), 0)).toBeCloseTo(known(summary.total), 10);
+    const unpriced = { ...contribution('unknown', 's2', null),
+      cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' as const } };
+    const summarizeRows = (contributions: UsageWorkContribution[]) =>
+      summarize(allocate({ contributions, evidence: [evidence('s1', 't1', 7)] }), { metric: 'cost', costBasis });
+    const covered = summarizeRows([earlier, final]);
+    expect(covered.flow).toHaveLength(2);
+    expect(covered.flow.reduce((sum, row) => sum + (row.amount ?? 0), 0)).toBeCloseTo(known(covered.total), 10);
+    expect.soft(covered.missingMoneyCount).toBe(0);
+    expect.soft(covered.flow.map(row => row.missingCount)).toEqual([0, 0]);
+    const partial = summarizeRows([earlier, final, unpriced]);
+    expect.soft(partial.missingMoneyCount).toBe(1);
+    expect.soft(partial.flow.reduce((count, row) => count + row.missingCount, 0)).toBe(1);
+    expect.soft(partial.outcomes[0]?.amount).toBeNull();
   });
   it("reads one row per turn: a turn's model calls add up, and a no-turn row with no usage is left out", () => {
     const none = { ...contribution('empty', 's1', null), tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };

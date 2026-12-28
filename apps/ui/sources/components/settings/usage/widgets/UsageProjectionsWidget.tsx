@@ -247,9 +247,10 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
       .map(({ account, expired }) => [account, expired]));
     return expired.size > 0 ? projection.accounts.map(account => expired.get(account) ?? account) : projection.accounts;
   }, [agingReaders, projection.accounts, freshnessNowMs]);
-  // The tightest headline can only be the chart's default while it still has a pace.
-  const tightest = projection.tightest && (accounts === projection.accounts || accounts.includes(projection.tightest.account))
-    ? projection.tightest : null;
+  // A chart focus candidate can only be used while its reading still has a pace.
+  const preferredFocus = projection.projectionFocus
+    && (accounts === projection.accounts || accounts.includes(projection.projectionFocus.account))
+    ? projection.projectionFocus : null;
   // Settled once every first read has answered; a re-read keeps the last reading (and its pace) in place, so a refresh
   // never swaps a drawn chart for "no pace yet" and back (R6 #4: 534 → 184 → 590 on a cold Overview).
   const projectionReading = React.useMemo(() => accounts === projection.accounts ? projection.projectionReading
@@ -260,8 +261,8 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   // No focus until every first read has answered: charting whichever paced account answered first moved the chart
   // from window to window as the others landed.
   const focus = React.useMemo(
-    () => settled ? paced.find((entry) => entry.window.key === pickedKey) ?? pickDefaultFocus(paced, tightest) : null,
-    [settled, paced, pickedKey, tightest],
+    () => settled ? paced.find((entry) => entry.window.key === pickedKey) ?? pickDefaultFocus(paced, preferredFocus) : null,
+    [settled, paced, pickedKey, preferredFocus],
   );
   const accent = usageSignatureAccent(theme);
   const rangeColor = theme.colors.text.tertiary;
@@ -330,12 +331,14 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     accounts.map((account) => ({ title: nameOf(account).title, windows: account.windows })),
     target,
   );
+  const windows = accounts.flatMap(account => account.windows
+    .map(window => ({ account, window, name: nameOf(account) })));
   const targetNote = target === null ? null
     : above.length > 0
       ? t('usage.board.plans.targetAbove', { percent: Math.round(target * 100), windows: above.join(', ') })
-      : t('usage.board.plans.targetWithin', { percent: Math.round(target * 100) });
-  const windows = accounts.flatMap(account => account.windows
-    .map(window => ({ account, window, name: nameOf(account) })));
+      : settled && paced.length > 0 && paced.length === windows.length
+        ? t('usage.board.plans.targetWithin', { percent: Math.round(target * 100) })
+        : null;
   const rows = windows.filter(row => row.window.remainingFraction !== null);
   const unreported = windows.filter(row => row.window.remainingFraction === null);
   const onlyUnread = accounts.every(isUsagePlanAccountSettledUnread);

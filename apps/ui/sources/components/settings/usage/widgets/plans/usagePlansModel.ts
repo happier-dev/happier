@@ -128,6 +128,8 @@ export type UsageProjectionReading = Readonly<{
   staleByWindow: Readonly<Record<string, number>>;
 }>;
 
+type UsagePlanWindowSelection = Readonly<{ account: UsagePlanAccount; window: UsagePlanWindow }>;
+
 export type UsagePlansProjection = Readonly<{
   projectionReading: UsageProjectionReading;
   accounts: readonly UsagePlanAccount[];
@@ -137,14 +139,14 @@ export type UsagePlansProjection = Readonly<{
   noPlansConnected: boolean;
   pools: readonly UsagePlanPool[];
   /** The least room left among the accounts' headline windows. A fact, not a rank or a weighting. */
-  tightest: Readonly<{
-    account: UsagePlanAccount;
-    window: UsagePlanWindow;
+  tightest: Readonly<UsagePlanWindowSelection & {
     /** Any older account qualifies the comparison, even when the tightest account is fresh. */
     stale: boolean;
     /** An account still on its first read may change which observed allowance is tightest. */
     provisional: boolean;
   }> | null;
+  /** The existing chart focus candidate, before the pool selector adds borrowed readings without pace. */
+  projectionFocus: UsagePlanWindowSelection | null;
   events: readonly UsagePlanEvent[];
   hasSettledEmptySchedule: boolean;
 }>;
@@ -346,21 +348,7 @@ export function projectUsagePlans(
       }),
     });
   }
-  let tightest: UsagePlansProjection['tightest'] = null;
-  // Compare the facts already observed while first reads continue. Refresh/history
-  // activity does not make an observed allowance provisional or erase its value.
-  const provisional = accounts.some(account => account.observedAtMs === null
-    && (account.state.status === 'pending' || account.state.status === 'not_loaded'));
-  const older = accounts.some(account => account.stale);
-  for (const account of accounts) {
-    const window = account.headline;
-    if (window?.remainingFraction == null) continue;
-    if (
-      !tightest ||
-      window.remainingFraction < tightest.window.remainingFraction!
-    )
-      tightest = { account, window, stale: older, provisional };
-  }
+  const countBeforeBorrowed = accounts.length;
   const qualifiedPools = memberships?.map(pool => {
     const { service, groupId } = pool.group;
     const key = `${serviceKey(service)}:${groupId}`;
@@ -389,6 +377,21 @@ export function projectUsagePlans(
     return { key, service, groupId, accountKeys,
       ...(pool.selection.machineId ? { selectorMachineId: pool.selection.machineId } : {}) };
   });
+  // Compare the full set of observed allowances while first reads continue.
+  const provisional = accounts.some(account => account.observedAtMs === null
+    && (account.state.status === 'pending' || account.state.status === 'not_loaded'));
+  const stale = accounts.some(account => account.stale);
+  let tightestWindow: UsagePlanWindowSelection | null = null;
+  let projectionFocus: UsagePlanWindowSelection | null = null;
+  for (const [index, account] of accounts.entries()) {
+    const window = account.headline;
+    if (window?.remainingFraction == null) continue;
+    if (!tightestWindow || window.remainingFraction < tightestWindow.window.remainingFraction!) {
+      tightestWindow = { account, window };
+      if (index < countBeforeBorrowed) projectionFocus = tightestWindow;
+    }
+  }
+  const tightest = tightestWindow && { ...tightestWindow, stale, provisional };
   events.sort((left, right) => left.atMs - right.atMs || left.key.localeCompare(right.key));
   const readAccounts = accounts.filter(isUsagePlanAccountDrawn);
   const unreadAccounts = accounts.filter(account => !isUsagePlanAccountDrawn(account));
@@ -399,7 +402,7 @@ export function projectUsagePlans(
       : account.read?.current?.state === 'loaded_data');
   return { accounts, readAccounts, unreadAccounts, readAccountCount: readAccounts.length, noPlansConnected, hasSettledEmptySchedule,
     projectionReading: projectUsageProjectionReading(accounts),
-    pools: qualifiedPools ?? [...pools.values()], tightest, events };
+    pools: qualifiedPools ?? [...pools.values()], tightest, projectionFocus, events };
 }
 
 export function readUsagePlanFitAccountInsight(account: UsagePlanAccount, insights: UsagePlanInsights | undefined) {

@@ -303,6 +303,12 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
   // What every turn shares is said once in the summary, not on each row.
   const identities = new Set(turns.map(identityLine));
   const sharedIdentity = identities.size === 1 ? [...identities][0]! : null;
+  const linkedOutcomeLine = outcomes.length > 0
+    ? `${t('usage.board.work.linkedOutcome')}: ${outcomes
+      .map((outcome) => `${usageWorkPullRequestTitle(outcome.pullRequest)} · ${usageWorkPullRequestState(outcome.pullRequest)}`)
+      .join(', ')}`
+    : linksNotice.state === 'observed' ? t('usage.board.work.unlinkedTitle') : null;
+  const outcomeDetail = [linkedOutcomeLine, sharedIdentity].filter(Boolean).join(' · ');
   return (
     <View testID={props.testID} style={styles.body}>
       {/* A Session nothing has read yet has no figures: the same one line Period summary says, never "0", "$0.00" and a
@@ -376,17 +382,7 @@ function useUsageWorkAutopsyView(props: UsageWorkAutopsyProps, workPresentation:
               testID={props.testID}
             />
             </View>
-            <Text style={[styles.outcomeText, caption]}>
-              {[
-                // With no outcome the line says the state itself, never a label over its own negation.
-                outcomes.length === 0 ? t('usage.board.work.unlinkedTitle') : `${t('usage.board.work.linkedOutcome')}: ${outcomes
-                  .map((outcome) => `${usageWorkPullRequestTitle(outcome.pullRequest)} · ${usageWorkPullRequestState(outcome.pullRequest)}`)
-                  .join(', ')}`,
-                sharedIdentity,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </Text>
+            {outcomeDetail ? <Text style={[styles.outcomeText, caption]}>{outcomeDetail}</Text> : null}
           </View> : null}
         </View>
       ) : isUsageAccountingUnread(props.slice) ? (
