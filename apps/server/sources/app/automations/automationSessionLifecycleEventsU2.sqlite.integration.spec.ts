@@ -22,6 +22,9 @@ import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/pr
 import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresence";
 import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
 import { ingestNativeUsageEvents, ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
+import { queryUsageAnalytics } from "@/app/usage/usageQueryService";
+import { UsageAnalyticsQueryRequestSchema } from "@happier-dev/protocol/usage/usageAnalyticsContracts";
+import { projectUsagePageCost } from "@happier-dev/protocol/usage/usageCostFacts";
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from "@happier-dev/agents/agent-ids";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db } from "@/storage/db";
@@ -352,10 +355,11 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             ...current, events: ["contextNearLimit"],
             filter: { v: 1, all: [{ field: "/contextUsagePercent", op: "gte", value: 80 }] },
         });
-        for (const [index, contextUsagePercent] of [70, 81, 90, 30, 95].entries()) {
-            await finishTurn(current, index === 0 ? current.turnId : `turn-${index}`, { contextUsagePercent });
+        for (const [index, contextUsagePercent] of [70, 81, undefined, 90, null, 92, 30, 95].entries()) {
+            await finishTurn(current, index === 0 ? current.turnId : `turn-${index}`,
+                contextUsagePercent === undefined ? {} : { contextUsagePercent });
         }
-        expect(await readFiredTurnIds(trigger.id)).toEqual(["turn-1", "turn-4"]);
+        expect(await readFiredTurnIds(trigger.id)).toEqual(["turn-1", "turn-7"]);
     });
 
     it("starts for what a finished turn did to a pull request", async () => {
@@ -485,6 +489,70 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         await spend(current, 20);
         await new Promise(resolve => setTimeout(resolve, 500));
         expect(await runs()).toBe(1);
+    });
+
+    function createCostAlert(current: Awaited<ReturnType<typeof createSourceSession>>, costUsd: number) {
+        return createLifecycleTrigger({
+            ...current, events: ["costThresholdReached"],
+            filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: costUsd }] },
+        });
+    }
+
+    function costUsage(current: Awaited<ReturnType<typeof createSourceSession>>, externalKey: string) {
+        return {
+            sessionId: current.sessionId, turnId: current.turnId, observedAt: Date.now(), agentId: "claude",
+            modelId: "test-model", source: "provider", scope: "turn_delta", externalKey, isCumulative: false,
+            tokens: { input: 10, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20 },
+            cost: { reportedUsd: 6, estimatedUsd: null, currency: "USD", costSource: "provider_reported" },
+        } as const;
+    }
+
+    it("starts the $5 and $10 alerts once each on two $6 usage steps", async () => {
+        const current = await createSourceSession();
+        const five = await createCostAlert(current, 5);
+        const ten = await createCostAlert(current, 10);
+        const runs = (triggerId: string) => db.automationRun.count({ where: { triggerId } });
+        const firstReceipt = await ingestUsageEvent(current.accountId, costUsage(current, "step-one"));
+        expect(firstReceipt.status).toBe(200);
+        await vi.waitFor(async () => expect(await runs(five.id)).toBe(1), { timeout: 10_000 });
+        expect(await runs(ten.id)).toBe(0);
+        const secondReceipt = await ingestUsageEvent(current.accountId, costUsage(current, "step-two"));
+        expect(secondReceipt.status).toBe(200);
+        expect(secondReceipt).not.toEqual(firstReceipt);
+        const { amountUsd } = projectUsagePageCost(await queryUsageAnalytics(current.accountId, UsageAnalyticsQueryRequestSchema.parse({
+            costMode: "auto", filters: { sessionIds: [current.sessionId] }, includeSeries: false,
+        })), "auto");
+        expect(amountUsd).toBe(12);
+        await vi.waitFor(async () => expect(await runs(ten.id)).toBe(1), { timeout: 10_000 });
+        expect(await runs(five.id)).toBe(1);
+    });
+
+    it("does not start a newly enabled cost alert when recorded usage is replayed", async () => {
+        const current = await createSourceSession();
+        const control = await createCostAlert(current, 5);
+        const newlyEnabled = await createCostAlert(current, 5);
+        await db.automationTrigger.update({ where: { id: newlyEnabled.id }, data: { enabled: false } });
+        const runs = (triggerId: string) => db.automationRun.count({ where: { triggerId } });
+        const usage = costUsage(current, "first-spend");
+        const receipt = await ingestUsageEvent(current.accountId, usage);
+        expect(receipt.status).toBe(200);
+        await vi.waitFor(async () => expect(await runs(control.id)).toBe(1), { timeout: 10_000 });
+        const disabled = await updateAutomationTrigger({
+            accountId: current.accountId, automationId: control.automationId, triggerId: control.id,
+            expectedRevision: control.revision, enabled: false,
+        });
+        expect(disabled?.triggers[0]?.enabled).toBe(false);
+        const updated = await updateAutomationTrigger({
+            accountId: current.accountId, automationId: newlyEnabled.automationId, triggerId: newlyEnabled.id,
+            expectedRevision: newlyEnabled.revision, enabled: true,
+        });
+        expect(updated?.triggers[0]?.enabled).toBe(true);
+        expect(await ingestUsageEvent(current.accountId, usage)).toEqual(receipt);
+        // The Agent's computer receives its receipt without waiting for cost admission.
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(await runs(newlyEnabled.id)).toBe(0);
+        expect((await ingestUsageEvent(current.accountId, costUsage(current, "fresh-spend"))).status).toBe(200);
+        await vi.waitFor(async () => expect(await runs(newlyEnabled.id)).toBe(1), { timeout: 10_000 });
     });
 
     async function linkedNativeCostRows(source: Awaited<ReturnType<typeof createSourceSession>>, observedAt: number, prefix = "native") {

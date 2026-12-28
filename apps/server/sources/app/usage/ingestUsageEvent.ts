@@ -42,7 +42,7 @@ export async function ingestUsageEvent(accountId: string, input: UsageEventInges
         const result = await recordUsageEvent(accountId, request);
         if (result.ok) {
             // The Agent's computer need not wait for what a reached cost starts.
-            if (request.sessionId) checkRecordedSessionCost(accountId, { sessionId: request.sessionId, turnId: request.turnId ?? undefined }, poolTransport);
+            if (result.newSessionUsage) checkRecordedSessionCost(accountId, result.newSessionUsage, poolTransport);
             if (result.newLinkedUsage) {
                 for (const observation of result.newLinkedUsage) checkRecordedSessionCost(accountId, observation, poolTransport);
             }

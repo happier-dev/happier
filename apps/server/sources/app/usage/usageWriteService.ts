@@ -98,6 +98,7 @@ export type RecordUsageEventResult =
     | {
         ok: true;
         newLinkedUsage?: readonly NewLinkedUsageObservation[];
+        newSessionUsage?: Readonly<{ sessionId: string; turnId?: string }>;
         event: {
             id: string;
             createdAt: Date;
@@ -1506,6 +1507,10 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             await publishUsageEventChange(tx, accountId, settledRequest, overlap);
         }
     };
+    const newSessionUsage = !batch && request.sessionId
+        ? { newSessionUsage: { sessionId: request.sessionId, turnId: request.turnId ?? undefined } }
+        : {};
+
     if (request.externalKey) {
         const machineId = subject?.machineId ?? request.machineId;
         const runtimeAccounting = !request.subject && request.metadata?.replayObservationId === request.externalKey
@@ -1618,7 +1623,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
             return { id: created.id, createdAt: created.createdAt };
         });
         await publishAfterSettlement();
-        return { ok: true, event: settled };
+        return { ok: true, event: settled, ...newSessionUsage };
     }
 
     const created = await tx.usageEvent.create({
@@ -1635,7 +1640,7 @@ async function recordUsageEventInTx(tx: Tx, accountId: string, incoming: UsageEv
     await refreshCounters(tx);
     await publishAttributedUsageChangedInTx(tx, attribution);
 
-    return { ok: true, event: created };
+    return { ok: true, event: created, ...newSessionUsage };
 }
 
 /**

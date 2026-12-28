@@ -392,7 +392,7 @@ describe("usageWriteService", () => {
         }
         expect((await query()).totals.tokens.total).toBe(16);
         for (const [step, total] of counters.entries()) {
-            expect(await recordUsageEvent(account.id, measure(step, total, 'restarted-runtime'))).toEqual(ingested[step]);
+            expect(await recordUsageEvent(account.id, measure(step, total, 'restarted-runtime'))).toEqual({ ...ingested[step], newSessionUsage: undefined });
         }
         expect(await db.usageEvent.count({ where: { accountId: account.id } })).toBe(3);
         expect((await query()).totals.tokens.total).toBe(16);

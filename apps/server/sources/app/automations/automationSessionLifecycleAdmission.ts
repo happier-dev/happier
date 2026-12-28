@@ -140,7 +140,16 @@ async function keepNewlyMatchingRowsInTx(
 ): Promise<readonly SessionLifecycleCandidateRow[]> {
     if (rows.length === 0) return rows;
     const previousTurn = await tx.sessionTurn.findFirst({
-        where: { sessionId: signal.sourceSessionId, turnId: { not: signal.sourceTurnId }, terminalAt: { not: null } },
+        where: {
+            sessionId: signal.sourceSessionId,
+            turnId: { not: signal.sourceTurnId },
+            terminalAt: { not: null },
+            // The turn writer stores compact JSON. An omitted or null reading leaves the last level in effect.
+            automationLifecycleFactsJson: {
+                contains: '"contextUsagePercent":',
+                not: { contains: '"contextUsagePercent":null' },
+            },
+        },
         orderBy: [{ startedAt: "desc" }, { id: "desc" }],
         select: { automationLifecycleFactsJson: true },
     });

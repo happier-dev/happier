@@ -464,7 +464,7 @@ describe("usageWriteService Team credential attribution", () => {
         } satisfies UsageEventIngestRequest;
         const firstTerminalWrite = await recordUsageEvent(fixture.storageAccount.id, terminalRequest);
         expect(firstTerminalWrite).toMatchObject({ ok: true });
-        await expect(recordUsageEvent(fixture.storageAccount.id, terminalRequest)).resolves.toEqual(firstTerminalWrite);
+        await expect(recordUsageEvent(fixture.storageAccount.id, terminalRequest)).resolves.toEqual({ ...firstTerminalWrite, newSessionUsage: undefined });
 
         const terminal = await db.usageEvent.findFirstOrThrow({
             where: { source: "codex_sdk", externalKey: "run-agent-observation-1" },
@@ -547,7 +547,7 @@ describe("usageWriteService Team credential attribution", () => {
             }
         };
 
-        await expect(collide(occupied)).resolves.toEqual(occupiedWrite);
+        await expect(collide(occupied)).resolves.toEqual({ ...occupiedWrite, newSessionUsage: undefined });
         expect(await readRun(occupiedId)).toBe("other-run");
 
         await inTx(tx => recordTeamCredentialAdmissionUsageEventInTx(tx, {
@@ -562,9 +562,9 @@ describe("usageWriteService Team credential attribution", () => {
                 executionRunId: "admitted-run",
             }),
         }));
-        await expect(collide(vacant)).resolves.toEqual(vacantWrite);
+        await expect(collide(vacant)).resolves.toEqual({ ...vacantWrite, newSessionUsage: undefined });
         expect(await readRun(vacantId)).toBe("admitted-run");
-        await expect(collide(vacant)).resolves.toEqual(vacantWrite);
+        await expect(collide(vacant)).resolves.toEqual({ ...vacantWrite, newSessionUsage: undefined });
         await expect(collide(occupied)).rejects.toThrow("usage event execution run attribution changed during write");
         expect(await readRun(occupiedId)).toBe("other-run");
     });

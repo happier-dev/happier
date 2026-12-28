@@ -275,7 +275,9 @@ describe('compact Usage activity delivery', () => {
         const query = compactQuery();
         const before = await read(account.id, query);
         expect(total(before)).toBe(18);
-        expect(await recordUsageEvent(account.id, request(2, startMs + 4 * day - 1))).toEqual(first);
+        const replay = await recordUsageEvent(account.id, request(2, startMs + 4 * day - 1));
+        if (!first.ok || !replay.ok) throw new Error('Expected accepted runtime usage');
+        expect(replay.event).toEqual(first.event);
         const corrected = await read(account.id, query);
         expect(corrected.serialized === before.serialized).toBe(false);
         expect(total(corrected)).toBe(18);
