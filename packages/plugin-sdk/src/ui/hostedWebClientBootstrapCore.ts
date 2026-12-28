@@ -899,6 +899,9 @@ function createHostedWebBootstrapController(
                     // Unstyled HTML inherits the theme's text colour, so it reads on either paper;
                     // the guest's own styles still win.
                     root.style.setProperty('color', theme.colors.text);
+                    // The kit's own controls differ on dark paper, with or without a stylesheet of the theme's.
+                    root.classList?.toggle('dark', isPlainObject(value) && isPlainObject(value.surface)
+                        && value.surface.colorScheme === 'dark');
                     reportIntrinsicHeight?.();
                 };
                 const failPresentation = () => {

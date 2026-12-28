@@ -500,6 +500,10 @@ describe('hosted-web UI client bootstrap', () => {
         expect(darkMode).toBe(true);
         push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: { surface: baseSurface, activity: { active: true } } });
         expect(styles.size).toBe(0);
+        // A dark theme without a stylesheet of its own is dark as well: the kit's controls read it.
+        expect(baseSurface.colorScheme).toBe('dark');
+        expect(darkMode).toBe(true);
+        push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: { surface: { ...baseSurface, colorScheme: 'light' }, activity: { active: true } } });
         expect(darkMode).toBe(false);
         push('hostApi', { wireVersion: 1, identity, kind: 'subscription', subscriptionId, event: { surface: { ...surface, theme: { ...surface.theme, colors: { ...surface.theme.colors, text: '#123456' } } }, activity: { active: true } } });
         expect(properties.get('--happier-plugin-color-text')).toBe('#123456');
