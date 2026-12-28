@@ -802,6 +802,9 @@ jobs:
           sqlite3 --version
 
       - name: Run UI E2E
+        env:
+          # The core journeys and the changed area's tests run one after the other and share the built App.
+          HAPPIER_E2E_UI_WEB_EXPORT_NAMESPACE: ci
         run: |
           set -euo pipefail
           if [ "$UI_E2E_SMOKE" = "true" ]; then

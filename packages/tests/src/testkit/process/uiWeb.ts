@@ -9,6 +9,7 @@ import {
 import {
   resolveUiWebExportBeforeAllTimeoutMs,
   resolveUiWebExportBuildTimeoutMs,
+  resolveUiWebExportDir,
   resolveUiWebExportRootDir,
   startUiWebExport,
 } from './uiWebExport';
@@ -20,6 +21,7 @@ export {
   resolveUiWebMetroStatusTimeoutMs,
   resolveUiWebScriptFetchTotalTimeoutMs,
   resolveUiWebExportBuildTimeoutMs,
+  resolveUiWebExportDir,
   resolveUiWebExportRootDir,
 };
 
