@@ -548,7 +548,7 @@ type ConnectedServiceAccountSwitchEventRowProps = TranscriptEventRowProps & Read
 }>;
 
 function ConnectedServiceAccountSwitchEventRow(props: ConnectedServiceAccountSwitchEventRowProps) {
-    const owned = useSessionSelector(props.sessionId, props.serverId,
+    const owned = useSessionSelector(props.sessionId ?? '', props.serverId,
         session => session !== null && isSessionAccessOwner(session.access, session.accessLevel));
     return owned ? <OwnedConnectedServiceAccountSwitchEventRow {...props} /> : <TranscriptEventRowContent {...props} />;
 }
