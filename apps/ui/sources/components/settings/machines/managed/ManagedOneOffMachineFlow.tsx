@@ -45,6 +45,11 @@ export function ManagedOneOffMachineFlowModal(
   return <ManagedOneOffMachineFlow {...props} />;
 }
 
+function configurationIdentity(selection: ManagedProvisionerSelection): string {
+  return JSON.stringify([selection.serverId, selection.provisioner,
+    selection.controller?.machineId, selection.controller?.installationId]);
+}
+
 /**
  * The one "New machine" flow body: its own modal for New Session, or presented in place by a host sheet (the handoff
  * sheet, which owns its own chrome). `onClose` leaves it (the modal closes, the host returns to its own body).
@@ -102,8 +107,7 @@ export function ManagedOneOffMachineFlow(
   const [startSelection, setStartSelection] = React.useState<ManagedProvisionerSelection | null>(selected);
   const choose = React.useCallback((next: ManagedProvisionerSelection) => {
     setSelected(next);
-    setStartSelection(current => current && current.serverId === next.serverId && current.provisioner === next.provisioner
-      && current.controller?.machineId === next.controller?.machineId ? current : next);
+    setStartSelection(current => current && configurationIdentity(current) === configurationIdentity(next) ? current : next);
   }, []);
   const footer = selected ? startFooter : whereFooter;
   // Back from step two returns to step one with the same kind chosen. The sheet draws it: the head's chevron on a
@@ -180,7 +184,7 @@ export function ManagedOneOffMachineFlow(
     // On the flow sheet's gutter, as step one; hidden (still mounted) while step one is back in view.
     <View style={[flow ? { paddingHorizontal: gutter } : undefined, selected ? undefined : HIDDEN]}>
       <ManagedMachineConfigurationView
-        key={`${startSelection.serverId}:${startSelection.provisioner}`}
+        key={configurationIdentity(startSelection)}
         serverId={startSelection.serverId}
         provisioner={startSelection.provisioner}
         initialController={startSelection.controller}

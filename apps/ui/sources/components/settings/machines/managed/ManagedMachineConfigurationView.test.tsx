@@ -3218,6 +3218,86 @@ describe('mounted managed configurator', () => {
       }
     } finally { await screen.unmount(); }
   });
+  it.each(['different Machine', 'reinstalled Machine'] as const)('uses the controller chosen after Back (%s)', async kind => {
+    runtimeHost.current = 'native';
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-controller.example.test',
+      serverIdentityId: 'srv_one_off_controller', accountId: 'owner', currentAccount: true });
+    const first = defaultController;
+    const second = { machineId: kind === 'reinstalled Machine' ? first.machineId : 'second', installationId: 'second-installation' };
+    const publish = (controllers: readonly (typeof first)[]) => publishMachineInventoryForTest({ serverId, accountId: 'owner' },
+      controllers.map(controller => createMachineFixture({ id: controller.machineId, installationId: controller.installationId })));
+    const answer = async (controller: typeof first, additionalMachines: readonly (typeof first)[] = []) => {
+      for (const [actionId, result] of [
+        ['machines.provisioners.list', { controller, provisioners: [provisioner] }],
+        ['machines.provisioners.check', { available: true }],
+      ] as const) await answerExternalActionAccountForHome(harness, serverId, {
+        ...controller, additionalMachines, actionId, tokenEpoch: 0,
+        execute: (_input, context) => actionId === 'machines.provisioners.list'
+          ? { ...result, controller: context.envelope.target.kind === 'machine' && context.envelope.target.machineId === second.machineId
+            && additionalMachines.length ? second : controller }
+          : result,
+      });
+      await answerExternalActionAccountForHome(harness, serverId, {
+        ...controller, additionalMachines, actionId: 'machines.provisioners.options', tokenEpoch: 0,
+        execute: (_input, context) => {
+          const newer = controller === second || context.envelope.target.kind === 'machine' && additionalMachines.length > 0
+            && context.envelope.target.machineId === second.machineId;
+          return createManagedCpuOptionsFixture([{ id: newer ? 'new' : 'old', title: newer ? 'New machine size' : 'Old machine size', cpu: newer ? 8 : 2 }]);
+        },
+      });
+    };
+    await publish(kind === 'reinstalled Machine' ? [first] : [first, second]);
+    await answer(first, kind === 'reinstalled Machine' ? [] : [second]);
+    const { ManagedOneOffMachineFlow } = await import('./ManagedOneOffMachineFlow');
+    const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+    const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
+    const { HappierChoiceField } = await import('@happier-dev/plugin-ui/components');
+    const onUse = vi.fn();
+    const size = () => screen.tree.findAllByType(HappierChoiceField).find(node => node.props.options.some(option => option.value === 'old' || option.value === 'new'));
+    let goBack: (() => void) | undefined;
+    const screen = await renderScreen(<ModalChromeHost onChrome={chrome => {
+      if (chrome?.kind === 'card') goBack = chrome.back?.onPress;
+    }}>
+      {setChrome => <ManagedOneOffMachineFlow serverId={serverId} preset={null} accountId="owner"
+        onUse={onUse} setChrome={setChrome} onClose={() => {}}
+        initialConfiguration={{ serverId, provisioner: buildQualifiedPluginContributionKey(provisioner.contribution), controller: first }} />}
+    </ModalChromeHost>);
+    const next = async () => {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-picker.flow.continue')?.props.disabled, screen.getTextContent()).toBe(false));
+      await screen.pressByTestIdAsync('managed-picker.flow.continue');
+    };
+    try {
+      await waitForHomeGovernance(() => expect(size()?.props.options).toEqual([expect.objectContaining({ value: 'old' })]));
+      await act(async () => size()!.props.onChange('old'));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(false));
+      await act(async () => goBack?.());
+      if (kind === 'reinstalled Machine') {
+        await answer(second);
+        await act(async () => publish([second]));
+      }
+      const picker = () => screen.tree.findAllByType(MachineAdministrationTargetSelector)
+        .find(node => node.props.testIDPrefix === 'managed-picker.controller');
+      const selectController = async (machineId: string) => {
+        const target = () => picker()?.props.selection?.candidates.find(candidate => candidate.target.machineId === machineId)?.target;
+        await waitForHomeGovernance(() => expect(target()).toBeDefined());
+        await act(async () => picker()!.props.selection!.selectTarget(target()!));
+      };
+      if (kind === 'different Machine') {
+        await selectController(first.machineId);
+        await next();
+        expect(size()?.props.value).toBe('old');
+        await act(async () => goBack?.());
+      }
+      await selectController(second.machineId);
+      await next();
+      await waitForHomeGovernance(() => expect(size()?.props.options).toEqual([expect.objectContaining({ value: 'new' })]));
+      await act(async () => size()!.props.onChange('new'));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.use')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('managed-config.use');
+      expect(onUse.mock.lastCall?.[0]).toMatchObject({ selection: { controller: second } });
+    } finally { await screen.unmount(); }
+  });
+
   it.each(['flow', 'page'] as const)('on a %s that needs one of your machines, offers Connect and keeps what is behind it (REREVIEW-F-1209 N3)', async place => {
     runtimeHost.current = 'browser';
     const plugin = 'ssh';
