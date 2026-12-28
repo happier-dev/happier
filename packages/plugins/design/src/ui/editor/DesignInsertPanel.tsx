@@ -285,7 +285,7 @@ function MediaPane({ category, browse, place, onPick, lead, upload, autoFocus, o
           </Section>
         ))}
         {loose.length ? <Section {...(groups.length ? { title: say('plugins.design.ui.more', 'More') } : {})} grid={media.grid}>{loose.map(tile)}</Section> : null}
-        {results.error ? <Failure message={results.error} retry={results.more} /> : null}
+        {results.error ? <Failure message={results.error} retry={results.retry} /> : null}
         {results.nextCursor ? <button type="button" className="dce-btn secondary dci-more" disabled={results.loading} onClick={results.more}>
           {results.loading ? <i className="dce-spin" /> : null}{say('plugins.design.ui.showMore', 'Show more')}</button> : null}
       </div>
@@ -621,7 +621,7 @@ function OwnPack({ browse, source, collection, query, place, onPick }: {
           <Preview url={item.previewUrl} glyph="image" />
         </Tile>)}
       </Section>
-      {results.error ? <Failure message={results.error} retry={results.more} /> : null}
+      {results.error ? <Failure message={results.error} retry={results.retry} /> : null}
       {results.nextCursor ? <button type="button" className="dce-btn secondary dci-more" disabled={results.loading} onClick={results.more}>{say('plugins.design.ui.showMore', 'Show more')}</button> : null}
     </>
   );
