@@ -16,6 +16,7 @@ import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTran
 import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
 import { assertSavedHttpHomeAnswering } from './savedHttpHomeAnswer';
 import { cliRequestOrigin } from './requestOrigin';
+import { serializeAxiosErrorForLog } from './serializeAxiosErrorForLog';
 import { sessionSignInToken } from './sessionSignInToken';
 
 const privateRequestHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER, HOME_CARRIER_ADMISSION_HEADER]);
@@ -201,6 +202,19 @@ function assertHomeGatewayResponse(status: number, data: unknown, homeUrl?: stri
   if (refusal) throw refusal;
 }
 
+function hideAxiosRequestDetails(error: AxiosError): void {
+  for (const owner of [error, error.response]) {
+    if (!owner) continue;
+    for (const key of ['config', 'request']) {
+      if (Object.hasOwn(owner, key)) Object.defineProperty(owner, key, { enumerable: false });
+    }
+  }
+  // Axios' toJSON reads config directly, regardless of its enumerability.
+  Object.defineProperty(error, 'toJSON', {
+    value: () => serializeAxiosErrorForLog(error), configurable: true, writable: true,
+  });
+}
+
 async function settle(response: Promise<AxiosResponse<unknown>>, readSignedRequestUrl: () => string | undefined,
   protectedHome: boolean, managedHome: ManagedHome | undefined, homeUrl?: string): Promise<AxiosResponse<unknown>> {
   let result: AxiosResponse<unknown>;
@@ -210,6 +224,7 @@ async function settle(response: Promise<AxiosResponse<unknown>>, readSignedReque
     // follow-redirects/Axios wrap hook failures; expose only the closed policy error.
     for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
       if (cause instanceof CredentialRequestRedirectError || cause instanceof HomeClientCertificateUnavailableError) throw cause;
+      if (!managedHome && axios.isAxiosError(cause)) hideAxiosRequestDetails(cause);
       if (cause === cause.cause) break;
     }
     const refusal = protectedHome ? readProtectedHomeConnectionFailure(error) : undefined;
