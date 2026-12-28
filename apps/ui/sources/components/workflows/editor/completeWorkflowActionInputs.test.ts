@@ -20,8 +20,8 @@ const context = {
     workspaceTarget: { project: { machineId: 'machine', directory: '/project', checkoutRootPath: '/project' } },
     origin: { kind: 'direct' as const }, authorization: { principal: { kind: 'host' as const } },
 };
-const start = (definition: unknown) => materializeWorkflowAcceptedSnapshotV1({
-    definition, context, admission: { kind: 'user' },
+const start = (definition: unknown, inputs: Record<string, string> = {}) => materializeWorkflowAcceptedSnapshotV1({
+    definition, context: { ...context, inputs }, admission: { kind: 'user' },
     effects: { resolveTargetAvailability: async () => true,
         readActionContract: async (id) => id === actionId ? { inputSchema: jsonSchema, outputSchema: {} } : null },
 });
@@ -41,6 +41,30 @@ function visibleBindings(block: WorkflowActionLeafV1, fields: WorkflowActionLeaf
 }
 
 describe('Workflow Action input completion', () => {
+    it('admits a SQL write selected by a Workflow input regardless of edit order', async () => {
+        const chosen = createWorkflowLeafBlock({ kind: 'action', actionId }, new Set());
+        if (chosen.kind !== 'action') throw new Error('Expected the chosen Action');
+        const draft = { ...createWorkflowEditorDraft({ draftId: 'bound-sql', blocks: [chosen] }),
+            inputs: [{ name: 'sqlMode', valueType: 'string' as const, required: true }] };
+        const literalFirst = completeWorkflowActionInputs({
+            ...draft, blocks: [visibleBindings(chosen, write)],
+        }, readHints);
+        const literalBlock = literalFirst.blocks[0];
+        if (literalBlock?.kind !== 'action') throw new Error('Expected the literal SQL Action');
+        const boundWrite = { ...write, mode: { kind: 'input' as const, name: 'sqlMode' } };
+        for (const [previous, block] of [[draft, chosen], [literalFirst, literalBlock]] as const) {
+            const boundDraft = completeWorkflowActionInputs({
+                ...previous, blocks: [visibleBindings(block, boundWrite)],
+            }, readHints, previous);
+            const saved = validateWorkflowEditorDraft(boundDraft).normalizedDefinition;
+            if (!saved) throw new Error('Expected a saved definition');
+            const admitted = await start(saved, { sqlMode: 'write' });
+            expect(admitted, admitted.ok ? undefined : JSON.stringify(admitted.error)).toMatchObject({
+                ok: true, snapshot: { materializedLeaves: [{ actionInput: { mode: 'write', executionMode: 'transaction' } }] },
+            });
+        }
+    });
+
     it('saves and exports Run SQL from visible bindings through real Run admission, including switches and reopening', async () => {
         const chosen = createWorkflowLeafBlock({ kind: 'action', actionId }, new Set());
         if (chosen.kind !== 'action') throw new Error('Expected the chosen Action');

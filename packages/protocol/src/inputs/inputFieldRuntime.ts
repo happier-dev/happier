@@ -1,4 +1,4 @@
-import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import type { InputFieldHint, InputFieldHintDescriptor, InputHints, InputHintsDescriptor } from './inputFields.js';
 import { evaluateInputPredicate, readInputPath, type InputPredicate } from './inputPredicates.js';
 import { readRecord } from './inputRecords.js';
@@ -62,14 +62,26 @@ export function isFixedInputField(field: Pick<InputFieldHint, 'path' | 'visibleW
     && no?.op === 'not' && no.predicate.op === 'truthy' && no.predicate.path === field.path;
 }
 
+export function isAutoCompletedFixedInputField(field: Pick<InputFieldHint, 'path' | 'visibleWhen' | 'defaultValue'>): boolean {
+  return field.defaultValue !== undefined && isFixedInputField(field);
+}
+
 /** Completes schema-owned operands when their arm is selected, including after a draft edit. */
+export function completeFixedInputFields(
+  fields: readonly InputFieldHint[],
+  input: Record<string, JsonValue>,
+): Record<string, JsonValue>;
+export function completeFixedInputFields(
+  fields: readonly InputFieldHint[],
+  input: Record<string, unknown>,
+): Record<string, unknown>;
 export function completeFixedInputFields(
   fields: readonly InputFieldHint[],
   input: Record<string, unknown>,
 ): Record<string, unknown> {
   let completed = input;
   for (const field of fields) {
-    if (field.defaultValue === undefined || !isFixedInputField(field)) continue;
+    if (!isAutoCompletedFixedInputField(field)) continue;
     const value = !field.requiredWhen || evaluateInputPredicate(field.requiredWhen, input) ? field.defaultValue : undefined;
     if (!sameStrictJsonValue(readInputPath(completed, field.path), value)) {
       completed = editInputPath(completed, field.path, value, value === undefined);

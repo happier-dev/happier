@@ -2,6 +2,11 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import {
+  DatabaseOperationResultV1Schema, DatabaseStatementReadSavedQueryInputV1Schema, DatabaseStatementRunInputV1Schema,
+  DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+} from '@happier-dev/plugin-sdk/database';
+import { defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actions/executor/workflowRunActions';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
@@ -56,6 +61,56 @@ const outputSchema = { type: 'object', properties: { kind: { const: 'accepted' }
   required: ['kind', 'custodyId'], additionalProperties: false };
 
 describe('workflow contributed Action leaves', () => {
+  it('supplies the SQL transaction operand after resolving a loop item', async () => {
+    const sqlActionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
+    const { jsonSchema: sqlInput } = defineProtocolUnion([DatabaseStatementRunInputV1Schema, DatabaseStatementReadSavedQueryInputV1Schema]);
+    const sqlOutput = DatabaseOperationResultV1Schema.jsonSchema;
+    const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'fixture' } as const;
+    const statements = [{ sql: 'DELETE FROM fixture', parameters: [] }];
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'loop', id: 'modes', repetition: { kind: 'items', items: { kind: 'literal', value: ['write'] },
+        execution: 'sequential', failurePolicy: 'fail_stop' }, body: [
+        { kind: 'action', id: 'sql', actionId: sqlActionId, input: {
+          operation: { kind: 'literal', value: 'statement.run' }, mode: { kind: 'item', field: 'value' },
+          target: { kind: 'literal', value: target }, statements: { kind: 'literal', value: statements },
+        } },
+      ] },
+    ] };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition, context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
+        workspaceTarget: { project: workspace }, origin: { kind: 'direct' }, authorization }, admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true,
+        readActionContract: async id => id === sqlActionId ? { inputSchema: sqlInput, outputSchema: sqlOutput } : null },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const listDefinitions = () => [ActionDefinitionV1Schema.parse({
+      kindVersion: 1, id: sqlActionId, title: 'Run SQL', description: null, safety: 'safe', placements: [], slash: null,
+      bindings: null, examples: null, surfaces: { agent: true }, inputHints: null, inputSchema: sqlInput, outputSchema: sqlOutput,
+    })];
+    const submitted: unknown[] = [];
+    const executor = createActionExecutor({
+      ...createUnavailableActionTransportDeps(),
+      listContributedActionDefinitions: listDefinitions,
+      readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
+      invokeContributedAction: async ({ input }) => {
+        submitted.push(input);
+        return { ok: true, result: { ok: true, operation: 'statement.run',
+          results: [{ command: 'DELETE', columns: [], rows: [], affectedRows: '1', completeness: { complete: true } }] } };
+      },
+    });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({
+      store, resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async () => { throw new Error('No Session step in this Workflow'); },
+      action: { executor, buildContext: async params => buildWorkflowActionContext(params),
+        observeRun: async () => { throw new Error('No child Run in this Workflow'); } },
+    });
+    const result = await coordinator.run({ ...accepted.snapshot, runId: 'sql-loop-run' });
+    const row = store.list().find(row => row.blockId === 'sql');
+    expect(result, JSON.stringify({ reason: row?.reason, issues: row?.validationIssues })).toMatchObject({ state: 'succeeded' });
+    expect(submitted).toEqual([{ operation: 'statement.run', mode: 'write', executionMode: 'transaction', target, statements }]);
+  });
+
   it.each([false, true])('retains the native result before a failing Usage delivery (review=%s)', async pauseForReview => {
     const result = { kind: 'accepted', custodyId: 'native-effect' };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({

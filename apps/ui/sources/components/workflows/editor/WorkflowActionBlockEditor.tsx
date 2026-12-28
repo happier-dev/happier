@@ -8,7 +8,7 @@ import { readWorkflowActionFieldRequests } from '@/components/workflows/presenta
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
-import { isFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { isAutoCompletedFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { WorkflowActionFieldBindingV1, WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -132,7 +132,7 @@ function resolveActionFieldRows(
         seen.add(key);
         rows.push({ key, label: formatWorkflowFieldLabel(key), required, hint: null, nestedFields: group });
     }
-    const fixedPaths = new Set(hints?.fields.filter(isFixedInputField).map(field => field.path));
+    const fixedPaths = new Set(hints?.fields.filter(isAutoCompletedFixedInputField).map(field => field.path));
     for (const key of Object.keys(input)) {
         if (seen.has(key) || fixedPaths.has(key)) continue;
         seen.add(key);

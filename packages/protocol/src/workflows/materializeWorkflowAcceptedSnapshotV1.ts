@@ -7,7 +7,7 @@ import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { capturePresetSecretBindingsV1, type AdmittedPresetSecretBindingsV1, type SecretReferenceOverlayV1 } from '../profiles/secretReferenceOverlayV1.js';
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
 import { isAgentStartActionV1, projectActionWorkflowSelectionInputV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
-import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
+import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
@@ -15,6 +15,7 @@ import { isExecutionRunStartActionIdV1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKS
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
 import { compileActionInputJsonSchema } from '../actions/actionInputJsonSchemaValidation.js';
+import { completeActionSchemaConditionalInput } from '../actions/schemaInputHints.js';
 import { getProfileDefaultBackendTarget } from '../profiles/profileCompatibility.js';
 import { isLaunchProfileV2, type AiLaunchProfile } from '../profiles/read.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
@@ -1741,12 +1742,17 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error };
           throw error;
         }
-        if (contract.inputSchema === null || typeof contract.inputSchema !== 'object' || Array.isArray(contract.inputSchema)) return invalidInput(leaf.id);
+        if (!isJsonObject(contract.inputSchema)) return invalidInput(leaf.id);
         const validate = compileActionInputJsonSchema(contract.inputSchema);
-        if (!hasDeferredBinding && !validate(sidecar.actionInput)) return invalidInput(leaf.id,
-          describePluginJsonSchemaValueIssues(validate).map((issue) => ({
-            code: issue.keyword === 'additionalProperties' ? 'unknown_field' : 'invalid_input', blockId: leaf.id,
-            path: `/blocks/${leaf.id}/input${issue.pointer}`, message: issue.message, severity: 'error' })));
+        if (!hasDeferredBinding) {
+          if (sidecar.actionInput !== undefined) {
+            sidecar.actionInput = completeActionSchemaConditionalInput(contract.inputSchema, sidecar.actionInput);
+          }
+          if (!validate(sidecar.actionInput)) return invalidInput(leaf.id,
+            describePluginJsonSchemaValueIssues(validate).map((issue) => ({
+              code: issue.keyword === 'additionalProperties' ? 'unknown_field' : 'invalid_input', blockId: leaf.id,
+              path: `/blocks/${leaf.id}/input${issue.pointer}`, message: issue.message, severity: 'error' })));
+        }
       }
       if (leaf.kind === 'action' && leaf.actionId === 'review.start' && (purpose === 'run' || input.effects.admitSessionAuthority)) {
         const targets: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']>[number]['targets'] = [];

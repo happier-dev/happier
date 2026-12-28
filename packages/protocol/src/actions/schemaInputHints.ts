@@ -1,4 +1,4 @@
-import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { sameStrictJsonValue, StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
 import type { ActionSpec } from './actionSpecs.js';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from './actionInputHintsRuntime.js';
 import { ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
@@ -6,7 +6,7 @@ import { WIDGET_INSTANCE_ACTION_IDS_V1 } from '../widgets/instanceIdsV1.js';
 import { ActionInputPathSchema, type ActionInputFieldHint, type ActionInputHints } from './actionInputHints.js';
 import { isUrlJsonSchemaFormat, zodSchemaToJsonSchemaObject, type JsonSchemaObject } from './actionInputJsonSchema.js';
 import { readActionSchemaTopLevelFieldNames } from './actionCliProjection.js';
-import { fixedInputVisibility } from '../inputs/inputFieldRuntime.js';
+import { completeFixedInputFields, fixedInputVisibility } from '../inputs/inputFieldRuntime.js';
 import { InputPrimitiveSchema, type InputPredicate } from '../inputs/inputPredicates.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../inputs/inputTypes.js';
 import { dereferenceSchemaNode } from '../plugins/actions/inputSchemaTraversal.js';
@@ -229,6 +229,18 @@ export function deriveActionInputHints(
   };
   appendFields(schema, '', true);
   return changed || fields.length !== authoredFields.length ? { ...authored, fields } : authored;
+}
+
+/** Supply missing constants for the arm selected by concrete, bound operands. */
+export function completeActionSchemaConditionalInput(
+  schema: JsonSchemaObject,
+  input: Record<string, JsonValue>,
+): Record<string, JsonValue> {
+  if (isSchema(schema.properties) || (!Array.isArray(schema.anyOf) && !Array.isArray(schema.oneOf))) return input;
+  // With no authored hints, this projection only declares top-level fields.
+  const fields = deriveActionInputHints(schema, undefined)?.fields
+    .filter(field => field.requiredWhen && !Object.hasOwn(input, field.path));
+  return fields?.length ? completeFixedInputFields(fields, input) : input;
 }
 
 function withDerivedHints<T extends Readonly<{ inputSchema: ActionSpec['inputSchema']; inputHints?: ActionInputHints }>>(

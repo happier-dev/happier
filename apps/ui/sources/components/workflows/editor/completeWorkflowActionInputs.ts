@@ -1,5 +1,5 @@
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { completeFixedInputFields, isFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { completeFixedInputFields, isAutoCompletedFixedInputField } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { readInputPredicatePaths } from '@happier-dev/protocol/inputs/inputPredicates';
 import { getWorkflowDraftBlockIndex, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowLeafV1';
@@ -9,7 +9,7 @@ import type { WorkflowActionSpec } from '../presentation/workflowActionCatalog';
 export type ReadWorkflowActionInputHints = (actionId: string) => WorkflowActionSpec['inputHints'];
 
 function completeActionInput(block: WorkflowActionLeafV1, hints: WorkflowActionSpec['inputHints']): WorkflowActionLeafV1 {
-    const fixed = hints?.fields.filter(field => field.defaultValue !== undefined && isFixedInputField(field));
+    const fixed = hints?.fields.filter(isAutoCompletedFixedInputField);
     if (!fixed?.length) return block;
     const entries = Object.entries(block.input);
     const literals = Object.fromEntries(entries.flatMap(([key, binding]) => binding.kind === 'literal' ? [[key, binding.value]] : []));

@@ -10,7 +10,7 @@ import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHint
 import { DaemonContributionRegistryProjectionDescribeResponseSchema, PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_STOP_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SECRET_REQUEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -224,6 +224,25 @@ describe('workflow editor declared bindings', () => {
         expect(changed.mock.lastCall?.[0].input).toEqual({ ...initial.input,
             delivery: { kind: 'literal', value: { kind: 'session_commands', variable: 'API_TOKEN' } } });
         expect(screen.findByTestId('editor-action-secret-field-value')).toBeNull();
+    });
+    it('removes a previously bound optional Side Question flag from a Stop a run step', async () => {
+        const { chooseDropdownMenuItem } = await import('@/dev/testkit/harness/dropdownMenuHarness');
+        const run = { sessionId: { kind: 'literal', value: 'session-a' }, runId: { kind: 'literal', value: 'run-a' } } as const;
+        const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'stop', actionId: EXECUTION_RUN_STOP_ACTION_ID_V1,
+            input: { ...run, sideQuestion: { kind: 'literal', value: true } } };
+        const draft = buildWorkflowEditorDraftFromDefinition({ draftId: 'stop', name: 'Stop a run',
+            definition: createWorkflowDefinitionFixture({ blocks: [initial] }) });
+        const changed = vi.fn<(block: WorkflowActionLeafV1) => void>();
+        function Editor() {
+            const [block, setBlock] = React.useState(initial);
+            return <harness.WorkflowActionBlockEditor block={block} draft={draft} selected ordinal={1} total={1}
+                actions={[]} onSelect={() => {}} onChangeBlock={next => { setBlock(next); changed(next); }} testIDPrefix="editor" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const row = 'editor-action-stop-field-sideQuestion';
+        expect(screen.findByTestId(row)).not.toBeNull();
+        await chooseDropdownMenuItem(screen, `${row}-input-0-actions`, 'remove');
+        expect(changed.mock.lastCall?.[0].input).toEqual(run);
     });
     it('runs a reopened conflict-list step with a numeric limit and no cursor', async () => {
         const initial: WorkflowActionLeafV1 = { kind: 'action', id: 'conflicts', actionId: 'workspace.sync.conflicts.list',
