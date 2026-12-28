@@ -1,4 +1,5 @@
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { snapshotReadBoundaryFixture } from '../context/cdp/snapshotMasking.testkit';
 import type {
@@ -89,7 +90,7 @@ it('fails the Agent screenshot Action when its own Session has no page with that
   )).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
 });
 
-type ActionContext = RuntimeActionExecuteArgs['context'];
+type ActionContext = RpcActionExecutorContext;
 const admittedAs = (role: 'use' | 'manage', actorAccountId = 'guest'): ActionContext => ({ machineAdmission: {
   actorAccountId, custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation', role, encryptionMode: 'plain' } });
 // A guest's Session with its own sign-in names its person only in the Session's own custody.

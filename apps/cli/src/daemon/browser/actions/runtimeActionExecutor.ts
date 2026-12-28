@@ -10,6 +10,7 @@ import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS, EXISTING_VIEW_BROWSER_CONTROL_ACTION_IDS } from '@happier-dev/protocol/browser/automation/reverseDispatchV1';
 import type { ActionExecuteResult, RuntimeActionExecute, RuntimeActionExecuteArgs, RuntimeActionIdV1 } from '@happier-dev/protocol';
 
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { BrowserDaemonControlRoutes } from '../control/routes';
 import { browserCommandScope, managesBrowserMachine } from '../control/types';
 import type { BrowserBridgeActionHandler } from '../extensionBridge/extensionBridgeActionHandler';
@@ -166,9 +167,10 @@ function parseRuntimeActionInput(args: RuntimeActionExecuteArgs): Readonly<
  */
 function lacksMachineRole(args: RuntimeActionExecuteArgs): boolean {
   if (requiredMachineRoleForBrowserAction(args.actionId, args.input) !== 'manage') return false;
-  const { requester } = browserCommandScope(args.context);
+  const context: RpcActionExecutorContext = args.context;
+  const { requester } = browserCommandScope(context);
   if (!requester || managesBrowserMachine(requester)) return false;
-  return Boolean(requester.role || requester.custodianAccountId || args.context.requesterSessionBootstrap);
+  return Boolean(requester.role || requester.custodianAccountId || context.requesterSessionBootstrap);
 }
 
 function isUserBrowserControlRequest(
