@@ -77,14 +77,15 @@ export const WorkspaceLocalChangesBody = React.memo(function WorkspaceLocalChang
         commitStrategy: controls.scmCommitStrategy, file, atomicSelectionPaths: selectedPaths,
     });
     const selectionCount = isAtomicCommitStrategy(controls.scmCommitStrategy)
-        ? selectedPaths.size : changedFiles.filter(selected).length;
+        ? selectedPaths.size : controls.stagedSelectionSummary?.fileCount ?? 0;
     // The commit box says what Commit would commit: the included files, or all of them when none is chosen.
     const commitSummary = React.useMemo(() => {
+        if (controls.stagedSelectionSummary) return controls.stagedSelectionSummary;
         if (selectionCount === 0) return { fileCount: changedFiles.length, linesAdded: added, linesRemoved: removed };
         const included = changedFiles.filter(selected);
         const lines = sumChangedLines(included);
         return { fileCount: included.length, linesAdded: lines.added, linesRemoved: lines.removed };
-    }, [added, changedFiles, controls.scmCommitStrategy, removed, selectedPaths, selectionCount]);
+    }, [added, changedFiles, controls.scmCommitStrategy, controls.stagedSelectionSummary, removed, selectedPaths, selectionCount]);
     const [selectionModeUserOn, setSelectionModeUserOn] = React.useState(false);
     const writeEnabled = controls.scmWriteEnabled && !offline;
     const selectionModeActive = listsFiles && writeEnabled && (selectionModeUserOn || selectionCount > 0);

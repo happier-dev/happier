@@ -1,12 +1,15 @@
 import * as React from 'react';
 
+import { sumChangedLines } from '@/components/sessions/sourceControl/status/statusSummary';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
 import { createWorkspaceCommitFolderMatcher } from '@/hooks/workspaces/scm/workspaceScmSnapshot';
 import { evaluateScmOperationPreflight } from '@/scm/core/operationPolicy';
+import { filterDirectoryLikeScmFileStatuses } from '@/scm/isDirectoryLikeScmFileStatus';
 import { resolveCommitAdjacentPushActionState } from '@/scm/operations/commitAdjacentPushAction';
 import { buildCommitSelectionPathHints } from '@/scm/operations/commitSelectionHints';
 import { formatRemoteTargetForDisplay } from '@/scm/operations/remoteFeedback';
+import { snapshotToScmStatusFiles } from '@/scm/scmStatusFiles';
 import { isAtomicCommitStrategy, SCM_COMMIT_STRATEGIES, type ScmCommitStrategy } from '@/scm/settings/commitStrategy';
 import type { ScmPushRejectPolicy } from '@/scm/settings/preferences';
 import { useScmCommitMessageSuggestion } from '@/scm/operations/useScmCommitMessageSuggestion';
@@ -61,6 +64,13 @@ export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase, commitF
             ? (scmCommitStrategySetting as ScmCommitStrategy)
             : 'atomic';
     }, [commitRequiresSelection, scmCommitStrategySetting]);
+    const stagedSelectionSummary = React.useMemo(() => {
+        if (!snapshot || isAtomicCommitStrategy(scmCommitStrategy)) return null;
+        const files = filterDirectoryLikeScmFileStatuses(snapshotToScmStatusFiles(snapshot).includedFiles);
+        if (files.length === 0) return null;
+        const lines = sumChangedLines(files);
+        return { fileCount: files.length, linesAdded: lines.added, linesRemoved: lines.removed };
+    }, [scmCommitStrategy, snapshot]);
     const normalizedPushRejectPolicy: ScmPushRejectPolicy = React.useMemo(() => {
         return scmPushRejectPolicySetting === 'auto_fetch'
             || scmPushRejectPolicySetting === 'prompt_fetch'
@@ -188,7 +198,7 @@ export function useWorkspaceScmCommitControls(scope: WorkspaceScopeBase, commitF
     return {
         snapshot, loading, error, refresh,
         commitDraftMessage, setCommitDraftMessage, scmOperationBusy, scmOperationStatus,
-        commitSelectionPaths, commitSelectionPatches, scmCommitStrategy, scmWriteEnabled,
+        commitSelectionPaths, commitSelectionPatches, scmCommitStrategy, scmWriteEnabled, stagedSelectionSummary,
         commitAllowed, commitBlockedMessage, handleCommitFromMessage, commitAdjacentPushAction, includesCommitPath,
         handleClearSelection: isAtomicCommitStrategy(scmCommitStrategy) ? handleClearSelection : undefined,
         commitMessageGeneratorEnabled: commitMessageSuggestion.enabled,

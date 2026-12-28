@@ -250,6 +250,37 @@ describe('WorkspaceLocalChangesBody', () => {
         expect(screen.findByTestId('scm-commit-message')).not.toBeNull();
     });
 
+    it('summarizes staged lines separately from pending edits to the same file', async () => {
+        const working = fileViewSnapshot({
+            rootPath: '/repo',
+            capabilities: { writeCommit: true, changeSetModel: 'index' },
+            entries: [
+                { path: 'src/a.ts', previousPath: null, kind: 'modified', includeStatus: 'M', pendingStatus: 'M',
+                    hasIncludedDelta: true, hasPendingDelta: true,
+                    stats: { includedAdded: 2, includedRemoved: 0, pendingAdded: 5, pendingRemoved: 0, isBinary: false } },
+                { path: 'src/b.ts', previousPath: null, kind: 'modified', includeStatus: '', pendingStatus: 'M',
+                    hasIncludedDelta: false, hasPendingDelta: true,
+                    stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 3, pendingRemoved: 0, isBinary: false } },
+            ],
+        });
+        const snapshot = { ...working, totals: { ...working.totals, includedFiles: 1, includedAdded: 2, pendingAdded: 8 } };
+        const currentFixture = await createSessionFilesViewFixture({ rootPath: '/repo', settings: { scmCommitStrategy: 'git_staging' },
+            rpc: request => request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? { success: true, snapshot } : undefined });
+        fixture = currentFixture;
+        const { scope, storage } = currentFixture;
+        storage.getState().updateWorkspaceScmSnapshot(scope, snapshot);
+        const screen = await currentFixture.render(<WorkspaceLocalChangesBody scope={scope} />);
+        const summary = () => screen.findByType(ScmCommitComposerCard).props.selectionSummary;
+        expect(screen.getTextContent()).toContain(t('projects.localChanges.filesNotCommitted', { count: 2 }));
+        expect(summary()).toEqual({ fileCount: 1, linesAdded: 2, linesRemoved: 0 });
+
+        await act(async () => storage.getState().applySettingsLocal({ scmCommitStrategy: 'atomic' }));
+        expect(summary()).toEqual({ fileCount: 2, linesAdded: 10, linesRemoved: 0 });
+        await act(async () => storage.getState().markWorkspaceScmCommitSelectionPaths(scope, ['src/b.ts']));
+        expect(summary()).toEqual({ fileCount: 1, linesAdded: 3, linesRemoved: 0 });
+        await act(async () => storage.getState().clearWorkspaceScmCommitSelectionPaths(scope));
+    });
+
     it('says on the summary row how many files the shared Changes selection includes for commit', async () => {
         const entry = (path: string) => ({ path, previousPath: null, kind: 'modified' as const, includeStatus: '', pendingStatus: 'M',
             hasIncludedDelta: false, hasPendingDelta: true, stats: { includedAdded: 0, includedRemoved: 0, pendingAdded: 1, pendingRemoved: 0, isBinary: false } });
