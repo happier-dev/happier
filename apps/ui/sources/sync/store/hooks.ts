@@ -172,7 +172,8 @@ import { createProjectForSessionResolver } from '../runtime/orchestration/projec
 import { normalizeSessionId } from '../domains/session/normalizeSessionId';
 import { selectHomeQualifiedSession } from '../domains/session/selectHomeQualifiedSession';
 import { readSessionAcceptedWorkspaceRef } from '../domains/session/sessionAcceptedWorkspace';
-import type { ServerAccountScope } from '../domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '../domains/scope/serverAccountScope';
+import { subscribeHomeAccountChange } from '../runtime/orchestration/homeAccountChange';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 export { useProjectAccountRows } from '../domains/workspaces/projectAccountRows';
 import { buildSessionMetadataStabilitySignature } from '../domains/session/metadata/sessionMetadataStability';
@@ -5362,16 +5363,28 @@ export function useRetainArtifactBodies(
  * draws and reads those at once; a launch otherwise reads them after its destination has painted
  * (`sync.acquireAccountInventories`).
  */
-export function useAccountInventoryDemand(inventories: readonly AccountInventory[], active = true, scope?: ServerAccountScope | null): void {
-  const activeLifetime = useActiveServerAccountScopeLifetime(active && scope !== null);
-  const lifetime = scope === undefined || areServerAccountScopesEqual(activeLifetime?.scope, scope) ? activeLifetime : null;
+export function useAccountInventoryDemand(
+  inventories: readonly AccountInventory[],
+  active = true,
+  addressedLifetime?: ServerAccountScopeLifetime | null,
+): void {
+  const activeLifetime = useActiveServerAccountScopeLifetime(active && addressedLifetime !== null);
+  const lifetime = active ? (addressedLifetime === undefined ? activeLifetime : addressedLifetime) : null;
   const named = React.useRef(inventories);
   named.current = inventories;
   const key = inventories.join();
   React.useEffect(() => {
     if (!lifetime?.isCurrent()) return;
-    return sync.acquireAccountInventories(named.current);
-  }, [lifetime, key]);
+    if (activeLifetime?.isCurrent() && areServerAccountScopesEqual(activeLifetime.scope, lifetime.scope)) {
+      return sync.acquireAccountInventories(named.current);
+    }
+    // Other scoped inventories have their own readers. An addressed Machine
+    // reader borrows the concurrent Home's existing observation demand.
+    if (!named.current.includes('machines')) return;
+    const release = subscribeHomeAccountChange(() => {}, { serverIds: [lifetime.scope.serverId], machineInventory: true });
+    const retirement = lifetime.onRetire(release);
+    return () => { retirement.dispose(); release(); };
+  }, [activeLifetime, lifetime, key]);
 }
 
 /** Use the existing Account lifetime so mounted readers renew demand after restore or Home switch. */

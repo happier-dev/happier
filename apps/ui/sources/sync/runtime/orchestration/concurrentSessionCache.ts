@@ -157,8 +157,9 @@ import { isAbortError } from '@/sync/http/abortError';
 
 type ConcurrentTarget = Readonly<{
     id: string;
-    /** Visible Account readers need the same connection, not Session/Machine inventories. */
+    /** Visible Account readers share the connection without a Session snapshot. */
     observationOnly?: true;
+    machineInventory?: true;
     serverUrl: string;
     serverName: string;
     homeConnectionDescriptor?: HomeConnectionDescriptorV1;
@@ -181,6 +182,7 @@ type ConcurrentRefreshIntent = 'machines' | 'refresh' | 'continue' | 'replace';
 type ManagedConcurrentServer = {
     id: string;
     snapshotDemanded: boolean;
+    machineInventoryDemanded: boolean;
     serverUrl: string;
     serverName: string;
     readonly homeConnectionDescriptor?: HomeConnectionDescriptorV1;
@@ -381,6 +383,7 @@ export function resolveConcurrentTargets(params: Readonly<{
     }>>;
     settings: ConcurrentSelectionSettings;
     observedServerIds?: readonly string[];
+    machineInventoryServerIds?: readonly string[];
 }>): ConcurrentTarget[] {
     const selection = getEffectiveServerSelectionFromRawSettings({
         activeServerId: params.activeServerId,
@@ -400,6 +403,7 @@ export function resolveConcurrentTargets(params: Readonly<{
     // A single chosen Home counts too: a link can open another Home's page while the list keeps showing the chosen one.
     const selected = new Set(selection.serverIds);
     const demanded = new Set((params.observedServerIds ?? []).map(resolveServerProfileScopeIdForIdentifier));
+    const machineInventories = new Set((params.machineInventoryServerIds ?? []).map(resolveServerProfileScopeIdForIdentifier));
     for (const activeScopeId of activeScopeIds) {
         selected.delete(activeScopeId);
         demanded.delete(activeScopeId);
@@ -416,6 +420,7 @@ export function resolveConcurrentTargets(params: Readonly<{
         targets.push({
             id: scopeId,
             ...(!selected.has(scopeId) ? { observationOnly: true as const } : {}),
+            ...(!selected.has(scopeId) && machineInventories.has(scopeId) ? { machineInventory: true as const } : {}),
             serverUrl,
             serverName: resolveHomeListDisplayLabel(profile, scopeId),
             ...(profile.canonicalServerUrl ? { canonicalServerUrl: serverUrl } : {}),
@@ -578,12 +583,10 @@ function noteConcurrentSessionListObserved(entry: ManagedConcurrentServer): void
     publishConcurrentSessionListObservation({ entry, phase: 'ready' });
 }
 
-function isConcurrentHomePresentationSettled(serverIdRaw: string): boolean {
-    const serverId = normalizeServerId(serverIdRaw);
-    if (!serverId) return false;
+function isConcurrentHomePresentationSettled(entry: ManagedConcurrentServer): boolean {
     const state = storage.getState();
-    return state.machineListStatusByServerId[serverId] === 'idle'
-        && state.concurrentSessionListCacheByServerId?.[serverId]?.listObservation?.phase === 'ready';
+    return state.machineListStatusByServerId[entry.id] === 'idle'
+        && (!entry.snapshotDemanded || state.concurrentSessionListCacheByServerId?.[entry.id]?.listObservation?.phase === 'ready');
 }
 
 function areMachineListsEqual(previous: Machine[] | null | undefined, next: Machine[] | null | undefined): boolean {
@@ -803,7 +806,7 @@ async function refreshServerSnapshot(
     };
     const shouldContinue = () => (
         !signal?.aborted
-        && entry.snapshotDemanded
+        && hasConcurrentRefreshDemand(entry, intent)
         && managedServers.get(entry.id) === entry
         && entry.reachabilityState.phase === 'online'
     );
@@ -1043,10 +1046,13 @@ export async function refreshConcurrentMachineList(
     selectionMode: MachineInventorySelectionMode = true,
 ): Promise<boolean> {
     const entry = getManagedServer(serverIdRaw);
-    if (!entry?.snapshotDemanded) return false;
+    if (!entry?.machineInventoryDemanded) return false;
     if (machineIds) {
         if (entry.reachabilityState.phase !== 'online') return false;
         await refreshServerSnapshot(entry, signal, 'machines', machineIds, selectionMode);
+    } else if (entry.reachabilityState.phase !== 'online') {
+        if (entry.irohLease) await retryConcurrentHome(entry);
+        scheduleReconcile();
     } else {
         entry.machineRefreshIds = null;
         await runRefresh(entry, 'other', 'machines');
@@ -1097,12 +1103,7 @@ export async function retryConcurrentSessionListQueryHome(serverIdRaw: string): 
     if (!serverId) return;
     const entry = getManagedServer(serverId);
     if (entry) {
-        await invalidateServerReachabilitySupervisor({
-            serverUrl: entry.serverUrl,
-            token: entry.credentials.token,
-            certificateEndpoint: entry.irohLease?.certificateEndpoint,
-            supersede: true,
-        });
+        await retryConcurrentHome(entry);
         if (isManagedServerActive(entry) && entry.reachabilityState.phase === 'online') {
             queueRefresh(entry);
         }
@@ -1200,6 +1201,23 @@ function isManagedServerActive(entry: ManagedConcurrentServer): boolean {
     return managedServers.get(entry.id) === entry;
 }
 
+function retryConcurrentHome(entry: ManagedConcurrentServer): Promise<void> {
+    return invalidateServerReachabilitySupervisor({
+        serverUrl: entry.serverUrl,
+        token: entry.credentials.token,
+        certificateEndpoint: entry.irohLease?.certificateEndpoint,
+        supersede: true,
+    });
+}
+
+function targetDemandsMachineInventory(target: ConcurrentTarget): boolean {
+    return !target.observationOnly || target.machineInventory === true;
+}
+
+function hasConcurrentRefreshDemand(entry: ManagedConcurrentServer, intent: ConcurrentRefreshIntent): boolean {
+    return intent === 'machines' ? entry.machineInventoryDemanded : entry.snapshotDemanded;
+}
+
 function mergeRefreshIntent(left: ConcurrentRefreshIntent | null, right: ConcurrentRefreshIntent): ConcurrentRefreshIntent {
     if (left === 'replace' || right === 'replace') return 'replace';
     if (left === 'continue' || right === 'continue') return 'continue';
@@ -1210,10 +1228,14 @@ function mergeRefreshIntent(left: ConcurrentRefreshIntent | null, right: Concurr
 function queueRefresh(
     entry: ManagedConcurrentServer,
     source: 'socket' | 'other' = 'other',
-    intent: ConcurrentRefreshIntent = 'refresh',
+    intent?: ConcurrentRefreshIntent,
     machineIds?: readonly string[] | null,
 ): void {
-    if (!isManagedServerActive(entry) || !entry.snapshotDemanded) return;
+    if (!intent) {
+        intent = entry.snapshotDemanded ? 'refresh' : 'machines';
+        machineIds = null;
+    }
+    if (!isManagedServerActive(entry) || !hasConcurrentRefreshDemand(entry, intent)) return;
     if (entry.reachabilityState.phase !== 'online') return;
     if (intent !== 'machines' || machineIds === null) entry.machineRefreshIds = null;
     else if (machineIds && entry.machineRefreshIds !== null) for (const id of machineIds) entry.machineRefreshIds.add(id);
@@ -1241,7 +1263,7 @@ async function runRefresh(
     source: 'socket' | 'other',
     intent: ConcurrentRefreshIntent = 'refresh',
 ): Promise<void> {
-    if (!isManagedServerActive(entry) || !entry.snapshotDemanded) return;
+    if (!isManagedServerActive(entry) || !hasConcurrentRefreshDemand(entry, intent)) return;
     if (entry.reachabilityState.phase !== 'online') return;
     if (entry.refreshInFlight) {
         entry.refreshQueued = mergeRefreshIntent(entry.refreshQueued, intent);
@@ -1381,6 +1403,7 @@ function createManagedServer(
     const entry: ManagedConcurrentServer = {
         id: target.id,
         snapshotDemanded: target.observationOnly !== true,
+        machineInventoryDemanded: targetDemandsMachineInventory(target),
         serverUrl: normalizedServerUrl,
         serverName: target.serverName,
         homeConnectionDescriptor: target.homeConnectionDescriptor,
@@ -1505,6 +1528,31 @@ async function refreshConcurrentSessionListRow(
     if (update) applyConcurrentDurableMessageProjection(entry, update, renderable);
 }
 
+function publishConcurrentInventoryReachability(entry: ManagedConcurrentServer): void {
+    if (!entry.machineInventoryDemanded) return;
+    const state = entry.reachabilityState;
+    if (state.phase === 'online') {
+        queueRefresh(entry);
+        return;
+    }
+    if (state.phase === 'auth_failed') {
+        if (entry.snapshotDemanded) clearConcurrentSessionListCache(entry.id);
+        updateConcurrentMachineListCache({ serverId: entry.id, machines: null, status: 'signedOut' });
+        return;
+    }
+    // A paused transport keeps its last answer. A retry of an already
+    // unreachable Home keeps presenting the outage until a read succeeds.
+    if (!isServerReachabilityNetworkAllowed()) return;
+    const isInitialConnection = state.phase === 'idle' || (state.phase === 'connecting' && !isRetryOfKnownFailure(state, true));
+    if (isInitialConnection && isConcurrentHomePresentationSettled(entry)) return;
+    updateConcurrentMachineListCache({
+        serverId: entry.id,
+        machines: storage.getState().machineListByServerId?.[entry.id] ?? null,
+        status: isInitialConnection ? 'loading' : 'error',
+    });
+    publishConcurrentSessionListObservation({ entry, phase: isInitialConnection ? 'loading' : 'offline' });
+}
+
 async function connectManagedServer(
     entry: ManagedConcurrentServer,
     irohLease: ResolvedServerScopedTransport,
@@ -1524,44 +1572,9 @@ async function connectManagedServer(
             // The reader still makes the authoritative HTTP admission decision.
             // Revalidate it promptly when the incumbent reachability owner loses authority.
             publishHomeAccountChange(entry.id, ['self']);
-            if (!entry.snapshotDemanded) {
-                return;
-            }
-            updateConcurrentSessionListCache({ serverId: entry.id, entry: null });
-            clearConcurrentSessionListCache(entry.id);
-            updateConcurrentMachineListCache({
-                serverId: entry.id,
-                machines: null,
-                status: 'signedOut',
-            });
-            return;
         }
-
         if (state.phase !== 'online') {
-            if (!entry.snapshotDemanded) {
-                return;
-            }
-            // A probe stopped by a pause (hidden web tab, backgrounded app) is not an outage verdict:
-            // the Home keeps presenting what it last showed, and the resume probes it again.
-            if (!isServerReachabilityNetworkAllowed()) return;
-            // A retry probe is `connecting` too, but only the first attempt means "never reached";
-            // a still-failing retry keeps presenting the steady offline/error state.
-            const isInitialConnection = state.phase === 'idle' || (state.phase === 'connecting' && !isRetryOfKnownFailure(state, true));
-            // A first attempt of a Home that already presents settled rows (the resume after a pause
-            // restarts supervision) revalidates them: keep presenting them until it settles.
-            if (isInitialConnection && isConcurrentHomePresentationSettled(entry.id)) return;
-            const cachedMachines = storage.getState().machineListByServerId?.[entry.id] ?? null;
-            updateConcurrentMachineListCache({
-                serverId: entry.id,
-                machines: cachedMachines,
-                status: isInitialConnection ? 'loading' : 'error',
-            });
-            // Retained rows stay visible; the shared context owner labels them as this Home's
-            // last known truth rather than letting a surface guess or drop them.
-            publishConcurrentSessionListObservation({
-                entry,
-                phase: isInitialConnection ? 'loading' : 'offline',
-            });
+            publishConcurrentInventoryReachability(entry);
             return;
         }
 
@@ -1686,7 +1699,7 @@ async function connectManagedServer(
                         }
                         return;
                     }
-                    if (impact === 'machines' && !entry.snapshotDemanded) return;
+                    if (impact === 'machines' && !entry.machineInventoryDemanded) return;
                     const update = parsedAccountUpdate ?? UpdateContainerSchema.safeParse(raw);
                     if (ingressAccountId && update.success) {
                         publishSessionRecordHistorySocketUpdate(entry.id, ingressAccountId, update.data.body);
@@ -1729,6 +1742,13 @@ async function connectManagedServer(
                                 return;
                             }
                         }
+                    }
+                    if (impact === 'machines') {
+                        const body = update.success ? update.data.body : null;
+                        const machineIds = body?.t === 'account-change' ? accountEvent?.entityIds ?? null
+                            : body?.t === 'new-machine' || body?.t === 'update-machine' ? [body.machineId] : null;
+                        queueRefresh(entry, 'socket', 'machines', machineIds);
+                        return;
                     }
                     if (!entry.snapshotDemanded) return;
                     if (impact === 'snapshot') {
@@ -1800,10 +1820,7 @@ async function connectManagedServer(
                             }
                         }
                     }
-                    const body = impact === 'machines' && update.success ? update.data.body : null;
-                    const machineIds = body?.t === 'account-change' ? accountEvent?.entityIds ?? null
-                        : body?.t === 'new-machine' || body?.t === 'update-machine' ? [body.machineId] : null;
-                    queueRefresh(entry, 'socket', impact === 'machines' ? 'machines' : 'refresh', machineIds);
+                    queueRefresh(entry, 'socket', 'refresh');
                 });
                 socket.on('ephemeral', (raw: unknown) => {
                     if (!isManagedServerActive(entry) || entry.socket !== socket) return;
@@ -1832,16 +1849,16 @@ async function connectManagedServer(
                         && usage.data.active === true && usage.data.reconnected === true) {
                         clearMachineRequestReachabilityForMachine({ serverId: entry.id, accountId: ingressAccountId }, usage.data.id);
                     }
-                    if (!entry.snapshotDemanded) return;
-                    if (usage.success && usage.data.type === 'session-message-reply-pending-v1' && ingressAccountId) {
-                        publishSessionMessageReplyInvalidation({ serverId: entry.id, accountId: ingressAccountId }, usage.data);
-                        return;
-                    }
-                    if (usage.success && usage.data.type === 'machine-activity' && ingressAccountId) {
+                    if (entry.machineInventoryDemanded && usage.success && usage.data.type === 'machine-activity' && ingressAccountId) {
                         const update = usage.data;
                         storage.getState().applyMachineActivityUpdates([
                             { id: update.id, active: update.active, activeAt: update.activeAt },
                         ], { sourceServerId: entry.id });
+                    }
+                    if (!entry.snapshotDemanded) return;
+                    if (usage.success && usage.data.type === 'session-message-reply-pending-v1' && ingressAccountId) {
+                        publishSessionMessageReplyInvalidation({ serverId: entry.id, accountId: ingressAccountId }, usage.data);
+                        return;
                     }
                     statusDemandTransport.observeEphemeral(raw);
                     if (raw && typeof raw === 'object' && 'type' in raw && raw.type === 'scm-diff-summary-result-updated') {
@@ -2026,6 +2043,7 @@ function resolveDesiredConcurrentTargets(): ConcurrentTarget[] {
         })),
         settings: selectionSettings,
         observedServerIds: getHomeAccountChangeDemandedServerIds(),
+        machineInventoryServerIds: getHomeAccountChangeDemandedServerIds('machines'),
     }).filter((target) => (
         !areServerProfileIdentifiersEquivalent(target.id, applyingActiveServerId)
         && (!hasUnappliedStagedTarget || !areServerProfileIdentifiersEquivalent(target.id, stagedActiveServerId))
@@ -2075,7 +2093,7 @@ async function reconcileConcurrentHome(
     }
     if (!credentials) {
         retireReplacedSessionListAccount(target.id, null);
-        if (!target.observationOnly) {
+        if (targetDemandsMachineInventory(target)) {
             updateConcurrentMachineListCache({ serverId: target.id, machines: null, status: 'signedOut' });
         }
         return;
@@ -2092,23 +2110,28 @@ async function reconcileConcurrentHome(
         && (existing.irohLease !== null || existing.carrierRecovery !== null)
     ) {
         const snapshotDemanded = target.observationOnly !== true;
-        if (existing.snapshotDemanded !== snapshotDemanded) {
+        const machineInventoryDemanded = targetDemandsMachineInventory(target);
+        if (existing.snapshotDemanded !== snapshotDemanded || existing.machineInventoryDemanded !== machineInventoryDemanded) {
+            const retiringSessions = existing.snapshotDemanded && !snapshotDemanded;
+            const retiringMachines = existing.machineInventoryDemanded && !machineInventoryDemanded;
             existing.snapshotDemanded = snapshotDemanded;
-            if (snapshotDemanded) {
-                publishConcurrentSessionListObservation({ entry: existing, phase: 'loading' });
-                queueRefresh(existing);
-            } else {
+            existing.machineInventoryDemanded = machineInventoryDemanded;
+            if (retiringSessions || retiringMachines) {
                 existing.refreshQueued = null;
                 existing.refreshAbortController?.abort('secondary-inventory-demand-retired');
                 if (existing.refreshTimer) clearTimeout(existing.refreshTimer);
                 existing.refreshTimer = null;
                 existing.refreshTimerIntent = null;
+            }
+            if (retiringSessions) {
                 existing.sessionListFrontier = EMPTY_ORDINARY_SESSION_LIST_FRONTIER;
                 existing.hasFetchedSessionListSnapshot = false;
                 existing.lastSessionListSuccessAt = null;
                 clearConcurrentSessionListCache(existing.id);
-                clearConcurrentMachineListCache(existing.id);
             }
+            if (retiringMachines) clearConcurrentMachineListCache(existing.id);
+            if (snapshotDemanded) publishConcurrentSessionListObservation({ entry: existing, phase: 'loading' });
+            publishConcurrentInventoryReachability(existing);
         }
         if (existing.serverName !== target.serverName) {
             existing.serverName = target.serverName;
@@ -2142,7 +2165,7 @@ async function reconcileConcurrentHome(
         // Publish the failure as this Home's own status so consumers can
         // tell an unreachable Home from one that was never selected, and
         // keep its last known rows instead of blanking a hydrated list.
-        if (!target.observationOnly) {
+        if (targetDemandsMachineInventory(target)) {
             updateConcurrentMachineListCache({
                 serverId: target.id,
                 machines: storage.getState().machineListByServerId?.[target.id] ?? null,
@@ -2199,6 +2222,13 @@ async function reconcileConcurrentHome(
             : null;
         const disposing = disposeManagedServer(next);
         if (retained && isManagedServerActive(retained)) {
+            if (targetDemandsMachineInventory(target)) {
+                updateConcurrentMachineListCache({
+                    serverId: target.id,
+                    machines: storage.getState().machineListByServerId?.[target.id] ?? null,
+                    status: 'error',
+                });
+            }
             publishConcurrentSessionListTargetObservation({ target, phase: 'offline' });
         }
         await disposing;

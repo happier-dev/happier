@@ -379,6 +379,7 @@ function hearsHomeAccountChange(event: HomeAccountChangeEvent, reconnect: HomeAc
 const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
     includeCatchUpPending: boolean | 'recovery';
     serverIds: readonly string[];
+    machineInventory?: true;
     usageSourcesMachineIds?: readonly string[];
     reconnect?: HomeAccountReconnectClass;
     artifactKinds?: readonly string[];
@@ -388,8 +389,9 @@ const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
 const homeAccountChangeDemandListeners = new Set<() => void>();
 
 /** Connection demand is derived from the existing live subscriptions, never retained separately. */
-export function getHomeAccountChangeDemandedServerIds(): readonly string[] {
-    return [...new Set([...homeAccountChangeObservers.values()].flatMap(observer => observer.serverIds))];
+export function getHomeAccountChangeDemandedServerIds(inventory?: 'machines'): readonly string[] {
+    return [...new Set([...homeAccountChangeObservers.values()].flatMap(observer =>
+        inventory === 'machines' && !observer.machineInventory ? [] : observer.serverIds))];
 }
 
 /** The canonical Home connection owner reconciles when visible observers mount or retire. */
@@ -703,6 +705,8 @@ export function subscribeHomeAccountChange(
         includeCatchUpPending?: boolean | 'recovery';
         /** Declares Home demand and scopes delivery; omitted or empty observes every Home. */
         serverIds?: readonly string[];
+        /** Retain the Machine roster with this exact Home's connection. */
+        machineInventory?: true;
         /** Select exact source facts and recovery within the subscribed Homes. */
         usageSourcesMachineIds?: readonly string[];
         /** Exact Artifact kind hints selected by this reader; recovery and absent hints stay coarse. */
@@ -718,6 +722,7 @@ export function subscribeHomeAccountChange(
     const subscription = {
         includeCatchUpPending: options?.includeCatchUpPending ?? false,
         serverIds: (options?.serverIds ?? []).map(resolveServerProfileScopeIdForIdentifier).filter(Boolean),
+        ...(options?.machineInventory ? { machineInventory: true as const } : {}),
         ...(options?.usageSourcesMachineIds !== undefined
             ? { usageSourcesMachineIds: [...new Set(options.usageSourcesMachineIds)] } : {}),
         ...(options?.artifactKinds !== undefined ? { artifactKinds: [...new Set(options.artifactKinds)] } : {}),

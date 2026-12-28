@@ -259,7 +259,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const definition = detail.content?.definition;
     const folderWorkspaceId = editing && definition?.kind === 'folder' ? definition.workspaceId : null;
     const folderSourcePresented = folderWorkspaceId !== null && props.demand.mounted && props.demand.visible;
-    useAccountInventoryDemand(['projectRows'], folderSourcePresented, props.lifetime?.scope);
+    useAccountInventoryDemand(['projectRows'], folderSourcePresented, props.lifetime);
     const folderWorkspace = useAddressedWorkspaceRefResolutionById(folderSourcePresented ? folderWorkspaceId : null, detail.environment.serverId);
     const folderMachineId = folderWorkspace.kind === 'resolved' ? folderWorkspace.ref.machineId : undefined;
     const folderMachineNames = useMachineDisplayNamesById([folderMachineId], { serverId: detail.environment.serverId });

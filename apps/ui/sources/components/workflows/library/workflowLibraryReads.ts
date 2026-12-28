@@ -743,7 +743,7 @@ export function useWorkflowPluginSource(workflow: string | null, enabled = true,
     }, [enabled, workflow, lifetime, reader, scopeKey]);
     const known = React.useSyncExternalStore(enabled && workflow !== null ? reader.cell.subscribe : subscribeInactiveDefinitions, getKnown, getKnown);
     const machineScope = enabled && workflow !== null && lifetime?.isCurrent() ? lifetime.scope : null;
-    useAccountInventoryDemand(['machines'], known === null && machineScope !== null, machineScope);
+    useAccountInventoryDemand(['machines'], known === null && machineScope !== null, lifetime);
     const inventorySettled = useIsMachineListSettled(machineScope?.serverId);
     const inventoryStatus = useMachineListStatusForServer(inventorySettled ? '' : machineScope?.serverId ?? '');
     const [attempt, setAttempt] = React.useState(0);
