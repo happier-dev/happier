@@ -649,7 +649,7 @@ export function useSessionAccessDirectory(input: Readonly<{
     ): Promise<readonly SessionAccessCandidateRowModel[]> => {
         if (!scope) return [];
         const existing = pagesRef.current.account;
-        // The resolver runs again when a continuation fails. Keep those pages until Retry uses their cursor.
+        // Keep the accumulated results when Retry can continue from their cursor.
         if (existing?.scopeKey === scopeKey && existing.query === query && (!existing.failed || existing.nextCursor)) {
             if (existing.failed || existing.nextCursor !== null) reportIncomplete?.();
             return applyOperations(existing.rows);
@@ -924,7 +924,8 @@ export function useSessionAccessDirectory(input: Readonly<{
             cursor: accountPage.nextCursor,
             hasMore: accountPage.nextCursor !== null,
             loadingMore: accountPage.loadingMore ?? false,
-            resolverKey: `${scopeKey}:account:${revision}:${accountPage.query ?? ''}:${accountPage.rows.length}:${accountPage.failed}:${operationsKey}:${viewerPresentationKey}`,
+            resolverKey: `${scopeKey}:account:${revision}:${accountPage.query ?? ''}:${accountPage.failed && accountPage.nextCursor === null}:${operationsKey}:${viewerPresentationKey}`,
+            refreshKey: JSON.stringify([accountPage.rows.length, accountPage.nextCursor]),
             resolveCandidates: resolveAccount,
         }];
         // Team and Group grants exist only where the Home shares Sessions.

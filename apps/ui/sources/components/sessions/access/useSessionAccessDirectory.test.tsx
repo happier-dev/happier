@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TeamGroupsListInputV1Schema } from '@happier-dev/protocol/teams/group';
 import { TeamsListInputV1Schema } from '@happier-dev/protocol/teams/projections';
 
-import { renderScreen } from '@/dev/testkit';
+import { collectRenderedTestIds, createDeferred, renderScreen } from '@/dev/testkit';
 import { buildShareSheetSelectionStep, ShareSheet } from '@happier-dev/plugin-ui/components';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { createDocumentShareAdapter } from '@/components/sharing/documents/documentShareAdapter';
@@ -17,6 +17,7 @@ import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 
@@ -159,17 +160,24 @@ describe('useSessionAccessDirectory', () => {
         ]);
     });
 
-    it('offers Browse instead of inviting one of two people on different pages', async () => {
+    it('keeps the first page usable while Browse loads, fails, and retries the next page', async ({ onTestFinished }) => {
+        setReducedMotionPreferenceOverride(true);
+        onTestFinished(() => act(() => setReducedMotionPreferenceOverride(null)));
         const { serverId } = await serveAccountSearch(1, 'https://directory-browse.example.test');
+        const nextPage = createDeferred<Response>();
+        const retryPage = createDeferred<Response>();
+        let nextPageRequests = 0;
+        const person = (id: string) => ({
+            id, username: id, firstName: 'Alex', lastName: null, avatar: null, bio: null, status: 'none', publicKey: null,
+        });
         setRuntimeFetch(async (input) => {
             const url = new URL(String(input));
             if (url.pathname !== '/v1/user/search') return Response.json({});
-            const second = url.searchParams.get('cursor') === 'page-two';
-            return Response.json({
-                users: [{ id: second ? 'alex-two' : 'alex-one', username: second ? 'alex-two' : 'alex-one',
-                    firstName: 'Alex', lastName: null, avatar: null, bio: null, status: 'none', publicKey: null }],
-                nextCursor: second ? null : 'page-two',
-            });
+            if (url.searchParams.get('cursor') === 'page-two') {
+                nextPageRequests += 1;
+                return nextPageRequests === 1 ? nextPage.promise : retryPage.promise;
+            }
+            return Response.json({ users: [person('alex-one')], nextCursor: 'page-two' });
         });
         const noop = () => {};
         const addPrincipal = vi.fn();
@@ -185,15 +193,36 @@ describe('useSessionAccessDirectory', () => {
                     retryMutation: noop, setAccessLevel: noop, requestRemove: noop, confirmRemove: noop, cancelRemove: noop, explain: noop }} />;
         }
         const screen = await renderScreen(<DirectorySheet />);
-        const candidate = (id: string) => screen.findByTestId(`document-share-candidate-account:${id}`);
+        const candidate = (id: string) => screen.findHostByTestId(`document-share-candidate-account:${id}`);
         await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
         await screen.pressByTestIdAsync('document-share-invite');
         expect(addPrincipal).not.toHaveBeenCalled();
 
+        const pagination = 'document-share-editor:list:pagination';
         await screen.pressByTestIdAsync('document-share-browse:account');
-        await screen.pressByTestIdAsync('document-share-editor:list:pagination:more');
+        await vi.waitFor(() => expect(candidate('alex-one')).not.toBeNull());
+        await screen.pressByTestIdAsync(`${pagination}:more`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${pagination}:loading`)).not.toBeNull());
+        expect(candidate('alex-one')).not.toBeNull();
+        await screen.pressByTestIdAsync('document-share-add:account:alex-one');
+        expect(addPrincipal).toHaveBeenCalledExactlyOnceWith({ kind: 'account', accountId: 'alex-one' });
+
+        await act(async () => nextPage.resolve(Response.json({ error: 'server_error' }, { status: 500 })));
+        await vi.waitFor(() => expect(screen.findByTestId(`${pagination}:retry`)).not.toBeNull());
+        expect(candidate('alex-one')).not.toBeNull();
+        expect(candidate('alex-two')).toBeNull();
+
+        await screen.pressByTestIdAsync(`${pagination}:retry`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${pagination}:loading`)).not.toBeNull());
+        expect(candidate('alex-one')).not.toBeNull();
+        await act(async () => retryPage.resolve(Response.json({
+            users: [person('alex-one'), person('alex-two')], nextCursor: null,
+        })));
+        expect(candidate('alex-one')).not.toBeNull();
         await vi.waitFor(() => expect(candidate('alex-two')).not.toBeNull());
-        expect(addPrincipal).not.toHaveBeenCalled();
+        expect(collectRenderedTestIds(screen.tree.toJSON()).filter((id) => id.startsWith('document-share-candidate-account:')))
+            .toEqual(['document-share-candidate-account:alex-one', 'document-share-candidate-account:alex-two']);
+        expect(nextPageRequests).toBe(2);
     });
 
     it('keeps searched people after page three fails and retries that page until the query changes', async () => {

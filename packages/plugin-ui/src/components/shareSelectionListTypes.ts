@@ -440,6 +440,8 @@ export type SelectionListDynamicSection<TInvocation = unknown, TContext = unknow
      * (e.g. `resolverKey: machineId ?? 'no-machine'`).
      */
     resolverKey?: string;
+    /** Re-resolve the current seed while its settled rows stay active. */
+    refreshKey?: string;
     /**
      * Returns the section's options for the given seed. Library calls this
      * debounced; passes an `AbortSignal` aborted on the next input change.

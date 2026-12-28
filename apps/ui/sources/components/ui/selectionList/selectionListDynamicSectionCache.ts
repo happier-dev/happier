@@ -45,11 +45,14 @@ export function buildDynamicSectionCacheKey(
     id: string,
     resolverKey: string | undefined,
     seed: string,
+    refreshKey?: string,
 ): string {
     // These fields are authored by independent domains and may legitimately
     // contain any delimiter. A JSON tuple is the smallest unambiguous encoding
     // and preserves exact string identity without another cache-key registry.
-    return JSON.stringify([id, resolverKey ?? id, seed]);
+    const identity = [id, resolverKey ?? id, seed];
+    if (refreshKey !== undefined) identity.push(refreshKey);
+    return JSON.stringify(identity);
 }
 
 /** Construct an LRU-backed cache. Each call returns a fresh, isolated instance. */

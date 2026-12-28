@@ -73,6 +73,8 @@ export type ShareDirectorySectionModel = Readonly<{
     hasMore: boolean;
     loadingMore: boolean;
     resolverKey?: string;
+    /** Same-query result revision for a directory whose resolver reads accumulated pages. */
+    refreshKey?: string;
     /** Return the available matches. Report an incomplete answer when an action needs a unique match. */
     resolveCandidates?: (query: string, signal: AbortSignal, reportIncomplete?: () => void) => Promise<readonly ShareCandidateRowModel[]>;
 }>;
