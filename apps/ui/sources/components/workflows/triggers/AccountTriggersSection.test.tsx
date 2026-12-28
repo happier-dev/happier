@@ -145,6 +145,7 @@ let rows: AutomationDefinitionDetail[] = [];
 let listReply: (() => Promise<ReturnType<typeof AutomationDefinitionListResponseSchema.parse>>) | undefined;
 let loseNextWriteReply = false;
 let holdLegacyRead = false;
+let refuseNextWebhookEnrollment = false;
 let legacyRead = createDeferred<void>();
 const mutations: Array<Readonly<{ automationId: string; input: ReturnType<typeof AutomationDefinitionReconcileRequestSchema.parse> }>> = [];
 
@@ -252,6 +253,7 @@ beforeEach(async () => {
     listReply = undefined;
     holdLegacyRead = false;
     loseNextWriteReply = false;
+    refuseNextWebhookEnrollment = false;
     legacyRead = createDeferred<void>();
     mutations.length = 0;
     home.answer(serverId, 'GET /v3/automations', { select: async () => {
@@ -275,6 +277,12 @@ beforeEach(async () => {
         if (loseNextWriteReply) {
             loseNextWriteReply = false;
             return { dispatchThenFail: true };
+        }
+        if (refuseNextWebhookEnrollment) {
+            refuseNextWebhookEnrollment = false;
+            return { body: { ...row, managedSep3415Webhooks: [{
+                triggerId: row.triggers[0]!.id, result: { kind: 'unavailable', code: 'mcp_sign_in_required' },
+            }] } };
         }
         return { body: row };
     } });
@@ -2635,6 +2643,91 @@ describe('Account Workflow Library and settings', () => {
             expect(retained?.triggers).toEqual([]);
         });
     });
+    it.each(['observation', 'execution', 'workflow'] as const)('keeps Activity open after webhook enrollment is refused for %s and retries the saved trigger', async (kind) => {
+        const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
+        const { AutomationRunPluginEventTriggerEvidenceV1Schema } = await import('@happier-dev/protocol/automations/automationRunExecutionRecipeV1');
+        const { TriggerFromActivityEvent } = await import('./TriggerFromActivityEvent');
+        const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
+        const source = AutomationTriggerDefinitionInputSchema.parse({ kind: 'pluginEvent', enabled: true,
+            eventRef: { pluginId: 'acme.monitor', localId: 'issue-transition' }, sourceInstanceId: 'project:42',
+            sourceContractVersion: 1, sourceConfig: { project: '42' }, displayLabel: 'Production issues',
+            filter: null, maximumObservationAgeMs: null, observationTransport: {
+                kind: 'checkpointedPull', watcherMaterializationRef: {
+                    machineId: 'observer-machine', pluginId: 'acme.monitor', materializationId: 'monitor-1',
+                },
+            } });
+        if (source.kind !== 'pluginEvent' || !('sourceInstanceId' in source)) throw new Error('Expected configured source');
+        const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ v: 1, kind: 'pluginEvent', eventRef: source.eventRef,
+            sourceSelectorId: '11111111-1111-4111-8111-111111111111', occurrenceId: 'issue-1', occurredAt: 100,
+            sourceInstanceId: source.sourceInstanceId, sourceContractVersion: 1, observationReceivedAt: 100,
+            payload: {}, filter: { version: null, result: 'matched' } });
+        const firstWorkflow = '00000000-0000-4000-8000-000000000164';
+        const secondWorkflow = '00000000-0000-4000-8000-000000000165';
+        if (kind === 'workflow') {
+            const { createWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            for (const [definitionId, title] of [[firstWorkflow, 'First workflow'], [secondWorkflow, 'Second workflow']] as const) {
+                await createWorkflowDefinition({ definitionId, definition: { version: 1, inputs: [], defaults: {},
+                    blocks: [{ id: 'read', name: 'Read own Machines', kind: 'action', actionId: 'machines.list', input: {} }] },
+                    metadata: { title } });
+            }
+        }
+        const screen = await renderAccountScreen(<TriggerFromActivityEvent evidence={evidence} />);
+        const submit = 'activity-event-trigger-submit';
+        const failure = 'activity-event-trigger-failure';
+        await screen.pressByTestIdAsync('automation-run-event-create-trigger');
+        await screen.pressByTestIdAsync('activity-event-trigger-configure-event');
+        await act(async () => screen.findByType(PluginEventAutomationEditor).props.onComplete(source,
+            kind === 'observation' ? { observationOnly: { kind: 'observationOnly' } } : undefined));
+        if (kind !== 'observation') {
+            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+            const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+            await act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(project));
+            const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'activity-event-trigger-then');
+            if (kind === 'workflow') {
+                await act(async () => menu!.props.onSelect('runWorkflow'));
+                const picker = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'activity-event-trigger-workflow');
+                await waitForHomeGovernance(() => expect(picker()?.props.items.map((item: { id: string }) => item.id))
+                    .toEqual(expect.arrayContaining([firstWorkflow, secondWorkflow])));
+                await act(async () => picker()!.props.onSelect(firstWorkflow));
+                await waitForHomeGovernance(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
+            } else {
+                await act(async () => menu!.props.onSelect('notifyMe'));
+                const message = screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'activity-event-trigger-message');
+                await act(async () => message!.props.onCommit('Review the issue'));
+            }
+        }
+
+        refuseNextWebhookEnrollment = true;
+        expect(screen.findByTestId(submit)?.props.disabled).toBe(false);
+        await screen.pressByTestIdAsync(submit);
+        await waitForHomeGovernance(() => {
+            expect(rows, screen.getTextContent()).toHaveLength(1);
+            expect(screen.findByTestId(failure) !== null || screen.findByTestId(submit) === null).toBe(true);
+        });
+        expect(screen.findByTestId(failure)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.problem.mcpWebhookSignInRequired');
+        const saved = rows[0]!;
+        const triggerId = saved.triggers[0]!.id;
+        expect(saved.triggers[0]?.enabled).toBe(true);
+        expect(saved.observationOnly?.kind).toBe(kind === 'observation' ? 'observationOnly' : undefined);
+        expect(Boolean(saved.executionRecipe)).toBe(kind !== 'observation');
+        if (kind === 'workflow') {
+            const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+            expect(saved.workflowDefinitionId).toBe(firstWorkflow);
+            expect(screen.findAllByType(DropdownMenu).filter(node => node.props.testID === 'activity-event-trigger-workflow'
+                || node.props.testID === 'activity-event-trigger-then')).toHaveLength(0);
+            expect(screen.getTextContent()).toContain('First workflow');
+        }
+
+        await screen.pressByTestIdAsync(submit);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(submit)).toBeNull());
+        expect(rows.map(row => row.id)).toEqual([saved.id]);
+        expect(rows[0]?.triggers.map(trigger => trigger.id)).toEqual([triggerId]);
+        expect(rows[0]?.workflowDefinitionId).toBe(saved.workflowDefinitionId);
+        expect(writes()).toHaveLength(1);
+        expect(writes()[0]?.triggers[0]).toMatchObject({ kind: 'existing', triggerId });
+    });
+
     it.each(['account', 'activity'] as const)('stores and reopens Inbox-only source enrollment from %s without a Project or executable target', async (entry) => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);

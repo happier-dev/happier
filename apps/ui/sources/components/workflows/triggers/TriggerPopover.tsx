@@ -130,6 +130,8 @@ type TriggerPopoverBaseProps = Readonly<{
     /** `null` adds a new trigger. */
     initial: TriggerFormValue | null;
     workflowOptions: readonly TriggerWorkflowOption[];
+    /** The Workflow already committed by this open Activity form. */
+    fixedWorkflow?: Pick<TriggerWorkflowOption, 'ref' | 'title'>;
     /** False when this Account's library cannot supply the trigger's target Home. Built-ins stay local. */
     libraryWorkflowsAvailable?: boolean;
     /**
@@ -462,8 +464,12 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     // saved workflow's trigger still belongs to its host's execution contract.
     const allowsObservationOnly = triggerScope === 'account' && props.showThen !== false;
     const observationOnly = allowsObservationOnly && when.kind === 'pluginEvent' ? when.observationOnly : undefined;
-    const [then, setThen] = React.useState<TriggerThenValue>(() => props.initial?.then
+    const [draftThen, setThen] = React.useState<TriggerThenValue>(() => props.initial?.then
         ?? (props.initialActionTargets?.[0] ? readTriggerThen(props.initialActionTargets[0], { kind: 'detached_run' }) : createDefaultThen(props.initialThenKind ?? 'sendPrompt')));
+    const fixedWorkflowRef = props.fixedWorkflow?.ref;
+    const then = React.useMemo<TriggerThenValue>(() => fixedWorkflowRef !== undefined
+        && (draftThen.kind !== 'runWorkflow' || draftThen.ref !== fixedWorkflowRef)
+        ? { kind: 'runWorkflow', ref: fixedWorkflowRef, inputs: {} } : draftThen, [draftThen, fixedWorkflowRef]);
     const enabled = props.initial?.enabled ?? true;
     const [pending, setPending] = React.useState(false);
     const [failure, setFailure] = React.useState<WorkflowProblemPresentation | null>(null);
@@ -808,19 +814,24 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             {observationOnly ? null : typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
                             {needsTarget ? (
                                 <>
-                                    <FieldSelect
-                                        testID={`${props.testID}-then`}
-                                        title={t('workflows.triggers.then.label')}
-                                        {...(then.kind === 'sendPrompt' && sessionScoped ? { subtitle: t('workflows.triggers.then.sendPromptDescription') } : {})}
-                                        items={thenItems}
-                                        selectedId={then.kind === 'kept' ? null : then.kind}
-                                        onSelect={(id) => {
-                                            if (id === 'example') { setExamplesOpen(true); return; }
-                                            const kind = TRIGGER_THEN_KINDS.find((candidate) => candidate === id);
-                                            if (kind !== undefined) changeThen(createDefaultThen(kind));
-                                        }}
-                                    />
-                                    {examplesOpen ? <WorkflowExamplesSection opensDraft={false} onUse={(example) => {
+                                    {props.fixedWorkflow !== undefined ? (
+                                        <Item testID={`${props.testID}-then`} title={t('workflows.triggers.then.label')}
+                                            detail={t('workflows.triggers.then.runWorkflow')} showChevron={false} />
+                                    ) : (
+                                        <FieldSelect
+                                            testID={`${props.testID}-then`}
+                                            title={t('workflows.triggers.then.label')}
+                                            {...(then.kind === 'sendPrompt' && sessionScoped ? { subtitle: t('workflows.triggers.then.sendPromptDescription') } : {})}
+                                            items={thenItems}
+                                            selectedId={then.kind === 'kept' ? null : then.kind}
+                                            onSelect={(id) => {
+                                                if (id === 'example') { setExamplesOpen(true); return; }
+                                                const kind = TRIGGER_THEN_KINDS.find((candidate) => candidate === id);
+                                                if (kind !== undefined) changeThen(createDefaultThen(kind));
+                                            }}
+                                        />
+                                    )}
+                                    {examplesOpen && props.fixedWorkflow === undefined ? <WorkflowExamplesSection opensDraft={false} onUse={(example) => {
                                         setRawInputText({});
                                         setExamplesOpen(false);
                                         changeThen({ kind: 'kept', target: { kind: 'inline', definition: example.definition }, inputs: {} });
@@ -831,6 +842,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                         onChange={changeThen}
                                         actionChoices={props.actionChoices}
                                         workflowOptions={props.workflowOptions}
+                                        fixedWorkflowTitle={props.fixedWorkflow?.title}
                                         sendToOptions={notifyChannels.result?.kind === 'failed' ? EMPTY_SEND_TO_OPTIONS : notifyChannels.result?.options ?? EMPTY_SEND_TO_OPTIONS}
                                         sendToFailure={sendToFailure}
                                         scope={triggerScope}
@@ -1042,6 +1054,7 @@ export function ThenRows(props: Readonly<{
     onChange: (next: TriggerThenValue) => void;
     actionChoices?: ActionChoices;
     workflowOptions: readonly TriggerWorkflowOption[];
+    fixedWorkflowTitle?: string;
     /** Null where the host shows **Send to** itself. */
     sendToOptions: readonly SendToOption[] | null;
     sendToFailure: SendToFailure | null;
@@ -1136,18 +1149,23 @@ export function ThenRows(props: Readonly<{
         case 'runWorkflow':
             return (
                 <>
-                    <FieldSelect
-                        testID={`${props.testID}-workflow`}
-                        title={t('workflows.triggers.then.workflow')}
-                        listsNames
-                        items={props.workflowOptions.map((option) => ({ id: option.ref, title: option.title,
-                            ...(option.unavailableReason === undefined ? {} : { disabled: true, subtitle: option.unavailableReason }) }))}
-                        selectedId={then.ref}
-                        onSelect={(ref) => {
-                            if (!props.workflowOptions.some(option => option.ref === ref && option.unavailableReason === undefined)) return;
-                            props.onChange({ kind: 'runWorkflow', ref, inputs: {} });
-                        }}
-                    />
+                    {props.fixedWorkflowTitle !== undefined ? (
+                        <Item testID={`${props.testID}-workflow`} title={t('workflows.triggers.then.workflow')}
+                            detail={props.fixedWorkflowTitle} showChevron={false} />
+                    ) : (
+                        <FieldSelect
+                            testID={`${props.testID}-workflow`}
+                            title={t('workflows.triggers.then.workflow')}
+                            listsNames
+                            items={props.workflowOptions.map((option) => ({ id: option.ref, title: option.title,
+                                ...(option.unavailableReason === undefined ? {} : { disabled: true, subtitle: option.unavailableReason }) }))}
+                            selectedId={then.ref}
+                            onSelect={(ref) => {
+                                if (!props.workflowOptions.some(option => option.ref === ref && option.unavailableReason === undefined)) return;
+                                props.onChange({ kind: 'runWorkflow', ref, inputs: {} });
+                            }}
+                        />
+                    )}
                     <React.Suspense fallback={null}>
                         <LazyWorkflowRunInputs fields={props.workflowFields} values={then.inputs} rawTextValues={props.rawInputText}
                             optionsConsumer={then.ref === null ? undefined : { kind: 'workflow', workflow: then.ref }}

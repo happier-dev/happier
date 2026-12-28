@@ -10,12 +10,12 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
-import { addWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { t } from '@/text';
 import { TriggerPopover } from './TriggerPopover';
 import { TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { buildTriggerExecutionTarget, type SessionLifecycleWhen } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
+import { useWorkflowTriggerWriteReceipt } from './useWorkflowTriggerWriteReceipt';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 
 /** The direct Run-detail observation seeds intent, never a source credential or a new admission. */
@@ -56,6 +56,11 @@ export function ActivityEventTriggerPopover(props: Readonly<{
 }>) {
     const [project, setProject] = React.useState<WorkflowRunsOnTargetV1 | null>(null);
     const thenOptions = useTriggerThenOptions({ accountLifetime: props.lifetime });
+    const receipt = useWorkflowTriggerWriteReceipt(props.lifetime);
+    const savedTarget = receipt.refused?.set.target;
+    const fixedWorkflow = savedTarget?.kind === 'workflow'
+        ? { ref: savedTarget.ref, title: thenOptions.workflowOptions.find(option => option.ref === savedTarget.ref)?.title ?? t('common.unavailable') }
+        : undefined;
     const { source } = props;
     const testID = props.testID ?? 'activity-event-trigger';
     return <TriggerPopover testID={testID} anchorRef={props.anchorRef}
@@ -69,6 +74,7 @@ export function ActivityEventTriggerPopover(props: Readonly<{
                         : { initialEventSeed: source.seed, initialThenKind: 'runWorkflow' as const }) })}
             {...(props.newTitle === undefined ? {} : { newTitle: props.newTitle })}
             workflowOptions={thenOptions.workflowOptions}
+            fixedWorkflow={fixedWorkflow}
             accountLifetime={props.lifetime}
             machineId={project?.machineId ?? null} serverId={props.lifetime.scope.serverId} hostComplete={project !== null}
             setRows={<TriggerRunsOnRow testID={`${testID}-runs-on`} target={project} onChange={setProject} accountLifetime={props.lifetime}
@@ -76,11 +82,11 @@ export function ActivityEventTriggerPopover(props: Readonly<{
             onSubmit={async (value, write) => {
                 if (!props.lifetime.isCurrent()) throw new Error('action_account_scope_changed');
                 if (write.observationOnly && write.trigger !== null) {
-                    await addWorkflowTrigger({ trigger: write.trigger, observationOnly: write.observationOnly }, { accountLifetime: props.lifetime });
+                    await receipt.add({ trigger: write.trigger, observationOnly: write.observationOnly });
                     return;
                 }
                 if (project === null || write.trigger === null || write.target === null) return;
-                await addWorkflowTrigger({ trigger: write.trigger, target: write.target, project,
-                    inputs: write.inputs, executionTarget: buildTriggerExecutionTarget(value.then) }, { accountLifetime: props.lifetime });
+                await receipt.add({ trigger: write.trigger, target: write.target, project, inputs: write.inputs,
+                    executionTarget: buildTriggerExecutionTarget(value.then, receipt.refused?.set.context?.executionTarget) });
             }} />;
 }

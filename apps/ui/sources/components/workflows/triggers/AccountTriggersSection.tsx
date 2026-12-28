@@ -44,16 +44,14 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { usePopoverBoundaryRef } from '@/components/ui/popover/PopoverBoundary';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import {
-    addWorkflowTrigger,
     listWorkflowTriggerSets,
     removeWorkflowTrigger,
     reviewWorkflowTriggerSet,
     updateWorkflowTrigger,
     writeAccountTriggerEnabled,
-    type WorkflowTriggerWriteResult,
 } from '@/sync/domains/workflows/workflowTriggerActions';
 import { canArmWorkflowAwayFromOwnComputers } from '@/sync/domains/workflows/awayArmingAvailability';
-import { readWorkflowTriggerWebhookRefusal, WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { newHostedDataViewAutomationDraft, prepareHostedDataViewDelivery, saveHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
@@ -72,6 +70,7 @@ import { HostedDataViewPicker, type HostedDataViewSelection } from './HostedData
 import { HostedDataViewScheduleFields, initialHostedScheduleDelivery, type HostedScheduleDeliveryDraft } from './HostedDataViewScheduleFields';
 import { buildTriggerExecutionTarget, isSessionLifecycleWhen, readTriggerThen, readWorkflowTriggerSetForm, type SessionTriggerWhenKind, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
+import { useWorkflowTriggerWriteReceipt } from './useWorkflowTriggerWriteReceipt';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
@@ -375,7 +374,7 @@ function AccountTriggerPopover(props: Readonly<{
     const { set } = props;
     const boundaryRef = usePopoverBoundaryRef();
     const project = set.deploymentEnvironment ? set.project ?? null : draftProject;
-    const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
+    const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, props.onWritten);
     const needsReview = set.legacy?.lockedReason === 'review_required';
     const placements = set.placements ?? [];
     const placementMachineIds = React.useMemo(() => placements.map((placement) => placement.machineId), [placements]);
@@ -556,21 +555,14 @@ function AccountTriggerPopover(props: Readonly<{
             onSaveAsWorkflow={needsReview ? undefined : props.onSaveAsWorkflow}
             onSubmit={async (value, write) => {
                 // A save whose webhook was refused is already stored: go on from what it wrote.
-                const base = refusedWebhookWrite.current?.set ?? set;
+                const base = receipt.refused?.set ?? set;
                 const expectedRevision = base.revision;
-                const finish = (saved: WorkflowTriggerWriteResult) => {
-                    const error = readWorkflowTriggerWebhookRefusal(saved);
-                    if (error) refusedWebhookWrite.current = saved;
-                    else props.onWritten(saved.set);
-                    publishWorkflowTriggerPostWriteFailure(saved);
-                    if (error) throw error;
-                };
                 if (write.observationOnly && write.trigger !== null && triggerId !== null) {
                     const { enabled: _enabled, ...definition } = write.trigger;
                     const saved = await updateWorkflowTrigger({ automationId: set.automationId, triggerId, expectedRevision,
                         patch: { trigger: definition } },
                         props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
-                    finish(saved);
+                    receipt.finish(saved);
                     return;
                 }
                 const target = write.target ?? (deploymentTrigger ? set.target : null);
@@ -608,7 +600,7 @@ function AccountTriggerPopover(props: Readonly<{
                     },
                 }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime });
                 if (deploymentTrigger) showDeploymentPushDeliveryResult(saved?.managedGithubRepositoryHook);
-                finish(saved);
+                receipt.finish(saved);
             }}
             onDelete={async () => {
                 const receipt = await removeWorkflowTrigger(accountTriggerRemoval(set, triggerId),
@@ -725,14 +717,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
     const [view, setView] = React.useState<HostedDataViewSelection | null>(null);
     const [delivery, setDelivery] = React.useState<HostedScheduleDeliveryDraft>(initialHostedScheduleDelivery);
     const cloudDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
-    const refusedWebhookWrite = React.useRef<WorkflowTriggerWriteResult | null>(null);
-    const finish = (saved: WorkflowTriggerWriteResult) => {
-        const error = readWorkflowTriggerWebhookRefusal(saved);
-        if (error) refusedWebhookWrite.current = saved;
-        else fireAndForget(sync.refreshAutomations());
-        publishWorkflowTriggerPostWriteFailure(saved);
-        if (error) throw error;
-    };
+    const receipt = useWorkflowTriggerWriteReceipt(props.accountLifetime, () => fireAndForget(sync.refreshAutomations()));
     const offersProvisioning = () => canArmWorkflowAwayFromOwnComputers() && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web';
     const canChooseProvisioning = () => offersProvisioning() && !cloud && project?.sessionPlacement?.kind === 'preset';
     // A computer from the Home starts a Run's Sessions without the person's Before triggers. The answer is
@@ -841,41 +826,28 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     props.onAddWorkflowSchedule(value.when, project);
                     return;
                 }
-                const refused = refusedWebhookWrite.current;
-                if (refused?.triggerId && write.trigger !== null) {
-                    const { enabled, ...trigger } = write.trigger;
-                    finish(await updateWorkflowTrigger({
-                        automationId: refused.set.automationId,
-                        triggerId: refused.triggerId,
-                        expectedRevision: refused.set.revision,
-                        patch: { enabled, trigger, ...(write.target && project ? {
-                            target: write.target, project, inputs: write.inputs,
-                            executionTarget: buildTriggerExecutionTarget(value.then, refused.set.context?.executionTarget),
-                        } : {}) },
-                    }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
-                    return;
-                }
                 if (write.observationOnly && write.trigger !== null) {
-                    finish(await addWorkflowTrigger({
+                    await receipt.add({
                         trigger: write.trigger,
                         observationOnly: props.deploymentEnvironment
                             ? { ...write.observationOnly, deploymentEnvironment: props.deploymentEnvironment }
                             : write.observationOnly,
-                    }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
+                    });
                     return;
                 }
                 if (write.target === null || write.trigger === null || project === null) return;
                 const useFundedProvisioning = fundedProvisioning && canChooseProvisioning() && write.trigger.kind === 'schedule';
                 const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(props.scheduleEnvironment, write.trigger.kind);
-                finish(await addWorkflowTrigger({
+                await receipt.add({
                     target: write.target,
                     project,
                     trigger: write.trigger,
-                    executionTarget: buildTriggerExecutionTarget(value.then, props.initialActionTargets ? { kind: 'detached_run' } : undefined),
+                    executionTarget: buildTriggerExecutionTarget(value.then, receipt.refused?.set.context?.executionTarget
+                        ?? (props.initialActionTargets ? { kind: 'detached_run' } : undefined)),
                     inputs: write.inputs,
                     ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                     ...(useFundedProvisioning ? { armingCustody: 'hosted', armingIssuer: 'private_provision_broker' } : {}),
-                }, props.accountLifetime === undefined ? {} : { accountLifetime: props.accountLifetime }));
+                });
             }}
         />
     );
