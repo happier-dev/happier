@@ -265,7 +265,7 @@ import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachments
 import { useMachineMissing } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
-import type { NewSessionInstructionsCreationModel, NewSessionScreenModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
+import type { NewSessionInstructionsCreationModel, NewSessionScreenModel, PrepareManagedMachinePresetForFirstStart } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
 import { createNewSessionInstructionsChip, type NewSessionInstructionsChipBridge } from '@/components/sessions/new/components/NewSessionInstructions';
 import type { OptionPickerProbeState } from '@/components/sessions/pickers/OptionPickerOverlay';
 import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -1499,8 +1499,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draft: ManagedMachineSelectionDraft; accountId: string;
     }> | null>(null);
     const [managedMachineSubmission, setManagedMachineSubmission] = React.useState<Readonly<{
-        draft: ManagedMachineSelectionDraft; options?: HandleCreateSessionOptions;
-    }> | null>(null);
+        draft: ManagedMachineSelectionDraft;
+    } & ({ options?: HandleCreateSessionOptions } | { resume: () => void })> | null>(null);
     React.useEffect(() => {
         if (!tempSessionData?.managedMachineSelection) return;
         const options = tempSessionData.managedMachineUseOptions;
@@ -5056,45 +5056,56 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 : { text: t('managedMachines.creation.changeMachine'), onPress: changeManagedMachine },
         ]);
     });
-    const prepareManagedMachinePresetForFirstStart = useEventCallback((draft: ManagedMachineSelectionDraft,
-        signal: AbortSignal, options?: HandleCreateSessionOptions) => {
+    const prepareManagedMachinePresetForFirstStart: PrepareManagedMachinePresetForFirstStart = useEventCallback((draft,
+        signal, review, resume) => {
         if (draft.selection.kind !== 'preset') return;
+        const { id, homeId, revision, poolId } = draft.selection;
         const scope = temporaryComputerTargetScope;
         const { value: preset, error } = managedPlacementPresetRecord.state;
+        type OpenedPreset = NonNullable<typeof preset>;
+        const prepareRead = async (value: OpenedPreset | null, code: string | null): Promise<() => boolean> => {
+            if (!scope || !value || code || value.id !== id || value.homeId !== homeId) {
+                return () => {
+                    if (newSessionComposerDocument.isCurrent()) presentPresetReadFailure(code);
+                    return false;
+                };
+            }
+            const unchanged = value.revision === revision && value.archivedAt === undefined;
+            const revised = unchanged ? draft : await reviseManagedMachinePresetSelection(draft, value, scope).catch(() => null);
+            return () => {
+                if (!isCurrentPresetPreparation(draft, scope, unchanged ? undefined : value)) return false;
+                if (revised) {
+                    if (!unchanged) {
+                        managedDraftTouchedRef.current = true;
+                        setManagedMachineTarget(revised, scope.serverId);
+                    }
+                    setManagedMachineSubmission({ draft: revised, resume: () => { if (!signal.aborted) resume(); } });
+                    return true;
+                }
+                if (hasOpenedManagedMachinePresetCreationV1(value) && value.archivedAt === undefined) {
+                    configureManagedOneOff(value, { poolId, ...review });
+                } else {
+                    changeManagedMachine();
+                }
+                return false;
+            };
+        };
         const pending = managedPlacementPresetRecord.joinPendingRead(signal);
-        if (pending) return pending.then(result => () => {
-            if (!scope || !isCurrentPresetPreparation(draft, scope) || !result) return false;
-            if (result.kind === 'failed') {
-                presentPresetReadFailure(result.code);
-                return false;
-            }
-            // The read owner has published its answer. Use the same first-Start path as a ready preset.
-            setManagedMachineSubmission({ draft, options });
-            return true;
-        });
-        if (!scope || error || !preset || draft.selection.id !== preset.id || draft.selection.homeId !== preset.homeId) {
-            return Promise.resolve(() => {
-                if (newSessionComposerDocument.isCurrent()) presentPresetReadFailure(error);
-                return false;
-            });
-        }
-        if (draft.selection.revision === preset.revision && preset.archivedAt === undefined) return;
-        const { poolId } = draft.selection;
-        return reviseManagedMachinePresetSelection(draft, preset, scope).catch(() => null).then(revised => () => {
-            if (!isCurrentPresetPreparation(draft, scope, preset)) return false;
-            if (revised) {
-                managedDraftTouchedRef.current = true;
-                setManagedMachineTarget(revised, scope.serverId);
-                setManagedMachineSubmission({ draft: revised, options });
+        if (pending) return pending.then(result => {
+            return () => {
+                if (!result || !scope || !isCurrentPresetPreparation(draft, scope)) return false;
+                if (result.kind === 'failed') {
+                    presentPresetReadFailure(result.code);
+                    return false;
+                }
+                // The query has published the replacement receipt. Resume after the composer commits it.
+                setManagedMachineSubmission({ draft, resume: () => { if (!signal.aborted) resume(); } });
                 return true;
-            }
-            if (hasOpenedManagedMachinePresetCreationV1(preset) && preset.archivedAt === undefined) {
-                configureManagedOneOff(preset, { poolId, startsSession: !options?.managedMachineOnly });
-            } else {
-                changeManagedMachine();
-            }
-            return false;
+            };
         });
+        if (scope && !error && preset?.id === id && preset.homeId === homeId
+            && preset.revision === revision && preset.archivedAt === undefined) return;
+        return prepareRead(preset, error);
     });
 
     const {
@@ -5109,6 +5120,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         retryProviderLaunch,
         useOwnAccountForThisStart,
         managedMachineCreationProgress,
+        preparingManagedPreset,
         retainedManagedMachine,
         retryManagedMachineCreation,
         retryManagedMachineSetup,
@@ -5368,7 +5380,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // Selection commits before the existing creation owner consumes this press once.
         if (!managedMachineSubmission || managedMachineSubmission.draft !== managedMachineSelection) return;
         setManagedMachineSubmission(null);
-        void handleCreateSession(managedMachineSubmission.options);
+        if ('resume' in managedMachineSubmission) managedMachineSubmission.resume();
+        else void handleCreateSession(managedMachineSubmission.options);
     }, [managedMachineSubmission, managedMachineSelection, handleCreateSession]);
     newSessionComposerCanSubmitRef.current = canSend;
     React.useEffect(() => {
@@ -6206,6 +6219,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         temporaryComputerLaunch,
         managedMachineDraft: { selection: managedMachineSelection, acquisition: managedMachineAcquisition,
             onAcquisitionChange: onManagedMachineAcquisitionChange,
+            preparePresetForFirstStart: prepareManagedMachinePresetForFirstStart, preparingPreset: preparingManagedPreset,
             select: selectManagedMachine, progress: managedMachineCreationProgress, targetScope: temporaryComputerTargetScope,
             retryCreation: retryManagedMachineCreation, changeMachine: changeManagedMachine, editSettings: editManagedMachineSettings,
             ...(retainedManagedMachine ? { retainedMachine: { machine: retainedManagedMachine.machine } } : {}),

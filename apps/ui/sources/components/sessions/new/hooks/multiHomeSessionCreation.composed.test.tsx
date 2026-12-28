@@ -630,6 +630,7 @@ describe('multi-Home Session creation composition', () => {
         targetServerId?: string;
         draftId?: string;
         mountTemporaryController?: boolean;
+        mountWorkflowComposer?: boolean;
         authoringOriginAtBirth?: boolean;
         dockedHost?: import('../navigation/newSessionHost').NewSessionEmbeddedHost;
         launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
@@ -698,7 +699,9 @@ describe('multi-Home Session creation composition', () => {
         const credentials = await TokenStorage.getCredentialsForServerUrl(activeProfile.serverUrl, { serverId: params.activeServerId });
         if (!credentials) throw new Error('Creation fixture has no active Home credentials');
         const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
-        return await renderHook(() => {
+        const workflow = params.mountWorkflowComposer ? await import('./useNewSessionWorkflowStart') : null;
+        const Context = workflow ? await (await import('@/dev/testkit/harness/mountedCurrentUiContext')).createMountedCurrentUiContextWrapper() : React.Fragment;
+        function useModel() {
             const model = useNewSessionScreenModel({
                 draftId: params.draftId ?? draftId, projectContext: params.projectContext, launchHandOffRef: params.launchHandOffRef,
             });
@@ -710,12 +713,20 @@ describe('multi-Home Session creation composition', () => {
                 React.useImperativeHandle(model.temporaryComputerLaunch.controlRef, () => controller, [controller]);
             }
             return model;
-        }, {
+        }
+        function useWorkflowModel() {
+            const model = useModel();
+            if (!workflow || model.variant !== 'simple') throw new Error('Expected the real simple Workflow composer');
+            return { ...model, workflow: workflow.useNewSessionWorkflowStart({ panelProps: model.simpleProps, prompt: model.simpleProps.promptStore }) };
+        }
+        type Fixture = ReturnType<typeof useModel> & { workflow: ReturnType<typeof useWorkflowModel>['workflow'] | null };
+        const useFixture: () => Fixture = workflow ? useWorkflowModel : () => ({ ...useModel(), workflow: null });
+        return await renderHook(useFixture, {
             wrapper: ({ children }) => (
                 <InjectedAuthProvider credentials={credentials}>
-                    {params.dockedHost
+                    <Context>{params.dockedHost
                         ? <NewSessionEmbeddedHostProvider host={params.dockedHost}>{children}</NewSessionEmbeddedHostProvider>
-                        : children}
+                        : children}</Context>
                 </InjectedAuthProvider>
             ),
         });
@@ -1055,13 +1066,15 @@ describe('multi-Home Session creation composition', () => {
 
     it.each(['send', 'route-send', 'manual-send', 'preset-renamed', 'preset-renamed-reopened', 'preset-edited',
         'home-preset-renamed', 'home-preset-resized', 'home-preset-setup-changed', 'preset-read-pending', 'preset-read-pending-changed',
-        'preset-read-cancelled', 'preset-read-pending-failed', 'preset-read-failed', 'preset-read-deleted', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
+        'preset-read-superseded', 'preset-read-superseded-changed', 'preset-read-cancelled', 'workflow-preset-renamed', 'preset-read-pending-failed', 'preset-read-failed', 'preset-read-deleted', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-project-open', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
         'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay', 'encrypted-project-preset',
         'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
         const withInstructions = intent.startsWith('instructions-');
         const appStartsAfterEnrollment = intent === 'instructions-after-enrollment';
         const encryptedProjectPreset = intent === 'encrypted-project-preset';
-        const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened';
+        const workflowPreset = intent === 'workflow-preset-renamed';
+        const presetRenamed = intent === 'preset-renamed' || intent === 'preset-renamed-reopened' || workflowPreset;
+        const supersededRead = intent.startsWith('preset-read-superseded') || intent === 'preset-read-cancelled';
         const presetEdited = intent === 'preset-edited';
         const replays = intent === 'instructions-replay';
         const homePreset = intent.startsWith('home-preset-');
@@ -1088,7 +1101,16 @@ describe('multi-Home Session creation composition', () => {
             if (path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
             return null;
         };
-        sessionHttpBoundary = encryptionHttp;
+        const fixtureHttp = async (url: string, init?: RequestInit) => {
+            if (workflowPreset && ['/v1/features', '/v1/features/authenticated'].includes(new URL(url).pathname)) {
+                const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+                const features = createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } });
+                return Response.json({ ...features, capabilities: { ...features.capabilities,
+                    serverIdentity: { serverIdentityId: homeA?.serverIdentityId ?? null } } });
+            }
+            return encryptionHttp(url, init);
+        };
+        sessionHttpBoundary = fixtureHttp;
         ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(
             appStartsAfterEnrollment ? 'FIX30-INSTRUCTIONS-E2EE' : 'FIX30-COMPOSER-START',
             { applyConnectionManager: true, ...(secret ? { recoverySecret: Buffer.from(secret).toString('base64url') } : {}) },
@@ -1208,6 +1230,7 @@ describe('multi-Home Session creation composition', () => {
         let savedPreset = homePreset ? await sealHomePreset(1, launch.name) : plainPreset;
         const releasePresetRead = createDeferred<void>();
         const pendingPresetRead = createDeferred<void>();
+        let holdingPriorPreset = false;
         const presetReads: number[] = [];
         const controllerAccess = {
             installationPublicKey: Buffer.from(acquireHttp.machine.installationPublicKey!, 'base64').toString('base64url'),
@@ -1284,12 +1307,12 @@ describe('multi-Home Session creation composition', () => {
         }) : null;
         sessionHttpBoundary = async (url, init) => {
             const path = new URL(url).pathname;
-            const accountResponse = encryptionHttp(url, init);
+            const accountResponse = await fixtureHttp(url, init);
             if (accountResponse) return accountResponse;
             if (path === '/v1/machines/presets/get' && savedPreset) {
                 const reading = savedPreset;
                 presetReads.push(reading.revision);
-                if (reopenedBeforeRead && reading.revision === 2) {
+                if (supersededRead ? holdingPriorPreset && reading.revision === 1 : reopenedBeforeRead && reading.revision === 2) {
                     pendingPresetRead.resolve();
                     await releasePresetRead.promise;
                     if (intent === 'preset-read-deleted') return Response.json({ kind: 'refused', code: 'preset_not_found' });
@@ -1368,7 +1391,8 @@ describe('multi-Home Session creation composition', () => {
         await storage.getState().activateSettingsScope({ serverId: homeAScopeId, accountId: 'account-a' });
         storage.getState().applySettingsLocal({ useEnhancedSessionWizard: false });
         routeBoundary.params = { spawnServerId: homeAScopeId, ...(handedBack ? {} : { directory: '/workspace/project' }) };
-        let hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
+        let hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId,
+            mountWorkflowComposer: workflowPreset });
         const refusesStart = intent.startsWith('start-refused');
         try {
             await act(async () => {
@@ -1459,31 +1483,56 @@ describe('multi-Home Session creation composition', () => {
                     approval: composer.simpleProps.launchApproval,
                 })).toEqual({ speaks: false });
             }
+            const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+            const publishPresetChange = () => act(async () => { publishHomeAccountChange(homeAScopeId, undefined, { source: 'socket' }); });
             const updatePreset = async (changedLaunch = launch) => {
-                const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
                 await vi.waitFor(() => {
                     const current = hook.getCurrent();
                     expect(current.variant === 'simple' && current.simpleProps.machineName).toBe(launch.name);
                 });
                 if (intent === 'preset-renamed-reopened' || reopenedBeforeRead) await hook.unmount();
-                savedPreset = homePreset ? await sealHomePreset(2, 'Renamed guest') : createPlainManagedMachinePresetFixture({
+                const updated = homePreset ? await sealHomePreset(2, 'Renamed guest') : createPlainManagedMachinePresetFixture({
                     ...preset, revision: 2, name: 'Renamed guest', launch: changedLaunch, controller, owner: { kind: 'account', accountId: scope.accountId },
                 });
+                if (supersededRead) holdingPriorPreset = true;
+                else savedPreset = updated;
                 if (intent === 'preset-renamed-reopened' || reopenedBeforeRead) {
                     hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeAScopeId, draftId });
                 } else {
-                    await act(async () => { publishHomeAccountChange(homeAScopeId, undefined, { source: 'socket' }); });
+                    await publishPresetChange();
                 }
-                if (reopenedBeforeRead) { await pendingPresetRead.promise; return; }
+                if (reopenedBeforeRead) {
+                    await pendingPresetRead.promise;
+                    return () => { savedPreset = updated; return publishPresetChange(); };
+                }
                 await vi.waitFor(() => {
                     const current = hook.getCurrent();
                     expect(current.variant === 'simple' && current.simpleProps.machineName).toBe('Renamed guest');
                 });
             };
             const changedLaunch = { ...launch, choices: { size: 'larger' } };
-            const needsReview = presetEdited || intent === 'preset-read-pending-changed';
+            const needsReview = presetEdited || intent === 'preset-read-pending-changed' || intent === 'preset-read-superseded-changed';
             const refusedRead = intent === 'preset-read-failed' || intent === 'preset-read-deleted';
-            if (presetRenamed || needsReview || homePreset || reopenedBeforeRead) await updatePreset(needsReview ? changedLaunch : launch);
+            const wake = presetRenamed || needsReview || homePreset || reopenedBeforeRead
+                ? await updatePreset(needsReview ? changedLaunch : launch) : undefined;
+            if (workflowPreset) {
+                const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+                const Context = await createMountedCurrentUiContextWrapper();
+                const pickerNode = hook.getCurrent().workflow?.chip.collapsedContentPopover?.renderContent({ requestClose: () => {}, maxHeight: 420 });
+                if (!React.isValidElement(pickerNode)) throw new Error('Workflow picker is missing');
+                const picker = await renderScreen(pickerNode, { wrapper: Context });
+                try { await picker.pressByTestIdAsync('workflow-choice:builtin:plan-with-a-panel'); }
+                finally { await picker.unmount(); }
+                function Run() { return React.useSyncExternalStore(hook.subscribe, hook.getCurrent).workflow?.composer ?? null; }
+                const run = await renderScreen(<InjectedAuthProvider credentials={{ token: homeAToken }}><Context><Run /></Context></InjectedAuthProvider>);
+                try {
+                    await vi.waitFor(() => expect(run.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+                    await run.pressByTestIdAsync('workflow-run-inputs-run');
+                    await vi.waitFor(() => expect(acquisitions).toHaveLength(1));
+                    expect(acquisitions[0]?.input).toHaveProperty('selection.revision', 2);
+                } finally { await run.unmount(); }
+                return;
+            }
             if (needsReview) modalBoundary.show.mockClear();
             if (refusedRead) await act(async () => { releasePresetRead.resolve(); await flushHookEffects(); });
             if (intent === 'manual-send' || handedBack || withInstructions || presetRenamed || needsReview || homePreset || reopenedBeforeRead) {
@@ -1495,9 +1544,29 @@ describe('multi-Home Session creation composition', () => {
                     expect(current.variant === 'simple' && current.simpleProps.isCreating).toBe(true);
                     expect(acquisitions).toEqual([]);
                     if (intent === 'preset-read-cancelled') {
-                        await act(async () => { current.managedMachineDraft?.cancel?.(); });
+                        const { NewSessionManagedRunSlot } = await import('../components/NewSessionManagedRunSlot');
+                        function Status() {
+                            const model = React.useSyncExternalStore(hook.subscribe, hook.getCurrent);
+                            return <NewSessionManagedRunSlot presentation={model.variant === 'simple' ? model.simpleProps.managedRun : null} />;
+                        }
+                        const status = await renderScreen(<Status />);
+                        try { await status.pressByTestIdAsync('pendingMessages.managedRun.cancel'); }
+                        finally { await status.unmount(); }
                         const cancelled = hook.getCurrent();
                         expect(cancelled.variant === 'simple' && cancelled.simpleProps.isCreating).toBe(false);
+                    }
+                    if (wake && supersededRead) {
+                        await wake();
+                        if (intent === 'preset-read-superseded') await vi.waitFor(() => {
+                            expect(acquisitions.map(acquisition => acquisition.input)).toEqual([
+                                expect.objectContaining({ selection: expect.objectContaining({ revision: 2 }) }),
+                            ]);
+                        });
+                        if (intent === 'preset-read-superseded-changed') await vi.waitFor(() => {
+                            expect(modalBoundary.show).toHaveBeenCalledWith(expect.objectContaining({
+                                props: expect.objectContaining({ preset: expect.objectContaining({ revision: 2, launch: changedLaunch }) }),
+                            }));
+                        });
                     }
                 } finally { await act(async () => { releasePresetRead.resolve(); }); }
                 if (intent === 'preset-read-cancelled') {

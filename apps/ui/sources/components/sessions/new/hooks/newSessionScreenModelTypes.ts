@@ -47,11 +47,20 @@ export type NewSessionBotCreationModel = Readonly<{
     onFaceChange?: (face: SessionBotFaceV1 | null) => void;
 }>;
 
+export type PrepareManagedMachinePresetForFirstStart = (
+    draft: ManagedMachineSelectionDraft,
+    signal: AbortSignal,
+    review: Readonly<{ startsSession: boolean; creationScope?: 'session' | 'task' }>,
+    resume: () => void,
+) => Promise<() => boolean> | undefined;
+
 /** Non-visual managed configurator transaction; CUI owns its accessory/picker presentation. */
 export type NewSessionManagedMachineDraftModel = Readonly<{
     selection: ManagedMachineSelectionDraft | null;
     acquisition: ManagedMachineAcquisitionDraft | null;
     onAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
+    preparePresetForFirstStart?: PrepareManagedMachinePresetForFirstStart;
+    preparingPreset?: boolean;
     /** The existing scope-choice presentation uses this source's actual lifecycle boundary. */
     creationScope?: 'session' | 'task';
     select: (draft: ManagedMachineSelectionDraft, serverId?: string, options?: import('../components/machineSelection/managedMachineSelection').ManagedMachineUseOptions) => void;

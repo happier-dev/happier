@@ -1,3 +1,4 @@
+import type { PrepareManagedMachinePresetForFirstStart } from './newSessionScreenModelTypes';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -512,7 +513,7 @@ export function useCreateNewSession(params: Readonly<{
     getRequestedPath?: () => string;
     selectedMachine: any;
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
-    prepareManagedMachinePresetForFirstStart?: (draft: ManagedMachineSelectionDraft, signal: AbortSignal, opts?: HandleCreateSessionOptions) => Promise<() => boolean> | undefined;
+    prepareManagedMachinePresetForFirstStart?: PrepareManagedMachinePresetForFirstStart;
     managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
     managedMachinePrewarm?: Readonly<{ draft: ManagedMachineSelectionDraft; accountId: string }> | null;
     onManagedMachineAcquisitionChange?: (value: ManagedMachineAcquisitionDraft | null) => void;
@@ -677,6 +678,7 @@ export function useCreateNewSession(params: Readonly<{
     retryProviderLaunch: () => void;
     useOwnAccountForThisStart: (() => void) | undefined;
     managedMachineCreationProgress: ManagedMachineCreationProgress;
+    preparingManagedPreset: boolean;
     /** The draft's retained resource row while no operation reports for it: its stages and "Setup interrupted" (58d U5). */
     retainedManagedMachine: Readonly<{ machine: ManagedMachineV1; serverId: string }> | null;
     /** Retry of a failed creation is an ordinary Send: what an earlier try left decides what it still does. */
@@ -781,6 +783,7 @@ export function useCreateNewSession(params: Readonly<{
         managedAcquisitionPropRef.current = params.managedMachineAcquisition;
         managedAcquisitionRef.current = params.managedMachineAcquisition ?? null;
     }
+    const [preparingManagedPreset, setPreparingManagedPreset] = React.useState(false);
     const [managedProgress, setManagedProgress] = React.useState<Readonly<{ signature: string; value: ManagedMachineCreationProgress }>>({
         signature: launchIntentSignature, value: { kind: 'idle' },
     });
@@ -909,15 +912,20 @@ export function useCreateNewSession(params: Readonly<{
         if (current.managedMachineSelection?.selection.kind === 'preset' && !managedAcquisitionRef.current
             && !prewarmRef.current && !opts?.managedMachineSetupRecovery) {
             const cancellation = new AbortController();
-            const preparation = current.prepareManagedMachinePresetForFirstStart?.(current.managedMachineSelection, cancellation.signal, opts);
+            const preparation = current.prepareManagedMachinePresetForFirstStart?.(current.managedMachineSelection, cancellation.signal,
+                { startsSession: launchesSession }, () => { void handleCreateSession(opts); });
             if (preparation) {
                 launchAbortRef.current = cancellation;
                 createInFlightRef.current = true;
                 current.setIsCreating(true);
+                setPreparingManagedPreset(true);
                 const finish = await preparation.finally(() => {
                     if (launchAbortRef.current === cancellation) launchAbortRef.current = null;
                     createInFlightRef.current = false;
-                    if (mountedRef.current) latestParamsRef.current.setIsCreating(false);
+                    if (mountedRef.current) {
+                        setPreparingManagedPreset(false);
+                        latestParamsRef.current.setIsCreating(false);
+                    }
                 });
                 if (!mountedRef.current || cancellation.signal.aborted || !finish()) reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
@@ -3847,7 +3855,7 @@ export function useCreateNewSession(params: Readonly<{
         backgroundable: true,
     }) : undefined;
 
-    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, startFailureLine, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, retainedManagedMachine,
+    return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, startFailureLine, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, preparingManagedPreset, retainedManagedMachine,
         retryManagedMachineCreation: 'send', retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         releaseFailedCreationThen, cancelManagedMachineCreation };
 }

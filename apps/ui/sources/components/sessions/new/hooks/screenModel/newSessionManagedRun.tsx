@@ -114,6 +114,7 @@ export function presentNewSessionManagedRun(
       ? { cancelLabel: t('common.delete') } : {}),
   };
   if (progress.kind === 'idle') {
+    if (draft.preparingPreset) return { kind: 'line', label: t('common.loading'), startedAtMs: null, busy: false, onCancel: draft.cancel };
     // A creation retained with nothing running for it (the app that did the work was closed, 58b L4).
     const retained = draft.retainedMachine;
     if (!retained || !isManagedCreationInterrupted(retained.machine))
