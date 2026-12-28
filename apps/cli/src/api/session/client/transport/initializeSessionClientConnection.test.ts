@@ -3,6 +3,7 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1 } from '@happier-dev/protocol';
 
+import { SessionMetadataPrivacyUpgradeRequiredError } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { logger } from '@/ui/logger';
 import { connectionState } from '@/api/offline/serverConnectionErrors';
 import { initializeSessionClientConnection } from './initializeSessionClientConnection';
@@ -252,6 +253,27 @@ describe('initializeSessionClientConnection diagnostics', () => {
     await connection.sessionConnectionSupervisor.start();
 
     expect(connectionState.isOffline()).toBe(false);
+  });
+
+  it('keeps the connection usable when its background snapshot read is refused', async () => {
+    const refusal = new SessionMetadataPrivacyUpgradeRequiredError(['ownerDisplay']);
+    const onSessionFollowInvalidated = vi.fn();
+    const debug = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    const connection = initializeSessionClientConnection({
+      transport: createAccountSessionClientTransport('token-1'),
+      token: 'token-1', sessionId: 's1', userScopedAccountUpdates: true, getMetadataSnapshot: () => null,
+      setSessionSocket: vi.fn(), rpcHandlerManager: { onSocketConnect: vi.fn(), onSocketDisconnect: vi.fn() },
+      handleUserScopedUpdate: vi.fn(), installSessionSocketEventHandlers: vi.fn(), classifyTransportErrorToProbeResult: undefined,
+      onStateChange: vi.fn(), shouldKeepUserSocketConnected: () => false, kickUserSocketConnect: vi.fn(),
+      syncChangesOnConnect: vi.fn(async () => {}), shouldSyncSessionSnapshotOnConnect: () => true,
+      syncSessionSnapshotFromServer: async () => { throw refusal; },
+      flushDurableSessionMutationsOnReconnect: vi.fn(async () => {}), markConnected: () => ({ reason: 'connect', epoch: 1 }),
+      onSessionFollowInvalidated,
+    });
+
+    await connection.sessionConnectionSupervisor.start();
+    expect(onSessionFollowInvalidated).toHaveBeenCalledOnce();
+    expect(debug.mock.calls.some(([, detail]) => JSON.stringify(detail)?.includes(refusal.code))).toBe(true);
   });
 
   it('invalidates Follow observation after every successful exact Session connect', async () => {

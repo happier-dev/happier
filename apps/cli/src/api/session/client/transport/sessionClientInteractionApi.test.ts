@@ -3,6 +3,7 @@ import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPo
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 
+import { SessionMetadataPrivacyUpgradeRequiredError } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { logger } from '@/ui/logger';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -2246,6 +2247,56 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     }));
     expect(handleSessionScopedUpdate).not.toHaveBeenCalled();
     expect(deliver).not.toHaveBeenCalled();
+  });
+
+  it('returns a snapshot refusal promptly to Attach and every required reader of that snapshot', async () => {
+    vi.useFakeTimers();
+    try {
+      const refusal = new SessionMetadataPrivacyUpgradeRequiredError(['ownerDisplay']);
+      const snapshot = createDeferred<boolean>();
+      const listeners = new Set<() => void>();
+      const api = createApi({
+        getMetadataVersion: () => -1,
+        onMetadataUpdated: listener => { listeners.add(listener); },
+        offMetadataUpdated: listener => { listeners.delete(listener); },
+        syncSessionSnapshotFromServer: () => snapshot.promise,
+      });
+
+      const attached = api.ensureMetadataSnapshot({ timeoutMs: 30_000 }).then(
+        metadata => ({ metadata }),
+        error => ({ error }),
+      );
+      const required = api.refreshSessionSnapshotFromServerRequired();
+      const requiredRefusal = expect(required).rejects.toBe(refusal);
+      snapshot.reject(refusal);
+      await requiredRefusal;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listeners.size).toBe(0);
+      await expect(attached).resolves.toEqual({ error: refusal });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('returns metadata to Attach when the snapshot arrives asynchronously', async () => {
+    const snapshot = createDeferred<boolean>();
+    const metadata = createTestMetadata();
+    let loaded = false;
+    let onUpdate: (() => void) | undefined;
+    const api = createApi({
+      getMetadataVersion: () => loaded ? 1 : -1,
+      getMetadata: () => loaded ? metadata : null,
+      onMetadataUpdated: listener => { onUpdate = listener; },
+      offMetadataUpdated: () => { onUpdate = undefined; },
+      syncSessionSnapshotFromServer: () => snapshot.promise,
+    });
+
+    const attached = api.ensureMetadataSnapshot();
+    loaded = true;
+    onUpdate?.();
+    snapshot.resolve(true);
+    await expect(attached).resolves.toBe(metadata);
+    expect(onUpdate).toBeUndefined();
   });
 
   it('treats user-scoped socket connect as a best-effort snapshot wake boundary', async () => {

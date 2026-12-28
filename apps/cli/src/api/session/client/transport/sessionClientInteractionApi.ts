@@ -1182,12 +1182,8 @@ export function createSessionClientInteractionApi(
             }
 
             const timeoutMs = typeof opts?.timeoutMs === 'number' ? opts.timeoutMs : 15_000;
-            if (deps.getMetadataVersion() < 0) {
-                void deps.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' });
-            }
-
             activeAccountMetadataWaiters += 1;
-            return await new Promise((resolve) => {
+            return await new Promise((resolve, reject) => {
                 let cleanedUp = false;
                 const timer = setTimeout(() => {
                     cleanup();
@@ -1224,6 +1220,13 @@ export function createSessionClientInteractionApi(
                 deps.getUserSocket()?.on('disconnect', onDisconnect);
                 abortSignal?.addEventListener('abort', onAbort, { once: true });
                 onUpdate();
+                if (deps.getMetadataVersion() < 0) {
+                    void deps.syncSessionSnapshotFromServer({ reason: 'waitForMetadataUpdate' }).catch((error) => {
+                        if (cleanedUp) return;
+                        cleanup();
+                        reject(error);
+                    });
+                }
             });
         },
 

@@ -298,7 +298,11 @@ export function initializeSessionClientConnection(
                 });
             });
             if (params.shouldSyncSessionSnapshotOnConnect()) {
-                void params.syncSessionSnapshotFromServer({ reason: 'connect' });
+                void params.syncSessionSnapshotFromServer({ reason: 'connect' }).catch((error) => {
+                    logger.debug('[API] Session snapshot sync on connect failed (non-fatal)', {
+                        error: serializeAxiosErrorForLog(error),
+                    });
+                });
             }
             if (!flushedDurableMutations) {
                 await params.flushDurableSessionMutationsOnReconnect().catch((error) => {
