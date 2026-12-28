@@ -4115,14 +4115,22 @@ describe('Studio tools on a brand-new Work', () => {
         expect(sheet.querySelector('[role=alert]')?.textContent).toContain(reason);
     });
 
-    it.each(['adopted', 'refused'])('keeps a font pick off its original layer until the font is %s', async outcome => {
+    it.each([
+        { family: 'Playfair Display', outcome: 'adopted', style: '"Playfair Display", serif' },
+        { family: 'Barlow', outcome: 'adopted', style: '"Barlow"' },
+        { family: 'Barlow', outcome: 'refused', style: 'system-ui, sans-serif' },
+    ])('submits $family and changes only its original layer if $outcome', async ({ family, outcome, style }) => {
         const pricing = createPricingWork();
+        const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(119, 79, 70, 50));
+        pricing.assets = [font.assetId];
         pricing.frames['pricing-page']!.layerTree = importDesignHtml(
             '<p data-name="Title" style="font-family: system-ui, sans-serif">Pricing</p><p data-name="Subtitle">Choose a plan</p>',
         );
         const layerId = layerIdByName(pricing, 'pricing-page', 'Title');
+        const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(pricing), assets: [font],
+            fontFaces: [{ assetId: font.assetId, family: 'Barlow Condensed' }] }));
         const opened = { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 4 },
-            title: 'Untitled design', work: pricing, canEdit: true };
+            title: 'Untitled design', work: pricing, canEdit: true, media };
         let head = opened;
         const held = Promise.withResolvers<void>();
         const reopen = vi.fn(async () => head);
@@ -4146,21 +4154,30 @@ describe('Studio tools on a brand-new Work', () => {
         });
         await act(async () => studio.button('Font: system-ui').click());
         const picker = studio.host.querySelector('[role=dialog][aria-label=Font]')!;
-        expect([...picker.querySelectorAll('.h')].map(heading => heading.textContent)).toEqual(['Google Fonts']);
-        await act(async () => type(picker.querySelector('[aria-label="Search fonts"]'), 'playfair'));
-        const rows = [...picker.querySelectorAll<HTMLButtonElement>('[role=option]')];
-        expect(rows.map(row => row.querySelector('.t')?.textContent)).toEqual(['Playfair Display']);
-        expect(rows[0]!.querySelector<HTMLElement>('.t')!.style.fontFamily).toContain('Playfair Display');
-        await act(async () => rows[0]!.click());
+        const search = (value: string) => act(async () => type(picker.querySelector('[aria-label="Search fonts"]'), value));
+        const rows = () => [...picker.querySelectorAll<HTMLButtonElement>('[role=option]')];
+        const names = () => rows().map(row => row.querySelector('.t')?.textContent);
+        await search('  BARLOW CONDENSED  ');
+        expect(names()).toEqual(['Barlow Condensed']);
+        await search('  playfair display  ');
+        expect(names()).toEqual(['Playfair Display']);
+        if (family === 'Barlow') {
+            await search(' Barlow ');
+            expect(names()).toEqual(['Barlow Condensed', 'Barlow']);
+            expect(picker.querySelector('.dce-fontnone')).toBeNull();
+        }
+        const choice = rows().find(row => row.querySelector('.t')?.textContent === family)!;
+        expect(choice.querySelector<HTMLElement>('.t')!.style.fontFamily).toContain(family);
+        await act(async () => choice.click());
         await studio.settle();
-        const family = () => {
+        const layerFamily = () => {
             const node = head.work.frames['pricing-page']!.layerTree.nodes[layerId];
             return node?.kind === 'element' ? node.styles['font-family'] : undefined;
         };
-        expect(family()).toBe('system-ui, sans-serif');
+        expect(layerFamily()).toBe('system-ui, sans-serif');
         expect(studio.button('Font: system-ui')).toBeDefined();
         expect(studio.calls.find(([id]) => id === DESIGN_ACTION_IDS.fontsAdd)?.[1]).toEqual({ artifactId: 'work',
-            expectedRevision: opened.revision, family: 'Playfair Display' });
+            expectedRevision: opened.revision, family });
         const otherLayer = layerIdByName(pricing, 'pricing-page', 'Subtitle');
         const other = [...studio.host.querySelectorAll<HTMLElement>('[role=treeitem]')]
             .find(row => row.querySelector('.t')?.textContent === 'Subtitle')!;
@@ -4169,7 +4186,7 @@ describe('Studio tools on a brand-new Work', () => {
         await act(async () => held.resolve());
         await studio.settle();
         expect(reopen).toHaveBeenCalled();
-        expect(family()).toBe(outcome === 'adopted' ? '"Playfair Display", serif' : 'system-ui, sans-serif');
+        expect(layerFamily()).toBe(style);
         expect(head.work.frames['pricing-page']!.layerTree.nodes[otherLayer]).toEqual(pricing.frames['pricing-page']!.layerTree.nodes[otherLayer]);
     });
 

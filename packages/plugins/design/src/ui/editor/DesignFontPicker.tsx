@@ -199,7 +199,8 @@ export function DesignFontFamilyField({
         }
       >
         {(close) => {
-          const q = query.trim().toLowerCase();
+          const exact = query.trim();
+          const q = exact.toLowerCase();
           const matches = (candidate: Row) =>
             !q || `${candidate.family} ${candidate.caption}`.toLowerCase().includes(q);
           const work: readonly Row[] = controls.families
@@ -215,9 +216,8 @@ export function DesignFontFamilyField({
                 }))
                 .filter(matches)
             : [];
-          const exact = query.trim();
-          const tryExact = Boolean(add && exact) && !work.length && !googleRows.length
-            && !controls.families.some((family) => family.toLowerCase() === exact.toLowerCase());
+          const exactMatch = (option: Row) => option.family.toLowerCase() === q;
+          const tryExact = Boolean(add && q) && !work.some(exactMatch) && !googleRows.some(exactMatch);
           return (
             <>
               <span className="dce-fbox dce-fontq">
@@ -261,7 +261,7 @@ export function DesignFontFamilyField({
                 {!work.length && !googleRows.length && !tryExact ? (
                   <p className="dce-hint dce-fontnone">
                     {q
-                      ? say('plugins.design.ui.noFontInThisWork', 'No font in this design matches “{trim}”.', { trim: query.trim() })
+                      ? say('plugins.design.ui.noFontInThisWork', 'No font in this design matches “{trim}”.', { trim: exact })
                       : say('plugins.design.ui.thisWorkHasNoFonts', 'This design has no fonts of its own yet.')}
                   </p>
                 ) : null}
