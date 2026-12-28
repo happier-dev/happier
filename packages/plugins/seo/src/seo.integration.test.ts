@@ -43,7 +43,7 @@ import { runDatabaseRetention } from '../../../../apps/cli/src/plugins/runtime/c
 import { seoDatabase } from './database.js';
 import { parsePage } from './html.js';
 import { saveSite } from './saveSite.js';
-import { sites as siteCollectionDefinition, trackAdmittedHistoryWork } from './sites.js';
+import { sites as siteCollectionDefinition, trackAdmittedHistoryWork, type Site } from './sites.js';
 import { keywordCannibalization } from './keywords.js';
 import { resolveActionApprovalRouting } from '../../../protocol/src/actions/actionApprovalPolicy.js';
 import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '../../../protocol/src/actions/executor/deploymentRoleChild.js';
@@ -174,6 +174,15 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
     let sitePageReads = 0;
     const triggers = new Map<string, JsonValue>();
     const fail = { search: false, dailyTrigger: false, rebindMachine: false, removeMachine: false };
+    const siteStore = {
+        putError: undefined as Error | undefined,
+        refuseExpectedRevision: undefined as number | undefined,
+        commitBeforeError: false,
+        refuseReadback: false,
+    };
+    const cleanupWarnings = vi.fn();
+    const removalErrors = new Map<string, PluginError>();
+    let readbackUnavailable = false;
     const asked: string[] = [];
     async function checkTriggerApproval(actionId: 'workflow.trigger.add' | 'workflow.trigger.remove', input: JsonValue) {
         const spec = getActionSpec(actionId);
@@ -212,24 +221,40 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
     const receiptReads: JsonValue[] = [];
     // Only host storage, Action transport and HTTP cross the plugin boundary in this fixture.
     const services = {
+        logger: { debug() {}, info() {}, warn: cleanupWarnings, error() {} },
         storage: {
             account: { collection: (definition: { id: string }) => {
                 const sites = collections.get(definition.id) ?? new Map<string, Row>();
                 collections.set(definition.id, sites);
                 return ({
                 async get(id: string) {
-                    if (definition.id === 'sites') siteReads.push(id);
+                    if (definition.id === 'sites') {
+                        siteReads.push(id);
+                        if (readbackUnavailable) throw new PluginError({ code: 'plugin_account_data_unavailable' });
+                    }
                     return sites.get(id) ?? null;
                 },
                 async query() {
                     if (definition.id === 'sites') sitePageReads++;
                     return { rows: [...sites.values()], changeCursor: 0 };
                 },
-                async put(value: Record<string, JsonValue>) {
+                async put(value: Record<string, JsonValue>, options?: { expectedRevision: number | 'absent' }) {
                     const rowId = String(value.id);
-                    const row = { rowId, revision: (sites.get(rowId)?.revision ?? 0) + 1, value };
+                    const revision = sites.get(rowId)?.revision;
+                    if (definition.id === 'sites' && options && options.expectedRevision !== (revision ?? 'absent')) {
+                        throw new PluginError({ code: 'plugin_collection_conflict' });
+                    }
+                    const row = { rowId, revision: (revision ?? 0) + 1, value };
+                    const error = definition.id === 'sites' && (siteStore.refuseExpectedRevision === undefined
+                        || siteStore.refuseExpectedRevision === options?.expectedRevision) ? siteStore.putError : undefined;
+                    if (error) {
+                        siteStore.putError = undefined;
+                        readbackUnavailable = siteStore.refuseReadback;
+                        if (!siteStore.commitBeforeError) throw error;
+                    }
                     sites.set(rowId, row);
                     siteWrites.push(rowId);
+                    if (error) throw error;
                     return row;
                 },
                 async delete(id: string) { sites.delete(id); },
@@ -292,7 +317,9 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
                     const { automationId, triggerId } = WorkflowTriggerRemoveRequestV1Schema.parse(input);
                     await checkTriggerApproval(ref, input);
                     expect(triggerId).toBe('trigger-' + automationId.slice('automation-'.length));
-                    expect(triggers.delete(automationId)).toBe(true);
+                    const error = removalErrors.get(automationId);
+                    if (error) throw error;
+                    triggers.delete(automationId);
                     return { set: { automationId }, triggerId };
                 }
                 if (ref === 'artifact.create') { artifacts.push(input); return { artifactId: 'learning-artifact' }; }
@@ -351,7 +378,8 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
         } },
     };
     return { services, sqlite, artifacts, searchRequests, searchMaterializations, searchBoundary, receiptReads,
-        notifications, siteReads, siteWrites, readSitePageCount: () => sitePageReads, triggers, fail, asked, auditContributors, auditCalls, placementState };
+        notifications, siteReads, siteWrites, siteStore, removalErrors, cleanupWarnings,
+        readSitePageCount: () => sitePageReads, triggers, fail, asked, auditContributors, auditCalls, placementState };
 }
 
 async function createSeoTestHost(services: PluginTestServicesFixture, hasMachine = true) {
@@ -2918,6 +2946,134 @@ describe('SEO daemon Actions', () => {
         expect(result).toMatchObject({ code: 'seo_site_not_found' });
     });
 
+    it.each(['add', 'edit'] as const)('settles trigger effects when a sites/save write is refused (%s)', async mode => {
+        const { baseUrl } = await siteFixture();
+        const { site, mountedAction: save, action, siteStore, triggers } = await hostFixture(baseUrl, {
+            mountedActions: true, siteOptions: mode === 'add' ? undefined : { syncGscDaily: true },
+        });
+        const before = await action(SEO_ACTION_IDS.sitesList);
+        const oldTriggers = [...triggers];
+        const input = {
+            ...(mode === 'add' ? {} : { id: site.id }),
+            displayName: 'Updated site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            workspaceTarget: { machineId: 'history', directory: '/new-workspace' },
+            crawlAfterDeploy: true, syncGscDaily: true,
+        };
+        const refusal = new PluginError({ code: mode === 'add' ? 'collection_quota_exceeded' : 'plugin_collection_conflict' });
+        siteStore.putError = refusal;
+        await expect(save(SEO_ACTION_IDS.siteSave, input)).rejects.toMatchObject({
+            code: refusal.code,
+        });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toEqual(before);
+        expect([...triggers]).toEqual(oldTriggers);
+
+        const saved = await save(SEO_ACTION_IDS.siteSave, input);
+        expect(triggers.size).toBe(2);
+        for (const [automationId] of oldTriggers) expect(triggers.has(automationId)).toBe(false);
+        expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: expect.arrayContaining([
+            expect.objectContaining((saved as { site: object }).site),
+        ]) });
+    });
+
+    it.each([false, true])('preserves accepted triggers after an uncertain sites/save write (read fails: %s)', async refuseReadback => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, siteStore, siteReads, triggers } = await hostFixture(baseUrl, { siteOptions: { syncGscDaily: true } });
+        const old = [...triggers.keys()][0];
+        const input = {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: true,
+            workspaceTarget: { machineId: 'history', directory: '/new-workspace' },
+        };
+        const refusal = new PluginError({ code: 'plugin_collection_outcome_unknown' });
+        Object.assign(siteStore, { putError: refusal, commitBeforeError: true, refuseReadback });
+        const reads = siteReads.length;
+        await expect(action(SEO_ACTION_IDS.siteSave, input)).rejects.toMatchObject({ code: refusal.code });
+        expect(siteReads.slice(reads)).toEqual([site.id, site.id]);
+        expect(triggers.has(old)).toBe(refuseReadback);
+        expect(triggers.size).toBe(refuseReadback ? 2 : 1);
+    });
+
+    it('keeps the original sites/save refusal if compensating removal fails', async () => {
+        const { baseUrl } = await siteFixture();
+        const { action, siteStore, removalErrors, cleanupWarnings } = await hostFixture(baseUrl);
+        const refusal = new PluginError({ code: 'plugin_collection_invalid_value' });
+        siteStore.putError = refusal;
+        removalErrors.set('automation-1', new PluginError({ code: 'target_unavailable' }));
+        await expect(action(SEO_ACTION_IDS.siteSave, {
+            displayName: 'New site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: true,
+        })).rejects.toMatchObject({ code: refusal.code });
+        expect(cleanupWarnings).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ code: 'target_unavailable' }));
+    });
+
+    it.each(['turn off', 'replace'] as const)('restores the site when trigger retirement fails and retries the change (%s)', async mode => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, removalErrors, triggers } = await hostFixture(baseUrl, { siteOptions: { syncGscDaily: true } });
+        const before = await action(SEO_ACTION_IDS.sitesList);
+        const oldTriggers = [...triggers];
+        const [[old]] = oldTriggers;
+        const refusal = new PluginError({ code: mode === 'turn off' ? 'approval_required' : 'target_unavailable' });
+        removalErrors.set(old, refusal);
+        const always = {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search',
+        };
+        const input = mode === 'turn off' ? { ...always, syncGscDaily: false } : {
+            ...always, syncGscDaily: true, workspaceTarget: { machineId: 'history', directory: '/new-workspace' },
+        };
+        await expect(action(SEO_ACTION_IDS.siteSave, input)).rejects.toMatchObject({ code: refusal.code });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toEqual(before);
+        expect([...triggers]).toEqual(oldTriggers);
+
+        removalErrors.delete(old);
+        const saved = await action(SEO_ACTION_IDS.siteSave, input);
+        expect(triggers.has(old)).toBe(false);
+        if (mode === 'turn off') {
+            expect(triggers.size).toBe(0);
+            expect(saved).toMatchObject({ site: { syncGscDaily: false, workflowTriggers: {} } });
+        } else {
+            expect(triggers.size).toBe(1);
+            const [replacement] = triggers.keys();
+            expect(saved).toMatchObject({ site: { syncGscDaily: true, workspaceTarget: input.workspaceTarget,
+                workflowTriggers: { daily: { automationId: replacement } } } });
+        }
+        expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [(saved as { site: object }).site] });
+    });
+
+    it('keeps the saved site and its working triggers when a replacement cannot be created', async () => {
+        const { baseUrl } = await siteFixture();
+        const workspaceTarget = { machineId: 'history', directory: '/old-workspace' };
+        const { site, action, fail, triggers } = await hostFixture(baseUrl, {
+            siteOptions: { environmentId: 'production', crawlAfterDeploy: true, syncGscDaily: true, workspaceTarget },
+        });
+        const before = await action(SEO_ACTION_IDS.sitesList);
+        const working = [...triggers];
+        fail.dailyTrigger = true;
+        await expect(action(SEO_ACTION_IDS.siteSave, {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            environmentId: 'production', gscProperty: baseUrl, gscConnectedAccountId: 'search',
+            crawlAfterDeploy: true, syncGscDaily: true, workspaceTarget: { ...workspaceTarget, directory: '/new-workspace' },
+        })).rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toEqual(before);
+        expect([...triggers]).toEqual(working);
+    });
+
+    it('preserves the trigger retirement error if restoring the site is refused', async () => {
+        const { baseUrl } = await siteFixture();
+        const { site, action, removalErrors, siteStore, triggers } = await hostFixture(baseUrl, { siteOptions: { syncGscDaily: true } });
+        const [old] = triggers.keys();
+        removalErrors.set(old, new PluginError({ code: 'approval_required' }));
+        siteStore.putError = new PluginError({ code: 'plugin_collection_conflict' });
+        siteStore.refuseExpectedRevision = 2;
+        await expect(action(SEO_ACTION_IDS.siteSave, {
+            id: site.id, displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server',
+            gscProperty: baseUrl, gscConnectedAccountId: 'search', syncGscDaily: false,
+        })).rejects.toMatchObject({ code: 'approval_required' });
+        expect(await action(SEO_ACTION_IDS.sitesList)).toMatchObject({ items: [{ syncGscDaily: false }] });
+        expect([...triggers.keys()]).toEqual([old]);
+    });
+
     it('reconciles site workflow triggers on save and remove without writes on refresh', async () => {
         const { baseUrl } = await siteFixture();
         const { site, action, siteWrites, triggers, fail } = await hostFixture(baseUrl);
@@ -2927,11 +3083,11 @@ describe('SEO daemon Actions', () => {
         expect(triggers.size).toBe(0);
         fail.dailyTrigger = true;
         await expect(action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true })).rejects.toMatchObject({ code: 'fixture_daily_enrolment_unavailable' });
-        expect(triggers.size).toBe(1);
-        const deployId = [...triggers.keys()][0];
+        expect(triggers.size).toBe(0);
         fail.dailyTrigger = false;
         await action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true });
-        expect(triggers.size).toBe(2);
+        const enrolled = [...triggers.keys()];
+        expect(enrolled).toHaveLength(2);
         expect([...triggers.values()]).toEqual(expect.arrayContaining([
             expect.objectContaining({ project: input.workspaceTarget, trigger: expect.objectContaining({ kind: 'pluginEvent' }) }),
             expect.objectContaining({ project: input.workspaceTarget, trigger: expect.objectContaining({ kind: 'schedule' }) }),
@@ -2940,7 +3096,7 @@ describe('SEO daemon Actions', () => {
         await action('sites/save', { ...input, crawlAfterDeploy: true, syncGscDaily: true });
         expect(siteWrites).toHaveLength(count);
         await action('sites/save', { ...input, workspaceTarget: { ...input.workspaceTarget, directory: '/moved' }, crawlAfterDeploy: true, syncGscDaily: false });
-        expect(triggers.has(deployId)).toBe(false);
+        for (const id of enrolled) expect(triggers.has(id)).toBe(false);
         expect(triggers.size).toBe(1);
         await action('sites/remove', { siteId: site.id });
         expect(triggers.size).toBe(0);
