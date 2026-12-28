@@ -1,5 +1,5 @@
-import { lstat, realpath } from 'node:fs/promises';
-import { basename, dirname, join, relative } from 'node:path';
+import { lstat, readlink, realpath } from 'node:fs/promises';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { startDirectoryTopologyWatchers } from '@/integrations/watcher/startDirectoryTopologyWatcher';
@@ -137,7 +137,16 @@ export function createLocalServiceDeclarationWatch(input: Readonly<{
             const observeAlias = async (directory: string, path: string) => {
                 const alias = await lstat(path).catch(() => undefined);
                 if (!alias?.isSymbolicLink()) return;
-                const actual = await realpath(path).catch(() => undefined);
+                const actual = await realpath(path).catch(async (error: unknown) => {
+                    if (typeof error !== 'object' || error === null || !('code' in error) || error.code !== 'ENOENT') return undefined;
+                    // A renewed launcher watch can arrive while the target is missing.
+                    // Qualify its existing parent so the file watcher can observe its return.
+                    const target = await readlink(path).catch(() => undefined);
+                    if (target === undefined) return undefined;
+                    const absoluteTarget = resolve(dirname(path), target);
+                    const parent = await realpath(dirname(absoluteTarget)).catch(() => undefined);
+                    return parent === undefined ? undefined : join(parent, basename(absoluteTarget));
+                });
                 if (!actual || !isWorkspacePathWithin(directory, actual) || attachment.signal.aborted) return;
                 const candidates = mappings.flatMap(mapping => {
                     if (!isWorkspacePathWithin(mapping.directory, path) || !isWorkspacePathWithin(mapping.directory, actual)) return [];
