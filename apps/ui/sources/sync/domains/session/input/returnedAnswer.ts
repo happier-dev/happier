@@ -8,6 +8,10 @@ export function readReturnedAnswer(message: Message): SessionInputReturnedAnswer
     return authority?.v === 1 ? (authority.returnedAnswer ?? null) : null;
 }
 
+export function readReturnedAnswerWorkflowProvenance(answer: SessionInputReturnedAnswerV1 | null) {
+    return answer?.answeredBy?.kind === 'workflow_invocation' ? answer.answeredBy : null;
+}
+
 /** An answer the host returns to the asking Agent. While it waits it carries the host's request; once delivered, its authority. */
 export function readReturnedAnswerInputMeta(meta: unknown): SessionInputReturnedAnswerV1 | null {
     const admitted = readSessionInputAuthority(meta, 'stored') ?? readSessionInputRequest(meta, 'stored');

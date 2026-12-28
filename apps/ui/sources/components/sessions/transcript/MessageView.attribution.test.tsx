@@ -911,6 +911,29 @@ describe('MessageView Account attribution', () => {
         expect(text).not.toContain('requestId');
     });
 
+    it('links a Workflow returned answer to the Workflow step that answered', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://returned-workflow-answer.example.test' });
+        storage.getState().activateProfileScope({ serverId: home.id, accountId: 'question-viewer' });
+        const run = createWorkflowRunSummaryFixture({ id: 'release-review' });
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run, { kind: 'available', value: { title: 'Release review' } })]);
+        const message = returnedAnswerMessage(home.id, 'host', 'The release notes are ready.');
+        const authority = message.meta!.happierInputAuthorityV1 as Record<string, unknown>;
+        authority.returnedAnswer = { requestSessionId: 'asker', requestLocalId: 'question/1', outcome: 'answer', delivery: 'wake',
+            answeredBy: { v: 2, kind: 'workflow_invocation', runId: run.id, invocationRecordId: 'review-step' } };
+
+        const screen = await renderBareScreen(<AppSessionTranscriptSourceProvider sessionId="asker" serverId={home.id}>
+            <MessageViewWithSessionCommon sessionId="asker" serverId={home.id} metadata={null} message={message}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{ ...settingsDefaults, workspacePath: null, debugInformationEnabled: false }}
+                toolChromeCommon={settingsDefaults} toolRouteCommon={{ reducerState: null }} />
+        </AppSessionTranscriptSourceProvider>);
+        expect(screen.getTextContent()).toContain('The release notes are ready.');
+        const chip = 'transcript-provenance-attribution:returned-answer';
+        expect(screen.findHostByTestId(chip)?.props.accessibilityLabel).toBe('message.provenanceFrom(source=Release review)');
+        await screen.pressByTestIdAsync(chip);
+        expect(attributionBoundaries.push).toHaveBeenCalledWith(createWorkflowInvocationRoute(run.id, 'review-step', home.id));
+    });
+
     it.each(['host', 'happierSession'] as const)('quotes a %s returned answer as information instead of a host notice or person’s bubble', async (origin) => {
         const { UserMessageBubble } = await import('./UserMessageBubble');
         const { TranscriptEventRow } = await import('./events/TranscriptEventRow');

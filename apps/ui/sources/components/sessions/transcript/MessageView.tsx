@@ -155,7 +155,7 @@ import { buildToolCallMessageRouteId, isRecoveredHistoryTranscriptObservation } 
 import type { TranscriptEventEmphasis } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ReturnedAnswerQuote } from '@/components/sessions/transcript/returnedAnswer/ReturnedAnswerQuote';
-import { readReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
+import { readReturnedAnswer, readReturnedAnswerWorkflowProvenance } from '@/sync/domains/session/input/returnedAnswer';
 import { SessionAskRecord } from '@/components/sessions/transcript/askRecord/SessionAskRecord';
 import { isSessionMessageInvocationAnchor, presentsAsSessionAskRecord } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
 import { Typography } from '@/constants/Typography';
@@ -504,15 +504,20 @@ function DiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenan
 }
 
 /** Names the producer of input its person did not type, on the committed message and while it still waits. */
-export function MessageProvenanceAttribution(props: Readonly<{ message: Message; serverId?: string | null }>) {
-  const provenance = React.useMemo(() => props.message.kind === 'user-text'
-    ? readSessionMessageProvenance(props.message.meta, 'stored')
-    : null, [props.message]);
+export function MessageProvenanceAttribution(props: Readonly<{
+  message: Message;
+  serverId?: string | null;
+  returnedAnswer?: ReturnType<typeof readReturnedAnswer>;
+}>) {
+  const provenance = React.useMemo(() => {
+    if (props.returnedAnswer) return readReturnedAnswerWorkflowProvenance(props.returnedAnswer);
+    return props.message.kind === 'user-text' ? readSessionMessageProvenance(props.message.meta, 'stored') : null;
+  }, [props.message, props.returnedAnswer]);
   // Authenticated Account actors and descriptive producer provenance are
   // independent: producer metadata never invents or suppresses a human actor.
   // Input the person typed (in the app, the CLI or by voice) or a host relayed carries no origin label;
   // only a producer that is not the person (a Workflow, an Automation, a Session, a plugin) is named.
-  const discussion = props.message.kind === 'user-text' ? readDiscussionInputOrigin(props.message.meta) : null;
+  const discussion = !props.returnedAnswer && props.message.kind === 'user-text' ? readDiscussionInputOrigin(props.message.meta) : null;
   if (discussion) {
     return <DiscussionMessageProvenanceAttribution messageId={props.message.id}
       discussionId={discussion.discussionId} senderSessionId={discussion.senderSessionId} serverId={props.serverId} />;
@@ -720,8 +725,9 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
             sentByAgent={sentByAgent}
           />
         )}
-        {!props.hideProvenanceAttribution && !returnedAnswer && <MessageProvenanceAttribution
+        {!props.hideProvenanceAttribution && <MessageProvenanceAttribution
           message={props.message}
+          returnedAnswer={returnedAnswer}
           serverId={resolveTranscriptMessageServerId(props.sessionId, props.serverId, props.forkCommon.sessionForkSupportSource?.serverId)}
         />}
         <RenderBlock

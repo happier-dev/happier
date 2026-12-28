@@ -184,14 +184,21 @@ describe('first-display workflow provenance', () => {
             [{ index: createWorkflowInvocationIndexFixture({ id: 'step-run-a', runId: 'run-a', memberOrdinal: '8', sequence: '87' }), stepOrdinal: '3', notificationCondition: 'suppressed' }],
         );
         home.answer(currentHome.id, route, { body: page, respondAfter: pending.promise });
-        const messages = [...messagesFor('run-a', 20), ...messagesFor('run-b', 20)];
+        const messages: Message[] = [...messagesFor('run-a', 20), ...messagesFor('run-b', 19), {
+            kind: 'user-text', id: 'returned-answer', localId: null, createdAt: 21, text: 'The notes are ready.',
+            meta: { happierProvenanceV1: { v: 1, kind: 'host', producer: 'sessionAction' },
+                happierInputAuthorityV1: { v: 1, producer: 'sessionAction', caller: { kind: 'host' },
+                    permission: { admittedPermissionCeiling: 'default' },
+                    returnedAnswer: { requestSessionId: 'destination', requestLocalId: 'question/1', outcome: 'answer', delivery: 'wake',
+                        answeredBy: { v: 2, kind: 'workflow_invocation', runId: 'run-b', invocationRecordId: 'answer-step-run-b' } } } },
+        }];
         const probe = await mountTranscript(messages, 'app', currentHome.id);
         const before = probe.getRoot();
         expect(before.messageIdsOldestFirst).toHaveLength(40);
         expect(home.requestsFor(route)).toHaveLength(1);
         expect(home.requestsFor(route)[0]?.input).toMatchObject({ operation: 'list', request: { runIds: ['run-a', 'run-b'],
             invocationProvenance: [{ runId: 'run-a', invocationRecordIds: ['step-run-a'] },
-                { runId: 'run-b', invocationRecordIds: ['step-run-b'] }] } });
+                { runId: 'run-b', invocationRecordIds: ['answer-step-run-b', 'step-run-b'] }] } });
         // A concurrent transcript shares the pending batch, even if its rows are different objects.
         await mountTranscript(messages.map(message => ({ ...message })), 'app', currentHome.id);
         expect(home.requestsFor(route)).toHaveLength(1);
