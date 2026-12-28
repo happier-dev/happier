@@ -162,6 +162,17 @@ export function buildDesignCommentParts(draft: DesignCommentInput): readonly Dis
     return parts;
 }
 
+/** The expressions a kept note holds, without the instance ids each saving makes anew. */
+function readStoredDraftExpressions(parts: unknown): readonly DesignDraftExpression[] {
+    const stored = CanvasCommentReplyInputV1Schema.shape.content.safeParse({ v: 1, parts });
+    return stored.success ? stored.data.parts.flatMap(part => {
+        const expression = readDiscussionMessageExpressionV1(part);
+        if (!expression) return [];
+        const expressionItemType = part.t === 'expression' ? part.attachment.presentation.expressionItemType : undefined;
+        return [expressionItemType ? { ...expression, expressionItemType } : expression];
+    }) : [];
+}
+
 export function designCommentInputText(draft: DesignCommentInput): string {
     return typeof draft === 'string' ? draft : draft.text;
 }
@@ -629,14 +640,8 @@ export function DesignCommentPopover(props: {
             if (!open || latestDraft.current !== initial || result.status !== 'ready' || !isRecord(result.value)) return;
             const { text, expressions, itemEncryptionMode: retainedMode, linkReplyTo } = result.value;
             if (typeof text !== 'string') return;
-            const storedExpressions = CanvasCommentReplyInputV1Schema.shape.content.safeParse({ v: 1, parts: expressions });
             const restored = { text, ...(props.thread?.source === 'link' && typeof linkReplyTo === 'string' ? { linkReplyTo } : {}),
-                expressions: storedExpressions.success ? storedExpressions.data.parts.flatMap(part => {
-                const expression = readDiscussionMessageExpressionV1(part);
-                if (!expression) return [];
-                const expressionItemType = part.t === 'expression' ? part.attachment.presentation.expressionItemType : undefined;
-                return [expressionItemType ? { ...expression, expressionItemType } : expression];
-            }) : [] };
+                expressions: readStoredDraftExpressions(expressions) };
             if ((restored.text || restored.expressions.length) && (retainedMode === 'plain' || retainedMode === 'e2ee')) {
                 setItemEncryptionMode(retainedMode);
             }
@@ -667,7 +672,7 @@ export function DesignCommentPopover(props: {
             });
             void (submitted ? draftDevice({ operation: 'read', scope: 'plugin', key: draftKey }).then(kept =>
                 kept.status === 'ready' && isRecord(kept.value) && (kept.value.text !== submitted.text
-                    || !pluginJsonValuesEqual(kept.value.expressions ?? [], parts(submitted))) ? kept : write()) : write())
+                    || !pluginJsonValuesEqual(readStoredDraftExpressions(kept.value.expressions), readStoredDraftExpressions(parts(submitted)))) ? kept : write()) : write())
                 .then(result => saved(result.status !== 'ready'), () => saved(true));
         }
     }
