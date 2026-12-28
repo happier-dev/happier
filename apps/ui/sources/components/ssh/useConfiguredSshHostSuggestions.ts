@@ -6,6 +6,7 @@ import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
 import { useSystemTaskSnapshot } from '@/components/systemTasks/useSystemTaskSnapshot';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import { buildConfiguredSshHostsSystemTaskSpec } from '@/components/systemTasks/specs/localControl/buildConfiguredSshHostsSystemTaskSpec';
+import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 
 import type { SshConfiguredHostSuggestion } from './filterConfiguredSshHostSuggestions';
@@ -62,7 +63,10 @@ export function useConfiguredSshHostSuggestions(params: Readonly<{
             if (parsed.success) {
                 setSuggestions(parsed.data);
                 setError(null);
-            } else setError(parsed.error);
+            } else {
+                console.warn('[ssh] Invalid configured host list.', parsed.error);
+                setError(new Error(t('errors.tryAgain')));
+            }
         } else {
             setError(new Error(result.error.message));
         }

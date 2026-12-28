@@ -169,6 +169,30 @@ describe('SshConfiguredHostPicker', () => {
         await screen.unmount();
     });
 
+    it('shows a plain recovery message when the native host list has an invalid shape', async () => {
+        const harness = createManualSystemTaskRunner();
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const screen = await renderScreen(<ConfiguredHostPickerDiscovery runner={harness.runner} />);
+        try {
+            await act(async () => {
+                harness.emitResult('personal-home-task-1', {
+                    protocolVersion: 1, taskId: 'personal-home-task-1', ok: true, data: [{}],
+                });
+            });
+            await flushHookEffects({ cycles: 2, turns: 2 });
+
+            expect(screen.getTextContent()).toContain('settings.sshConfiguredHostPickerErrorTitle');
+            expect(screen.getTextContent()).toContain('errors.tryAgain');
+            expect(screen.getTextContent()).not.toContain('invalid_type');
+            expect(warning).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+                issues: expect.arrayContaining([expect.objectContaining({ path: [0, 'hostname'], code: 'invalid_type' })]),
+            }));
+        } finally {
+            await screen.unmount();
+            warning.mockRestore();
+        }
+    });
+
     it('names loopback suggestions by port when they share a title', async () => {
         const hosts: SshConfiguredHostSuggestion[] = [53210, 53617].map((port) => ({
             id: String(port),
