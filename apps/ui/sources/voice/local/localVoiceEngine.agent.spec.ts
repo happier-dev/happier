@@ -2380,7 +2380,9 @@ describe('local voice engine agent behavior', () => {
             };
             const nothing = 'Nothing is shared with Voice now';
             const first = await speak('What does this page say?');
-            expect(first).toContain(feature.readSharedContext());
+            // A Local turn's picture has no id to draw on, so this Agent isn't told how to draw.
+            expect(first).toContain(feature.readSharedContext('text_only'));
+            expect(first).not.toContain('media.annotation.apply');
             expect(first).not.toContain(nothing);
             expect(await speak('What else is on this page?')).toContain('A Browser tab is shared');
             feature.stopSharing();
