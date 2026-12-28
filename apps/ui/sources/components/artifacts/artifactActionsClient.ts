@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { v5 as uuidv5 } from 'uuid';
 import type { z } from 'zod/mini';
@@ -44,6 +46,7 @@ type SurfaceActionId = 'artifact.get' | 'artifact.export' | 'artifact.revisions.
 const SURFACE_OUTPUT_SCHEMAS = { ...ArtifactActionOutputSchemasV1, ...DocCollaborationActionOutputSchemasV1,
     ...ArtifactAccessActionOutputSchemasV1, 'widgets.area.layout.delete': WidgetInstanceActionOutputSchemasV1['widgets.area.layout.delete'] };
 type SurfaceActionResult<Id extends SurfaceActionId> = z.infer<(typeof SURFACE_OUTPUT_SCHEMAS)[Id]>;
+type RestoreRevisionInput = ArtifactActionInputV1<'artifact.revisions.restore'>;
 type ArtifactActionOperation = Pick<UiActionOperation, 'confirmed' | 'defaultSessionId' | 'signal' | 'deliverArtifactRevisionHead'>;
 type ArtifactRevisionHead = Parameters<NonNullable<UiActionOperation['deliverArtifactRevisionHead']>>[1];
 type ArtifactHistoryRead = SurfaceActionResult<'artifact.revisions.list'> & Readonly<{ currentRevision?: ArtifactRevisionHead }>;
@@ -83,7 +86,7 @@ export function createMountedArtifactActionExecute(execute: ReturnType<typeof us
 
 export function createArtifactActionsClient(scope: ServerAccountScope,
     execute: FrontDoorActionExecute['confirmed'] & Pick<FrontDoorActionExecute, 'confirmed'> = createFrontDoorActionExecute()) {
-    const dispatch = (actionId: SurfaceActionId, input: unknown, operation?: ArtifactActionOperation) => (operation?.confirmed ? execute.confirmed : execute)(actionId, input, {
+    const dispatch = (actionId: ActionId, input: unknown, operation?: ArtifactActionOperation) => (operation?.confirmed ? execute.confirmed : execute)(actionId, input, {
         surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId,
         ...(operation?.defaultSessionId ? { defaultSessionId: operation.defaultSessionId } : {}),
         ...(operation?.signal ? { signal: operation.signal } : {}),
@@ -100,13 +103,13 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
     const run = async <Id extends SurfaceActionId>(actionId: Id, input: unknown, operation?: ArtifactActionOperation): Promise<ArtifactActionOutcome<SurfaceActionResult<Id>>> => {
         return readOutcome(actionId, await dispatch(actionId, input, operation));
     };
-    const runMutation = async <Id extends SurfaceMutationActionId | 'artifact.export'>(actionId: Id, input: unknown,
-        operation?: ArtifactActionOperation) => {
+    const runMutation = async <Id extends SurfaceMutationActionId | 'artifact.export'>(resultContract: Id, input: unknown,
+        operation?: ArtifactActionOperation, actionId: ActionId = resultContract) => {
         const result = await dispatch(actionId, input, operation);
         const pending = result?.ok ? ActionApprovalRequestCreatedResultSchema.safeParse(result.result) : null;
         return pending?.success
             ? { approvalId: pending.data.artifactId } as const
-            : readOutcome(actionId, result);
+            : readOutcome(resultContract, result);
     };
     // Visible receipts for the same Doc share its in-flight history read. Settled results are not cached.
     const revisionReads = new Map<string, ReturnType<typeof listRevisions>>();
@@ -180,8 +183,13 @@ export function createArtifactActionsClient(scope: ServerAccountScope,
         listRevisions,
         /** Who the document is shared with (its grant roster), for the page's audience line. */
         listAccessGrants: (artifactId: string) => run('artifact.access.grants.list', { artifactId }),
-        restoreRevision: (input: Readonly<{ artifactId: string; bodyVersion: number; expectedRevision: Readonly<{ headerVersion: number; bodyVersion: number }> }>, operation?: ArtifactActionOperation) =>
+        restoreRevision: (input: RestoreRevisionInput, operation?: ArtifactActionOperation) =>
             runMutation('artifact.revisions.restore', input, operation),
+        restoreDesignRevision: ({ artifactId, bodyVersion, expectedRevision }: RestoreRevisionInput) =>
+            runMutation('artifact.update', {
+                action: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.restore },
+                input: { ref: { artifactId, serverId: scope.serverId }, bodyVersion, expectedRevision },
+            }, undefined, ACTION_INVOKE_ACTION_ID_V1),
         deleteArtifact: (input: Readonly<{ artifactId: string; expectedRevision: Readonly<{ headerVersion: number; bodyVersion: number }> }>,
             operation?: ArtifactActionOperation) =>
             runMutation('artifact.delete', input, operation),

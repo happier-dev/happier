@@ -157,6 +157,61 @@ describe('Artifact History continuity', () => {
         }
     });
 
+    it('restores a Design through its own version preparation from Artifacts History', async () => {
+        const { DESIGN_WORK_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+        const { plugin, activateAccount } = await import('../../../../../packages/plugins/design/src/manifest');
+        const header = { title: 'Design', kind: DESIGN_WORK_ARTIFACT_KIND_V1 };
+        const frame = (frameRevision: number, label: string) => ({
+            frameId: 'desktop', frameRevision, styles: {}, stylesheet: '',
+            layerTree: { roots: ['label'], nodes: { label: { kind: 'text', text: label } } },
+        });
+        const work = (version: number, label: string) => ({
+            v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['desktop'], viewports: [], themeModes: [], assets: [],
+            nodes: { desktop: { kind: 'frame', title: 'Desktop', children: [] } },
+            frames: { desktop: frame(version, label) },
+        });
+        const body = (version: number, label: string) => encodePlainArtifactStoredContent({ body: JSON.stringify(work(version, label)) });
+        const home = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        home.replaceStoredRow({ ...storedHead, header: encodePlainArtifactStoredContent(header), body: body(3, 'Current') });
+        const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://design-history.test', accountId: 'owner', currentAccount: true }],
+            route: request => {
+                if (request.path.endsWith('/restore')) return Response.json({ error: 'Invalid parameters' }, { status: 400 });
+                if (request.path.endsWith('/revisions')) return Response.json({ retentionCount: 10, revisions: [
+                    { bodyVersion: 1, body: body(1, 'Earlier'), createdAt: 1, sizeBytes: 20 },
+                ] });
+                if (request.path.endsWith('/revisions/1')) return Response.json({ bodyVersion: 1, body: body(1, 'Earlier'), createdAt: 1, sizeBytes: 20 });
+                return home.handle(request.path, { method: request.method, ...(request.body ? { body: JSON.stringify(request.body) } : {}) }) ?? undefined;
+            } });
+        disposeHome = served.dispose;
+        await served.restoreActiveConnection();
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the active History Account');
+        const installed = await installPortableAccountPluginReleaseForTest({
+            manifest: plugin.manifest, activate: activateAccount, accountLifetime, publishProjection: true,
+        });
+        getStorage().getState().addArtifact({ ...artifact, header, rawHeader: header, body: JSON.stringify(work(3, 'Current')) });
+        const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        try {
+            await act(async () => showArtifactHistorySheet({ artifactId: artifact.id, canRestore: true, compareFromBodyVersion: 1 }));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact-history:restore')).not.toBeNull());
+            await screen.pressByTestIdAsync('artifact-history:restore');
+            await waitForHomeGovernance(() => expect(home.read(artifact.id)?.bodyVersion,
+                JSON.stringify({
+                    refusal: screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'artifact-history:restore-failed')?.props.diagnosticCode,
+                    paths: served.requests.map(request => request.path),
+                })).toBe(4));
+            const stored = home.readPlainBody(artifact.id);
+            expect(stored && JSON.parse(stored)).toMatchObject({ frames: { desktop: frame(4, 'Earlier') } });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('artifact-history')).toBeNull());
+            expect(served.requests.some(request => request.path.endsWith('/restore'))).toBe(false);
+        } finally {
+            await screen.unmount();
+            await installed.dispose();
+        }
+    });
+
     it.each(['owner', 'admin', 'edit', 'view', undefined] as const)('uses the scoped retained artifact capability when the caller leaves restore undecided (%s)', async access => {
         const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://history-fallback.test', accountId: 'owner', currentAccount: true }],
             route: request => request.path.endsWith('/revisions') ? Response.json(revisions)

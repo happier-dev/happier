@@ -5373,24 +5373,43 @@ describe('Studio editing commands', () => {
         expect(f.historical).not.toHaveBeenCalled();
     });
 
-    it('keeps coalesced ordinary Agent saves as separate steps in save order', async () => {
-        const f = await studio({ observeSaves: 'plain' });
+    it.each([
+        { author: ownAgent, canUndo: true },
+        { author: undefined, canUndo: false },
+    ])('reconciles two coalesced saves after typing (author: $author)', async ({ author, canUndo }) => {
+        const f = await studio({ observeSaves: 'e2ee' });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const textOnCanvas = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
         const button = (label: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${label}"]`)!;
-        const original = f.nodes()[textId]!;
-        await f.saveObservedText(textId, 'Agent one', ownAgent);
-        await f.saveObservedText(textId, 'Agent two', ownAgent);
-        await act(async () => f.publishRevision());
+        const original = textOnCanvas().textContent;
+        await act(async () => {
+            textOnCanvas().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            textOnCanvas().textContent = 'Typed before';
+            textOnCanvas().dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(textOnCanvas().textContent).toBe('Typed before');
         expect(button('Undo').disabled).toBe(false);
-        await act(async () => button('Undo').click());
-        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent one' });
-        await act(async () => button('Undo').click());
-        expect(f.nodes()[textId]).toEqual(original);
-        await act(async () => button('Redo').click());
-        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent one' });
-        await act(async () => button('Redo').click());
-        expect(f.nodes()[textId]).toMatchObject({ text: 'Agent two' });
-        expect(f.historical).toHaveBeenCalledExactlyOnceWith({ bodyVersion: 2, headerVersion: 1 });
+        await f.saveObservedText(textId, 'Agent one', author);
+        await f.saveObservedText(textId, 'Agent two', author);
+        await act(async () => f.publishRevision());
+
+        expect(f.historical).toHaveBeenCalledExactlyOnceWith({ bodyVersion: 3, headerVersion: 1 });
+        expect(textOnCanvas().textContent).toBe('Agent two');
+        expect(button('Redo').disabled).toBe(true);
+        expect(button('Undo').disabled).toBe(!canUndo);
+        if (!canUndo) return;
+
+        for (const text of ['Agent one', 'Typed before', original]) {
+            await act(async () => button('Undo').click());
+            expect(textOnCanvas().textContent).toBe(text);
+        }
+        expect(button('Undo').disabled).toBe(true);
+        for (const text of ['Typed before', 'Agent one', 'Agent two']) {
+            await act(async () => button('Redo').click());
+            expect(textOnCanvas().textContent).toBe(text);
+        }
+        expect(button('Redo').disabled).toBe(true);
     });
 
     it.each([

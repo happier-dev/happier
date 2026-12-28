@@ -30,6 +30,7 @@ import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle 
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 
 import { createArtifactActionsClient, type ArtifactActionFailure, type ArtifactActionsClient } from './artifactActionsClient';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactBodyV1, ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { MemoryChangeV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { MemoryDocBodyV1StoredSchema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
@@ -283,11 +284,15 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         if (!artifact || artifact.bodyVersion === undefined) return;
         setRestoring(true);
         setRestoreFailure(null);
-        const outcome = await client.restoreRevision({
+        const restoreInput = {
             artifactId: props.artifactId,
             bodyVersion,
             expectedRevision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
-        });
+        };
+        const kind = (artifact.rawHeader ?? artifact.header)?.kind;
+        const outcome = kind === DESIGN_WORK_ARTIFACT_KIND_V1
+            ? await client.restoreDesignRevision(restoreInput)
+            : await client.restoreRevision(restoreInput);
         if ('approvalId' in outcome) {
             props.onClose();
             if (scope) router.push(`/inbox/approvals/${encodeURIComponent(outcome.approvalId)}?serverId=${encodeURIComponent(scope.serverId)}` as never);
