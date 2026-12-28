@@ -1115,11 +1115,18 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     const text = renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
       ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
       roleInstructions: deps.resolveRoleInstructions?.(params, prepared.existing) });
+    const review = readWorkflowSessionReviewStep(params.input);
+    const sidecars = {
+      ...(review ? { review: { reviewId: review.prepared.reviewRound.reviewId } } : {}),
+      mentions: params.input.references,
+      attachments: params.input.attachments,
+    };
     const permissionMode = params.execution.permissionMode === null ? null : selectedControls?.permissionMode?.value ?? requestedPermissionCeiling;
     if (!params.observationOnly && params.step.inputMode !== 'none' && prepared.existing
       // Without a mode of its own the input runs in the Session's.
       && sessionStepAsksFirst(params, prepared.existing, (prepared.inputPath === 'origin_session' ? null : permissionMode) ?? runtime?.permissionMode?.value)) {
-      const shown = describeSessionStepAsk(params, prepared.existing.sessionId, text);
+      const shown = describeSessionStepAsk(prepared.existing.sessionId, text,
+        prepared.inputPath === 'origin_session' ? undefined : sidecars);
       if (allowed) {
         // The yes is for the message the person saw, and only for that one.
         if (!sameStrictJsonValue(allowed.input, shown)) return { kind: 'failed', code: 'approval_unavailable' };
@@ -1143,7 +1150,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         // A Home retains its own runtime controls. Ask when the existing external
         // trigger policy requires consent for an origin that can act autonomously.
         if (sessionStepAsksFirst(params, {}, 'bypassPermissions')) {
-          const shown = describeSessionStepAsk(params, sessionId, text);
+          const shown = describeSessionStepAsk(sessionId, text);
           if (allowed) {
             if (!sameStrictJsonValue(allowed.input, shown)) return { kind: 'failed', code: 'approval_unavailable' };
           } else {
@@ -1305,7 +1312,6 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         persona: { serverId: starter.requester.serverId, sessionId: conversation.sessionId }, origin: null })
       : undefined);
     const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin);
-    const review = readWorkflowSessionReviewStep(params.input);
     const admission = await sessionInput.enqueue({
       credentials: deps.credentials,
       ...(params.reviewVerification ? { reviewVerification: params.reviewVerification } : {}),
@@ -1318,9 +1324,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       ...(inputDepth === undefined ? {} : { workDepth: inputDepth }),
       text,
       ...(params.input.displayText === undefined ? {} : { displayText: params.input.displayText }),
-      ...(review ? { review: { reviewId: review.prepared.reviewRound.reviewId } } : {}),
-      mentions: params.input.references,
-      attachments: params.input.attachments,
+      ...sidecars,
       machineAdmissionTransport: conversation.machineAdmissionTransport,
       permissionMode,
       incomingResumeOptions: workflowSessionResumeOptions(params.execution, modelSelection),
