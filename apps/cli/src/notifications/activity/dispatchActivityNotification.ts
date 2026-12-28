@@ -49,6 +49,11 @@ import {
   type WebhookActivityNotificationNetworkDependencies,
 } from './sendWebhookActivityNotification';
 
+/** The Account's delivery preferences decide built-in push; other channels keep their own switches. */
+export function isExpoPushChannelEnabled(channel: Parameters<typeof isTopicEnabled>[0] & Readonly<{ id: string }>, event: ActivityNotificationEvent): boolean {
+  return channel.id === BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID || isTopicEnabled(channel, event);
+}
+
 function isTopicEnabled(channel: {
   enabled: boolean;
   topics: {
@@ -593,7 +598,7 @@ async function dispatchActivityNotification(params: Readonly<{
   const eligibleExpoPushChannels: Extract<(typeof channels)[number], { kind: 'expo_push' }>[] = [];
   for (const channel of channels) {
     if (channel.kind !== 'expo_push' || !selects(channel.id) || admission.homeOwnsPush
-      || (channel.id !== BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID && !isTopicEnabled(channel, params.event))) continue;
+      || !isExpoPushChannelEnabled(channel, params.event)) continue;
     if (expoDecision.delivery === 'suppress') {
       params.onChannelSuppressed?.(channel.id, expoDecision.reason);
       continue;

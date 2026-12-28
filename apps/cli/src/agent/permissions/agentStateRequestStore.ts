@@ -11,6 +11,7 @@ import {
     cloneStringKeyedRecordToNullProto,
 } from '@/api/session/agentStateRecords';
 import { PermissionRequestPushNotifier } from '@/settings/notifications/permissionRequestPushNotifier';
+import { sendsOwnRequestExpoPush } from '@/settings/notifications/permissionRequestPush';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { PermissionRequestPushSender } from '@/agent/permissions/BasePermissionHandler';
 import { logger } from '@/ui/logger';
@@ -254,7 +255,7 @@ export type AgentStateOutstandingRequest = Readonly<{
 type SessionLike = Readonly<{
     sessionId: string;
     enqueueAgentMessageCommitted?: TranscriptSessionPort['enqueueAgentMessageCommitted'];
-    updateAgentState: (updater: (state: AgentState) => AgentState) => Promise<void> | void;
+    updateAgentState: (updater: (state: AgentState) => AgentState, ownRequestPush?: true) => Promise<void> | void;
     updateAgentStateRequestSettlement: (updater: (state: AgentState) => AgentState) => Promise<void>;
     getAgentStateSnapshot?: () => AgentState | null | undefined;
     getMetadataSnapshot?: () => unknown;
@@ -282,7 +283,7 @@ type SessionLike = Readonly<{
 export type AgentStateRequestPersistenceTarget = Readonly<{
     scopeId: string;
     readState: () => AgentState | null | undefined;
-    updateState: (updater: (state: AgentState) => AgentState) => Promise<void> | void;
+    updateState: (updater: (state: AgentState) => AgentState, ownRequestPush?: true) => Promise<void> | void;
     getResponseTargetDispatcher?: () => AgentStateResponseTargetDispatcher;
     notifyRequest?: (request: Readonly<{
         requestId: string;
@@ -326,7 +327,7 @@ function createSessionPersistenceTarget(session: SessionLike): AgentStateRequest
     return Object.freeze({
         scopeId: session.sessionId,
         readState: () => session.getAgentStateSnapshot?.() ?? null,
-        updateState: (updater) => session.updateAgentState(updater),
+        updateState: (...args) => session.updateAgentState(...args),
         settleRequests: (updater) => session.updateAgentStateRequestSettlement(updater),
         ...(session.getAgentStateResponseTargetDispatcher
             ? { getResponseTargetDispatcher: () => session.getAgentStateResponseTargetDispatcher!() }
@@ -1236,8 +1237,19 @@ export class AgentStateRequestStore {
         };
         // The Home starts what waits for this request only if it already knows the turn that asks. An answer can come meanwhile.
         const turnStart = params.turnId ? this.session?.readTurnStartPublication?.(params.turnId)?.catch(() => undefined) : undefined;
-        const save = (update: (state: AgentState) => AgentState) => turnStart
-            ? turnStart.then(() => target.updateState(update)) : target.updateState(update);
+        const persist = (update: (state: AgentState) => AgentState) => {
+            const ownRequestPush = !target.notifyRequest && entryTemplate.currentHandler?.kind !== 'session'
+                && this.getOrCreatePermissionRequestPushNotifier()?.isTooOldToSend(params.createdAt) === false
+                && sendsOwnRequestExpoPush({
+                    pushSender: this.getPushSender(), operationContext: this.readNotificationAccountOperation?.(),
+                    event: {
+                        topic: entryTemplate.kind === 'user_action' ? 'user_action_request' : 'permission_request',
+                        sessionId: target.scopeId, requestId: params.requestId, toolName: params.toolName,
+                    },
+                });
+            return ownRequestPush ? target.updateState(update, true) : target.updateState(update);
+        };
+        const save = (update: (state: AgentState) => AgentState) => turnStart ? turnStart.then(() => persist(update)) : persist(update);
         const result = retainUntilHomeSaves
             ? this.publishRequestUntilHomeSaves(params.requestId, entryTemplate, replacedCompletion, updater, save, notify)
             : save(updater);

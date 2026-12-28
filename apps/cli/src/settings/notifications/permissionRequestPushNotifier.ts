@@ -167,6 +167,12 @@ export class PermissionRequestPushNotifier {
     return Math.max(0, Math.floor(delay));
   }
 
+  /** An older request gets no push from this process any more. */
+  isTooOldToSend(createdAtMs: number): boolean {
+    const ageMs = this.nowMs() - createdAtMs;
+    return !Number.isFinite(ageMs) || ageMs < 0 || ageMs > this.maxRetryMs;
+  }
+
   private async trySendNow(permissionId: string): Promise<void> {
     const entry = this.entries.get(permissionId) ?? null;
     if (!entry) return;
@@ -177,9 +183,7 @@ export class PermissionRequestPushNotifier {
     }
 
     const now = this.nowMs();
-    const ageMs = now - entry.createdAtMs;
-    if (!Number.isFinite(ageMs) || ageMs < 0) return;
-    if (ageMs > this.maxRetryMs) {
+    if (this.isTooOldToSend(entry.createdAtMs)) {
       this.entries.delete(permissionId);
       return;
     }

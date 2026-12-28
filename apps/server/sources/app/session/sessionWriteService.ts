@@ -5775,6 +5775,7 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
             botPausedAt: true,
             projectKeyNone: true,
             encryptionMode: true,
+            lastActiveAt: true,
             displayProjectionV1: true,
             metadataLayoutVersion: true,
             metadataVersion: true,
@@ -6063,6 +6064,13 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         agentStateVersion: nextAgentStateVersion,
         occurrences: sessionMetadataTupleRequestOccurrences(params),
         presetPoolSelections,
+        ...(machinePublisher ? { runtimeComposition: {
+            publisherAuthority: {
+                accountId: params.actorUserId, sessionId: params.sessionId,
+                machineId: machinePublisher.machineId, committedFence: current.lastActiveAt,
+            },
+            ownerActivityDelivery: "rich_sender" as const,
+        } } : {}),
     });
     const recipientCursors = await markSessionProjectionRecipientsChanged({
         tx,

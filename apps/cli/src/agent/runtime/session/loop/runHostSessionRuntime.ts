@@ -149,6 +149,7 @@ import {
   subscribeActiveAccountSettingsKeys,
   type AccountSettingsSnapshotResolver,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { prepareOwnRequestExpoPush } from '@/settings/notifications/permissionRequestPush';
 import { prepareActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
 import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createActionSettingsProvider, type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -4867,6 +4868,8 @@ async function runHostedSessionRuntime(
       logger.warn(`${config.uiLogPrefix} Model change event publication failed`);
     });
   });
+  // Without this the Home would send its general alert beside the first request's own one.
+  if (runtimeAuthority.scope === 'account') void prepareOwnRequestExpoPush(readSessionOpenAccountOperation).catch(() => {});
   const runSessionLoopLifecycleFn = deps.runSessionLoopLifecycleFn ?? (await import('./lifecycle')).runSessionLoopLifecycle;
   lifecycleOwnsConstructionResources = true;
   recordStartupPhase('runtime_controls');

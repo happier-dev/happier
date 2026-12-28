@@ -553,6 +553,30 @@ describe('AgentStateRequestStore', () => {
             expect(sendToAllDevicesAsync).toHaveBeenCalledTimes(1);
         } finally { store.dispose(); }
     });
+    it.each([
+        ['this process sends it', { sessionRemoteAlertsEnabled: true }, true, 0, true],
+        ['the Home was away too long', { sessionRemoteAlertsEnabled: true }, true, configuration.permissionRequestPushRetryMaxMs + 60_000, undefined],
+        ['the person has no general alerts', {}, true, 0, undefined],
+        ['this process has no sender', { sessionRemoteAlertsEnabled: true }, false, 0, undefined],
+    ] as const)('tells the Home whether the request has its own push: %s', async (_name, settingsInput, hasSender, ageMs, expected) => {
+        const flags: (true | undefined)[] = [];
+        class RecordingSession extends FakeSession {
+            override updateAgentState(updater: (state: AgentState) => AgentState, ownRequestPush?: true) {
+                flags.push(ownRequestPush);
+                super.updateAgentState(updater);
+            }
+        }
+        const settings = notificationSettingsSnapshotFixture(settingsInput);
+        const store = new AgentStateRequestStore({ session: new RecordingSession(), logPrefix: '[Own push]',
+            getAccountSettings: () => settings, getPushSender: () => hasSender ? { sendToAllDevicesAsync: vi.fn(async () => true),
+                readAccountSessionDeliveryMutedScopes: async () => [],
+                fetchSessionNotificationContext: async sessionId => createSessionNotificationContextFixture(sessionId) } : null,
+        });
+        try {
+            await store.publishRequestAndWait({ requestId: 'own', toolName: 'Bash', toolInput: {}, createdAt: Date.now() - ageMs });
+            expect(flags[0]).toBe(expected);
+        } finally { store.dispose(); }
+    });
     it('keeps the original closed-app request alert when the source daemon is unavailable', async () => {
         const session = new FollowNotificationSession();
         session.notifySessionFollowRuleRequestCommitted = async () => { throw new Error('daemon unavailable'); };

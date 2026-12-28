@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+    createPlainSessionOwnerMetadataEnvelopeV1,
     DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
+    encodeSessionOwnerMetadataEnvelopeV1,
     deriveAccountRemoteAlertPolicyV1,
     type ActivityRemoteAlertV2,
     type DeviceRemoteAlertPolicyV1,
@@ -36,6 +38,7 @@ const {
     applySessionTurnMutation: applySessionTurnMutationWithAuthentication,
     createSessionMessage,
     updateSessionAgentState,
+    updateAdmittedSessionMetadataEnvelopeTuple,
 } = await import("@/app/session/sessionWriteService");
 const { machineUpdateHandler } = await import("@/app/api/socket/machineUpdateHandler");
 const { sessionUpdateHandler } = await import("@/app/api/socket/sessionUpdateHandler");
@@ -582,6 +585,52 @@ describe("committed session mutations produce Home remote alerts", () => {
             expect(submittedTokens().sort()).toEqual([ownerToken, followerToken].sort());
         },
     );
+
+    it("yields owner-tuple approval delivery only to a persistent publisher", async () => {
+        for (const kind of ["persistent", "ephemeral_session_runner"] as const) {
+            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            const follower = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: owner.id, metadata: "{}", kind,
+            } });
+            const envelope = createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 });
+            const session = await db.session.create({ data: {
+                accountId: owner.id, tag: randomUUID(), encryptionMode: "plain", metadataLayoutVersion: 1,
+                metadata: '{"v":1}', ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(envelope), agentState: "{}",
+            } });
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+                createdByAccountId: owner.id, accountId: follower.id, accessLevel: "edit", canApprovePermissions: true,
+            } });
+            await db.accountSessionFollow.create({ data: { sessionId: session.id, accountId: follower.id,
+                following: true, followPolicy: JSON.stringify({ preset: "important" }),
+            } });
+            await Promise.all([enrollRemoteAlerts(owner.id), enrollRemoteAlerts(follower.id)]);
+            await registerRuntimePublisher({ accountId: owner.id, machineId: machine.id, sessionId: session.id });
+            const turnId = `turn-${randomUUID()}`;
+            expect(await applySessionTurnMutation({ actorUserId: owner.id, mutation: {
+                v: 1, sessionId: session.id, mutationId: randomUUID(), action: "begin", turnId, observedAt: Date.now(),
+            } })).toMatchObject({ ok: true });
+            const current = await db.session.findUniqueOrThrow({ where: { id: session.id } });
+            const requestId = randomUUID();
+            expect(await updateAdmittedSessionMetadataEnvelopeTuple({
+                mode: "owner", metadataLayoutVersion: 1, actorUserId: owner.id, sessionId: session.id,
+                expectedOwnerMetadata: envelope, ownerMetadata: envelope,
+                sharedMetadata: { ciphertext: current.metadata, expectedVersion: current.metadataVersion },
+                agentState: { ciphertext: '{"requests":{}}', expectedVersion: current.agentStateVersion },
+                publisherPrecondition: { machineId: machine.id, committedFenceMs: current.lastActiveAt.getTime(),
+                    publisherGeneration: current.publisherGeneration.toString() },
+                activitySummaryV1: {
+                    pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0,
+                    pendingRequestNewestCreatedAt: Date.now(),
+                    newUserActionRequiredOccurrences: [{ requestId, sourceTurnId: turnId,
+                        requestKind: "permission", occurredAt: Date.now() }],
+                },
+            })).toMatchObject({ ok: true });
+            const recipients = (await submittedAlerts()).filter(alert => alert.sessionId === session.id
+                && alert.event.type === "permission_request" && alert.event.requestId === requestId).map(alert => alert.accountId);
+            expect(recipients.sort()).toEqual((kind === "persistent" ? [follower.id] : [owner.id, follower.id]).sort());
+        }
+    });
 
     it.each(["permission", "user_action"] as const)("alerts an eligible follower after a new %s occurrence commits", async (requestKind) => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });

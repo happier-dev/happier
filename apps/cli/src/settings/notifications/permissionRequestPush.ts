@@ -4,19 +4,46 @@ import type { PermissionMode } from '@/api/types';
 import type { ExpoPushActivityNotificationSender } from '@/notifications/activity/sendExpoPushActivityNotification';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { AgentRequestKind } from '@/agent/permissions/requestKind';
-import { dispatchActivityNotificationAsync } from '@/notifications/activity/dispatchActivityNotification';
+import { dispatchActivityNotificationAsync, isExpoPushChannelEnabled } from '@/notifications/activity/dispatchActivityNotification';
 import type { SessionNotificationContextReader } from '@/notifications/activity/sessionActivityNotificationEligibility';
 import {
   resolveLiveActivityRemoteSender,
   type LiveActivityRemoteSenderCandidate,
 } from '@/notifications/activity/liveActivity/resolveLiveActivityRemoteSender';
 import { logger } from '@/ui/logger';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, notificationChannelCatalogNeedsRead } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { hydrateNotificationChannelCatalogForOperation } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
-import type { LiveActivityRequestFacts } from '@/notifications/activity/activityNotificationEvent';
+import type { ActivityNotificationEvent, LiveActivityRequestFacts } from '@/notifications/activity/activityNotificationEvent';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 export type PermissionRequestPushSender = LiveActivityRemoteSenderCandidate & SessionNotificationContextReader & ExpoPushActivityNotificationSender;
+
+/**
+ * Whether this process sends the request's own push, so the Home needn't send a general one as well.
+ * Reads only what is loaded: saving a request never waits for it, and otherwise the Home sends too.
+ */
+export function sendsOwnRequestExpoPush(params: Readonly<{
+  pushSender: PermissionRequestPushSender | null;
+  operationContext: SavedSecretOperationContextV1 | undefined;
+  event: Extract<ActivityNotificationEvent, { topic: 'permission_request' | 'user_action_request' }>;
+}>): boolean {
+  if (!params.pushSender?.sendToAllDevicesAsync || !params.pushSender.fetchSessionNotificationContext
+    || !params.pushSender.readAccountSessionDeliveryMutedScopes) return false;
+  const snapshot = params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
+  const catalog = snapshot?.notificationChannelCatalog;
+  return snapshot?.settings.sessionRemoteAlertsEnabled === true && catalog?.status === 'ready'
+    && catalog.channels.some(channel => channel.kind === 'expo_push' && isExpoPushChannelEnabled(channel, params.event));
+}
+
+/** Loads the channels ahead of the first request, for an Account whose Home alerts as well. A failed read leaves both alerts. */
+export async function prepareOwnRequestExpoPush(readOperationContext: () => SavedSecretOperationContextV1 | undefined): Promise<void> {
+  const operationContext = readOperationContext();
+  const snapshot = operationContext?.readSnapshot();
+  if (!operationContext || snapshot?.settings.sessionRemoteAlertsEnabled !== true
+    || !notificationChannelCatalogNeedsRead(snapshot.notificationChannelCatalog)) return;
+  await hydrateNotificationChannelCatalogForOperation({ operationContext, cleanupActiveSource: false });
+}
 
 export type AgentRequestPushNotificationResult = Readonly<{
   status: 'delivered' | 'skipped' | 'failed';

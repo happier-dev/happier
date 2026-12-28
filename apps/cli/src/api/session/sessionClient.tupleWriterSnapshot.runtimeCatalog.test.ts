@@ -688,6 +688,26 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     expect(client.getMetadataSnapshot()?.path).toBe('/second');
   });
 
+  it('names the process that alerts for a request, and still saves the request once another one took over', async () => {
+    const owner = createOwnerSession('tuple-writer-own-request-push');
+    row = owner.row;
+    serve();
+    const client = createClient(owner.session);
+    await client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, path: '/first' }));
+    const ask = (id: string, ownRequestPush?: true) => client.updateAgentState(state => ({ ...state,
+      requests: { ...state.requests, [id]: { tool: 'bash', kind: 'permission', arguments: {}, createdAt: 1 } } } as AgentState), ownRequestPush);
+    const lastPatch = () => SessionMetadataTuplePatchV1Schema.parse(vi.mocked(axios.patch).mock.calls.at(-1)![1]);
+    await ask('home-alerts');
+    expect(lastPatch()).not.toHaveProperty('publisherPrecondition');
+    await ask('process-alerts', true);
+    expect(lastPatch()).toMatchObject({ publisherPrecondition: { machineId: 'machine-1', publisherGeneration: '1' } });
+
+    vi.mocked(axios.patch).mockResolvedValueOnce({ status: 409, data: { code: 'session_publisher_authority_lost' } });
+    await ask('taken-over', true);
+    expect(lastPatch()).not.toHaveProperty('publisherPrecondition');
+    expect(Object.keys(client.getAgentStateSnapshot()?.requests ?? {}).sort()).toEqual(['home-alerts', 'process-alerts', 'taken-over']);
+  });
+
   // Blocker 23: an E2EE owner's reopened runner keeps owner Session authority, but launch
   // lends it only the Session key. Its startup writes still carry owner fields.
   async function createProtectedHostClient(id: string, retainedMetadata: Record<string, unknown>, agentState: AgentState | null = null) {

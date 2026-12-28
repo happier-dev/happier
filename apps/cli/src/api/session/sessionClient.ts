@@ -5432,7 +5432,7 @@ export class ApiSessionClient extends EventEmitter {
      * Update session agent state
      * @param handler - Handler function that returns the updated agent state
      */
-    updateAgentState(handler: (metadata: AgentState) => AgentState): Promise<void> {
+    updateAgentState(handler: (metadata: AgentState) => AgentState, ownRequestPush?: true): Promise<void> {
         if (this.isSessionKeyRuntime()) {
             return this.updateSessionKeyRuntimeAgentState(handler).then(() => undefined);
         }
@@ -5475,7 +5475,10 @@ export class ApiSessionClient extends EventEmitter {
                 const admission = await this.acquireMetadataTupleWriterSnapshot(credentials, 'agent_state');
                 acquired = admission;
                 const { initialSnapshot, accountEncryptionCurrentness, acceptedTeamCredentialBinding } = admission;
-                return await this.traceMetadataTuplePhase('agent_state', 'tuple_commit', () => updateSessionMetadataEnvelopeTupleWithRetry({
+                const publisher = ownRequestPush ? this.admittedMetadataPublisher : null;
+                const publisherPrecondition = publisher && this.isCurrentPublisherClaimServerContract(publisher.contract)
+                    ? publisher.precondition : undefined;
+                const commit = (authority: Readonly<{ publisherPrecondition?: SessionMetadataPublisherPreconditionV1 }>) => updateSessionMetadataEnvelopeTupleWithRetry({
                     token: this.token,
                     currentness: { signal: this.socketAckAbortController.signal },
                     sessionId: this.sessionId,
@@ -5487,6 +5490,7 @@ export class ApiSessionClient extends EventEmitter {
                     ...cryptoContext,
                     initialSnapshot,
                     acceptedTeamCredentialBinding,
+                    ...authority,
                     onOwnerSnapshotContextChanged: ({ rawSession, accountEncryptionCurrentness, acceptedTeamCredentialBinding }) => {
                         admission.accountEncryptionCurrentness = accountEncryptionCurrentness;
                         admission.acceptedTeamCredentialBinding = acceptedTeamCredentialBinding;
@@ -5496,7 +5500,14 @@ export class ApiSessionClient extends EventEmitter {
                         kind: 'agentState',
                         update: (state: AgentState) => this.projectAgentStateWrite(state, handler),
                     },
-                }));
+                });
+                return await this.traceMetadataTuplePhase('agent_state', 'tuple_commit', () => publisherPrecondition
+                    // It only tells the Home who alerts. A replaced publisher still saves; the Home then alerts.
+                    ? commit({ publisherPrecondition }).catch((error: unknown) => {
+                        if ((error as { code?: unknown } | null)?.code !== 'session_publisher_authority_lost') throw error;
+                        return commit({});
+                    })
+                    : commit({}));
             });
             if (updated.mode === 'shared_editor') {
                 throw Object.assign(
