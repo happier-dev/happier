@@ -11,7 +11,7 @@ import { readSliceFinding, readSliceReviewCheckpoint, readSliceRun, readSliceSel
 export type ClawpatchReviewResult = Readonly<{
   status: 'completed' | 'partial' | 'failed';
   nativeRunId: string | null;
-  coverage?: Readonly<{ reviewed: number; mapped: number }>;
+  coverage?: Readonly<{ reviewed: number; mapped: number; failed?: number }>;
   recoveredCount?: number;
   findings: readonly ReviewFinding[];
   findingEvidence: readonly SliceFindingEvidence[];
@@ -257,11 +257,16 @@ export async function runClawpatchReview(input: RunClawpatchReviewInput): Promis
     const errors = [...run.errors, ...recoveryErrors];
     const mapped = await collectFindings(runId, run.findingIds, recovered, readRecord, errors);
     checkCancellation(input.signal);
-    const reviewed = run.claimedFeatureIds.length;
-    return { status: !succeeded(result) || run.status !== 'completed' ? 'failed'
-      : errors.length || scoped || reviewed < mappedCount ? 'partial' : 'completed',
-      ...(defaultHunt ? { coverage: { reviewed, mapped: mappedCount },
-        recoveredCount: mapped.filter(item => item.evidence.runId !== runId).length } : {}),
+    // Native 0.8.7 records one fatal error per failed slice. Finding drops
+    // are recorded alongside them but do not mean the slice failed to run.
+    const failed = run.errors.filter(({ code }) => code !== 'schema-drop'
+      && code !== 'validation-drop' && code !== 'registry-verifier-drop').length;
+    const reviewed = run.claimedFeatureIds.length - failed;
+    return { status: run.status === 'failed' && failed > 0 && reviewed > 0 ? 'partial'
+      : !succeeded(result) || run.status !== 'completed' ? 'failed'
+        : errors.length || scoped || reviewed < mappedCount ? 'partial' : 'completed',
+      ...(defaultHunt || failed > 0 ? { coverage: { reviewed, mapped: mappedCount, ...(failed ? { failed } : {}) } } : {}),
+      ...(defaultHunt ? { recoveredCount: mapped.filter(item => item.evidence.runId !== runId).length } : {}),
       nativeRunId: runId, findings: mapped.map(item => item.finding), findingEvidence: mapped.map(item => item.evidence), errors };
   } finally {
     try { selection.cleanup(); }

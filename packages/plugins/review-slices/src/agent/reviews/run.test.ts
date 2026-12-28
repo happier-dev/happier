@@ -213,20 +213,13 @@ describe('native clawpatch review', () => {
       .rejects.toMatchObject({ code: 'clawpatch_review_failed', message: expect.stringMatching(/finish: EACCES: permission denied.*separate user/s) });
   });
   it('fails instead of completing when the native run failed and reviewed nothing', async () => {
-    const f = await fixture('failed');
+    const f = await fixture('all-failed');
     const runtime = await createClawpatchExecutionRunFactory().open({ kind: 'create', runId: 'reviewed-nothing', cwd: f.directory,
       profile: { pluginId: 'happier.review.clawpatch', localId: 'review' },
       input: { text: 'Review', structuredInput: { scope: 'repository', engines: {}, scmReviewScope: {
         scope: 'repository', status: 'supported', worktreeRoot: f.directory,
       } } },
-    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: { ...f.fs,
-      // The native record when model access is refused before any slice is reviewed.
-      readFile: async (path, options) => {
-        const bytes = await f.fs.readFile(path, options);
-        return path.relativePath.endsWith('/runs/native-run.json')
-          ? Buffer.from(JSON.stringify({ ...JSON.parse(Buffer.from(bytes).toString('utf8')), findingIds: [] })) : bytes;
-      } },
-    } } as unknown as AgentExecutionRunRuntimeContextV1);
+    }, { agent: { id: 'clawpatch' }, signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } } as unknown as AgentExecutionRunRuntimeContextV1);
     try {
       const terminal = await new Promise<AgentExecutionRunEvent>(resolve => { runtime.watch(event => {
         if (event.kind === 'run-complete' || event.kind === 'run-failed') resolve(event);
@@ -484,7 +477,8 @@ describe('native clawpatch review', () => {
     const output = events.find(event => event.kind === 'output-delta' && event.channel === 'assistant');
     if (!output || output.kind !== 'output-delta') throw new Error('Missing canonical review output');
     const review = ReviewFindingsV2Schema.parse(JSON.parse(output.text));
-    expect(review.reviewOutcome).toBe(mode === 'failed' ? 'failed' : 'complete');
+    expect(review.reviewOutcome).toBe(mode === 'failed' ? 'partial' : 'complete');
+    if (mode === 'failed') expect(review.overviewMarkdown).toContain('1 / 2');
     expect(review.findings[0]?.extensions?.['happier.review.clawpatch']).toMatchObject({
       nativeFindingId: 'one', featureId: 'slice-a', confidence: 'high', reproduction: 'Run two concurrent writes.',
     });
@@ -511,7 +505,7 @@ describe('native clawpatch review', () => {
   });
   it('retains substantive evidence from a failed native run without calling it a clean review', async () => {
     const f = await fixture('failed'); const result = await f.run();
-    expect(result.status).toBe('failed'); expect(result.findings).toHaveLength(2);
+    expect(result.status).toBe('partial'); expect(result.findings).toHaveLength(1);
     expect(result.errors).toEqual([{ message: 'provider unavailable', code: 'provider-failed' }]);
   });
 });

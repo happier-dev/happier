@@ -29,7 +29,7 @@ function finding(id: string, featureId: string) {
     createdAt: '2026-11-17T00:00:00Z', updatedAt: '2026-11-17T00:00:00Z' };
 }
 
-export async function createClawpatchProcessFixture(mode: 'success' | 'counts-only' | 'failed' = 'success', reviewCompletion?: Promise<void>, cleanupFailure = false, slices: readonly string[] = ['slice-a', 'slice-b']) {
+export async function createClawpatchProcessFixture(mode: 'success' | 'counts-only' | 'failed' | 'all-failed' = 'success', reviewCompletion?: Promise<void>, cleanupFailure = false, slices: readonly string[] = ['slice-a', 'slice-b']) {
   const directory = await mkdtemp(join(tmpdir(), 'happier-clawpatch-')); directories.push(directory);
   const git = async (...args: string[]) => (await runGit('git', args, { cwd: directory })).stdout.trim();
   await git('init', '-q');
@@ -158,16 +158,19 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
         if (error.code !== 'EEXIST') throw error;
       });
     }
-    for (const id of selected) await writeFile(join(state, 'features', `${id}.json`),
+    const failed = mode === 'all-failed' ? selected : mode === 'failed' ? selected.slice(-1) : [];
+    const reviewed = selected.filter(id => !failed.includes(id));
+    for (const id of reviewed) await writeFile(join(state, 'features', `${id}.json`),
       JSON.stringify({ schemaVersion: 1, featureId: id, status: 'reviewed', ownedFiles: [{ path: `${id}.ts` }], findingIds: [id === 'slice-a' ? 'one' : 'two'],
         analysisHistory: [{ kind: 'review', runId: 'native-run', createdAt: '2026-11-17T00:00:02Z' }] }));
     if (mode !== 'counts-only') await writeFile(join(state, 'runs', 'native-run.json'), JSON.stringify({
       schemaVersion: 1, runId: 'native-run', command: 'review', startedAt: '2026-11-17T00:00:01Z',
-      status: mode === 'failed' ? 'failed' : 'completed', headSha: await git('rev-parse', 'HEAD'),
-      claimedFeatureIds: selected, findingIds: selected.map(id => id === 'slice-a' ? 'one' : 'two'), errors: mode === 'failed' ? [{ message: 'provider unavailable', code: 'provider-failed' }] : [],
+      status: failed.length ? 'failed' : 'completed', headSha: await git('rev-parse', 'HEAD'),
+      claimedFeatureIds: selected, findingIds: reviewed.map(id => id === 'slice-a' ? 'one' : 'two'),
+      errors: failed.map(() => ({ message: 'provider unavailable', code: 'provider-failed' })),
     }));
     await reviewCompletion;
-    return mode === 'failed' ? completed({}, 1, 'clawpatch review start run=native-run features=2 jobs=2\n')
+    return failed.length ? completed({}, 1, 'clawpatch review start run=native-run features=2 jobs=2\n')
       : completed({ run: 'native-run', reviewed: 2, findings: 2 });
   }, async spawn(request, options) {
     let listener: ((chunk: PluginProcessOutput) => void) | undefined;

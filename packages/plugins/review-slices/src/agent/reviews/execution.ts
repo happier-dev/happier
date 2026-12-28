@@ -94,7 +94,10 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
           });
           if (result.status === 'failed' && result.findings.length === 0) return { status: 'failed', diagnostic: clawpatchFailure(result.errors.map(error => error.message).join('\n') || undefined) };
           const coverage = result.status !== 'failed' ? result.coverage : undefined;
-          const overview = coverage?.reviewed === 0
+          const failureCoverage = coverage?.failed
+            ? `${coverage.failed.toLocaleString()} / ${(coverage.reviewed + coverage.failed).toLocaleString()}`
+            : undefined;
+          const overview = failureCoverage ? 'Native clawpatch repository review.' : coverage?.reviewed === 0
             ? `Nothing new to review: ${coverage.mapped === 0 ? 'no slices were mapped.' : `none of the ${coverage.mapped} slices changed since they were last reviewed.`}`
             : coverage && coverage.reviewed < coverage.mapped
               ? `Reviewed ${coverage.reviewed} of ${coverage.mapped} slices. The others have not changed since they were last reviewed.`
@@ -106,7 +109,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             overviewMarkdown: [
               overview,
               ...(result.recoveredCount ? [`Recovered ${result.recoveredCount} open findings from unfinished Hunts.`] : []),
-              ...(result.errors.length ? ['Some native clawpatch work could not finish.',
+              ...(result.errors.length ? [`Some native clawpatch work could not finish.${failureCoverage ? ` (${failureCoverage})` : ''}`,
                 ...result.errors.map(error => projectPluginFailureText(new Error(error.message)))] : []),
             ].join('\n\n'),
             findings: result.findings.map((finding, index) => {
