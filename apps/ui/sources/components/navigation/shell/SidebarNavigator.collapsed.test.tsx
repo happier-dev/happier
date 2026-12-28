@@ -143,7 +143,8 @@ vi.mock('@/auth/context/AuthContext', () => ({
   useOptionalAuth: () => ({ isAuthenticated: true }),
 }));
 
-vi.mock('./appRail/AppRail', () => ({
+vi.mock('./appRail/AppRail', async importOriginal => ({
+  ...await importOriginal<typeof import('./appRail/AppRail')>(),
   AppRail: () => React.createElement('AppRail', { testID: 'app-rail' }, null),
 }));
 
@@ -377,6 +378,73 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
       });
       expect(screen.tree.findByType(Stack) === navigator).toBe(true);
     }
+  });
+
+  it('gives the Settings page the column space back when its navigation sidebar is disabled', async () => {
+    hoistedState.mockPathname = '/settings/appearance';
+    hoistedState.mockSegments = ['(app)', 'settings', 'appearance'];
+    storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: true }, { source: 'ui' });
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const { AppShellMaterialFrame } = await import('./AppShellMaterialFrame');
+    const { Stack } = await import('expo-router');
+    const screen = await renderScreen(<SidebarNavigator />);
+    const navigator = screen.tree.findByType(Stack);
+    const pageLeft = () => screen.tree.findByType(AppShellMaterialFrame).props.leftOffsetPx;
+
+    expect(columnPresented(screen.tree)).toBe(true);
+    expect(pageLeft()).toBe(APP_RAIL_WIDTH_PX + 320);
+
+    await act(async () => {
+      storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: false }, { source: 'ui' });
+    });
+    expect(columnPresented(screen.tree)).toBe(false);
+    expect(pageLeft()).toBe(APP_RAIL_WIDTH_PX);
+    expect(screen.tree.findByType(Stack) === navigator).toBe(true);
+
+    await act(async () => {
+      storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: true }, { source: 'ui' });
+    });
+    expect(columnPresented(screen.tree)).toBe(true);
+    expect(pageLeft()).toBe(APP_RAIL_WIDTH_PX + 320);
+  });
+
+  it.each([
+    ['sidebarTop', 'app-sidebar-nav:sessions'],
+    ['sidebarBottom', 'app-rail:sessions'],
+  ] as const)('keeps Sessions and the destinations in the column with Settings sidebar disabled in %s', async (presentation, sessionsDestinationId) => {
+    hoistedState.mockPathname = '/settings/appearance';
+    hoistedState.mockSegments = ['(app)', 'settings', 'appearance'];
+    storage.getState().applyLocalSettings({
+      navigationPresentation: presentation,
+      settingsNavSidebarEnabled: true,
+    }, { source: 'ui' });
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const { AppShellMaterialFrame } = await import('./AppShellMaterialFrame');
+    const { AppShellColumn } = await import('./appRail/AppShellColumn');
+    const screen = await renderScreen(<SidebarNavigator />);
+    const pageLeft = () => screen.tree.findByType(AppShellMaterialFrame).props.leftOffsetPx;
+
+    expect(getSidebar(screen.tree).findAllByType(AppShellColumn).map((node) => node.props.column))
+      .toContainEqual({ kind: 'builtin', id: 'settings' });
+    expect(pageLeft()).toBe(320);
+
+    await act(async () => {
+      storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: false }, { source: 'ui' });
+    });
+
+    expect(columnPresented(screen.tree)).toBe(true);
+    expect(pageLeft()).toBe(320);
+    expect(getSidebar(screen.tree).findByType(AppShellColumn).props.column).toEqual({ kind: 'builtin', id: 'sessions' });
+    expect(screen.findByTestId(sessionsDestinationId)).toBeTruthy();
+    expect(screen.findByTestId('app-rail')).toBeNull();
+  });
+
+  it('keeps the Sessions column available with the Settings sidebar disabled', async () => {
+    storage.getState().applyLocalSettings({ settingsNavSidebarEnabled: false }, { source: 'ui' });
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    const screen = await renderScreen(<SidebarNavigator />);
+    expect(columnPresented(screen.tree)).toBe(true);
+    expect(widthOf(getSidebar(screen.tree))).toBe(320);
   });
 
   it('keeps public setup routes free of sidebar chrome', async () => {

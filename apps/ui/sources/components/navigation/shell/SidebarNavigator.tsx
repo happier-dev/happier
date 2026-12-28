@@ -255,7 +255,6 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const expoPathname = workspaceWorkflowEditor === null ? usePathname() : null;
     const workflowEditor = (workspaceWorkflowEditor ?? selectWorkflowEditor(expoPathname)) === true
         && catalog.some((destination) => destination.id === 'workflows');
-    const column = workflowEditor ? builtinAppShellColumn('workflows') : location.column;
     const resolvePeekColumn = React.useCallback((destinationId: string): AppShellShownColumn | null => {
         const destination = catalog.find((candidate) => candidate.id === destinationId);
         return destination ? resolveAppRailEntryColumn(destination) : null;
@@ -319,6 +318,12 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const navigationRowsOffer = React.useMemo<HappierColumnOffer<React.ReactNode> | null>(() => presentation === 'sidebarTop'
         ? { value: <SidebarNavigationLead store={navigationModelStore} position={navigationScrollPosition} />, claim: claimNavigationRows } : null,
     [claimNavigationRows, navigationModelStore, presentation]);
+    const settingsNavSidebarEnabled = useLocalSetting('settingsNavSidebarEnabled');
+    const destinationColumn = workflowEditor ? builtinAppShellColumn('workflows') : location.column;
+    const column: AppShellColumnModel = destinationColumn.kind === 'builtin'
+        && destinationColumn.id === 'settings' && settingsNavSidebarEnabled === false
+        ? { kind: 'none' }
+        : destinationColumn;
     const navigationColumn = !railShown && column.kind === 'none' ? SESSIONS_COLUMN : column;
     const [dragSidebarWidthPx, setDragSidebarWidthPx] = React.useState<number | null>(null);
     const [sidebarCollapseArmed, setSidebarCollapseArmed] = React.useState(false);
