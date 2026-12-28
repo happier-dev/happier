@@ -2,6 +2,7 @@ import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { listConnectedAccountSecretCredentialKeysV1, projectConnectedAccountLendableMaterialV1,
   resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
@@ -160,7 +161,7 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
     }
   });
 
-  it.each(['connected', 'vendor-refused', 'launch-failed', 'launch-threw'] as const)(
+  it.each(['connected', 'vendor-refused', 'tool-unavailable', 'launch-failed', 'launch-threw'] as const)(
     'keeps the Agentic API key inside the login boundary when %s',
     async scenario => {
       const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
@@ -171,6 +172,10 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
         const mode = runtime?.authentication.modes['api-key'];
         if (mode?.kind !== 'manual') throw new Error('Expected the Agentic API key mode');
         const key = 'synthetic-agentic-key-never-observable';
+        const missingTool = new PluginError({
+          code: 'plugin_exec_system_tool_unavailable',
+          message: "System tool 'coderabbit-cli' is unavailable. Install it on this Machine and make it executable on the daemon PATH.",
+        });
         const auth = JSON.stringify({ type: 'api_key', apiKey: key, region: 'eu' });
         const values = new Map<string, string>();
         const credentials: ConnectedAccountCredentialStore = {
@@ -194,6 +199,7 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
             const login = args.includes('login');
             const echo = login ? `Vendor echo: ${args.join(' ')}` : '{"type":"status","phase":"auth","authenticated":true}';
             if (options?.outputDelivery === 'invocation') observedOutput.push(echo);
+            if (login && scenario === 'tool-unavailable') throw missingTool;
             if (login && scenario === 'launch-threw') throw new Error(echo);
             if (login && scenario === 'launch-failed') return {
               termination: { observed: { kind: 'failed', diagnostic: { code: 'plugin_exec_spawn_failed', message: echo, details: { command: echo } } } },
@@ -213,7 +219,10 @@ describe('CodeRabbit vendor-owned manual login and selected native home', () => 
           logs: [...logs.flatMap(log => log.mock.calls), ...hostLog.mock.calls] })).not.toContain(key);
         await expect(readFile(join(home, '.coderabbit/auth.json'))).rejects.toMatchObject({ code: 'ENOENT' });
         if (scenario !== 'connected') {
-          expect(result.status).toBe('unavailable');
+          expect(result).toMatchObject({ status: 'unavailable', diagnostic: scenario === 'tool-unavailable'
+            ? { code: missingTool.code, message: missingTool.message }
+            : { code: 'coderabbit_api_key_login_failed' },
+          });
           expect(values.size).toBe(0);
           return;
         }
