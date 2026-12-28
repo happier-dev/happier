@@ -118,9 +118,9 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
   }
   const { http, logger, connectedAccounts } = context.services;
   const { purpose } = CURSOR_CLOUD_SESSION_PURPOSE;
-  const namedAccount = request.connectedAccounts?.some(selection => selection.purpose === purpose);
+  const namedAccount = request.connectedAccounts?.find(selection => selection.purpose === purpose)?.account;
   const { inputFiles, modes, observesTurnUsage } = context.session.services;
-  const cloudHttp = createCursorCloudHttp(http);
+  const cloudHttp = clientForAccount(namedAccount);
   const turn = createCloudTurnRuntime(request, context.signal, observesTurnUsage ? 'supported' : 'unsupported', { inputFiles });
   const { emit, stamp } = turn;
   const { explicitTurnCancellationSupported: _, ...runtime } = turn.runtime;
@@ -143,16 +143,32 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
     },
   });
 
-  async function acquirePoolCredential(signal: AbortSignal): Promise<PoolCredential | undefined> {
+  function clientForAccount(account?: ConnectedAccountRef, pool = false) {
+    return createCursorCloudHttp(http, {
+      ...(pool ? {} : { namedAccount: true }),
+      async authorization(requestSignal) {
+        try {
+          const material = await connectedAccounts.materialize(purpose,
+            { kind: 'httpHeaders', origin: CURSOR_CLOUD_ORIGIN, headerNames: ['authorization'] },
+            { ...(account ? { expectedAccount: account } : {}), signal: requestSignal });
+          const authorization = material.kind === 'httpHeaders' ? Object.entries(material.headers).find(([name]) => name.toLowerCase() === 'authorization')?.[1] : undefined;
+          if (!authorization) throw new PluginError({ code: 'credential_unavailable' });
+          return authorization;
+        } catch (error) {
+          throw new PluginError({
+            ...(isPluginError(error) ? error.data : { code: 'credential_unavailable' }),
+            effectAttempted: false,
+          }, { cause: error });
+        }
+      },
+    });
+  }
+
+  async function selectPoolCredential(signal: AbortSignal): Promise<PoolCredential | undefined> {
     if (namedAccount || !context.session.services.auth) return;
     const binding = await connectedAccounts.getBinding(purpose, { signal });
     if (binding?.target.kind !== 'group') return;
-    const material = await connectedAccounts.materialize(purpose,
-      { kind: 'httpHeaders', origin: CURSOR_CLOUD_ORIGIN, headerNames: ['authorization'] },
-      { expectedAccount: binding.account, signal });
-    const authorization = material.kind === 'httpHeaders' ? material.headers.authorization : undefined;
-    if (!authorization) throw new PluginError({ code: 'credential_unavailable', effectAttempted: false });
-    return { account: binding.account, client: createCursorCloudHttp(http, authorization) };
+    return { account: binding.account, client: clientForAccount(binding.account, true) };
   }
 
   async function leaveRefusedKey(credential: PoolCredential | undefined, details: unknown, signal: AbortSignal, whileReading?: true) {
@@ -274,7 +290,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       try {
         signal.throwIfAborted();
         if (modelChanged || optionsChanged) {
-          if (id !== null) credential = await acquirePoolCredential(signal);
+          if (id !== null) credential = await selectPoolCredential(signal);
           const issue = await checkModel(id, params, signal, credential?.client);
           if (issue) return { status: 'rejected', diagnostic: issue };
         }
@@ -297,7 +313,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       if (run.ended) return { status: 'notRunning' };
       const unconfirmed = problem('cursor_cloud_cancel_unconfirmed', 'Cursor Cloud did not confirm the Stop request. Check the run in Cursor.');
       try {
-        const credential = await acquirePoolCredential(signal);
+        const credential = await selectPoolCredential(signal);
         const client = credential?.client ?? cloudHttp;
         const response = await client.request('POST', run.path + '/cancel', signal);
         if (response.status === 409) {
@@ -340,7 +356,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       if (!target) return nothingNew;
       let credential: PoolCredential | undefined;
       try {
-        credential = await acquirePoolCredential(signal);
+        credential = await selectPoolCredential(signal);
         const end = await readRunEnd(target, signal, credential);
         turn.readingAnswered();
         if (run) {
@@ -393,7 +409,7 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
       let accepted = false;
       let credential: PoolCredential | undefined;
       try {
-        credential = await acquirePoolCredential(signal);
+        credential = await selectPoolCredential(signal);
         const client = credential?.client ?? cloudHttp;
         if (!selection.admitted) {
           try {
@@ -460,12 +476,13 @@ export function openCursorCloudSession(request: AgentSessionOpenRequest, context
           const before = cursor;
           let response;
           try {
-            const auth = client.authentication('GET');
+            const streamSignal = AbortSignal.any([signal, stream.signal]);
+            const auth = await client.authentication('GET', streamSignal);
             response = await http.requestStream({
               url: CURSOR_CLOUD_ORIGIN + observed.path + '/stream', method: 'GET', redirect: 'error',
               ...auth,
               headers: { Accept: 'text/event-stream', ...(before ? { 'Last-Event-ID': before } : {}), ...auth.headers },
-            }, { signal: AbortSignal.any([signal, stream.signal]) });
+            }, { signal: streamSignal });
             if (response.status !== 200) {
               await leaveRefusedKey(credential, { httpStatus: response.status }, signal, true);
               break;

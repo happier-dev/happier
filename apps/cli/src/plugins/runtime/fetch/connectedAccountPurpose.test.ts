@@ -46,6 +46,8 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
     const account = { service, accountId: 'recorded-linker' };
     const origin = cursor ? CURSOR_CLOUD_ORIGIN
         : scenario === 'cloudflare-expiry' ? 'https://api.cloudflare.com' : 'https://api.example.test';
+    const replacementSecret = 'replacement-cursor-boundary-key';
+    let replacementSaved = false;
     const secret = 'private-"credential\\value';
     const revision = 'csr_abcdefghijklmnopqrstuv';
     const profile: QualifiedConnectedAccountProfileV4 = { ref: account, status: 'connected',
@@ -94,7 +96,7 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
                     },
                 );
             }
-            return { kind: 'httpHeaders', headers: { authorization: `Bearer ${secret}` } };
+            return { kind: 'httpHeaders', headers: { authorization: `Bearer ${replacementSaved ? replacementSecret : secret}` } };
         }, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
         subscribeInvalidations(listener) {
             invalidations.add(listener);
@@ -130,15 +132,24 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
         const scheduledResponses: number[] = [];
         const automaticReads: number[] = [];
         const submissions: { path: string; authorization: string | null }[] = [];
+        const replacementRequests: { path: string; usesReplacement: boolean }[] = [];
+        let recoveredAfterReopen = false;
         const adapter = createFetchPluginHttpRuntime(async (url, init) => {
             const path = new URL(url).pathname;
+            if (replacementSaved) {
+                replacementRequests.push({ path, usesReplacement: new Headers(init?.headers).get('authorization') === `Bearer ${replacementSecret}` });
+                if (path === followUpPath + '/run-two/cancel') return Response.json({ id: 'run-two' }, { status: 202 });
+                if (path === followUpPath + '/run-two') return Response.json({
+                    id: 'run-two', agentId, ...(recoveredAfterReopen ? { status: 'FINISHED', result: 'Reply after reopening' } : { status: 'RUNNING' }),
+                });
+            }
             if (init?.method === 'POST') {
                 submissions.push({ path, authorization: new Headers(init.headers).get('authorization') });
                 if (path === refusedPath) {
                     if (lost) throw new TypeError('Connection lost after dispatch');
                     return Response.json({ error: { code: 'invalid_api_key' } }, { status: 401 });
                 }
-                return Response.json({ agent: { id: agentId }, run: { id: 'run-one', agentId, status: 'CREATING' } });
+                return Response.json({ agent: { id: agentId }, run: { id: replacementSaved ? 'run-two' : 'run-one', agentId, status: 'CREATING' } });
             }
             if (path === '/v1/environments/saved-one') return Response.json({ id: 'saved-one', name: 'Named environment' });
             if (readsCursor && path === followUpPath + '/run-one') {
@@ -158,9 +169,11 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
             throw new Error(`Unexpected Cursor Cloud request ${path}`);
         });
         const unavailable = createUnavailablePluginServices();
+        const connectedAccounts = createStablePluginConnectedAccountsHost(owner).bind(seed, serviceBinding.connectedAccountScopes ?? []);
         const localServices = { ...unavailable,
-            availability: (id: Parameters<typeof unavailable.availability>[0]) => id === 'http'
+            availability: (id: Parameters<typeof unavailable.availability>[0]) => id === 'http' || id === 'connectedAccounts'
                 ? { status: 'available' as const } : unavailable.availability(id),
+            connectedAccounts,
             http: createStablePluginHttpHost({ adapter, purposeHost: host }).bind(seed, serviceBinding) };
         const agent = PluginAgentContributionV2Schema.parse(cursorManifest.contributes.agents?.find(agent => agent.id === consumer.localId));
         const runSession = async (services: typeof localServices) => {
@@ -213,6 +226,35 @@ it.each(['owner', 'origin', 'method', 'stream-withdrawal', 'stream-materializati
                                 turn.abort();
                                 await follow;
                             }
+
+                            replacementSaved = true;
+                            await expect(send('second')).resolves.toEqual({ status: 'admitted' });
+                            await expect(session.cancel({ turnId: 'second', reason: 'user' })).resolves.toMatchObject({
+                                status: 'requested', providerStopAccepted: true,
+                            });
+                            await session.dispose();
+                            recoveredAfterReopen = true;
+                            const reopened = await runtime.sessions.open({ kind: 'resume', sessionId: 'session', cwd: '/fixture',
+                                providerSessionId: agentId, runtimeDescriptorV1: runtime.sessions.resolveCloudSourceDescriptor({
+                                    kind: 'resume', providerSessionId: agentId,
+                                })!, connectedAccounts: [{ purpose: purpose.purpose, account }],
+                            }, fixture.context);
+                            try {
+                                if (!reopened.readCloudTranscript) throw new Error('Expected a Cursor cloud transcript reader');
+                                await expect(reopened.readCloudTranscript({ after: null, signal: seed.signal,
+                                    retainedTurn: { turnId: 'second', agentTurnId: 'run-two' },
+                                })).resolves.toMatchObject({ status: 'replay', events: expect.arrayContaining([
+                                    expect.objectContaining({ text: 'Reply after reopening' }),
+                                ]) });
+                            } finally { await reopened.dispose(); }
+                            expect(submissions.map(({ path }) => path)).toEqual([firstPath, followUpPath]);
+                            expect(replacementRequests).toEqual(expect.arrayContaining([
+                                { path: followUpPath, usesReplacement: true },
+                                { path: followUpPath + '/run-two/stream', usesReplacement: true },
+                                { path: followUpPath + '/run-two/cancel', usesReplacement: true },
+                                { path: followUpPath + '/run-two', usesReplacement: true },
+                            ]));
+                            expect(replacementRequests.every(request => request.usesReplacement)).toBe(true);
                             return;
                         }
 

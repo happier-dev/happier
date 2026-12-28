@@ -44,6 +44,8 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const requestKeys: (string | undefined)[] = [];
     let currentAccount: ConnectedAccountRef = { service: CURSOR_CLOUD_ACCOUNT_SERVICE, accountId: 'first' };
     const movePool = () => { currentAccount = { service: CURSOR_CLOUD_ACCOUNT_SERVICE, accountId: 'second' }; };
+    let replacementKey: string | undefined;
+    const savePoolKey = (key: string) => { replacementKey = key; };
     const cursors: (string | null)[] = [];
     let releaseFirstStream = () => {};
     const firstChunkObserved = new Promise<void>(resolve => { releaseFirstStream = resolve; });
@@ -52,6 +54,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     let finishCancelStream = () => {};
     const cancelStreamFinished = new Promise<void>(resolve => { finishCancelStream = resolve; });
     const streamWaiting = Promise.withResolvers<void>();
+    const firstRunUsage = Promise.withResolvers<void>();
     const cancelPath = '/v1/agents/' + agentId + '/runs/run-one/cancel';
     /** What Cursor answers about the run whose stream ended early. */
     const vendorRun: { status: string; result?: string; cancelConflict?: boolean; otherAccountStatus?: 403 | 404; refusal?: { status: number; headers: Record<string, string>; code?: string } } = { status: 'RUNNING' };
@@ -192,11 +195,12 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const open = (reopen: boolean) => runtime.sessions.open({
       ...(reopen ? { kind: 'resume', providerSessionId: agentId } : { kind: 'create' }),
       sessionId: 'session', cwd: '/fixture',
+      ...(pool ? {} : { connectedAccounts: [{ purpose: 'cloud-session', account: currentAccount }] }),
       runtimeDescriptorV1: reopen ? runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: agentId }) : descriptor!,
       configuration,
     }, {
       signal,
-      services: { http, ...(pool ? { connectedAccounts: {
+      services: { http, connectedAccounts: {
         async getBinding(purpose: string) {
           return { purpose, service: CURSOR_CLOUD_ACCOUNT_SERVICE, account: currentAccount,
             target: { kind: 'group', displayName: 'Pool' }, credentialRevision: 'test-revision',
@@ -204,9 +208,9 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
         },
         async materialize(_purpose: string, _request: unknown, options: { expectedAccount: ConnectedAccountRef }) {
           expect(options.expectedAccount).toEqual(currentAccount);
-          return { kind: 'httpHeaders', headers: { authorization: currentAccount.accountId } };
+          return { kind: 'httpHeaders', headers: { authorization: replacementKey ?? currentAccount.accountId } };
         },
-      } } : {}) },
+      } },
       session: { id: 'session', services: { modes, inputFiles, observesTurnUsage: true, ...(pool ? { auth: { services: {
         async refreshRuntimeAuth({ classification }: { classification: { profileId: string; kind: string } }) {
           refusedAccounts.push(classification.profileId);
@@ -221,13 +225,14 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       events.push(event);
       if (event.kind === 'message-delta') releaseFirstStream();
       if (event.kind === 'turn-start') observeRun();
+      if (event.kind === 'usage-observed' && event.turnId === 'first') firstRunUsage.resolve();
     });
     expect(calls).toEqual([]);
 
     const send = (turnId: string, text: string, structuredInput?: AgentSessionSendRequest['input']['structuredInput']) => session.send({
       inputIds: [turnId], input: { text, ...(structuredInput === undefined ? {} : { structuredInput }) }, delivery: { kind: 'newTurn', turnId },
     });
-    return { session, reopen: () => open(true), calls, submissions, acceptedPrompts, refusedAccounts, accountRefusals, requestKeys, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, streamWaiting: streamWaiting.promise, cancelPath, observedModes, vendorRun, movePool };
+    return { session, reopen: () => open(true), calls, submissions, acceptedPrompts, refusedAccounts, accountRefusals, requestKeys, cursors, events, send, signal, http, firstRunObserved, finishCancelStream, streamWaiting: streamWaiting.promise, firstRunUsage: firstRunUsage.promise, cancelPath, observedModes, vendorRun, movePool, savePoolKey };
   }
 
   it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
@@ -347,6 +352,33 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       lifetime.abort();
       await following;
       vi.useRealTimers();
+      await session.dispose();
+    }
+  });
+
+  it('reads with the saved key for the same pool member after a stream closes', async () => {
+    const { session, calls, events, requestKeys, send, vendorRun, savePoolKey, streamWaiting, firstRunUsage, finishCancelStream } =
+      await openFixture('held-stream', { pool: true });
+    const sending = send('first', 'Prompt');
+    try {
+      await streamWaiting;
+      expect(requestKeys).toEqual(['first', 'first', 'first']);
+      savePoolKey('first-replacement');
+      const readStart = requestKeys.length;
+      vendorRun.status = 'FINISHED';
+      vendorRun.result = 'Reply recovered with the saved key';
+      finishCancelStream();
+      await expect(sending).resolves.toEqual({ status: 'admitted' });
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'transcript-message-committed', text: vendorRun.result }));
+      await firstRunUsage;
+      expect(calls.slice(readStart)).toContainEqual(['GET', '/v1/agents/' + agentId + '/usage?runId=run-one', undefined]);
+      expect(calls.slice(readStart)).toContainEqual(['GET', '/v1/agents/' + agentId + '/runs/run-one', undefined]);
+      expect(calls.slice(readStart)).toContainEqual(['stream', '/v1/agents/' + agentId + '/runs/run-one/stream', 'partial']);
+      expect(requestKeys.slice(readStart).every(key => key === 'first-replacement')).toBe(true);
+      expect(calls.filter(([method]) => method === 'POST')).toHaveLength(1);
+    } finally {
+      finishCancelStream();
+      await sending;
       await session.dispose();
     }
   });
@@ -572,9 +604,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   });
 
   it('resumes a run with its opaque cursor and continues on the same Agent without submitting twice', async () => {
-    const { session, calls, submissions, events, send } = await openFixture('success');
+    const { session, calls, submissions, events, send, firstRunUsage } = await openFixture('success');
     await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
     await expect(send('second', 'Continue here')).resolves.toEqual({ status: 'admitted' });
+    await firstRunUsage;
     expect(calls).toEqual([
       ['GET', '/v1/environments/saved-one', undefined],
       ['POST', '/v1/agents', { prompt: { text: 'Start here' }, env: { type: 'cloud', name: 'Named environment' } }],
@@ -618,7 +651,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
   it.each([
     ['FINISHED', 'turn-complete'], ['CANCELLED', 'turn-cancelled'], ['ERROR', 'turn-failed'],
   ] as const)('keeps a run open after its stream went quiet and ends it with its own status (%s)', async (status, terminal) => {
-    const { session, events, send, signal, vendorRun, calls } = await openFixture('unfinished');
+    const { session, events, send, signal, vendorRun, calls, firstRunUsage } = await openFixture('unfinished');
     const ends = () => events.filter(event => event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled');
     try {
       await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });
@@ -644,6 +677,7 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
       cloudProviderConformance.terminal(events, 'first', terminal);
       expect(events.filter(event => event.kind === 'transcript-message-committed' && event.messageId === 'run-one'))
         .toMatchObject([{ turnId: 'first', text: 'The answer after the quiet time' }]);
+      await firstRunUsage;
       expect(events.filter(event => event.kind === 'usage-observed')).toMatchObject([{ turnId: 'first' }]);
       expect(calls.filter(([method, path]) => method === 'GET' && path.endsWith('/runs/run-one'))).toHaveLength(5);
     } finally {
