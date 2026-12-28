@@ -1456,6 +1456,15 @@ export async function startDaemon(
           'startup_retirement_incomplete:exit_cleanup_incomplete',
       }),
       drainBackgroundServerWork: async () => {
+        // Drain admitted usage and quota writes while the Account contexts and Home transport still work.
+        const persistenceGraceMs = 2_000;
+        const persistenceDrains = await Promise.allSettled([
+          readConnectedServiceQuotaRuntime()?.flushInBandQuotaPersistence(persistenceGraceMs),
+          flushProviderAccountUsagePersistence(persistenceGraceMs),
+        ]);
+        for (const result of persistenceDrains) {
+          if (result.status === 'rejected') logger.debug('[DAEMON RUN] Usage persistence drain failed during shutdown (best-effort)', result.reason);
+        }
         homeTransportCancellation.abort();
         await shutdownProviderAccountSettings();
         releaseAcpCatalogHydrationObserver?.();
@@ -1500,7 +1509,6 @@ export async function startDaemon(
         teamCredentialDirectMaterialAccountChangeCleanup?.();
         teamCredentialDirectMaterialAccountChangeCleanup = null;
         serverFeaturesSnapshotRefreshLoop.stop();
-        await readConnectedServiceQuotaRuntime()?.flushInBandQuotaPersistence(2_000);
         await daemonServerWorkScheduler?.flushAll(2_000);
       },
       disposePluginRuntimeRegistry: async () => await disposePluginRuntimeRegistry(),
