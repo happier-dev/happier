@@ -609,6 +609,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const [chosenPageId, setPageId] = useState(work.roots[0] ?? '');
   // A page that is gone (or a fresh work's first page) falls back to the work's first page.
   const pageId = work.nodes[chosenPageId] ? chosenPageId : (work.roots[0] ?? '');
+  const pageForFrame = useCallback((frameId: string) => work.roots.find(page => frameIdsUnder(work, page).includes(frameId)), [work]);
   const canvasCommands = useRef<CanvasCommands>(NO_COMMANDS);
   // Frame and Text presses: assigned once `select` exists below, read when a press arrives.
   const createFrame = useRef<() => void>(() => undefined);
@@ -809,6 +810,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const agentEdit = currentUiContext?.agentEdit;
   const proposalBasis = currentUiContext?.proposalBasis;
   const proposalTarget = currentUiContext?.proposalTarget;
+  const proposalFrameId = proposalTarget?.frameId;
+  const proposalPageId = useMemo(() => proposalFrameId ? pageForFrame(proposalFrameId) ?? null : null, [pageForFrame, proposalFrameId]);
   const proposalParent = currentUiContext?.proposalParent;
   const proposalGuidance = currentUiContext?.proposalGuidance;
   const contextFrame = navFrameId ? work.frames[navFrameId] : undefined;
@@ -845,15 +848,24 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         ...(contextRound ? { round: contextRound } : {}),
         ...(proposalParent ? { parentMessageRef: proposalParent } : {}) } },
     });
+    const detail = proposalTarget ? {
+      ...contextDetail,
+      pageId: proposalPageId,
+      frameId: proposalTarget.frameId,
+      viewportId: proposalTarget.viewportId ?? null,
+      modeId: proposalTarget.modeId ?? null,
+      selection: [proposalTarget.nodeId],
+      expectedFrameRevision: proposalTarget.frameRevision,
+    } : contextDetail;
     return {
       recordRef: { kind: DESIGN_WORK_CONTEXT_KIND, id: contextRecordId },
       entity: { kind: DESIGN_WORK_CONTEXT_KIND, label: props.title.trim() || say('plugin.design.name', 'Design'), reference: contextWorkRef },
-      detail: proposalGuidance ? { ...contextDetail, guidance: proposalGuidance } : contextDetail,
+      detail: proposalGuidance ? { ...detail, guidance: proposalGuidance } : detail,
       ...(commands.length ? { commands } : {}),
       ...(agentEdit ? { agentEdit } : {}),
     };
   }, [agentEdit, contextRecordId, contextWorkRef, contextDetail, contextFrame, contextRound, editBasis, proposalBasis, proposalTarget, proposalParent, proposalGuidance, frameRevision,
-    navFrameId, props.title, selection]);
+    navFrameId, proposalPageId, props.title, selection]);
   usePublishCurrentUiContext(currentUiContext?.hostApi, enrichment);
   const editWithAgent = props.onEditWithAgent ? () => props.onEditWithAgent?.(contextDetail) : undefined;
   const pageMachine = props.pageMachine;
@@ -1490,7 +1502,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const comments = showComments ? (props.comments ?? []) : [];
   const proposalThread = reviewing && comments.find(candidate => candidate.id === reviewing.ref.discussion.discussionId);
   const viewPageOf = (frameId: string) => {
-    const ownerPage = work.roots.find(page => frameIdsUnder(work, page).includes(frameId));
+    const ownerPage = pageForFrame(frameId);
     if (ownerPage && ownerPage !== pageId) viewPage(ownerPage);
   };
   const openCommentThread = ({ id, frameId, nodeId }: DesignCommentThread) => {

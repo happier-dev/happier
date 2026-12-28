@@ -312,37 +312,45 @@ it.each(['renamed', 'redrawn'] as const)('reviews a proposal that arrives after 
     expect(home.rows.get(ref.artifactId)!.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Shorter' });
 });
 
-it('asks for a second proposal on the reviewed frame and layer, independent of the selected frame', async () => {
+it.each(['card', 'copy'])('describes the reviewed frame and layer %s when asking for a second proposal', async nodeId => {
     const home = await createDesignMixFixture({ proposalSessionId: session.sessionId });
     onTestFinished(home.dispose);
     const drawing = work('First frame', pinned('destination'));
     const otherFrame = 'reviewed-frame';
-    const other = work('Second frame', { ...pinned('destination'), frameId: otherFrame });
+    const other = work('Second frame', { ...pinned('destination'), frameId: otherFrame, frameRevision: 7 });
     drawing.roots.push(otherFrame);
     drawing.nodes[otherFrame] = other.nodes[otherFrame]!;
     drawing.frames[otherFrame] = other.frames[otherFrame]!;
     home.rows.set(ref.artifactId, drawing);
-    const reviewed = { ...target(), frameId: otherFrame };
+    const reviewed = { ...target(), frameId: otherFrame, nodeId, frameRevision: 7 };
     const opening = await home.invoke(DESIGN_ACTION_IDS.proposalsCreate, { ...change('First idea'), target: reviewed } as Invocation) as { firstMessage: { messageRef: ProposalRef } };
     const executeAction = homeActions(home);
     const publish = vi.fn<NonNullable<PluginUiHostApi['publishCurrentUiContext']>>();
     let notify!: (event: MountedAction) => void;
     const view = surface();
-    await act(async () => { view.detach = mountDesignEditor({
-        element: view.element, signal: view.signal, serverId: ref.serverId, chrome: 'studio', canEdit: true, onStatus: vi.fn(), executeAction,
-        opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: home.rows.get(ref.artifactId)! },
-        reopen: async () => ({ artifactId: ref.artifactId, revision: home.revisions.get(ref.artifactId)!, title: 'Plans', work: home.rows.get(ref.artifactId)! }),
-        initialProposalRef: opening.firstMessage.messageRef,
-        editorOptions: { initialSelection: { frameId, layerId: 'card' } },
-        hostApi: { openSideChat: vi.fn(async () => {}), publishCurrentUiContext: publish,
-            watchCurrentUiAction: async listener => { notify = listener; return { dispose() {} }; } },
-    }); });
+    await act(() => mountDesignPageFixture({
+        surface: { mount: { kind: 'page' }, target: { kind: 'app' },
+            accountScope: { serverId: ref.serverId, accountId: 'requester' } },
+        subPath: `work/${ref.artifactId}`, signal: view.signal, launchInput: { proposal: opening.firstMessage.messageRef },
+        hostApi: { executeAction, openSideChat: vi.fn(async () => {}), publishCurrentUiContext: publish,
+            watchCurrentUiAction: async (listener: typeof notify) => { notify = listener; return { dispose() {} }; } },
+    }));
+    expect(view.review()).toContain('Why First idea');
+    await act(async () => view.element.querySelector<HTMLButtonElement>('[aria-label="Close review"]')!.click());
+    const firstFrame = view.element.querySelector<HTMLElement>('[role="treeitem"]');
+    expect(firstFrame?.textContent).toContain('Main');
+    await act(async () => firstFrame!.click());
+    expect(publish.mock.lastCall?.[0]?.detail).toMatchObject({ frameId, selection: ['card'], expectedFrameRevision: frameRevision });
+    await act(async () => view.chip()!.click());
     const offered = () => publish.mock.lastCall?.[0]?.commands?.map(({ command }) => command.kind === 'executeAction' ? command : undefined);
     expect(offered()?.map(command => command?.action)).toEqual([DESIGN_ACTION_IDS.edit]);
     await view.askAgain('Make it shorter.');
     expect(home.sends).toHaveLength(1);
     expect(offered()?.map(command => command?.action)).toEqual([DESIGN_ACTION_IDS.proposalsCreate]);
 
+    expect.soft(publish.mock.lastCall?.[0]?.detail).toMatchObject({
+        pageId: otherFrame, frameId: otherFrame, selection: [nodeId], expectedFrameRevision: 7,
+    });
     expect(offered()?.[0]?.input).toMatchObject({ target: reviewed, parentMessageRef: opening.firstMessage.messageRef });
     const reads = () => executeAction.mock.calls.filter(([id]) => id === 'discussion.read' || id === 'discussion.list').length;
     const before = reads();
