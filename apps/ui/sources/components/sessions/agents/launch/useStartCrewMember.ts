@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { projectSessionSpawnNewRefusalFailureV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { readSessionStartOwnAccountRecoveryV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -16,6 +17,7 @@ import { readSessionSpawnNewFailure, resolveSessionSpawnNewActionFailureMessage,
     resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { executeSessionSpawnNewAction, type SessionSpawnNewActionResult, type StrictSessionSpawnNewInput } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { t } from '@/text';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 /**
@@ -51,21 +53,31 @@ export function useStartCrewMember(sessionId: string, serverId: string | null): 
                 }, { surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId, actionRequestId: creationKey, signal }, executor),
             });
         } catch (error) {
-            if (!dismissed) Modal.alert(t('newSession.failedToStart'), resolveActionExecutionFailureMessage(error, t('common.requestFailed')) ?? undefined);
+            if (!dismissed) Modal.alert(t('session.startFailure.title'), resolveActionExecutionFailureMessage(error, t('common.requestFailed')) ?? undefined);
             return;
         }
         if (result.ok ? result.result.type !== 'pending' : readSessionSpawnNewFailure(result) !== null) creationKeys.current.delete(crewRowId);
         if (dismissed) return;
         if (!result.ok) {
-            const message = resolveSessionSpawnNewActionFailureMessage(result);
+            const message = resolveSessionSpawnNewActionFailureMessage(result, 'details');
             const ownAccountPurpose = readSessionStartOwnAccountRecoveryV1(result.details);
-            if (!ownAccountPurpose) return Modal.alert(t('newSession.failedToStart'), message);
-            if (!await Modal.confirm(t('newSession.failedToStart'), message, { confirmText: t('newSession.startAs.useOwnAccount') })) return;
+            if (!ownAccountPurpose) return alertActionFailure({ title: t('session.startFailure.title'), reason: message, code: result.errorCode,
+                requestId: result.requestId, failureCause: result.failureCause, context: readSafeFailureDetails(result.details) });
+            if (!await Modal.confirm(t('session.startFailure.title'), message, { confirmText: t('newSession.startAs.useOwnAccount') })) return;
             // Refused before anything was created, so the start on another account is a new one.
             creationKeys.current.delete(crewRowId);
             return start(crewRowId, ownAccountPurpose);
         }
-        if (result.result.type !== 'success') return Modal.alert(t('newSession.failedToStart'), resolveSessionSpawnNewResultFailureMessage(result.result));
+        if (result.result.type === 'pending') {
+            return alertActionFailure({ title: t('newSession.launchStillPendingTitle'),
+                reason: resolveSessionSpawnNewResultFailureMessage(result.result, undefined, 'details'), code: 'pending' });
+        }
+        if (result.result.type === 'error') {
+            const failure = projectSessionSpawnNewRefusalFailureV1(result.result);
+            return alertActionFailure({ title: t('session.startFailure.title'),
+                reason: resolveSessionSpawnNewResultFailureMessage(result.result, undefined, 'details'),
+                code: failure.errorCode, failureCause: failure.failureCause });
+        }
         // It waits for its first message, so it opens, unless the person already went elsewhere.
         if (open.current && binding.isCurrent()) router.push(buildScopedSessionRouteHref({ sessionId: result.result.sessionId, serverId: scope.serverId }) as never);
     });

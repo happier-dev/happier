@@ -24,6 +24,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { storage } from '@/sync/domains/state/storageStore';
+import { t } from '@/text';
 
 import { useStartCrewMember } from './useStartCrewMember';
 
@@ -92,4 +93,18 @@ it.each([
     expect(input).toMatchObject({ crewRowId: 'review', manager: { sessionId: 'lead' } });
     expect(input).not.toHaveProperty('executionTarget');
     expect(input).not.toHaveProperty('directory');
+});
+
+it.each(['refused by its computer', 'refused as an Action'])('says first which setting is missing when a row is %s', async way => {
+    const missing = { type: 'error', code: 'spawn_failed', retryable: false, providerError: { v: 1, code: 'provider_secret_missing',
+        retryable: false, action: 'add_secret', sourceProfileId: 'preset', savedSecretReason: 'reference_missing',
+        missingPresetSecret: { presetName: 'Payments', requirementName: 'PAYMENTS_TOKEN' } } };
+    seams.execute.mockResolvedValueOnce(way === 'refused by its computer' ? { ok: true, result: missing }
+        : { ok: false, errorCode: 'provider_secret_missing', error: 'provider_secret_missing', effectAttempted: false, details: missing });
+    await startRow();
+    const [title, reason, buttons] = seams.alert.mock.calls[0]!;
+    expect(title).toBe(t('session.startFailure.title'));
+    expect(reason).toBe(t('newSession.startPresetSecretMissing', { presetName: 'Payments', requirementName: 'PAYMENTS_TOKEN' }));
+    // The request reference stands behind Technical details, not in the sentence.
+    expect(buttons.map((button: { text: string }) => button.text)).toContain(t('approvals.technicalDetails'));
 });

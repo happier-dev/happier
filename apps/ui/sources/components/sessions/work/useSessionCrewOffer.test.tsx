@@ -522,7 +522,9 @@ describe('starting an agent of this list that nobody started', () => {
         });
         await pressBuilder(serverId);
         await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledTimes(1), { timeout: 20_000 });
-        expect(modal.alert.mock.calls[0]![1]).toContain(state === 'offline' ? 'target_unavailable' : 'machine_unavailable');
+        const buttons = modal.alert.mock.calls[0]![2] as readonly { text: string; onPress?: () => void }[];
+        await act(async () => buttons.find(button => button.text === t('approvals.technicalDetails'))!.onPress!());
+        expect(modal.alert.mock.calls[1]![1]).toContain(state === 'offline' ? 'target_unavailable' : 'machine_unavailable');
         expect([births, creations(), navigation.push.mock.calls]).toEqual([[], [], []]);
     });
 
