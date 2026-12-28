@@ -193,8 +193,8 @@ function McpOAuthConsentReview(props: Readonly<{ state: Extract<McpOAuthConsentS
         read: typeof readProfileEligibility;
         eligibility: McpOAuthApprovalProfileEligibilityReplyV1 | null;
     }>>();
-    const rowsSignature = limited && profiles.ready && profiles.profileRows.length > 0
-        ? profiles.profileRows.map((row) => `${row.id}:${row.revision.headerVersion}:${row.revision.bodyVersion}`).join('\n')
+    const rowsSignature = limited && profiles.ready
+        ? `profiles:${profiles.profileRows.map((row) => `${row.id}:${row.revision.headerVersion}:${row.revision.bodyVersion}`).join('\n')}`
         : null;
     // Reuse the parallel check started on open once the first ready catalog arrives; re-check if the loaded rows change later.
     const initialSignatureRef = React.useRef<Readonly<{ read: typeof readProfileEligibility; signature: string }> | null>(null);
