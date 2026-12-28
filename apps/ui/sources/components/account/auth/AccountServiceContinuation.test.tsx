@@ -692,6 +692,76 @@ describe('exact invoking-surface continuation', () => {
         }
     });
 
+    it('asks the Home again when Retry is pressed after it came back, instead of refusing on its last known state', async () => {
+        // An App page over plain HTTP: a browser lets no other page reach a Home at an http address.
+        browserRuntime?.restore();
+        browserRuntime = await installBrowserRuntimeForTests({ url: 'http://127.0.0.1:43906' });
+        const { service, home } = fixture;
+        const { peekServerReachabilityState, setServerReachabilityNetworkAllowed, waitForServerReachable } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+        await TokenStorage.accountDirectoryAuthCredentials.set({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId }, { token: fixture.directoryToken });
+        // A Home opened by its address: signed in, its connection details not read yet.
+        const homeUrl = 'http://127.0.0.1:43905';
+        const identity = 'srv_opened_by_address';
+        await adoptHomeProfile({ descriptor: { serverUrl: homeUrl, canonicalServerUrl: homeUrl, homeServerIdentityId: identity }, source: 'manual' });
+        expect(await TokenStorage.setCredentialsForServerUrl(homeUrl, { serverId: identity }, { token: fixture.token })).toBe(true);
+        let away = true;
+        let answerMode!: () => void;
+        const modeHeld = new Promise<void>((resolve) => { answerMode = resolve; });
+        let modeReads = 0;
+        boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+            if (endpoint !== homeUrl) return fixture.request(endpoint, path, init);
+            if (away) throw new TypeError('Failed to fetch');
+            if (path === '/v1/auth/ping' || path === '/health') return Response.json({ ok: true });
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json({
+                    ...createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: identity } } }),
+                    homeConnectionDescriptor: { ...home.connectionDescriptor, homeServerIdentityId: identity,
+                        canonicalServerUrl: homeUrl, endpoints: [{ kind: 'https', url: homeUrl }] },
+                });
+            }
+            if (path === '/v1/account/encryption/currentness') { modeReads += 1; await modeHeld; }
+            return fixture.request(endpoint, path, init);
+        });
+        const input = { service, credentialTokenDigest: accountCredentialTokenDigest,
+            session: new AccountDirectorySession({ endpoint: service.endpointUrl, serverIdentityId: service.serverIdentityId }, { capability: service.capability }),
+            intent: { kind: 'enroll' as const, homeServerIdentityId: identity } };
+        const outcomes: AccountPostAuthResult[] = [];
+        screen = await renderScreen(<AccountServiceContinuation input={input} onBack={() => {}} onResult={(next) => { outcomes.push(next); }}
+            result={{ kind: 'failure', stage: 'material', code: { source: 'home', code: 'transport_unavailable' }, recovery: 'retry_stage',
+                accountCredentialCommitted: true, homeCredentialCommitted: true, targetHomeServerIdentityId: identity }} />);
+        // The innermost control, as a finger reaches it: a button that refuses presses while it works refuses this one too.
+        const press = () => act(async () => {
+            screen!.findAllByTestId('account-service-continuation-failure-action')
+                .filter((node) => typeof node.props.onPress === 'function').at(-1)!.props.onPress();
+        });
+        const nextTryIn = () => (peekServerReachabilityState(homeUrl, fixture.token)?.nextRetryAt ?? 0) - Date.now();
+        // The connection owner has watched this Home since it went away; its next try is now seconds off.
+        setServerReachabilityNetworkAllowed(true);
+        const watch = new AbortController();
+        const watched = waitForServerReachable({ serverUrl: homeUrl, runtimeOrigin: homeUrl, token: fixture.token, signal: watch.signal }).catch(() => undefined);
+        try {
+            await vi.waitFor(() => expect(nextTryIn(), JSON.stringify(peekServerReachabilityState(homeUrl, fixture.token))).toBeGreaterThan(4_000), { timeout: 20_000 });
+            await press();
+            await vi.waitFor(() => expect(outcomes).toMatchObject([{ kind: 'failure', code: { code: 'transport_unavailable' }, recovery: 'retry_stage' }]));
+            outcomes.length = 0;
+
+            away = false;
+            await press();
+            await vi.waitFor(() => expect({ modeReads, outcomes }).toEqual({ modeReads: 1, outcomes: [] }), { timeout: 2_000 });
+            expect(screen.getTextContent()).toContain(t('status.tryingAgain'));
+            await press();
+            expect(modeReads).toBe(1);
+            await act(async () => { answerMode(); });
+            await vi.waitFor(() => expect(outcomes).toEqual([{ kind: 'home_enrolled', homeServerIdentityId: identity }]));
+            // The press made while the attempt ran added no second one, and the person is still signed in.
+            expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: identity })).toMatchObject({ token: fixture.token });
+            await vi.waitFor(() => expect(screen!.getTextContent()).not.toContain(t('status.tryingAgain')));
+        } finally {
+            watch.abort();
+            await watched;
+        }
+    }, 60_000);
+
     it('stops offering Open when the enrolled Home has no saved profile to open', async () => {
         const input = { service: fixture.service,
             credentialTokenDigest: accountCredentialTokenDigest,
