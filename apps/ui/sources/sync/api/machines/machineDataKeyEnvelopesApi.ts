@@ -172,10 +172,12 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
 /** Machine invalidation reuses the existing in-flight pass owner, never a second queue. */
 export function prepareMachineDataKeyEnvelopesDetachedForScope(
     params: Parameters<typeof prepareMachineDataKeyEnvelopesForScope>[0],
+    options?: Parameters<typeof runSessionDataKeyPreparationDetached>[2],
 ): Promise<MachineKeyPreparationResultV1> {
     return runSessionDataKeyPreparationDetached(
         serverAccountScopedResourceKey(params.scope, 'machine-data-key-envelopes', params.machineId),
         () => prepareMachineDataKeyEnvelopesForScope(params),
+        options,
     );
 }
 
