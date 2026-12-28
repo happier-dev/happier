@@ -35,6 +35,10 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/c
 import { requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildCommittedLaunchMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { buildBotMemoryUpkeepInitialTriggerV1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { createUiWorkflowAction } from './workflowActionDeps';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -222,7 +226,8 @@ it.each([
     { mode: 'plain', outcome: 'accepted' }, { mode: 'plain', outcome: 'lost_response' },
     { mode: 'plain', outcome: 'rejoined' }, { mode: 'plain', outcome: 'retired' },
     { mode: 'e2ee', outcome: 'accepted' }, { mode: 'e2ee', outcome: 'unconfirmed_installation' }, { mode: 'e2ee', outcome: 'team' },
-    { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_team' },
+    { mode: 'e2ee', outcome: 'own_root' }, { mode: 'e2ee', outcome: 'own_root_known_folder' },
+    { mode: 'e2ee', outcome: 'own_root_team' },
     { mode: 'e2ee', outcome: 'unrelated_key' },
     { mode: 'e2ee', outcome: 'own_root_current' },
     { mode: 'e2ee', outcome: 'restricted' }, { mode: 'e2ee', outcome: 'ephemeral' },
@@ -232,7 +237,9 @@ it.each([
     const encryptedGuest = mode === 'e2ee' && (outcome === 'accepted' || outcome === 'unconfirmed_installation' || forbiddenDelivery);
     const teamAudience = outcome === 'team' || outcome === 'own_root_team' || outcome === 'unrelated_key';
     const currentOwner = outcome === 'own_root_current';
-    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner;
+    const knownOwnFolder = outcome === 'own_root_known_folder';
+    const ownRoot = outcome === 'own_root' || outcome === 'own_root_team' || currentOwner || knownOwnFolder;
+    const initialTrigger = buildBotMemoryUpkeepInitialTriggerV1(false);
     const protectedBirth = ownRoot;
     let targetAccount = 'recipient';
     const serverId = await homes.addHome({ name: 'Birth Home', serverUrl: 'https://browser-birth.test',
@@ -264,7 +271,9 @@ it.each([
         } });
     }
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-        body: { ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        body: { ...(knownOwnFolder ? await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            homeId: 'srv_birth', accountId: 'recipient', secret: new Uint8Array(32).fill(9),
+        }) : createAccountEncryptionCurrentnessFixtureForCredentials(credentials)),
             ...(ownRoot ? { pqEnrollmentAvailable: true } : {}),
             ...(currentOwner ? { accountScopedWriteV2At: 1 } : {}) },
     });
@@ -273,7 +282,9 @@ it.each([
     const creationKey = SessionCreationKeyV1Schema.parse('browser-bot-copy');
     const sideChatUiRouteV1 = { rendererId: 'side-chat-opener', recordPin: { kind: 'workflow', id: 'release' } };
     const input = SessionSpawnNewInputV2Schema.parse({ creationKey,
-        executionTarget: { serverId, machineId: 'asleep-machine' }, directory: { kind: 'managed' },
+        executionTarget: { serverId, machineId: 'asleep-machine' },
+        directory: knownOwnFolder ? { kind: 'path', path: '/repo/bot' } : { kind: 'managed' },
+        ...(knownOwnFolder ? { initialTriggers: [initialTrigger] } : {}),
         profileId: 'birth-preset',
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         identity: { bot: { kind: 'bot' }, createdAsBot: true }, memoryEnabled: false,
@@ -294,6 +305,21 @@ it.each([
         if (!response) throw new Error('Missing birth snapshot');
         return { status: response.status, body: await response.json() };
     } });
+    const automations = createWorkflowAutomationHttpBoundary();
+    if (knownOwnFolder) {
+        for (const path of ['/v1/features', '/v1/features/authenticated']) {
+            homes.answer(serverId, `GET ${path}`, { body: createRootLayoutFeaturesResponse() });
+        }
+        await getServerFeaturesSnapshot({ serverId, force: true });
+        for (const path of ['/v3/automations', '/v3/automations/query']) {
+            homes.answer(serverId, `POST ${path}`, { select: async (_raw, http) => {
+                const response = await automations.handle(new URL(http.url), http.init);
+                if (!response) throw new Error('Missing Automation boundary');
+                if (path === '/v3/automations') events.push('automation');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+    }
     let audiencePrepared = false;
     const member = teamAudience ? await makeSignedAccountResourceRecipient({
         homeId: 'srv_birth', accountId: 'team-member', recoverySecret: new Uint8Array(32).fill(28),
@@ -445,7 +471,12 @@ it.each([
                     events.push('content');
                     if (outcome === 'retired') await homes.switchAccount(serverId, 'other-account');
                 },
-            });
+            }, knownOwnFolder ? {
+                start: async () => { throw new Error('Own-content-root birth must not start by Machine RPC'); },
+                workflowAction: request => createUiWorkflowAction({ account })({
+                    ...request, context: { surface: 'ui', authority: 'present_user', serverId: account.serverId, runtimeAccountId: account.accountId },
+                }),
+            } : undefined);
         } finally { account.dispose(); }
     };
     if (mode === 'e2ee' && !forbiddenDelivery) {
@@ -480,7 +511,7 @@ it.each([
         const result = await run();
         expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', sessionId: sessionId,
             initialInput: { status: outcome === 'lost_response' ? 'outcomeUnknown' : 'accepted' } });
-        expect(events).toEqual(['birth', 'machine-binding', 'content', 'onboarding']);
+        expect(events).toEqual(['birth', 'machine-binding', 'content', ...(knownOwnFolder ? ['automation'] : []), 'onboarding']);
         const account = await captureLazyActionAccountContext(serverId);
         try {
             const owned = await readUiOwnedSessionForAction(account, { serverId, sessionId: sessionId }, {});
@@ -501,6 +532,20 @@ it.each([
         expect(rejoined, JSON.stringify(rejoined)).toMatchObject({ type: 'success', disposition: 'rejoined',
             sessionId: sessionId, initialInput: { status: 'alreadyAccepted' } });
         expect(events).toEqual(['birth', 'machine-binding', 'content', 'onboarding', 'birth', 'content', 'onboarding']);
+    }
+    if (knownOwnFolder) {
+        expect(automations.creates).toHaveLength(1);
+        expect(automations.creates[0]).toMatchObject({
+            scopeSessionId: sessionId,
+            triggers: [{ trigger: { kind: 'schedule', enabled: false, schedule: { kind: 'cron', scheduleExpr: '0 9 * * 0' } } }],
+        });
+        expectedDisposition = 'rejoined';
+        const rejoined = await run();
+        expect(rejoined, JSON.stringify(rejoined)).toMatchObject({ type: 'success', disposition: 'rejoined',
+            sessionId, initialInput: { status: 'alreadyAccepted' } });
+        expect(automations.creates).toHaveLength(1);
+        expect(postedBootstraps).toHaveLength(2);
+        return;
     }
     if (protectedBirth) {
         expect(postedBootstraps).toEqual([{

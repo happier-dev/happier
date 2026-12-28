@@ -6,6 +6,10 @@ import { sealSessionStoredContent } from '@happier-dev/sync-client';
 import { buildSessionCreationCorrespondence, buildSessionHostOnboardingInputV1, commitPreparedSessionBirthV1,
     normalizeSessionCreationOrganizationPlacementV1, sessionCreationCorrespondenceMatchesV1,
     SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions';
+import {
+    WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_LIST_ACTION_ID,
+} from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import type { SessionPreparedBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionPreparedBirthV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, SessionCreationHostContinuationV1, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
@@ -54,12 +58,14 @@ import { withActionAccountRequestSignal, type LazyActionAccountContext } from '.
 
 type SpawnArgs = Parameters<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>[0];
 type SpawnInput = NonNullable<SpawnArgs['admittedInput']>;
+type InitialTriggerActionId = typeof WORKFLOW_TRIGGER_ADD_ACTION_ID | typeof WORKFLOW_TRIGGER_LIST_ACTION_ID;
+type TriggerSessionBirth = Pick<SessionPreparedBirthV1<unknown>, 'sessionId' | 'disposition'>;
 
 /** The person's own ordinary Actions, for a computer that starts their Session without their sign-in. */
 export type UiOrdinarySessionStartV1<TStarted> = Readonly<{
     start(input: SpawnInput): Promise<TStarted>;
-    workflowAction(args: Readonly<{ [K in 'workflow.trigger.add' | 'workflow.trigger.list']:
-        Omit<WorkflowActionExecuteArgs<K>, 'context' | 'signal'> }['workflow.trigger.add' | 'workflow.trigger.list']>): ReturnType<WorkflowActionExecute>;
+    workflowAction(args: Readonly<{ [K in InitialTriggerActionId]:
+        Omit<WorkflowActionExecuteArgs<K>, 'context' | 'signal'> }[InitialTriggerActionId]>): ReturnType<WorkflowActionExecute>;
 }>;
 
 async function resolvePreparedBirthNativeSandbox(
@@ -250,7 +256,6 @@ async function startScopedTemplateSession<TStarted>(
     const started = SessionSpawnNewResultV1Schema.safeParse(answer).data;
     if (started?.type !== 'success') return answer;
     const { sessionId, disposition } = started;
-    const lifetimeSession = { sessionId };
     const { initialInput } = await commitPreparedSessionBirthV1({
         commit: async () => {
             const { session, callerDataKeyEnvelope } = await runWithServerRequestAuthorityForServerAccountScope({
@@ -267,14 +272,7 @@ async function startScopedTemplateSession<TStarted>(
         bindMachine: async () => {},
         beforeLaunch: async birth => {
             await continuation.beforeLaunch(birth);
-            if (!initialTriggers.length) return;
-            const listed = disposition === 'rejoined'
-                ? readWorkflowResult(await ordinary.workflowAction({ actionId: 'workflow.trigger.list', input: { lifetimeSession }, triggerSetsOnly: true })) : undefined;
-            const present = listed && 'sets' in listed ? listed.sets : [];
-            for (const trigger of initialTriggers) {
-                if (present.some(set => 'target' in set && sameStrictJsonValue(set.target, trigger.target))) continue;
-                readWorkflowResult(await ordinary.workflowAction({ actionId: 'workflow.trigger.add', input: { ...trigger, lifetimeSession } }));
-            }
+            await attachPreparedSessionTriggers(birth, initialTriggers, ordinary.workflowAction);
         },
         submitInitialInput: async birth => submitHostOnboarding(account, args, hostOnboarding, await account.resolveAccountEncryption(args.signal),
             { sessionId, dataEncryptionKey: birth.value }, input.executionTarget.machineId),
@@ -286,6 +284,28 @@ function readWorkflowResult(result: Awaited<ReturnType<WorkflowActionExecute>>) 
     const failure = parseActionExecuteFailure(result);
     if (failure) throw createActionExecuteFailureError(failure);
     return result;
+}
+
+async function attachPreparedSessionTriggers(
+    birth: TriggerSessionBirth,
+    initialTriggers: NonNullable<SpawnInput['initialTriggers']>,
+    execute: UiOrdinarySessionStartV1<unknown>['workflowAction'],
+): Promise<void> {
+    if (!initialTriggers.length) return;
+    const lifetimeSession = { sessionId: birth.sessionId };
+    const listed = birth.disposition === 'rejoined' ? readWorkflowResult(await execute({
+        actionId: WORKFLOW_TRIGGER_LIST_ACTION_ID, input: { lifetimeSession }, triggerSetsOnly: true,
+    })) : undefined;
+    const present = listed && 'sets' in listed ? listed.sets : [];
+    for (const trigger of initialTriggers) {
+        if (present.some(set => 'target' in set && sameStrictJsonValue(set.target, trigger.target))) continue;
+        readWorkflowResult(await execute({ actionId: WORKFLOW_TRIGGER_ADD_ACTION_ID, input: { ...trigger, lifetimeSession } }));
+    }
+}
+
+function hasOwnSessionContentRoot(dataEncryptionKey: string | null | undefined): boolean {
+    return Boolean(dataEncryptionKey
+        && decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey)?.[0] === ENCRYPTED_DATA_KEY_SELF_TAG);
 }
 
 /** Browser adapters for the same committed birth lifecycle consumed by the CLI. */
@@ -437,13 +457,14 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
                 account.assertCurrent();
                 assertSessionInitialAccessCanProceed(prepared.status);
             }
-            return continuation.beforeLaunch(birth);
+            await continuation.beforeLaunch(birth);
+            if (ordinary && input.directory.kind === 'path' && hasOwnSessionContentRoot(birth.value.dataEncryptionKey)) {
+                await attachPreparedSessionTriggers(birth, input.initialTriggers ?? [], ordinary.workflowAction);
+            }
         },
         submitInitialInput: async birth => {
             account.assertCurrent();
-            const storedEnvelope = birth.value.dataEncryptionKey
-                ? decodeEncryptedDataKeyEnvelopeV1Base64(birth.value.dataEncryptionKey) : null;
-            const usesOwnRoot = storedEnvelope?.[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+            const usesOwnRoot = hasOwnSessionContentRoot(birth.value.dataEncryptionKey);
             if (usesOwnRoot && !ownContentRootTarget) {
                 return { status: 'rejected', code: 'session_input_target_unavailable', effectAttempted: false };
             }
