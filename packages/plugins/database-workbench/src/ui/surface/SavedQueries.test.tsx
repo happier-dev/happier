@@ -1498,7 +1498,6 @@ describe('saved queries in the Console', () => {
             if (typeof action === 'object'
               && action.pluginId === SAVED_DATABASE_QUERY_READ_ACTION_V1.pluginId
               && action.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
-              expect(input).toEqual({ ownerAccountId: owner, rowId: query.rowId, revision: query.revision });
               return remote.invoke(action.localId, input).then(projectNativeJsonValueForTransport);
             }
             if (typeof action !== 'object' || action.pluginId !== ANALYTICS_VIEWS_PLUGIN_ID) {
@@ -1602,9 +1601,20 @@ describe('saved queries in the Console', () => {
         expect.objectContaining({ kind: 'action', label: expect.objectContaining({ fallback: 'Open Data View' }), input: { artifactId } }),
       ]));
 
-      const repair = await openChartEditor(broken, 'repair-orders-chart');
+      const correction = SavedDatabaseQueryReadResultV1Schema.parse(await remote.invoke('queries/save', {
+        previous: { ownerAccountId: owner, rowId: query.rowId, revision: query.revision },
+        label: query.label, connectionRef, parameters: query.parameters.slice(0, 1),
+        sql: 'SELECT renamed_day AS repaired_period, ?1 * 3 AS repaired_total FROM report_days',
+      }));
+      expect(correction).toMatchObject({ queryId: query.queryId, revision: 2, status: 'draft' });
+      const correctionRef = { ownerAccountId: owner, rowId: correction.rowId, revision: correction.revision };
+      const draftEditor = await openChartEditor(broken, 'draft-repair-orders-chart');
       await vi.waitFor(() => expect(mountedParameter()?.value).toBe('6'));
-      await repair.surface.dispose();
+      await draftEditor.surface.press(await draftEditor.surface.getByRole('button', { name: 'Read columns' }));
+      await vi.waitFor(async () => expect(await draftEditor.surface.queryByText(reason),
+        'An unverified correction keeps the broken pin and explains the failure').toBeDefined());
+      expect(viewControl.presentation('Save changes')?.disabled).toBe(true);
+      await draftEditor.surface.dispose();
 
       access = 'view';
       const readOnly = await mountSavedView('read-only-broken-orders-view', false, false);
@@ -1618,6 +1628,49 @@ describe('saved queries in the Console', () => {
       await readOnly.surface.press(await readOnly.surface.getByRole('button', { name: 'Retry' }));
       await vi.waitFor(async () => expect(await readOnly.surface.queryByRole('button', { name: 'Refresh' })).toBeDefined());
       expect(await readOnly.surface.queryByText(reason)).toBeUndefined();
+      await readOnly.surface.dispose();
+
+      access = 'owner';
+      externalDatabase.exec('ALTER TABLE report_days RENAME COLUMN day TO renamed_day');
+      await expect(remote.invoke('queries/verify', correctionRef)).resolves.toMatchObject({ status: 'verified' });
+      const pinned = await mountSavedView('verified-query-still-pinned', false, false);
+      expect(pinned.payload.failureCode).toBe('database_engine_error');
+      expect((await readBoardDocument()).root.children).toContainEqual(
+        expect.objectContaining({ kind: 'state', state: 'error' }),
+      );
+
+      const repair = await openChartEditor(pinned, 'repair-orders-chart');
+      await vi.waitFor(() => expect(mountedParameter()?.value).toBe('6'));
+      await repair.surface.press(await repair.surface.getByRole('button', { name: 'Read columns' }));
+      for (const [label, column] of [['Period column', 'repaired_period'], ['Measure column', 'repaired_total']]) {
+        await vi.waitFor(async () => expect(await repair.surface.queryByRole('button', { name: label }),
+          'The editor reads columns from the verified correction').toBeDefined());
+        await repair.surface.press(await repair.surface.getByRole('button', { name: label }));
+        await settle();
+        await repair.surface.press(await repair.surface.getByRole('menuitemradio', { name: column }));
+        await settle();
+      }
+      await repair.surface.press(await repair.surface.getByRole('button', { name: 'Preview' }));
+      await vi.waitFor(() => expect(viewControl.presentation('Save changes')?.disabled).toBe(false));
+      await act(async () => viewControl.press('Save changes'));
+      await vi.waitFor(() => expect(repair.returnToView).toHaveBeenCalledOnce());
+      expect(writes).toHaveLength(3);
+      expect(saved && JSON.parse(saved.body)).toMatchObject({
+        source: { kind: 'database-query', savedQuery: correctionRef },
+        presentation: { kind: 'chart', series: { periodColumn: 'repaired_period', measureColumn: 'repaired_total' } },
+        parameters: [{ type: 'integer', value: '6' }],
+      });
+      await repair.surface.dispose();
+
+      const repaired = await mountSavedView('repaired-orders-view');
+      const chart = expect.objectContaining({ kind: 'chart', label: 'repaired_total', data: {
+        kind: 'value', value: { rows: [
+          { key: '2026-12-09T00:00:00.000Z', value: 18, partial: false },
+          { key: '2026-12-10T00:00:00.000Z', value: 18, partial: true },
+        ] },
+      } });
+      expect(repaired.payload.document.root.children).toContainEqual(chart);
+      expect((await readBoardDocument()).root.children).toContainEqual(chart);
     } finally { externalDatabase.close(); }
   });
 

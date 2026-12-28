@@ -14331,6 +14331,11 @@ daemons that omit it. Earlier strict development readers require a matching
 daemon build when an inventory includes the new field. CLI and Agent-facing
 consent title and description stay plain strings.
 
+In unreleased 0.3, the Database Workbench chart editor can read the newest
+accessible Verified saved query revision at or after the View’s pin. This
+requires a matching Workbench UI and Action runtime. The exact-revision
+read, View format, and per-revision grants keep their existing contracts.
+
 In unreleased 0.3, a saved database query range can carry
 `binding: 'if-declared'`. The statement binder applies the range only when the
 query declares both date-compatible range operands. Requests that omit

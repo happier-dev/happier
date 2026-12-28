@@ -193,6 +193,47 @@ const queryAction = {
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
 } as const;
 
+const chartRevisionReadInput = defineProtocolObject({ preferLatestVerifiedFor: SavedDatabaseQueryRefV1Schema }, closed);
+const readQueryInput = defineProtocolUnion([SavedDatabaseQueryRefV1Schema, chartRevisionReadInput]);
+type ReadQueryInput = ReturnType<typeof readQueryInput.parse>;
+
+function isChartRevisionRead(input: ReadQueryInput): input is ReturnType<typeof chartRevisionReadInput.parse> {
+    return 'preferLatestVerifiedFor' in input;
+}
+
+function queryRevisionRange(queryId: string) {
+    // All revision row IDs use `queryId:revision`. The next character after ":" ends the index range.
+    return { index: rowIndex, order: 'asc', range: { lower: `${queryId}:`, upper: `${queryId};` } } as const;
+}
+
+async function latestVerifiedRevisionForChart(
+    { collection, accountId, revision: pinned }: Awaited<ReturnType<typeof readRevisionForRequester>>,
+    signal: AbortSignal,
+): Promise<AssembledRevision> {
+    const { ownerAccountId, queryId } = pinned.value;
+    const shared = ownerAccountId !== accountId;
+    let selected = pinned;
+    let cursor: string | undefined;
+    do {
+        const query = { ...queryRevisionRange(queryId), cursor };
+        const options = { signal };
+        const page = shared
+            ? await collection.sharing.sharedWithMe({ query }, options)
+            : await collection.query(query, options);
+        for (const row of page.rows) {
+            if (row.value.body.queryId !== queryId || row.value.body.revision <= selected.value.revision) continue;
+            const candidate = 'ownerAccountId' in row
+                ? assembleRevision(row, row.ownerAccountId, sharedQueryAccess(row))
+                : assembleRevision(row, accountId, 'owner');
+            if (candidate?.value.ownerAccountId === ownerAccountId && candidate.status === 'verified') {
+                selected = shared ? { ...candidate, value: { ...candidate.value, visibility: 'shared' } } : candidate;
+            }
+        }
+        cursor = page.nextCursor;
+    } while (cursor);
+    return selected;
+}
+
 export const readSavedDatabaseQueryAction = {
     ...queryAction,
     title: { key: 'plugins.database.actions.queries.read', fallback: 'Read saved database query' },
@@ -200,14 +241,22 @@ export const readSavedDatabaseQueryAction = {
     dangerLevel: 'safe',
     readOnly: true,
     returnsContent: 'none',
-    inputSchema: SavedDatabaseQueryRefV1Schema,
+    inputSchema: readQueryInput,
     resultSchema: SavedDatabaseQueryReadResultV1Schema,
     async run(input: JsonValue, context: AccountDataContext): Promise<SavedDatabaseQueryReadResultV1> {
-        const { revision } = await readRevisionForRequester(input as SavedDatabaseQueryRefV1, context);
+        const read = input as ReadQueryInput;
+        if (isChartRevisionRead(read)) {
+            const admitted = await readRevisionForRequester(read.preferLatestVerifiedFor, context);
+            return projectSavedDatabaseQuery(await latestVerifiedRevisionForChart(admitted, context.signal));
+        }
+        const { revision } = await readRevisionForRequester(read, context);
         return projectSavedDatabaseQuery(revision, true);
     },
     async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: AccountDataContext) {
-        const { collection, row } = await readRevisionForRequester(input as SavedDatabaseQueryRefV1, context);
+        const read = input as ReadQueryInput;
+        // Chart editing takes a snapshot when the person opens the editor.
+        if (isChartRevisionRead(read)) return { dispose() {} };
+        const { collection, row } = await readRevisionForRequester(read, context);
         return collection.watch({ kind: 'row', rowId: row.rowId }, () => invalidate());
     },
 } satisfies PluginActionDefinition;
