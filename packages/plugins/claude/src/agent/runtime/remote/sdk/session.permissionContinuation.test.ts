@@ -162,9 +162,10 @@ describe('Claude SDK tool permission continuation', () => {
       expect(toolEffects).toEqual(behavior === 'allow' ? [input] : []);
       if (interrupt) {
         expect(modelRequests).toEqual([]);
-        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ turnId, kind: 'turn-failed',
-          diagnostic: expect.objectContaining({ code: 'claude_error_during_execution' }),
-        })));
+        // The person stopped the turn, so Claude's error result ends it as cancelled.
+        await vi.waitFor(() => expect(events.filter(event => event.turnId === turnId
+          && (event.kind === 'turn-failed' || event.kind === 'turn-complete' || event.kind === 'turn-cancelled'))
+          .map(event => event.kind)).toEqual(['turn-cancelled']));
       } else {
         await vi.waitFor(() => expect(events.filter(event => event.turnId === turnId
           && (event.kind === 'turn-failed' || event.kind === 'turn-complete')).map(event => event.kind)).toEqual(['turn-complete']));

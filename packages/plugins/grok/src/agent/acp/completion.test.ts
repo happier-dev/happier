@@ -80,8 +80,8 @@ describe('Grok prompt completion', () => {
     })).toMatchObject({
       sessionId: 'provider-1', promptId: 'turn-1',
       outcome: { kind: 'failed', message: 'Grok prompt was rate limited: {"retry":true}',
-        diagnostic: { code: 'provider_usage_limit', severity: 'error', details: {
-          v: 1, source: 'usage_limit', usageLimit: { v: 1, limitCategory: 'rate_limit', quotaScope: 'unknown',
+        diagnostic: { code: 'provider_endpoint_rate_limited', severity: 'error', details: {
+          v: 1, source: 'agent_status_error', usageLimit: { v: 1, limitCategory: 'rate_limit', quotaScope: 'unknown',
             recoverability: 'wait', resetAtMs: null, retryAfterMs: null },
         } },
       },

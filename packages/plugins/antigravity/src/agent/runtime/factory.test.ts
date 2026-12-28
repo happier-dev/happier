@@ -232,7 +232,7 @@ it.each([
   ['agent executor error: You have exhausted your quota on this model.', 'usage_limit', 'You have exhausted your quota on this model.'],
   // Observed live (agy acp, 2026-11-27).
   ['Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 142h7m6s.', 'usage_limit', 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 142h7m6s.'],
-  ['agent executor error: generating and executing: Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: []', 'usage_limit', 'Resource has been exhausted.'],
+  ['agent executor error: generating and executing: Error 429, Message: Resource has been exhausted., Status: RESOURCE_EXHAUSTED, Details: []', 'rate_limit', 'Resource has been exhausted.'],
   // Observed live (agy acp, 2026-11-27, new account): the whole reply was "\n⚠ Verification required\n".
   ['Verification required', 'authentication_required', 'Verification required'],
   ["Your organization's prepaid balance is insufficient. Contact your administrator to add funds.", 'plan', "Your organization's prepaid balance is insufficient. Contact your administrator to add funds."],

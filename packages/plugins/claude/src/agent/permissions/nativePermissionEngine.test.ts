@@ -140,7 +140,7 @@ describe('createClaudeNativePermissionEngine', () => {
         choices: [
           { id: 'allow', label: expect.any(String), decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
           { id: 'deny', label: expect.any(String), decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
-          { id: 'stop', label: expect.any(String), decision: 'abort', scope: 'session', response: { approved: false, decision: 'abort', mode: 'read-only' } },
+          { id: 'stop', label: expect.any(String), decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
         ],
       },
       subject: {
