@@ -23,6 +23,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { CreditsScreen } from '@/components/settings/credits/CreditsScreen';
 import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
 import { pressTestInstanceAsync } from '@/dev/testkit/render/renderScreen';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1750,6 +1751,72 @@ describe('PlanSupporterScreen', () => {
             expect(sheet.interval).toBe('year');
             await act(async () => { await (sheet.onConfirm as (interval: string) => Promise<unknown>)('year'); });
             expect(requests).toEqual([expect.objectContaining({ product: 'plan:plus:year' })]);
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
+    it.each(['month', 'year'] as const)('buys an annual-only Plus from the %s view', async (view) => {
+        const requests: unknown[] = [];
+        const monthlyPro = { ...yearlyPlus, id: 'pro', name: 'Pro', prices: [price(1900)] };
+        const cleanup = await bindPlanCheckout(() => freeOnCloud([
+            { ...yearlyPlus, prices: yearlyPlus.prices.filter((offer) => offer.interval === 'year') },
+            monthlyPro,
+        ]), [], undefined, requests);
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-billing-plus')).toBeTruthy());
+            if (view === 'year') await screen.pressByTestIdAsync('plan-interval:year');
+            const plus = screen.findByTestId('plan-ladder-column-plus')!;
+            expect(texts(plus as never)).toContain(t('planInterval.billedYearly', { price: '$69' }));
+            expect(texts(plus as never)).not.toContain('$0');
+            const pro = texts(screen.findByTestId('plan-ladder-column-pro')! as never);
+            expect(pro).toContain('$19');
+            expect(pro).toContain(t('planInterval.billedMonthly'));
+            const before = modal.show!.mock.calls.length;
+            await screen.pressByTestIdAsync('plan-ladder-cta-plus');
+            const sheet = sheetSince(before);
+            const { PlanUpgradeSheet } = await import('@/components/plans/offer/PlanUpgradeSheet');
+            const review = await renderScreen(
+                <ModalChromeHost>{setChrome => <PlanUpgradeSheet {...sheet as React.ComponentProps<typeof PlanUpgradeSheet>} setChrome={setChrome} onClose={vi.fn()} />}</ModalChromeHost>,
+            );
+            expect(review.getTextContent()).toContain('$69');
+            expect(review.findAllByTestId('plan-upgrade-interval:month')).toHaveLength(0);
+            await review.pressByTestIdAsync('plan-upgrade-confirm');
+            expect(requests).toEqual([expect.objectContaining({ product: 'plan:plus:year' })]);
+            await review.unmount();
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
+    it.each(['month', 'year'] as const)('shows a first %s purchase of Pro alongside a granted Plus', async (period) => {
+        const requests: unknown[] = [];
+        const pro = { ...yearlyPlus, id: 'pro', name: 'Pro', limits: limits(365, 30, 1000),
+            prices: [price(1900), { ...price(19000), interval: 'year' as const }] };
+        const cleanup = await bindPlanCheckout(() => ({
+            ...freeOnCloud([yearlyPlus, pro]),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'grant', endsAt: null, renews: false, graceEndsAt: null, overdue: false },
+        }), [], undefined, requests);
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-pro')).toBeTruthy());
+            const before = modal.show!.mock.calls.length;
+            await screen.pressByTestIdAsync('plan-ladder-cta-pro');
+            const { PlanUpgradeSheet } = await import('@/components/plans/offer/PlanUpgradeSheet');
+            const sheet = sheetSince(before);
+            const review = await renderScreen(
+                <ModalChromeHost>{setChrome => <PlanUpgradeSheet {...sheet as React.ComponentProps<typeof PlanUpgradeSheet>} setChrome={setChrome} onClose={vi.fn()} />}</ModalChromeHost>,
+            );
+            await review.pressByTestIdAsync(`plan-upgrade-interval:${period}`);
+            expect(review.findHostByTestId('plan-upgrade-changes')).not.toBeNull();
+            expect(review.findHostByTestId('plan-upgrade-due-today')).not.toBeNull();
+            expect(review.getTextContent()).toContain(period === 'year' ? '$190' : '$19');
+            await review.pressByTestIdAsync('plan-upgrade-confirm');
+            expect(requests).toEqual([expect.objectContaining({ product: `plan:pro:${period}` })]);
+            await review.unmount();
             await screen.unmount();
         } finally {
             await cleanup();

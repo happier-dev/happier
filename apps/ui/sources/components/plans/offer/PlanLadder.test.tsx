@@ -192,7 +192,7 @@ describe('PlanLadder', () => {
     expect(screen.findHostByTestId('plan-ladder-current-plus')).not.toBeNull();
     expect(screen.findHostByTestId('plan-ladder-cta-free')).toBeNull();
     await screen.pressByTestIdAsync('plan-ladder-cta-pro');
-    expect(choose).toHaveBeenCalledWith('pro');
+    expect(choose).toHaveBeenCalledWith('pro', 'month');
     await screen.pressByTestIdAsync('plan-ladder-move-free');
     expect(move).toHaveBeenCalledTimes(1);
   });
@@ -351,6 +351,20 @@ describe('PlanLadder with a yearly price', () => {
     expect(screen.getTextContent()).toContain('$19');
     expect(screen.getTextContent()).toContain('Billed monthly');
     await screen.unmount();
+  });
+
+  it('keeps the annual-only current plan in the compact monthly view', async () => {
+    const onMovePlan = vi.fn();
+    const columns = withYearly('plus').map((column) => column.id === 'plus' ? { ...column, price: null } : column);
+    const screen = await render({ columns, compact: true, interval: 'month', billing: { interval: 'year' },
+      onMovePlan, onSwitchInterval: vi.fn() });
+    try {
+      expect(screen.getTextContent()).toContain('Billed yearly, $69');
+      expect(screen.findHostByTestId('plan-ladder-current-plus')).not.toBeNull();
+      expect(screen.findByTestId('plan-ladder-switch-interval')).toBeNull();
+      await screen.pressByTestIdAsync('plan-ladder-move-free');
+      expect(onMovePlan).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
   });
 
   it('offers the other interval on the person\u2019s own plan, and the way back while a change waits', async () => {

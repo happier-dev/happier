@@ -128,6 +128,7 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
         return await new Promise<AlwaysOnLookAfterOutcome>(resolve => {
             const cancel = () => resolve({ kind: 'cancelled' });
             modalId = showPlanUpgradeSheet({
+                intent: hosted ? 'change' : 'purchase',
                 current: ladder.find(column => column.current) ?? null,
                 target: { ...target, yearlyPrice: null },
                 interval: 'month',

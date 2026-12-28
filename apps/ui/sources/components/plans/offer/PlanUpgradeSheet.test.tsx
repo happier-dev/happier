@@ -35,7 +35,8 @@ async function open(currentPlanId: string | null, onConfirm = vi.fn(async (): Pr
     const target = columns.find((column) => column.id === 'pro')!;
     const screen = await renderScreen(
         <ModalChromeHost>{(setChrome) => (
-            <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target} billedBy={null} onConfirm={onConfirm} />
+            <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target} billedBy={null}
+                intent={Platform.OS === 'web' && currentPlanId ? 'change' : 'purchase'} onConfirm={onConfirm} />
         )}</ModalChromeHost>,
     );
     return { screen, onConfirm, onClose };
@@ -81,7 +82,7 @@ describe('PlanUpgradeSheet', () => {
         const screen = await renderScreen(
             <SheetDismissProvider isBottomSheet onDismiss={null}>
                 <ModalChromeHost onChrome={(chrome) => { published.chrome = chrome; }}>{(setChrome) => (
-                    <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} billedBy={null} onConfirm={async () => 'opened'}
+                    <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} billedBy={null} intent="purchase" onConfirm={async () => 'opened'}
                         current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!} />
                 )}</ModalChromeHost>
             </SheetDismissProvider>,
@@ -120,7 +121,7 @@ describe('PlanUpgradeSheet', () => {
         const screen = await renderScreen(
             <ModalChromeHost onChrome={(chrome) => { published.chrome = chrome; }}>{(setChrome) => (
                 <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} current={current} target={target}
-                    billedBy="Polar" onConfirm={async () => 'plan_capacity_reached'} />
+                    billedBy="Polar" intent="purchase" onConfirm={async () => 'plan_capacity_reached'} />
             )}</ModalChromeHost>,
         );
 
@@ -145,7 +146,7 @@ describe('PlanUpgradeSheet', () => {
         const billing = { loadSwitchEstimate: async () => ({ amountMinor: 321, currency: 'eur' }) };
         const screen = await renderScreen(
             <PlanUpgradeSheet checkout={checkout} current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!}
-                {...billing} billedBy="Polar" onClose={vi.fn()} onConfirm={async () => 'opened'} />,
+                {...billing} billedBy="Polar" intent="change" onClose={vi.fn()} onConfirm={async () => 'opened'} />,
         );
         await act(async () => { await Promise.resolve(); });
         expect(screen.findHostByTestId('plan-upgrade-due-today')).not.toBeNull();
@@ -180,7 +181,7 @@ describe('PlanUpgradeSheet', () => {
         const columns = ladder('plus');
         const screen = await renderScreen(
             <PlanUpgradeSheet checkout={checkout} current={columns.find((column) => column.current)!} target={columns.find((column) => column.id === 'pro')!}
-                loadStorePrice={async () => 'CA$23.99'} billedBy={os === 'ios' ? 'App Store' : 'Google Play'}
+                intent="purchase" loadStorePrice={async () => 'CA$23.99'} billedBy={os === 'ios' ? 'App Store' : 'Google Play'}
                 onClose={vi.fn()} onConfirm={async () => 'opened'} />,
         );
         try {
@@ -198,7 +199,7 @@ describe('PlanUpgradeSheet', () => {
         });
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => (
-                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} current={columns[0]!} target={columns[1]!} billedBy={null}
+                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={vi.fn()} current={columns[0]!} target={columns[1]!} billedBy={null} intent="purchase"
                     onConfirm={async (): Promise<CheckoutOpenResult> => 'opened'} />
             )}</ModalChromeHost>,
         );
@@ -293,7 +294,7 @@ describe('PlanUpgradeSheet billing period', () => {
         const onClose = vi.fn();
         const screen = await renderScreen(
             <ModalChromeHost>{(setChrome) => (
-                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} billedBy="Polar" onConfirm={onConfirm}
+                <PlanUpgradeSheet checkout={checkout} setChrome={setChrome} onClose={onClose} billedBy="Polar" intent={currentPlanId ? 'change' : 'purchase'} onConfirm={onConfirm}
                     current={ladderColumns.find((column) => column.current)!} target={ladderColumns.find((column) => column.id === targetId)!} {...extra} />
             )}</ModalChromeHost>,
         );

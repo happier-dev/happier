@@ -10,7 +10,7 @@ import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, B
 import { BillingCheckoutOpenResultV1Schema, BillingPlanChangeResultV1Schema, BillingRestoreResultV1Schema, normalizePlanBillingSource, resolveAccountPlanStandingV1, withoutHostedVoiceAllowance, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
-import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planColumnInterval, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, buildPlanLadderTeam, formatMinorAmount, formatPlanCancelActionError, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanDate, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, HOSTED_CHECKOUT_SELLER, includesHostedCustody, planCheckoutActionFailure, planCheckoutReviewFailure, planShortName, shownHostedAmount, type PlanInterval } from '@/components/plans/planSurfaceCopy';
 import { hasHostedCheckout } from '@/components/plans/offer/OfferSheet';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { checkCheckoutReceipt } from '@/components/plans/offer/checkCheckoutReceipt';
@@ -594,13 +594,14 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         const loadCheckoutPrice = hostedCheckout && accountBilling && !changeSubscription && data.customerReferralsAvailable
             ? props.loadCheckoutPrice : undefined;
         if (!target || (!currentColumn && hostedCheckout && !loadCheckoutPrice)) {
-            void startCheckout(chosenId, target ? planColumnInterval(target, chosenPeriod) : 'month').then(reportCheckout);
+            void startCheckout(chosenId, target ? chosenPeriod : 'month').then(reportCheckout);
             return;
         }
         const loadEstimate = props.loadSwitchEstimate;
         const checkoutScope = captureActiveServerAccountScopeLifetime();
         const estimateScope = checkoutScope?.scope.accountId === accountId ? checkoutScope : null;
         upgradeSheet.current = showPlanUpgradeSheet({
+            intent: changeSubscription ? 'change' : 'purchase',
             current: currentColumn,
             target,
             interval: chosenPeriod,
@@ -747,13 +748,13 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                         interval={interval}
                         billing={planBilling}
                         onSwitchInterval={changeSubscription ? switchInterval : null}
-                        onChoosePlan={(chosenId) => choosePlan(chosenId, interval)}
+                        onChoosePlan={choosePlan}
                         onMovePlan={managesEffectivePlan ? () => void manage() : null}
                         resubscribe={endedColumn ? {
                             planId: endedColumn.id,
-                            onPress: () => hostedCheckout
-                                ? void startCheckout(endedColumn.id, planColumnInterval(endedColumn, interval)).then(reportCheckout)
-                                : choosePlan(endedColumn.id, interval),
+                            onPress: (period) => hostedCheckout
+                                ? void startCheckout(endedColumn.id, period).then(reportCheckout)
+                                : choosePlan(endedColumn.id, period),
                         } : null}
                         onSetUpTeam={() => router.push(SETTINGS_ROUTES.teams)}
                     />

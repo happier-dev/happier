@@ -16,7 +16,7 @@ import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } fr
  * the server sent and never supplies a price, a period or a limit of its own.
  */
 
-const FREE_COLUMN_ID = 'free';
+export const FREE_COLUMN_ID = 'free';
 
 export function formatPlanCheckoutError(result: Exclude<CheckoutOpenResult, 'opened'>): string {
     switch (result) {
@@ -84,13 +84,13 @@ export function monthlyPrice(plan: Pick<PlanDefinitionV1, 'prices'>): PlanPriceV
     return plan.prices.find((price) => price.interval === 'month') ?? null;
 }
 
-/** The period a plan is bought in when the page shows `interval`: yearly only where the plan has a yearly price. */
+/** Use the displayed period when offered, otherwise the plan's only offered period. */
 export function planColumnInterval(column: PlanLadderColumn, interval: PlanInterval): PlanInterval {
-    return interval === 'year' && column.yearlyPrice ? 'year' : 'month';
+    return column.yearlyPrice && (interval === 'year' || !column.price) ? 'year' : 'month';
 }
 
 export function planColumnPrice(column: PlanLadderColumn, interval: PlanInterval): PlanPriceV1 | null {
-    return planColumnInterval(column, interval) === 'year' ? column.yearlyPrice! : column.price;
+    return interval === 'year' ? column.yearlyPrice ?? null : column.price;
 }
 
 /** What one month of a yearly price comes to, rounded up so twelve of them never read less than the bill. */
@@ -331,7 +331,7 @@ export function planShortName(name: string): string {
 export function nextPlanUp(ladder: readonly PlanLadderColumn[]): PlanLadderColumn | null {
     const currentIndex = ladder.findIndex((column) => column.current);
     const next = ladder[currentIndex + 1];
-    return next && next.price ? next : null;
+    return next && (next.price || next.yearlyPrice) ? next : null;
 }
 
 /**
