@@ -265,6 +265,49 @@ describe('configured action execution through the shared Session owner', () => {
         });
     });
 
+    it('reports the public Walk through Action as seeded after opening a reachable linked Session', async () => {
+        const selected = { entryRef: testkitEntryRef({ kindId: 'pull-request' }), sourceInstanceId: entry.sourceInstance.sourceInstanceId };
+        const { serverId, machineId, rootPath } = acceptedWorkspace.checkout;
+        const comparison = { kind: 'pullRequest', locator: { providerId: 'forge', repository: repository.repository,
+            number: 17, baseOid: 'a'.repeat(40), headOid: 'b'.repeat(40) } } as const;
+        const open = createTestkitActionInvoker();
+        const openNewSession = vi.fn();
+        const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
+        const ui = {
+            context: async () => ({ targetedContributions: {
+                target: { pluginId: 'happier.triage', immutableGenerationId: 'target-1' },
+                points: [{ pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocols: [{ protocol, contributions: [{
+                    contributor: { pluginId: selected.entryRef.source.pluginId, contributionId: selected.entryRef.source.localId, immutableGenerationId: 'source-1' },
+                    protocol, descriptor: { v: 1, purpose: 'triage-source', displayName: 'Example source',
+                        kinds: [{ id: selected.entryRef.kindId, displayName: 'Pull request', workflowSubject: 'pullRequest' }] },
+                    operations: [], surfaces: [],
+                }] }] }],
+            } }),
+            readSession: async (sessionId: string) => ({ sessionId, serverId, workspace: { machineId, path: rootPath } }),
+            openNewSession,
+            executeAction: async (id: string, value: JsonValue) => {
+                if (triageBoundaryActionId(id) === 'entries/reobserve-v1') return { kind: 'observed', entryRef: selected.entryRef,
+                    observation: { sourceInstanceId: selected.sourceInstanceId, observedAtMs: 1,
+                        outcome: { kind: 'present', locator: testkitLocator(), snapshot: testkitSnapshot(), viewer: testkitViewer() } } };
+                if (triageBoundaryActionId(id) === 'entries/read-detail-v1') return { kind: 'read', instance: testkitConfiguredInstance(),
+                    linkedSessions: [{ sessionId: 'linked-session' }] };
+                if (id === 'projects.list') return { items: [{ projectKey: { id: 'workspace-a' }, serverId, machineId,
+                    rootPath, reachable: true, worktrees: [], forge: repository }], truncated: false };
+                if (id === 'session.open') return open.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(value));
+                throw new Error(`Unexpected host Action ${id}`);
+            },
+        } as unknown as PluginClientActionUi; // Host contribution, read and navigation boundaries.
+        const input = parseEntryExecutionInput({ v: 1, actionId: 'walk-comparison', destination: 'single',
+            entries: [selected], singleIntent: { kind: 'comparison', comparison } });
+        const result = await createTriageRunConfiguredActionHandler()(input, { ui, signal: new AbortController().signal } as TestAccountActionContext);
+
+        expect(open.callsFor('session.open').map(call => call.input)).toEqual([{
+            sessionId: 'linked-session', serverId, destination: { kind: 'scmReview', comparison, view: 'walkthrough' },
+        }]);
+        expect(openNewSession).not.toHaveBeenCalled();
+        expect(result).toEqual({ v: 1, status: 'seeded', handoff: { kind: 'entryExecution', status: 'seeded' } });
+    });
+
     it('retains workspace recovery guidance and diagnostic identity through a configured composer refusal', async () => {
         const host = {
             version: () => ({ methods: ['openNewSession'] }),
@@ -1646,6 +1689,24 @@ describe('configured action execution through the shared Session owner', () => {
                     .toEqual({ v: 1, handoff: { kind: 'cancelled' } });
                 expect(seeds).toHaveLength(seedsBefore);
             } finally { vi.useRealTimers(); }
+        }
+        if (evidenceKind === 'entry' && delivery === 'compose') {
+            const entryExecution = parseEntryExecutionInput({
+                v: 1, actionId: configured.actionId, destination: 'single', entries: [selected],
+            });
+            const run = createTriageRunConfiguredActionHandler();
+            const cancelledHost = { ...host, openNewSession: async () => {
+                throw new PluginError({ code: 'plugin_action_current_intent_rejected' });
+            } };
+            expect(await run(entryExecution, { ...context, ui: cancelledHost })).toEqual({
+                v: 1, status: 'cancelled', handoff: { kind: 'entryExecution', status: 'cancelled' },
+            });
+            expect(context.signal.aborted).toBe(false);
+            expect(seeds).toHaveLength(1);
+            expect(await run(entryExecution, context)).toEqual({
+                v: 1, status: 'seeded', handoff: { kind: 'entryExecution', status: 'seeded' },
+            });
+            expect(seeds).toHaveLength(2);
         }
     });
 

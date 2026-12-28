@@ -1138,6 +1138,7 @@ export function createTriageEntrySessionStartController(
                     }, { signal: selectionLifetime.signal });
                     if (retired.current) return;
                     if (draft.status !== 'settled') {
+                        if (draft.status === 'cancelled') authoringResult = 'cancelled';
                         setPhase(draft.status === 'cancelled' ? IDLE : unavailable(
                             draft.status === 'unsupported' ? 'newSessionUnsupported' : 'newSessionUnavailable',
                             (draft.status === 'unavailable' ? draft.failure : undefined) ?? placement?.failure));
@@ -1213,6 +1214,7 @@ export function createTriageEntrySessionStartController(
                     if (authorization.status === 'cancelled') {
                         // Nothing has left this surface yet, so this cancellation
                         // genuinely started nothing and spends no identity.
+                        authoringResult = 'cancelled';
                         setPhase(IDLE);
                         return;
                     }
