@@ -583,6 +583,38 @@ describe('PierreDiffViewer (web)', () => {
         instance.cleanUp();
         virtualizer.cleanUp();
     });
+    it('hands off the visible deletion when Comments replaces the diff scroller', async () => {
+        const { FileDiff } = await import('@pierre/diffs');
+        const { PierreDiffViewer } = await import('./PierreDiffViewer.web');
+        const patch = '--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n before\n-remove\n+add\n';
+        const deletion = buildCodeLinesFromUnifiedDiff({ unifiedDiff: patch, hideFilePrelude: true }).find(line => line.kind === 'remove')!;
+        const remember = vi.fn();
+        const instance = new FileDiff<React.ReactNode, undefined>();
+        const scroller = document.createElement('div');
+        // Geometry is supplied by the browser and the rendered rows by Pierre's shadow DOM.
+        scroller.style.overflowY = 'auto';
+        Object.defineProperties(scroller, { clientHeight: { value: 40 }, scrollHeight: { value: 120 } });
+        scroller.getBoundingClientRect = () => ({ top: 0, bottom: 40, height: 40 } as DOMRect);
+        const host = document.createElement('div');
+        host.getBoundingClientRect = () => ({ top: -25, bottom: 95, height: 120 } as DOMRect);
+        const shadow = host.attachShadow({ mode: 'open' });
+        shadow.innerHTML = '<div data-code><div data-line-type="context" data-line="1">before</div>'
+            + '<div data-line-type="change-deletion" data-line="2">remove</div><div data-line-type="change-addition" data-line="2">add</div></div>';
+        shadow.querySelectorAll<HTMLElement>('[data-line]').forEach((row, index) => {
+            row.getBoundingClientRect = () => ({ top: index * 20 - 25, bottom: index * 20 - 5, height: 20 } as DOMRect);
+        });
+        document.body.append(scroller);
+        scroller.append(host);
+        const screen = await renderScreen(<PierreDiffViewer mode="unified" unifiedDiff={patch} onRememberReadingAnchor={remember} virtualized />);
+        try {
+            await renderer.act(async () => { screen.findAllByType('FileDiff')[0].props.options.onPostRender(host, instance); });
+            await screen.unmount();
+            expect(remember).toHaveBeenCalledWith(deletion.id);
+        } finally {
+            scroller.remove();
+            instance.cleanUp();
+        }
+    });
     it('leaves the reader in control after a landed change is repainted', async () => {
         fileDiffSpy.mockClear();
         const { VirtualizedFileDiff, Virtualizer } = await import('@pierre/diffs');

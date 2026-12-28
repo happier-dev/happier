@@ -6,7 +6,8 @@ import {
     useReportSessionInfoSectionSummary,
     useSessionInfoSectionSummarySessionId,
 } from '@/components/sessions/info/sessionInfoSectionSummaries';
-import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 
@@ -306,14 +307,16 @@ export const WorkspaceSyncRelationshipRow = React.memo(function WorkspaceSyncRel
 export const WorkspaceSyncRelationshipList = React.memo(function WorkspaceSyncRelationshipList(
     props: WorkspaceSyncRelationshipListProps,
 ) {
-    const summaries = useNamedWorkspaceSyncSummaries(props.workspaceRefId, props.serverId);
+    const { summaries, census, foreignHome, pending, retry } = useNamedWorkspaceSyncSummaries(props.workspaceRefId, props.serverId);
     const localMachineId = useLocalDaemonControl().status?.machineId ?? null;
     // Hosted by Session Info, the list tells it whether this folder is known to sync nowhere yet, from the
     // Account rows it already reads; no folder means no answer.
     const infoSessionId = useSessionInfoSectionSummarySessionId();
-    const rowsScope = useProjectAccountRows((current) => current?.scope ?? null);
-    const rowsStatus = useProjectAccountRows((current) => current?.status ?? null);
-    const rowsCoverage = useProjectAccountRows((current) => current?.coverage ?? null);
+    const rowsScope = census?.scope;
+    const rowsStatus = census?.status;
+    const rowsCoverage = census?.coverage;
+    const unconfirmed = summaries.length === 0 && foreignHome !== null && !isProjectAccountRowsCensusComplete(census);
+    const loading = pending || rowsStatus === 'loading' || rowsStatus === 'idle';
     useReportSessionInfoSectionSummary('anotherMachine', infoSessionId && rowsScope && rowsStatus && props.workspaceRefId ? {
         scope: rowsScope,
         sessionId: infoSessionId,
@@ -325,9 +328,18 @@ export const WorkspaceSyncRelationshipList = React.memo(function WorkspaceSyncRe
     return (
         <ItemGroup
             title={props.title ?? t('workspaceSync.title')}
-            description={t(summaries.length === 0 ? 'workspaceSync.emptyDescription' : 'workspaceSync.footer')}
+            description={unconfirmed ? undefined : t(summaries.length === 0 ? 'workspaceSync.emptyDescription' : 'workspaceSync.footer')}
         >
-            {summaries.length === 0 ? (
+            {unconfirmed ? (
+                <SurfaceStateCard
+                    kind={loading ? 'loading' : 'unavailable'}
+                    layout="inline"
+                    size="line"
+                    title={t(loading ? 'projects.identity.rowsLoadingTitle' : 'projects.identity.rowsUnavailableTitle')}
+                    accessibilitySemantics="status"
+                    action={!loading && retry ? { label: t('common.retry'), onPress: retry } : undefined}
+                />
+            ) : summaries.length === 0 ? (
                 // The action is the empty state; a host that cannot offer it keeps one quiet line.
                 props.onAddMachine ? null : <Item testID="workspace-sync-none" title={t('workspaceSync.none')} mode="info" />
             ) : summaries.map((summary) => (

@@ -137,6 +137,7 @@ export type CodeLinesViewProps = {
     scrollToLineRequestId?: number;
     scrollToLineAlignment?: 'start';
     onRememberReadingLine?: (line: number) => void;
+    onRememberReadingAnchor?: (id: string) => void;
     /** Inline native viewers delegate measured targets to their enclosing scroll owner. */
     onScrollToLine?: (windowY: number) => void;
     externalScrollView?: CodeLinesExternalScrollView;
@@ -877,6 +878,7 @@ export function CodeLinesViewCore(
     const preserveReadingAnchor = (children: React.ReactNode) => (
         <CodeLinesReadingAnchor
             onRememberReadingLine={props.onRememberReadingLine}
+            onRememberReadingAnchor={props.onRememberReadingAnchor}
             lines={props.lines}
             viewId={lineNativeIdPrefix}
             scrollToLineId={props.scrollToLineId}

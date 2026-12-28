@@ -7,7 +7,7 @@ import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs
 import { isProjectAccountRowsCensusComplete, type ProjectAccountRowsStatus } from '@/sync/store/domains/projectAccountRows';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useAddressedProjectCheckoutCensus } from './useAddressedProjectCheckoutCensus';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 
 /**
  * A checkout the opened census does not list yet, because the rows are still loading, failed, are

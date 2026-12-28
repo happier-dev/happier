@@ -754,7 +754,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const projectBaseline = useProjectAccountRows(rows => readApprovalProjectBaseline(reference, rows, viewer, approvalServerId),
         reference?.kind === 'project' && ownHome);
     const projectCensusComplete = useProjectAccountRows(rows => rows?.status === 'ready' && rows.coverage === 'complete',
-        reference?.kind === 'workspaceSyncRelationship');
+        reference?.kind === 'workspaceSyncRelationship' && ownHome);
     const agentIds = React.useMemo(
         () => (reference?.kind === 'agent' ? [reference.id] : EMPTY_STRING_IDS),
         [reference],
@@ -1238,6 +1238,7 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
             mode: link.relationship.mode }), named: true }
             // A link the complete census no longer lists is gone; until it is read, the id is not copy either.
             : sources.projectCensusComplete ? { text: t('approvals.linkRemoved'), named: true }
+            : !ownHome ? { text: t('common.unavailable'), named: true }
             : { text: t('common.loading'), named: true, resolving: true };
     }
     if (reference?.kind === 'workspace') {

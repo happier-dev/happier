@@ -16,7 +16,7 @@ export type FileEditorNoticeLineModel = Readonly<{
   emphasis?: string;
   tone: 'neutral' | 'warning';
   glyph?: IconName;
-  actions: readonly SurfaceFreshnessAction[];
+  actions?: readonly SurfaceFreshnessAction[];
 }>;
 
 /**
@@ -96,7 +96,6 @@ export function resolveFileEditorNoticeLine(
         retry: input.onRetryReachability,
         retryTestID: 'file-editor-offline-retry',
       },
-      actions: [],
     };
   }
   if (editor.refusal?.kind === 'unreachable' && editor.status === 'dirty') {

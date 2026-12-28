@@ -398,17 +398,20 @@ function FileContentPanelInner({
     const reviewFileNotes = savedFileNotes.length > 0
         ? <SavedReviewCommentNotes comments={savedFileNotes} serverId={workspaceScope?.serverId} /> : null;
     const reviewCommentLineActionsEnabled = codeGeometry.reviewLaneWidth > 0 && Boolean(reviewCommentControls);
-    const handledCommentRangeKey = React.useRef<number | null>(null);
-    React.useEffect(() => {
-        if (!commentRangeRequest || handledCommentRangeKey.current === commentRangeRequest.key || !reviewCommentControls) return;
-        handledCommentRangeKey.current = commentRangeRequest.key;
-        const rangeLines = lines.filter((line) => {
+    const rangeLines = React.useMemo(() => {
+        if (!commentRangeRequest || !reviewCommentControlsEnabled) return undefined;
+        return lines.filter((line) => {
             const number = commentRangeRequest.side === 'before' ? line.oldLine : line.newLine;
             return !line.renderIsHeaderLine && number !== null
                 && number >= commentRangeRequest.startLine && number <= commentRangeRequest.endLine;
         });
-        if (rangeLines.length > 0) reviewCommentControls.onPressAddCommentRange(rangeLines, commentRangeRequest.side);
-    }, [commentRangeRequest, lines, reviewCommentControls]);
+    }, [commentRangeRequest, lines, reviewCommentControlsEnabled]);
+    const handledCommentRangeKey = React.useRef<number | null>(null);
+    React.useEffect(() => {
+        if (!commentRangeRequest || !rangeLines?.length || handledCommentRangeKey.current === commentRangeRequest.key || !reviewCommentControls) return;
+        handledCommentRangeKey.current = commentRangeRequest.key;
+        reviewCommentControls.onPressAddCommentRange(rangeLines, commentRangeRequest.side);
+    }, [commentRangeRequest, rangeLines, reviewCommentControls]);
     const markdownSourceRangeActionsEnabled = reviewCommentsEnabled === true
         && reviewCommentModeActive === true
         && displayMode === 'markdown';
@@ -461,7 +464,6 @@ function FileContentPanelInner({
     }, [displayMode, highlightJumpToAnchor, jumpToAnchor]);
 
     const rememberedTarget = displayMode === 'file' ? lines.find(line => line.newLine === rememberedLine)?.id : undefined;
-    const scrollToLineId = useFileContentScrollTarget(jumpHighlight?.scrollToLineId ?? reviewScrollToLineId, find, rememberedTarget, readingMemory?.identity);
 
     React.useEffect(() => {
         if (displayMode === 'markdown' && find?.open && find.markdownLineTarget !== null) {
@@ -638,6 +640,15 @@ function FileContentPanelInner({
         return false;
     }, [byteThreshold, diffContent, displayMode, fileContent, lineThreshold, reviewCommentPresentationActive]);
 
+    const effectiveDiffVirtualized = displayMode === 'diff' && activeJumpHighlight ? false : virtualized;
+    const selectionEnd = rangeLines?.at(-1)?.id;
+    const scroll = useFileContentScrollTarget(jumpHighlight?.scrollToLineId ?? reviewScrollToLineId, find, rememberedTarget,
+        `${readingMemory?.identity ?? `${_sessionId}:${filePath}`}:${displayMode}`, {
+            inline: !effectiveDiffVirtualized,
+            jumpRequestId: jumpToAnchorRequestId,
+            selectedRange: commentRangeRequest && selectionEnd ? { id: selectionEnd, key: commentRangeRequest.key } : undefined,
+        });
+
     const liveTint = useFileLiveEditTint(liveMoment ?? null, lines);
     const diagnosticsByNewLine = React.useSyncExternalStore(
         intelligence?.subscribeDiagnostics ?? NO_DIAGNOSTICS_SUBSCRIPTION,
@@ -683,9 +694,10 @@ function FileContentPanelInner({
                 contentPaddingBottom={codeBottomInset}
                 externalScrollView={!virtualized && Platform.OS !== 'web' ? externalCodeScrollView : undefined}
                 virtualized={virtualized}
-                scrollToLineId={scrollToLineId}
-                scrollToLineRequestId={jumpToAnchorRequestId}
-                scrollToLineAlignment={scrollToLineId && scrollToLineId === rememberedTarget && !jumpHighlight && !(find?.open && find.lineTarget) ? 'start' : undefined}
+                scrollToLineId={scroll.lineId}
+                scrollToLineRequestId={scroll.requestId}
+                scrollToLineAlignment={scroll.alignment}
+                onRememberReadingAnchor={reviewCommentsEnabled ? scroll.remember : undefined}
                 onRememberReadingLine={readingMemory?.active ? readingMemory.remember : undefined}
                 findRangesByLineId={find?.lineRanges}
                 highlightLineId={activeJumpHighlight?.scrollToLineId}
@@ -702,9 +714,6 @@ function FileContentPanelInner({
             />
         )
         : null;
-    const effectiveDiffVirtualized = displayMode === 'diff'
-        ? (activeJumpHighlight ? false : virtualized)
-        : virtualized;
     const diffViewer = displayMode === 'diff' && typeof diffContent === 'string'
         ? (
             <DiffViewer
@@ -728,8 +737,10 @@ function FileContentPanelInner({
                 contentPaddingVertical={CODE_CANVAS_CONTENT_PADDING}
                 externalScrollView={!effectiveDiffVirtualized && Platform.OS !== 'web' ? externalCodeScrollView : undefined}
                 virtualized={effectiveDiffVirtualized}
-                scrollToLineId={scrollToLineId}
-                scrollToLineRequestId={jumpToAnchorRequestId}
+                scrollToLineId={scroll.lineId}
+                scrollToLineRequestId={scroll.requestId}
+                scrollToLineAlignment={scroll.alignment}
+                onRememberReadingAnchor={reviewCommentsEnabled ? scroll.remember : undefined}
                 findActive={find?.open}
                 findRangesByLineId={find?.lineRanges}
                 intelligence={codeIntelligence}

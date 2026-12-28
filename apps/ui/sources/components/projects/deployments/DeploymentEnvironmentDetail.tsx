@@ -14,7 +14,7 @@ import { useResourceAutomationsSectionDeferred } from '@/components/workflows/tr
 import { isSameDeploymentName } from './DeploymentEnvironmentCollection';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
-import { useAddressedProjectCheckoutCensus } from '@/components/projects/detail/useAddressedProjectCheckoutCensus';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { REVEAL_DELAY_MS, useSettingReveal } from '@/components/settings/shell/SettingRow';
 import { buildServiceCheckHref, DEPLOYMENT_DATABASE_CATALOG_FILTER, ENVIRONMENT_AUTOMATIONS_DESTINATION } from './deploymentNavigation';

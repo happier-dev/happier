@@ -28,7 +28,7 @@ import { projectLastMobileSurfaceState } from '@/sync/domains/state/navigationUi
 import { readProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
 import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { withAddressedProjectCheckoutRows } from './detail/useAddressedProjectCheckoutCensus';
+import { withAddressedProjectCheckoutRows } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 
 export type OpenProjectOptions = Readonly<{
     serverId?: string;

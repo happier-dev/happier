@@ -923,14 +923,6 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                 />
                 {props.scrollOverlay}
             </View>
-            <RepositoryTreeTransferStatusBar
-                uploadState={transfers.uploadState}
-                downloadState={transfers.downloadState}
-                machineName={reachability.machineName}
-                onCancelUploads={transfers.cancelUploads}
-                onDismissUploadFailure={transfers.dismissUploadFailure}
-                onCancelDownload={transfers.cancelDownload}
-            />
         </WebDropTargetView>
     );
 
@@ -1018,6 +1010,14 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     />
                     </React.Suspense>
                 ) : dropZone}
+            <RepositoryTreeTransferStatusBar
+                uploadState={transfers.uploadState}
+                downloadState={transfers.downloadState}
+                machineName={reachability.machineName}
+                onCancelUploads={transfers.cancelUploads}
+                onDismissUploadFailure={transfers.dismissUploadFailure}
+                onCancelDownload={transfers.cancelDownload}
+            />
         </View>
         </CheckoutReachabilityScope>
     );

@@ -74,6 +74,7 @@ const workspaceScmControllerState = vi.hoisted(() => ({
     refresh: vi.fn(async () => {}),
 }));
 
+const cancelUploadsSpy = vi.hoisted(() => vi.fn());
 const transferHookState = vi.hoisted(() => ({
     uploadState: { status: 'idle' } as any,
     downloadState: { status: 'idle' } as any,
@@ -155,7 +156,7 @@ vi.mock('@/hooks/workspaces/transfers/useWorkspaceFileTransfers', () => ({
             uploadState: transferHookState.uploadState,
             downloadState: transferHookState.downloadState,
             startUploads: (...args: any[]) => startUploadsSpy(...args),
-            cancelUploads: vi.fn(),
+            cancelUploads: cancelUploadsSpy,
             startDownload: vi.fn(async () => ({ ok: true })),
             cancelDownload: vi.fn(),
         };
@@ -586,7 +587,7 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
         expect(menuItem(screen, 'repository-tree-create-menu', 'repository-tree-upload-files')?.disabled).toBe(true);
     });
 
-    it('renders the shared transfer status bar when a workspace upload is in progress', async () => {
+    it('keeps the active transfer visible through Gallery, Media and List', async () => {
         transferHookState.uploadState = {
             status: 'uploading',
             totalFiles: 2,
@@ -595,9 +596,31 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
             totalBytes: 100,
         } as any;
 
-        const screen = await renderView();
+        const media = React.createElement('View', { testID: 'test-media' });
+        const screen = await renderView({ gallery: { media } });
 
         expect(screen.findByTestId('repository-tree-transfer-status')).toBeTruthy();
         expect(screen.findByTestId('repository-tree-upload-status')).toBeTruthy();
+        for (const id of ['view-gallery', 'show-media', 'show-all', 'view-list']) {
+            const control = screen.findHostByTestId(`workspace-repository-tree-${id}`);
+            expect(control).not.toBeNull();
+            await act(async () => control!.props.onPress());
+            expect(screen.findHostByTestId('repository-tree-upload-status')).not.toBeNull();
+            if (id === 'view-gallery' || id === 'show-media') {
+                cancelUploadsSpy.mockClear();
+                const cancel = screen.findHostByTestId('repository-tree-upload-cancel')!;
+                await act(async () => cancel.props.onPress());
+                expect(cancelUploadsSpy).toHaveBeenCalledOnce();
+                const uploading = transferHookState.uploadState;
+                transferHookState.uploadState = { status: 'error', reason: 'other', error: 'Could not upload' };
+                const { WorkspaceRepositoryTreeBrowserView } = await import('./WorkspaceRepositoryTreeBrowserView');
+                const props = { scope: { serverId, machineId: 'm1', rootPath: '/repo' }, gallery: { media }, onOpenFile: onOpenFileSpy };
+                await screen.update(<WorkspaceRepositoryTreeBrowserView {...props} />);
+                expect(screen.findHostByTestId('repository-tree-upload-failure')).not.toBeNull();
+                transferHookState.uploadState = uploading;
+                await screen.update(<WorkspaceRepositoryTreeBrowserView {...props} />);
+            }
+        }
+        expect(screen.findAllByTestId('repository-tree-transfer-status').filter(node => typeof node.type === 'string')).toHaveLength(1);
     });
 });

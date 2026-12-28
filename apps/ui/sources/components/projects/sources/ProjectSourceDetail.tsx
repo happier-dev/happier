@@ -54,7 +54,7 @@ import { resolveWorkspaceRefByAddress, selectSourceCheckoutWorkspaceRefs } from 
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 
 import { ProjectRefSelect } from '../ProjectRefSelect';
-import { useAddressedProjectCheckoutCensus } from '../detail/useAddressedProjectCheckoutCensus';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { useProjectDashboardDocument } from '@/components/widgets/area/useProjectDashboardDocument';
 import { projectDashboardDisplayName } from '@/components/projects/navigation/projectPageDisplay';
 import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';

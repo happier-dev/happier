@@ -692,6 +692,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
         || props.renderLeadingLane
         || (props.selectedLineIds && props.selectedLineIds.size > 0)
         || props.scrollToLineId
+        || props.onRememberReadingAnchor
         || props.highlightLineId
         || (props.highlightLineIds && props.highlightLineIds.size > 0)
         || props.findRangesByLineId?.size
@@ -1167,7 +1168,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             lastScrolledLineIdRef.current = { key: targetKey, filePath: props.filePath };
             if (el && !annotation) {
                 stopRetainedLanding.current?.();
-                stopRetainedLanding.current = retainCodeLineLanding(el);
+                stopRetainedLanding.current = retainCodeLineLanding(el, props.scrollToLineAlignment);
             }
         };
         // Header-start review units use their first code line as the portable reveal target.
@@ -1185,7 +1186,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             // A row that is already mounted is landed on directly, in whichever element scrolls it, a third of the way
             // down (clear of the sticky file header and the Find bar). Pierre's offset for rows it has not measured (wrapped
             // lines on a phone) can be far off, so the offset scroll below only brings an unmounted row into view.
-            if (!annotation && scrollCodeLineIntoView(el)) {
+            if (!annotation && scrollCodeLineIntoView(el, props.scrollToLineAlignment)) {
                 completeLanding();
                 return;
             }
@@ -1203,7 +1204,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             if (annotation ? !annotationRect || annotationRect.height <= 0 : !el) return;
         } else {
             const node = annotationNode ?? el;
-            if (!scrollCodeLineIntoView(node, annotationNode ? 'start' : 'reading')) return;
+            if (!scrollCodeLineIntoView(node, annotationNode ? 'start' : props.scrollToLineAlignment)) return;
         }
         completeLanding();
     };
@@ -1228,7 +1229,7 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             if (landed()) return;
             landScrollTarget(paint, target, targetKey);
         });
-    }, [annotationContent, codeLines, props.filePath, props.findActive, props.hunks, props.scrollToLineId, scrollTargetKey]);
+    }, [annotationContent, codeLines, props.filePath, props.findActive, props.hunks, props.scrollToLineAlignment, props.scrollToLineId, scrollTargetKey]);
 
     // The flag's mark, drawn by CSS on the ink plate in the surface colour (as View's `AgentIcon color`).
     const agentMarkId = props.agentPresence?.agentId ?? null;
@@ -1502,7 +1503,19 @@ export const PierreDiffViewer = React.memo<DiffViewerProps>((props) => {
             <VirtualizerContext.Provider value={sharedVirtualizer}>
                 <WorkerPoolContext.Provider value={pool ?? undefined}>
                     <PierreDiffErrorBoundary resetKey={sanitizedPatch} fallback={fallbackNode}>
-                        <PierreDiffScrollAnchor patch={sanitizedPatch} filePath={props.filePath} scrollTargetKey={scrollTargetKey ?? undefined} containerRef={containerRef}>
+                        <PierreDiffScrollAnchor
+                            patch={sanitizedPatch}
+                            filePath={props.filePath}
+                            scrollTargetKey={scrollTargetKey ?? undefined}
+                            containerRef={containerRef}
+                            getPaintedHost={() => paintRef.current?.node}
+                            onRememberVisibleRow={props.onRememberReadingAnchor && ((row) => {
+                                const position = readPierreDomLine(row);
+                                const line = position?.newLine ? codeLinesByAdditionLine?.get(position.newLine)
+                                    : position?.oldLine ? codeLinesByDeletionLine?.get(position.oldLine) : undefined;
+                                if (line) props.onRememberReadingAnchor?.(line.id);
+                            })}
+                        >
                             {body}
                         </PierreDiffScrollAnchor>
                     </PierreDiffErrorBoundary>

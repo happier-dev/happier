@@ -14,6 +14,7 @@ type Props = Readonly<{
     nativeAnchor?: React.RefObject<NativeCodeReadingAnchor | null>;
     scrollToIndex?: (index: number, offset: number) => void;
     onRememberReadingLine?: (line: number) => void;
+    onRememberReadingAnchor?: (id: string) => void;
     children: React.ReactNode;
 }>;
 type ReadingSnapshot = Readonly<{
@@ -46,24 +47,7 @@ export class CodeLinesReadingAnchor extends React.Component<Props, object, Snaps
         if (previous.lines === this.props.lines || previous.scrollToLineId !== this.props.scrollToLineId) return null;
         if (previous.lines.length === this.props.lines.length
             && previous.lines.every((line, index) => line.renderCodeText === this.props.lines[index]?.renderCodeText)) return null;
-        const root = asWebHTMLElement(this.props.getRoot());
-        let anchor: ReadingSnapshot = this.props.getNativeAnchor?.(previous.lines) ?? this.props.nativeAnchor?.current ?? null;
-        if (root) {
-            if (!this.props.viewId) return null;
-            const scroller = findVerticalScroller(root);
-            if (!scroller || scroller.clientHeight === 0) return null;
-            const viewportTop = scroller.getBoundingClientRect().top;
-            const viewportBottom = viewportTop + scroller.clientHeight;
-            const bounds = root.getBoundingClientRect();
-            if (bounds.top > viewportTop || bounds.bottom <= viewportTop) return null;
-            const prefix = `${this.props.viewId}-`;
-            const candidates = Array.from(root.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`));
-            const hit = findFirstVisibleDomRow(candidates, viewportTop, viewportBottom);
-            if (!hit) return null;
-            const targetLineId = hit.row.id.startsWith(prefix) ? hit.row.id.slice(prefix.length) : null;
-            const foundIndex = targetLineId === null ? -1 : previous.lines.findIndex((line) => line.id === targetLineId);
-            anchor = { index: foundIndex, offset: hit.rect.top - viewportTop, scroller };
-        }
+        const anchor = this.readAnchor(previous);
         if (!anchor) return null;
         const index = mapCodeReadingAnchor(
             previous.lines.map((line) => line.renderCodeText),
@@ -71,6 +55,28 @@ export class CodeLinesReadingAnchor extends React.Component<Props, object, Snaps
             anchor.index,
         );
         return index < 0 ? null : { ...anchor, index };
+    }
+
+    private readAnchor(props: Props): ReadingSnapshot {
+        const root = asWebHTMLElement(props.getRoot());
+        let anchor: ReadingSnapshot = props.getNativeAnchor?.(props.lines) ?? props.nativeAnchor?.current ?? null;
+        if (root) {
+            if (!props.viewId) return null;
+            const scroller = findVerticalScroller(root);
+            if (!scroller || scroller.clientHeight === 0) return null;
+            const viewportTop = scroller.getBoundingClientRect().top;
+            const viewportBottom = viewportTop + scroller.clientHeight;
+            const bounds = root.getBoundingClientRect();
+            if (bounds.top > viewportTop || bounds.bottom <= viewportTop) return null;
+            const prefix = `${props.viewId}-`;
+            const candidates = Array.from(root.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`));
+            const hit = findFirstVisibleDomRow(candidates, viewportTop, viewportBottom);
+            if (!hit) return null;
+            const targetLineId = hit.row.id.startsWith(prefix) ? hit.row.id.slice(prefix.length) : null;
+            const foundIndex = targetLineId === null ? -1 : props.lines.findIndex((line) => line.id === targetLineId);
+            anchor = { index: foundIndex, offset: hit.rect.top - viewportTop, scroller };
+        }
+        return anchor;
     }
 
     componentDidUpdate(_previous: Props, _state: object, snapshot: Snapshot) {
@@ -103,6 +109,11 @@ export class CodeLinesReadingAnchor extends React.Component<Props, object, Snaps
     }
 
     componentWillUnmount() {
+        if (this.props.onRememberReadingAnchor) {
+            const anchor = this.readAnchor(this.props);
+            const id = anchor ? this.props.lines[anchor.index]?.id : undefined;
+            if (id) this.props.onRememberReadingAnchor(id);
+        }
         const line = this.props.onRememberReadingLine ? this.readLine() : null;
         if (line !== null) this.props.onRememberReadingLine?.(line);
         if (this.frame !== null) cancelAnimationFrame(this.frame);

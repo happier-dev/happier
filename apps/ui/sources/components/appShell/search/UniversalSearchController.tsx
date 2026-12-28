@@ -172,7 +172,7 @@ import { resolveWorkspaceFileQueryLimit, resolveWorkspaceFileSearchPageAvailabil
 import { tryBuildWorkspaceCacheKey, workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { createWorkspaceSymbolSearchSource, type WorkspaceSymbolSearchInput } from './workspaceSymbolSearchSource';
 import { useOpenProject } from '@/components/projects/useOpenProject';
-import { useAddressedProjectCheckoutCensuses } from '@/components/projects/detail/useAddressedProjectCheckoutCensus';
+import { useAddressedProjectCheckoutCensuses } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import {

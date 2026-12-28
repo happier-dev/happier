@@ -3,12 +3,14 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { storage } = await import('@/sync/domains/state/storage');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { useAddressedWorkspaceRefResolutionById } = await import('./useWorkspaceRefById');
+const { useWorkspaceSyncRelationshipSummaries } = await import('@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries');
 const { ProjectOpenResolutionPage } = await import('../ProjectOpenResolution');
 
 afterEach(() => { standardCleanup(); });
@@ -63,6 +65,41 @@ describe('Project destination on the Home its route names', () => {
         await vi.waitFor(() => expect(seen.current).toMatchObject({ kind: 'resolved', ref: { id: 'other-checkout', serverId } }));
         expect(storage.getState().profileScope?.serverId).toBe(activeServerId);
         await screen.unmount();
+    });
+
+    it('lists the addressed checkout’s sync links while another Home remains active', async () => {
+        const { home, serverId, activeServerId } = await addHomes([]);
+        const alpha = { id: 'alpha', serverId, machineId: 'machine-a', rootPath: '/other/alpha', createdAtMs: 1 };
+        const beta = { id: 'beta', serverId, machineId: 'machine-b', rootPath: '/other/beta', createdAtMs: 1 };
+        const relationship = {
+            v: 1 as const, relationshipId: 'other-link', controllerMachineId: alpha.machineId,
+            alphaWorkspaceRefId: alpha.id, betaWorkspaceRefId: beta.id, mode: 'keep_both_in_sync' as const,
+            contentPolicy: createDefaultWorkspaceContentPolicyV1(),
+            enabled: false, createdAtMs: 1, updatedAtMs: 2,
+        };
+        home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+            body: createPlainProjectAccountRowListFixture({ workspaceRefs: [alpha, beta], relationships: [relationship] }),
+        });
+        const scope = { serverId: activeServerId, accountId: 'account' };
+        storage.getState().applyProjectAccountRowsForScope(scope, {
+            scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [alpha, beta].map(ref => ({ ...ref, serverId: activeServerId, rootPath: `/current/${ref.id}` })),
+            relationships: [{ ...relationship, relationshipId: 'current-link' }], organizations: [], revisionsByPhysicalKey: {},
+        });
+        let links: ReturnType<typeof useWorkspaceSyncRelationshipSummaries> = [];
+        function AvailableOn() {
+            links = useWorkspaceSyncRelationshipSummaries(alpha.id, serverId);
+            return null;
+        }
+        const screen = await renderScreen(<AvailableOn />);
+        try {
+            await vi.waitFor(() => expect(links).toEqual([expect.objectContaining({
+                relationshipId: 'other-link',
+                alpha: expect.objectContaining({ workspaceRef: alpha }),
+                beta: expect.objectContaining({ workspaceRef: beta }),
+            })]));
+            expect(storage.getState().profileScope?.serverId).toBe(activeServerId);
+        } finally { await screen.unmount(); }
     });
 
     it('says missing, not unconfirmed, when the complete addressed census lacks the checkout', async () => {

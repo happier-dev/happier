@@ -88,6 +88,8 @@ export type DiffViewerBaseProps = Readonly<{
     presentationStyleOverride?: 'unified' | 'split';
     scrollToLineId?: string;
     scrollToLineRequestId?: CodeLinesViewProps['scrollToLineRequestId'];
+    scrollToLineAlignment?: CodeLinesViewProps['scrollToLineAlignment'];
+    onRememberReadingAnchor?: CodeLinesViewProps['onRememberReadingAnchor'];
     onScrollToLine?: CodeLinesViewProps['onScrollToLine'];
     externalScrollView?: CodeLinesViewProps['externalScrollView'];
     highlightLineId?: string;

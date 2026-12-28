@@ -3,7 +3,7 @@ import type { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { installCodeViewCommonModuleMocks } from '@/components/ui/code/view/codeViewTestHelpers';
+import { codeViewListRef, installCodeViewCommonModuleMocks } from '@/components/ui/code/view/codeViewTestHelpers';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -35,6 +35,53 @@ describe('native file panel reading continuity', () => {
             expect(remember).toHaveBeenCalledWith(3);
         } finally { await screen.unmount(); }
     });
+    it.each(['file', 'diff'] as const)('continues reading a %s across Comments after a jump has already been used', async (displayMode) => {
+        const scrollTo = vi.fn();
+        const props = { theme: { colors: { text: { secondary: '#999' } } }, displayMode,
+            sessionId: 's1', filePath: 'a.txt', diffContent: '@@ -1,3 +1,3 @@\n a\n-b\n+B\n c', language: null, fileContent: 'a\nb\nc\nd',
+            selectedLineKeys: new Set<string>(), lineSelectionEnabled: false, onToggleLine: vi.fn(),
+            reviewCommentsEnabled: true, reviewCommentDrafts: [], reviewScrollToLineId: displayMode === 'file' ? 'f:1' : 'h:0', scrollTestID: 'code-scroll' };
+        const screen = await renderScreen(<FileContentPanel {...props} />, {
+            createNodeMock: (element) => {
+                const host = element.props as { innerViewRef?: React.RefObject<View | null>; nativeID?: string };
+                if (element.type === 'ScrollView') {
+                    if (host.innerViewRef) host.innerViewRef.current = {} as View;
+                    return { scrollTo };
+                }
+                const row = host.nativeID?.match(/-[a-z]+:(\d+)$/);
+                if (row) return {
+                    measureLayout: (_relative: unknown, measure: (x: number, y: number, width: number, height: number) => void) =>
+                        measure(0, (Number(row[1]) - (displayMode === 'file' ? 1 : 0)) * 25, 100, 25),
+                };
+                return null;
+            },
+        });
+        try {
+            await act(async () => screen.findByType('LegendList').props.onViewableItemsChanged?.({ viewableItems: [{ index: 2 }] }));
+            await screen.update(<FileContentPanel {...props} reviewCommentModeActive />);
+            await act(async () => {
+                for (const row of screen.tree.root.findAll(node => typeof node.type === 'string' && typeof node.props.nativeID === 'string')) {
+                    row.props.onLayout?.();
+                }
+            });
+            expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ y: 50 }));
+            await act(async () => screen.findHostByTestId('code-scroll')!.props.onScroll({ nativeEvent: { contentOffset: { y: 76 } } }));
+            codeViewListRef.scrollToIndex.mockClear();
+            await screen.update(<FileContentPanel {...props} />);
+            expect(codeViewListRef.scrollToIndex).toHaveBeenLastCalledWith(expect.objectContaining({ index: 3 }));
+            if (displayMode === 'diff') return;
+            await screen.update(<FileContentPanel {...props} reviewCommentModeActive
+                commentRangeRequest={{ startLine: 2, endLine: 2, key: 1 }} />);
+            await act(async () => {
+                for (const row of screen.tree.root.findAll(node => typeof node.type === 'string' && typeof node.props.nativeID === 'string')) {
+                    row.props.onLayout?.();
+                }
+            });
+            expect(screen.findByTestId('review-comment-composer-cancel')).not.toBeNull();
+            expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ y: 25 }));
+        } finally { await screen.unmount(); }
+    });
+
     it('restores and remembers a rendered Markdown source line while prose stays one selectable text view', async () => {
         const remember = vi.fn();
         let scrollY = 0;

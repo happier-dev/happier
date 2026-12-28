@@ -56,7 +56,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { GITHUB_CONNECTED_SERVICE_ROUTE } from '@/sync/domains/connectedServices/githubConnectedServiceRoute';
 import { t } from '@/text';
 import { EMPTY_WORKSPACE_REFS, isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
-import { useAddressedProjectCheckoutCensus } from '../detail/useAddressedProjectCheckoutCensus';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import {
   getMachineDisplayName,
