@@ -1286,6 +1286,10 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           return null;
         }
         if (!scopeCurrent()) return null;
+        // A fork creates new vendor IDs but preserves the parent's original message times.
+        const copiedBeforeMs = params.ctx.sessions.current.transcripts?.readNativeForkCopiedHistoryBeforeMs?.() ?? null;
+        const isCopiedHistory = (createdAtMs: number): boolean =>
+          copiedBeforeMs !== null && createdAtMs > 0 && createdAtMs < copiedBeforeMs;
         const compactions = readV1Compactions(messages);
         observeNativeModelFromHistory(messages);
         for (const message of messages) publishPaidUsage(asRecord(asRecord(message)?.info));
@@ -1296,6 +1300,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
             const facts: Parameters<typeof transcripts.reconcileSourceIdentities>[0]['facts'][number][] = [];
             for (const message of messages) {
               const projection = classifyOpenCodeMessageForProjection(message);
+              if (isCopiedHistory(projection.createdAtMs)) continue;
               if (!projection.messageId || (projection.kind !== 'user_transcript' && projection.kind !== 'assistant_transcript')) continue;
               if (compactions?.continuations.has(projection.messageId)) continue;
               if (projection.kind === 'assistant_transcript' && classifyOpenCodeAssistantCompletion(message).kind !== 'terminal_success') continue;
@@ -1336,6 +1341,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
         for (const message of messages) {
           if (!scopeCurrent()) return null;
           const projection = classifyOpenCodeMessageForProjection(message);
+          if (isCopiedHistory(projection.createdAtMs)) continue;
           const messageId = projection.messageId;
           if (!messageId || compactions?.continuations.has(messageId)) continue;
           if (projection.kind === 'assistant_transcript' && nativeToolParts.size > 0) {

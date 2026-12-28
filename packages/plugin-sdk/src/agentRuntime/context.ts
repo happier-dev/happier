@@ -203,6 +203,8 @@ export interface AgentTranscriptIdentityCodec {
 }
 
 export interface AgentTranscriptSessionEventPublisher {
+  /** Existing native-fork history belongs to the parent transcript. Null for other Sessions. */
+  readNativeForkCopiedHistoryBeforeMs?(): number | null;
   /** Reads committed semantic identities for this exact native Session; unsupported rejects. */
   reconcileSourceIdentities(request: AgentTranscriptSourceIdentityRequest): Promise<AgentTranscriptSourceIdentityResult>;
   /** Bind the Agent's exact native Session to the host's ordered durable source importer. */

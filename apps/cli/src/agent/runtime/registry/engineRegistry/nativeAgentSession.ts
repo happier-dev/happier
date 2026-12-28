@@ -687,6 +687,7 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
     terminalHost?: NonNullable<AgentSessionHostServices['terminalHost']>;
     auth?: AgentSessionHostServices['auth'];
     followSource?: AgentSessionHostServices['transcripts']['followSource'];
+    readNativeForkCopiedHistoryBeforeMs?: AgentSessionHostServices['transcripts']['readNativeForkCopiedHistoryBeforeMs'];
     nativeHome?: NonNullable<AgentSessionHostServices['nativeHome']>;
     session: Pick<ApiSessionClient, 'updateMetadata' | 'enqueueAgentMessageCommitted'> & Partial<Pick<ApiSessionClient, 'getMetadataSnapshot' | 'awaitTurnPublication' | 'getServerBinding' | 'canWriteOwnerMetadata' | 'hasOwnerMetadataAuthority'>> & Readonly<{
         sessionId: string;
@@ -1099,6 +1100,12 @@ export function createNativeAgentSessionHostServices(params: Readonly<{
                 },
             } : {}),
             fileFollow,
+            ...(params.readNativeForkCopiedHistoryBeforeMs ? {
+                readNativeForkCopiedHistoryBeforeMs() {
+                    assertSessionScopeAvailable('transcript-identity');
+                    return params.readNativeForkCopiedHistoryBeforeMs!();
+                },
+            } : {}),
             async reconcileSourceIdentities(request: Parameters<AgentSessionHostServices['transcripts']['reconcileSourceIdentities']>[0]) {
                 assertSessionScopeAvailable('transcript-identity');
                 if (!reconcileSourceIdentities) throw new PluginError({ code: 'native_agent_transcript_identity_unsupported', message: 'Transcript identity reconciliation is unavailable' });
@@ -3213,6 +3220,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             let session: AgentSessionRuntime;
             const fetchCommittedTranscriptLocalIdBaseline = hostRuntimeParams.session.fetchCommittedTranscriptLocalIdBaseline;
             let terminalNotice: string | null = null;
+            // The first native open precedes publication of its fork lineage.
+            const readCopiedForkHistoryBeforeMs = () => openIntent.kind === 'fork'
+                ? nativeForkCopiedBeforeMs ?? Date.now()
+                : readNativeForkCopiedHistoryBeforeMs(hostRuntimeParams.session.getMetadataSnapshot?.()?.forkV1);
             const terminalTranscriptFollowService = followProviderSession
                 ? createHostTerminalTranscriptFollowService({
                     followProviderSession,
@@ -3234,13 +3245,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         sessionId,
                         agentId: identity.agentId,
                         // Linked without a copy: what was said before the link stays with the Agent. An import removes the link.
-                        // A native fork holds a copy of the parent's conversation, which the Session shows from its parent. The
-                        // lineage is stored only after the fork has opened, so the first open goes by its own time.
                         historyKeptByAgentBeforeMs: () => {
-                            if (openIntent.kind === 'fork') return nativeForkCopiedBeforeMs ?? Date.now();
-                            const metadata = hostRuntimeParams.session.getMetadataSnapshot?.();
-                            const copiedBeforeMs = readNativeForkCopiedHistoryBeforeMs(metadata?.forkV1);
+                            const copiedBeforeMs = readCopiedForkHistoryBeforeMs();
                             if (copiedBeforeMs !== null) return copiedBeforeMs;
+                            const metadata = hostRuntimeParams.session.getMetadataSnapshot?.();
                             const link = resolveLinkedExternalSessionAuthorityV1(metadata);
                             return link.ok && link.transcriptStorage === 'direct' ? link.linkedSession.linkedAtMs ?? null : null;
                         },
@@ -3349,6 +3357,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         readProviderSessionId: () => operations ? operations.readSessionIdentity().sessionId : resumeId,
                         readCodec: () => runtime?.sessions?.transcriptIdentity ?? null,
                     },
+                    readNativeForkCopiedHistoryBeforeMs: readCopiedForkHistoryBeforeMs,
                     accountSettings: hostRuntimeParams.accountSettings ?? {},
                     actionsSettingsProvider: hostRuntimeParams.actionsSettingsProvider,
                     get agentEnvironment() { return hostRuntimeParams.agentEnvironment; },

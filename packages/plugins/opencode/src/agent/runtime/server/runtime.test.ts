@@ -42,6 +42,7 @@ import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mut
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { readAssistantTurnFailure, resultFromAssistantTurnOutcome } from '@happier-dev/session-core/transcript';
 import { formatPermissionRequestSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { InteractionTransientApprovalAuthorRequestV1 } from '@happier-dev/plugin-sdk/interactions';
@@ -314,6 +315,7 @@ function createClientFixture(): TestOpenCodeClient {
 async function createStartedRuntime(params?: Readonly<{
   client?: TestOpenCodeClient;
   ctx?: OpenCodeRuntimeContext;
+  openRequest?: Parameters<OpenCodeRuntimeTurnOperations['openSession']>[0];
   env?: Readonly<Record<string, string>>;
   harness?: AgentSessionRuntimeHarness;
   executionRunId?: string;
@@ -353,7 +355,7 @@ async function createStartedRuntime(params?: Readonly<{
       runtimeEvents.push(event);
     });
   }
-  await runtime.openSession({ kind: 'create' });
+  await runtime.openSession(params?.openRequest ?? { kind: 'create' });
   return runtime;
 }
 
@@ -9119,6 +9121,70 @@ describe('createOpenCodeServerRuntime', () => {
       // No turn lifecycle is fabricated for the external turn.
       expect(runtimeEvents.some((event) => event.kind === 'turn-start')).toBe(false);
     });
+
+    it.each(['first connection', 'after reopening'] as const)(
+      'imports only child-owned vendor turns (%s)',
+      async (kind) => {
+        const client = createClientFixture();
+        const forkedAtMs = 1_798_430_635_800;
+        const parent = [
+          externalUserMessage('parent-user', renderSessionInputContextPromptV1({
+            inputProvenance: { v: 1, kind: 'host', producer: 'sessionAction' },
+            transformedUserText: 'original prompt',
+          }), forkedAtMs - 1_000),
+          externalTerminalAssistantMessage('parent-answer', 'original answer', forkedAtMs - 100),
+        ];
+        client.setMessages(parent);
+        const boundary = createContextFixture();
+        const transcripts = {
+          readNativeForkCopiedHistoryBeforeMs: () => forkedAtMs,
+          reconcileSourceIdentities: async () => ({
+            committedSourceMessageIds: [],
+            hostAuthoredUserMessageIds: [],
+            coverage: { complete: true, unmappedUsers: 0, unmappedAgents: 0 },
+          }),
+          publishSessionEvent: async () => {},
+        };
+        const ctx = { ...boundary.ctx, sessions: { ...boundary.ctx.sessions,
+          current: { ...boundary.ctx.sessions.current, transcripts },
+        } };
+        vi.mocked(client.sessionFork).mockImplementation(async () => {
+          client.setMessages(parent.map(({ info, parts }) => ({
+            info: { ...info, id: `copy-${info.id}`, sessionID: 'ses-forked' },
+            parts: parts.map((part) => ({ ...part, id: `copy-${part.id}` })),
+          })));
+          return { id: 'ses-forked' };
+        });
+        const fork = await createStartedRuntime({ ctx, client, harness: boundary.harness,
+          openRequest: { kind: 'fork', source: { providerSessionId: 'ses-1' } },
+        });
+        const copied = await client.sessionMessages({ sessionId: 'ses-forked' });
+        if (kind === 'after reopening') await fork.resetOrDisposeRuntime();
+        client.setMessages([
+          ...copied,
+          ...[
+            externalUserMessage('child-user', 'new native prompt', forkedAtMs),
+            externalTerminalAssistantMessage('child-answer', 'new native answer', forkedAtMs + 150),
+          ].map(({ info, parts }) => ({ info: { ...info, sessionID: 'ses-forked' }, parts })),
+        ]);
+        const runtime = kind === 'first connection' ? fork
+          : await createStartedRuntime({ ctx, client, harness: boundary.harness,
+            openRequest: { kind: 'resume', providerSessionId: 'ses-forked' },
+          });
+        try {
+          await runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+          await runtime.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+          expect(userTextEvents(boundary.runtimeEvents)).toEqual([
+            expect.objectContaining({ text: 'new native prompt' }),
+          ]);
+          expect(committedAssistantEvents(boundary.runtimeEvents)).toEqual([
+            expect.objectContaining({ body: expect.objectContaining({ message: 'new native answer' }) }),
+          ]);
+        } finally {
+          await runtime.resetOrDisposeRuntime();
+        }
+      },
+    );
 
     it('does not passively mirror late assistant messages from a Happier-authored turn that already failed', async () => {
       vi.useFakeTimers();
