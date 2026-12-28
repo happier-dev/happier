@@ -380,7 +380,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const buildFor = (
             session: ReturnType<typeof createSessionFixture> | readonly ReturnType<typeof createSessionFixture>[],
             machines: Record<string, Readonly<{ id: string; metadata: Readonly<{ displayName?: string; host?: string }> }>>,
-            privacyMode?: 'status_only',
+            privacyMode?: 'status_only' | 'title_only' | 'include_preview',
         ) => buildDesktopActivityOverlaySnapshot({
             source: {
                 ...createOverlaySource({ sessions: Array.isArray(session) ? [...session] : [session as ReturnType<typeof createSessionFixture>] }),
@@ -390,18 +390,29 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
                 } },
             },
             machineDisplaysByServerId: { 'server-1': machines },
-            activityPolicy: resolveActivitySurfacePolicy({}),
+            activityPolicy: resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: 'include_preview' }),
             desktopPolicy: createDesktopPolicy(),
             nowMs: 1_000,
             ...(privacyMode ? { resolveCandidatePrivacyMode: () => privacyMode } : {}),
         });
         const devbox = { 'machine-1': { id: 'machine-1', metadata: { displayName: 'devbox', host: 'devbox.local' } } };
 
-        it('names the project and Machine while it asks, at the default privacy', () => {
+        it('names the project and Machine while it asks with previews enabled', () => {
             const snapshot = buildFor(askingSession(), devbox);
 
             expect(snapshot.permissionRequests).toHaveLength(1);
             expect(snapshot.primary?.subtitle).toBe('happier · devbox');
+        });
+
+        it('keeps the ask openable without revealing its workspace or Machine in Title only', () => {
+            const session = askingSession();
+            const preview = buildFor(session, devbox, 'include_preview');
+            const title = buildFor(session, devbox, 'title_only');
+
+            expect(preview.primary?.subtitle).toBe('happier · devbox');
+            expect(title.permissionRequests[0]?.openActionIdentifier).toBe(preview.permissionRequests[0]?.openActionIdentifier);
+            expect(title.permissionRequests).toHaveLength(1);
+            expect(title.primary?.subtitle ?? '').not.toMatch(/happier|devbox/);
         });
 
         it('tells two same-named Machines apart', () => {

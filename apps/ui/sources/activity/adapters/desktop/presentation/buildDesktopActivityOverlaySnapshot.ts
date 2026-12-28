@@ -8,14 +8,13 @@ import {
     buildActivitySurfaceItemViewModels,
     resolvePrimaryActivitySurfaceTarget,
     type ActivitySurfaceCandidatePrivacyModeResolver,
+    type ProjectedActivitySurfaceSessionViewModel,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
-import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
 import { buildOtherActivityItemForms, resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
 import { t } from '@/text';
 import { readSessionListIdentityFacts } from '@/components/sessions/shell/SessionListIdentity';
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { readSessionListPresentationDisplay } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
-import { resolveSessionContextLine } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { getSettledMachineDisplayName, type MachineNameSource } from '@/utils/sessions/machineDisplayNames';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -55,23 +54,18 @@ function buildDesktopActivityOverlaySnapshotLabels(): DesktopActivityOverlaySnap
 export type DesktopActivityOverlayMachineDisplays = Readonly<Record<string, Readonly<Record<string, MachineNameSource>>>>;
 
 /**
- * Where an asking Session runs: its project and Machine, plus whatever else its context says. The Machine
- * name comes from the same resolver as the Machine pickers, told apart only from the other listed Machines
- * (owner 11-19: the "· 2f4e" suffix appears only when two listed Machines share a name). Null when neither
- * is known, so the row keeps its ordinary context line.
+ * Adds the Machine to an asking Session's projected context. Only the other listed Machines
+ * participate in display-name disambiguation.
  */
 function resolveAskerContextLine(
-    candidate: SessionActivityAttention,
+    contextLine: string | null | undefined,
     machineId: string | null | undefined,
     machineDisplays: DesktopActivityOverlayMachineDisplays[string] | undefined,
     listedMachines: readonly MachineNameSource[],
-    showHome: boolean,
 ): string | null {
     const machine = machineId ? machineDisplays?.[machineId] : undefined;
-    const machineName = machine ? getSettledMachineDisplayName(machine, listedMachines) : null;
-    if (!machineName && !candidate.context?.workspace) return null;
-    const context = resolveSessionContextLine(candidate.context, { showWorkspace: true, showHome });
-    return [context, machineName].filter(Boolean).join(' · ');
+    if (!machine) return contextLine ?? null;
+    return [contextLine, getSettledMachineDisplayName(machine, listedMachines)].filter(Boolean).join(' · ') || null;
 }
 
 /**
@@ -111,7 +105,7 @@ function resolveDesktopActivityOverlayListWhere(
 }
 
 function buildDesktopActivityOverlaySessionSnapshots(
-    sessionViewModels: readonly ActivitySurfaceSessionViewModel[],
+    sessionViewModels: readonly ProjectedActivitySurfaceSessionViewModel[],
     candidates: readonly SessionActivityAttention[],
     requests: readonly DesktopActivityOverlayRequestSnapshot[],
     machineDisplaysByServerId: DesktopActivityOverlayMachineDisplays | undefined,
@@ -157,9 +151,9 @@ function buildDesktopActivityOverlaySessionSnapshots(
         const reduced = candidate && resolvePrivacyMode?.(candidate) === 'status_only';
         const ask = candidate && (addressed || reduced) ? readLiveActivityAskRequest(candidate) : null;
         const projectedAsk = ask && addressed?.find(request => request.requestId === ask.id);
-        const askerContext = candidate && viewModel.serverId && addressed
-            ? resolveAskerContextLine(candidate, identity?.machineId, machineDisplaysByServerId?.[viewModel.serverId],
-                where.listedMachinesByServerId.get(viewModel.serverId) ?? EMPTY_LISTED_MACHINES, where.showHome)
+        const askerContext = viewModel.mayShowWorkspace && viewModel.serverId && addressed
+            ? resolveAskerContextLine(viewModel.contextLine, identity?.machineId, machineDisplaysByServerId?.[viewModel.serverId],
+                where.listedMachinesByServerId.get(viewModel.serverId) ?? EMPTY_LISTED_MACHINES)
             : null;
         return {
             sessionId: viewModel.sessionId,
