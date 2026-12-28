@@ -25,7 +25,8 @@ import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { DISCUSSION_CREATE_ACTION_ID_V1, isDiscussionAgentPublicationActionIdV1 } from '@happier-dev/protocol/discussions/idsV1';
+import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
@@ -103,13 +104,18 @@ function doesCurrentPermissionModeAdmitApprovedMode(origin: ApprovalExecutionOri
 /** Reviewed publication retains its original input, not a fresh Agent turn. */
 function readRetainedDiscussionPublicationSource(origin: ApprovalExecutionOriginV1,
   request: Parameters<DaemonApprovalExecutionOriginCurrentness>[0]['request']): SessionInputSourceSessionV1 | null {
-  return origin.caller.kind === 'session'
-    && request?.v === 2 && request.actionId === origin.actionId
-    && (request.actionId === 'discussion.post' || request.actionId === 'discussion.reply')
-    && (request.status === 'approved' || request.status === 'executing')
-    && request.decision?.kind === 'approve' && request.decision.authority === 'present_user'
-    && request.execution === undefined
-    && origin.sessionInputSource?.sourceSessionId === origin.caller.sessionId
+  if (origin.caller.kind !== 'session' || request?.v !== 2 || request.actionId !== origin.actionId
+    || (request.status !== 'approved' && request.status !== 'executing')
+    || request.decision?.kind !== 'approve' || request.decision.authority !== 'present_user'
+    || request.execution !== undefined || origin.sessionInputSource?.sourceSessionId !== origin.caller.sessionId) return null;
+
+  // Home owns the retained-source proof for signed Discussion roots. A local
+  // document Action can append through the same publisher after its turn ends.
+  const actionId = !origin.externalActionExecutionAuthorization && origin.serverId
+    && (request.actionId === 'doc.comment.reply' || request.actionId === 'doc.edit.propose')
+    ? prepareDocDiscussionMutationV1(request.actionId, request.actionArgs, origin.serverId).actionId
+    : request.actionId;
+  return isDiscussionAgentPublicationActionIdV1(actionId) && actionId !== DISCUSSION_CREATE_ACTION_ID_V1
     ? origin.sessionInputSource : null;
 }
 
