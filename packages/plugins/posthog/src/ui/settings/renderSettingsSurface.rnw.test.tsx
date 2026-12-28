@@ -216,6 +216,41 @@ describe('the mounted PostHog PRs & Issues settings page', () => {
     await expect(page.getByText(read.requestId)).resolves.toBeDefined();
   });
 
+  it('restores the original organization and source ID without listing alternatives', async () => {
+    const sourceInstanceId = '37466261-c0e4-4c5d-8324-e71d4e5e8a08';
+    const organizationUuid = '00000000-0000-4000-8000-0000000000a1';
+    const localInstanceKey = `posthog-org:https://eu.posthog.com:${organizationUuid}`;
+    const configuration = { v: 1, token: JSON.stringify({
+      v: 1, organizationUuid, include: { kind: 'all' }, environments: [],
+      scanWindowPolicy: configuredScanWindow, detailWindowPolicy: configuredDetailWindow,
+    }) };
+    const locator = { v: 1, displayLabel: 'Example organization' };
+    const page = await mountSettings(async ({ action, input, signal }) => {
+      if (typeof action !== 'string' && action.localId === TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1.localId) {
+        return { kind: 'read', status: 'complete', instances: [{
+          v: 1, lifecycle: 'retired', configured: {
+            v: 1, instance: { source: { pluginId: POSTHOG_PLUGIN_ID, localId: POSTHOG_SOURCE_CONTRIBUTION_ID }, sourceInstanceId },
+            binding: accountBinding, localInstanceKey, configuration, locator,
+          },
+        }] };
+      }
+      return executeAction({ action, input, signal });
+    });
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Restore Example organization to PRs & Issues' })); });
+
+    expect(recorded).not.toContainEqual(expect.objectContaining({
+      action: expect.objectContaining({ localId: POSTHOG_ACTION_IDS.configuration }),
+    }));
+    expect((await page.getByRole('radio', { name: 'Example organization' })).state?.disabled).toBe(true);
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Save selection' })); });
+    const write = recorded.find((entry) => (entry.action as Readonly<{ localId?: string }>).localId === 'sources/administer-v1');
+    expect(write?.input).toMatchObject({
+      kind: 'reactivate', sourceInstanceId, draft: { localInstanceKey, binding: accountBinding },
+    });
+    const draft = (write?.input as Readonly<{ draft: Readonly<{ configuration: Readonly<{ token: string }> }> }>).draft;
+    expect(JSON.parse(draft.configuration.token)).toMatchObject({ organizationUuid });
+  });
+
   it('uses the shared All choice while preserving source-owned window policies', async () => {
     const page = await mountSettings();
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Add Example organization to PRs & Issues' })); });

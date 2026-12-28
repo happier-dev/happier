@@ -4,6 +4,8 @@ import type {
   TriageSourceScopeUnitV1,
 } from '@happier-dev/triage-protocol/v1';
 
+import type { TriageSourceSettingsDraftEditorPropsV1 } from './surface.js';
+
 /** Source-owned token translation; selection rendering and lifecycle stay shared. */
 export type TriageSourceSettingsScopeSelectionV1 = Readonly<{
   unitLabel: string;
@@ -25,4 +27,4 @@ export type TriageSourceSettingsDraftFieldsPropsV1 = Readonly<{
   busy: boolean;
   scopeMode: TriageSourceScopeSelectionV1['kind'];
   onChange: (draft: TriageSourceInstanceDraftV1) => void;
-}>;
+}> & Pick<TriageSourceSettingsDraftEditorPropsV1, 'control'>;

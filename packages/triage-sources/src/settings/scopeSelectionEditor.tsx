@@ -23,7 +23,7 @@ type Listing = Readonly<{
 
 /** One shared control; sources translate their tokens and supply only extra fields. */
 export function TriageSourceScopeSelectionEditor({
-  draft, busy, onSubmit, onCancel, pluginId, adapter, Fields,
+  draft, control, busy, onSubmit, onCancel, pluginId, adapter, Fields,
 }: TriageSourceSettingsDraftEditorPropsV1 & Readonly<{
   pluginId: string;
   adapter: TriageSourceSettingsScopeSelectionV1;
@@ -189,7 +189,7 @@ export function TriageSourceScopeSelectionEditor({
       {listing.nextCursor !== null ? <Button title={text('plugins.triage.sourceSettings.selection.more', 'Load more')} variant="secondary" size="small"
         busy={listing.pending} disabled={listing.pending || busy} onPress={() => { void load(listing.nextCursor ?? undefined); }} /> : null}
     </Stack> : null}
-    {Fields === undefined ? null : <Fields draft={nextDraft ?? editedDraft} busy={busy} scopeMode={mode} onChange={changeFields} />}
+    {Fields === undefined ? null : <Fields draft={nextDraft ?? editedDraft} control={control} busy={busy} scopeMode={mode} onChange={changeFields} />}
     <Form.Actions footnote={footnote} footnoteTone={cannotEncode ? 'danger' : 'secondary'}>
       <Button title={text('plugins.triage.sourceSettings.selection.save', 'Save selection')} variant="primary" size="small"
         busy={busy} disabled={busy || nextDraft === null} onPress={() => { if (!busy && nextDraft !== null) void onSubmit(nextDraft); }} />
