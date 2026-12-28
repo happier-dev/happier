@@ -1,6 +1,22 @@
 import type { AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
-import type { MachineProvisionerRefusalCodeV1 } from './machine-provisioners/index.js';
+import {
+  MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1,
+  managedMachineResizeRequiresRestartV1,
+  readMachineProvisionerResizeCapabilityV1,
+  readMachineProvisionerResizeRequirementsV1,
+  type MachineProvisionerContributionV1,
+  type MachineProvisionerRefusalCodeV1,
+  type MachineProvisionerSizeV1,
+} from '@happier-dev/plugin-sdk/machine-provisioners';
+
+function readPublicResizeContract(provisioner: MachineProvisionerContributionV1, approved: MachineProvisionerSizeV1) {
+  const capabilities = MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1.map(dimension =>
+    readMachineProvisionerResizeCapabilityV1(provisioner, dimension));
+  const requirements = readMachineProvisionerResizeRequirementsV1(provisioner, approved);
+  const requiresRestart: boolean = managedMachineResizeRequiresRestartV1(provisioner, approved);
+  return { capabilities, requirements, requiresRestart };
+}
 
 type Assert<Condition extends true> = Condition;
 type IsEqual<Left, Right> = (
