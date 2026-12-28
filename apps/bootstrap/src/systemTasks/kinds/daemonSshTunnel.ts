@@ -16,12 +16,13 @@ export function createDaemonSshTunnelRegistryEntries(): systemTasks.SystemTaskRe
           const request = params as SystemTaskJsonObject;
           const ssh = request.ssh;
           if (ssh && typeof ssh === 'object' && !Array.isArray(ssh) && 'identityPrivateKey' in ssh) {
-            const { identityPrivateKey, ...connection } = ssh as SystemTaskJsonObject;
+            const { identityPrivateKey, ...settings } = ssh as SystemTaskJsonObject;
+            let connection: SystemTaskJsonObject = settings;
             if (connection.auth === 'keyfile' && !connection.identityFile
                 && typeof identityPrivateKey === 'string' && identityPrivateKey.trim()) {
               const materialized = await systemTasks.materializeSshIdentityPrivateKeyToTempFile({ privateKey: identityPrivateKey });
               cleanup = materialized.cleanup;
-              connection.identityFile = materialized.identityFilePath;
+              connection = { ...connection, identityFile: materialized.identityFilePath };
             }
             params = { ...request, ssh: connection };
           }
