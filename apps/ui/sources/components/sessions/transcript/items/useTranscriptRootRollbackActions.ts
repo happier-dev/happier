@@ -4,7 +4,8 @@ import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentP
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import type { Message } from "@happier-dev/session-core/messages";
-import { resolveTranscriptRollbackActions } from '@/sync/domains/sessionRollback/rollbackUiSupport';
+import { readPublishedRollbackModes, resolveTranscriptRollbackActions } from '@/sync/domains/sessionRollback/rollbackUiSupport';
+import { hasNativeWorkspaceRewindScope } from '@/sync/domains/sessionRollback/rewindScopeChoices';
 import { deriveTurnChangeSetsFromMessages } from '@/sync/domains/session/changes/derivation/deriveTurnChangeSetsFromMessages';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
 import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
@@ -77,20 +78,28 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
         messageIdsOldestFirst,
         messagesById,
     }), [messageIdsOldestFirst, messagesById]);
+    const rollbackModes = React.useMemo(() => readPublishedRollbackModes(session), [session.access, sessionMetadataSignature]);
+    const usesNativeWorkspaceRewind = hasNativeWorkspaceRewindScope(rollbackModes);
     const turnChangeSetsCacheRef = React.useRef<Readonly<{
         sourceMessages: readonly TurnChangeToolMessage[];
         sessionTurns?: typeof session.sessionTurns;
         turnChangeSets: ReturnType<typeof deriveTurnChangeSetsFromMessages>;
     }>>({ sourceMessages: [], turnChangeSets: [] });
-    const turnChangeToolMessages = React.useMemo(() => listTurnChangeToolMessages({ messageIdsOldestFirst, messagesById }),
-        [messageIdsOldestFirst, messagesById]);
+    const turnChangeToolMessages = React.useMemo(
+        () => usesNativeWorkspaceRewind
+            ? EMPTY_TURN_CHANGE_TOOL_MESSAGES
+            : listTurnChangeToolMessages({ messageIdsOldestFirst, messagesById }),
+        [usesNativeWorkspaceRewind, messageIdsOldestFirst, messagesById],
+    );
     const sessionTurns = turnChangeToolMessages.length === 0 ? undefined : session.sessionTurns;
     if (turnChangeSetsCacheRef.current.sessionTurns !== sessionTurns
         || !areSameMessages(turnChangeSetsCacheRef.current.sourceMessages, turnChangeToolMessages)) {
         turnChangeSetsCacheRef.current = {
             sourceMessages: turnChangeToolMessages,
             sessionTurns,
-            turnChangeSets: deriveTurnChangeSetsFromMessages(turnChangeToolMessages, null, sessionTurns),
+            turnChangeSets: turnChangeToolMessages.length === 0
+                ? []
+                : deriveTurnChangeSetsFromMessages(turnChangeToolMessages, null, sessionTurns),
         };
     }
     const turnChangeSets = turnChangeSetsCacheRef.current.turnChangeSets;
@@ -100,6 +109,7 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
             messageIdsOldestFirst,
             messagesById,
             turnChangeSets,
+            rollbackModes,
             currentAgentCapabilities,
         }),
         [
@@ -109,6 +119,7 @@ export function useTranscriptRootRollbackActions(params: Readonly<{
             sessionMetadataSignature,
             rollbackActionsInputSignature,
             turnChangeSets,
+            rollbackModes,
             currentAgentCapabilities,
         ],
     );
