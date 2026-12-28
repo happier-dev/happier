@@ -2,6 +2,8 @@ import * as React from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import {
     PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1,
     PluginHostedWebSecurityPolicyV1Schema,
@@ -551,6 +553,7 @@ export function PluginHostedWebPane(props: Readonly<{
 }>): React.ReactElement {
     const { theme, rt } = useUnistyles();
     const widgetViewportHeight = useWidgetPresentation()?.geometry?.height;
+    const layoutPresented = useLayoutPresentationActive();
     const localize = usePluginLocalizedTextResolver({ projection: props.pluginUiProjection });
     const descriptor = props.projectedContribution === undefined
         ? props.pluginUiProjection?.hostedWebById[props.contributionId]
@@ -1403,11 +1406,13 @@ export function PluginHostedWebPane(props: Readonly<{
                     onUnexpectedNavigation: handleOpaqueArtifactUnexpectedNavigation,
                 } : {})}
                 {...(nativeArtifact ? { nativeArtifact } : {})}
-                {...(desktopArtifact ? { desktopArtifact } : {})}
+                {...(desktopArtifact ? {
+                    desktopArtifact,
+                    presentationEligible: layoutPresented && !props.artifactCandidatePreparing,
+                } : {})}
                 {...(nativeArtifact || desktopArtifact ? { onNativeArtifactUnavailable: handleNativeArtifactUnavailable } : {})}
                 {...(nativeArtifact || desktopArtifact ? {
                     nativeArtifactLoadState: nativeArtifactFramePresentationState,
-                    presentationEligible: effectiveInteractionEnabled,
                     onNativeArtifactLoadStart: handleNativeArtifactLoadStart,
                     onNativeArtifactLoadEnd: handleNativeArtifactLoadEnd,
                     onNativeArtifactLoadError: handleNativeArtifactLoadError,

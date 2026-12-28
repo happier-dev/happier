@@ -545,15 +545,23 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         frameProps.length = 0;
         const native = createHandle();
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
-        await renderScreen(
-            <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
-                contributionId="hostedWeb:acme.preview:preview-web"
-                surfaceContext={{ ...surfaceContext, platform: 'desktop' }}
-                pluginUiProjection={projection}
-                platform="desktop"
-                {...({ nativeArtifactAdoption: createNativeArtifactAdoption(native.handle), mountInstanceKey: 'target-desktop' } as const)}
-            />,
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const nativeArtifactAdoption = createNativeArtifactAdoption(native.handle);
+        const element = (focused: boolean, presented: boolean, preparing = false) => (
+            <PluginSurfaceFocusEligibilityProvider active={focused} presentationActive={presented}>
+                <PluginHostedWebPane mountLifetime={mountLifetime} interactionEnabled
+                    contributionId="hostedWeb:acme.preview:preview-web"
+                    surfaceContext={{ ...surfaceContext, platform: 'desktop' }}
+                    pluginUiProjection={projection}
+                    platform="desktop"
+                    focusEligible={focused}
+                    nativeArtifactAdoption={nativeArtifactAdoption}
+                    mountInstanceKey="target-desktop"
+                    artifactCandidatePreparing={preparing}
+                />
+            </PluginSurfaceFocusEligibilityProvider>
         );
+        const screen = await renderScreen(element(true, true));
 
         const mounted = frameProps.at(-1);
         expect((mounted?.desktopArtifact as { artifactHandleToken?: string } | undefined)?.artifactHandleToken)
@@ -562,6 +570,16 @@ describe('PluginHostedWebPane native Artifact consumer', () => {
         expect((mounted?.bridge as { expectedOrigin?: string } | undefined)?.expectedOrigin)
             .toBe(`happier-hosted-artifact://hpa_${'a'.repeat(64)}`);
         expect(mounted).not.toHaveProperty('url');
+        expect(mounted?.presentationEligible).toBe(true);
+
+        await screen.update(element(false, true));
+        expect(frameProps.at(-1)?.presentationEligible).toBe(true);
+
+        await screen.update(element(false, false));
+        expect(frameProps.at(-1)?.presentationEligible).toBe(false);
+
+        await screen.update(element(false, true, true));
+        expect(frameProps.at(-1)?.presentationEligible).toBe(false);
     });
 
     it('uses the exact Windows Wry HTTPS origin returned by the native Artifact adapter', async () => {
