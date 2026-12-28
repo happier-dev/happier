@@ -881,33 +881,33 @@ export function formatWorkflowRunOutcomeSentence(params: Readonly<{
             cancelRequested: params.cancelRequested, machineReachable: params.machine?.reachable,
             machineName: params.machine?.name }).label;
     }
-    // "Completed work is kept" only when a step finished: complete history with nothing finished says so instead.
+    // "Completed work is kept" only when a step is known to have finished. Complete history with nothing finished says
+    // so instead, and while the history is still opening the Run claims neither.
     const nothingFinished = params.historyComplete !== false && coverage.coverage === 'complete'
         && coverage.observedLeafCounts.completed === 0;
+    const workKept = !nothingFinished && (coverage.observedLeafCounts.completed > 0 || (run.stepProgress?.completed ?? 0) > 0);
     // The accepted Run and its opened result own outcomes. A live Machine
     // observation owns contact/recovery, never a replacement outcome sentence.
     if (run.state === 'failed') {
-        if (nothingFinished) {
-            return params.failure ? t('workflows.run.failedStepOnlySentence', { step: params.failure.step })
-                : t('workflows.run.nothingFinishedSentence');
+        if (params.failure) {
+            return workKept ? t('workflows.run.failedStepSentence', { step: params.failure.step })
+                : t('workflows.run.failedStepOnlySentence', { step: params.failure.step });
         }
-        return params.failure
-            ? t('workflows.run.failedStepSentence', { step: params.failure.step })
-            : t('workflows.run.failedSentence');
+        return workKept ? t('workflows.run.failedSentence')
+            : nothingFinished ? t('workflows.run.nothingFinishedSentence') : formatWorkflowRunStateLabel(run.state);
     }
-    // An interrupted Run says what stopped and that finished work is kept (07 §6.1), never the bare word.
+    // An interrupted Run says what stopped and that finished work is kept (07 §6.1).
     if (run.state === 'interrupted') {
         if (params.failure?.lifecycle === 'failed') {
-            return nothingFinished ? t('workflows.run.failedStepOnlySentence', { step: params.failure.step })
-                : t('workflows.run.failedStepSentence', { step: params.failure.step });
+            return workKept ? t('workflows.run.failedStepSentence', { step: params.failure.step })
+                : t('workflows.run.failedStepOnlySentence', { step: params.failure.step });
         }
-        if (nothingFinished) {
-            return params.failure ? t('workflows.run.interruptedStepOnlySentence', { step: params.failure.step })
-                : t('workflows.run.nothingFinishedSentence');
+        if (params.failure) {
+            return workKept ? t('workflows.run.interruptedStepSentence', { step: params.failure.step })
+                : t('workflows.run.interruptedStepOnlySentence', { step: params.failure.step });
         }
-        return params.failure
-            ? t('workflows.run.interruptedStepSentence', { step: params.failure.step })
-            : t('workflows.run.interruptedSentence');
+        return workKept ? t('workflows.run.interruptedSentence')
+            : nothingFinished ? t('workflows.run.nothingFinishedSentence') : formatWorkflowRunStateLabel(run.state);
     }
     if (run.state === 'succeeded') {
         if (!coverage.knownFailure && params.loopOutcome?.kind === 'exhausted') {
@@ -1086,7 +1086,7 @@ export function formatWorkflowRunOutcomeLabel(params: Readonly<{
     return describeWorkflowRunState({ state, startWaitReason }, {
         machineStatus: params.machineStatus, machineName: params.machineName,
         machineNamePending: params.machineNamePending, computerStart: params.computerStart,
-        ...(params.state === 'queued' ? { machineReachable: params.machineReachable } : {}),
+        ...(state === 'queued' || state === 'claimed' ? { machineReachable: params.machineReachable } : {}),
     }).label;
 }
 

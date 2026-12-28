@@ -338,6 +338,8 @@ export function describeWorkflowRunState(
             ? WORKFLOW_RUN_STATE_SHAPES.waiting_for_review.marker
             // A Run that finished with failed steps isn't a success, and didn't fail as a whole either.
             : facts.outcome === 'completed_with_failures' ? icon('warning-circle')
+            // Nothing starts on an offline Machine: the Run waits for it, as a queued one does.
+            : state === 'claimed' && status.state === 'disconnected' ? WORKFLOW_RUN_STATE_SHAPES.queued.marker
             : markerOnMachine(shape.marker, facts.machineStatus),
         terminal: isTerminalWorkflowRunState(state) && !isWorkflowRunStopPending(facts),
         attentionLabel: state === 'waiting_for_review' ? t('workflows.review.waitTitle')

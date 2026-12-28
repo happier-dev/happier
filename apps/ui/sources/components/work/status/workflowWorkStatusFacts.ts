@@ -13,7 +13,10 @@ export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
         /** What happens to the cloud computer being made for a waiting Run (`useWorkflowRunComputerStart`). */
         computerStart?: string | null }>;
 
-/** Render a worker-reported capacity wait, the cloud computer being made for a queued Run, or its known offline Machine. */
+/**
+ * Render a worker-reported capacity wait, the cloud computer being made for a queued Run, or its known offline Machine.
+ * A Run its Machine took but never started waits for that Machine the same way: only it can start the Run.
+ */
 export function presentWorkflowRunMachineWait(state: WorkflowRunWorkStatusSummary['state'],
     machine: Readonly<{ reachable?: boolean; name?: string | null; namePending?: boolean; start?: string | null }>,
     startWaitReason?: WorkflowRunSummaryV1['startWaitReason']): string | null {
@@ -21,7 +24,7 @@ export function presentWorkflowRunMachineWait(state: WorkflowRunWorkStatusSummar
         return t('workflows.run.waitsForMachineStartSlot', { machine: machine.name });
     }
     if (state === 'queued' && machine.start) return machine.start;
-    if (state !== 'queued' || machine.reachable !== false) return null;
+    if ((state !== 'queued' && state !== 'claimed') || machine.reachable !== false) return null;
     return machine.namePending ? t('workflows.run.waitsForMachineOnlineUnknown')
         : machine.name ? t('workflows.run.waitsForMachineOnline', { machine: machine.name }) : null;
 }

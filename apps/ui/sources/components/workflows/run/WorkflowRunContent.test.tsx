@@ -1022,7 +1022,7 @@ describe('WorkflowRunContent', () => {
     expect(screen.getTextContent()).toContain(
       `workflows.run.outcomeLine:${JSON.stringify({
         word: `workflows.runState.${state}`,
-        sentence: `workflows.run.failedStepSentence:${JSON.stringify({ step: 'workflows.run.stepNumber:{"ordinal":"1"}' })}`,
+        sentence: `workflows.run.failedStepOnlySentence:${JSON.stringify({ step: 'workflows.run.stepNumber:{"ordinal":"1"}' })}`,
       })}`,
     );
     // The step's title sits on its own line under the sentence that names it by number (WAVE-ACCEPT-1118D c1).
@@ -4532,9 +4532,9 @@ describe('WorkflowRunContent', () => {
 
   // R12 M3 (FIN ruling): a Run queued on an offline Machine never started, so it states its one fact once and
   // offers its own Stop; it is not a lost-contact Run with recovery choices to wait for.
-  it('states a queued Run waiting for its offline Machine once, with Stop and no lost-contact recovery', async () => {
+  it.each(['queued', 'claimed'] as const)('states a %s Run waiting for its offline Machine once, with Stop and no lost-contact recovery', async (state) => {
     const screen = await renderContent({
-      run: createWorkflowRunSummaryFixture({ id: 'run-1', state: 'queued', workflowCustodyState: 'pending',
+      run: createWorkflowRunSummaryFixture({ id: 'run-1', state, workflowCustodyState: 'pending',
         availability: { cancel: true, pause: true } }),
       machineName: 'Build box',
       machineReachable: false,
@@ -4544,6 +4544,7 @@ describe('WorkflowRunContent', () => {
     expect(screen.getTextContent().split(waits)).toHaveLength(2);
     expect(screen.getTextContent()).not.toContain('workflows.run.outcomeLine');
     expect(screen.getTextContent()).not.toContain('workflows.run.startedAt');
+    expect(screen.getTextContent()).not.toContain('workflows.runState.claimed');
     expect(screen.findByTestId('workflow-run-machine-unavailable')).toBeNull();
     expect(screen.getTextContent()).not.toContain('workflows.run.machineUnavailableBody');
     expect(screen.findByTestId('workflow-run-cancel')).not.toBeNull();

@@ -953,15 +953,15 @@ describe('managed workflow Run presentation', () => {
         expect(starting.line).toBe(starting.word);
     });
     // R12 M3 (FIN ruling): the headline says a queued Run waits for its Machine only when presence says it is offline.
-    it('says a queued Run waits for its offline Machine, and nothing about it when online, unknown or running', () => {
+    it.each(['queued', 'claimed'] as const)('says a %s Run waits for its offline Machine, and nothing about it when online, unknown or running', (state) => {
         const coverage = { observedLeafCounts: { completed: 0, failed: 0, attention: 0 }, coverage: 'complete' as const, knownFailure: false };
         const machineName = 'nl-build-3';
-        expect(formatWorkflowRunOutcomeLabel({ state: 'queued', coverage, machineReachable: false, machineName }))
+        expect(formatWorkflowRunOutcomeLabel({ state, coverage, machineReachable: false, machineName }))
             .toBe(t('workflows.run.waitsForMachineOnline', { machine: machineName }));
-        expect(formatWorkflowRunOutcomeLabel({ state: 'queued', coverage, machineReachable: true, machineName }))
-            .toBe(t('workflows.runState.queued'));
-        expect(formatWorkflowRunOutcomeLabel({ state: 'queued', coverage, machineName }))
-            .toBe(t('workflows.runState.queued'));
+        expect(formatWorkflowRunOutcomeLabel({ state, coverage, machineReachable: true, machineName }))
+            .toBe(t(`workflows.runState.${state}`));
+        expect(formatWorkflowRunOutcomeLabel({ state, coverage, machineName }))
+            .toBe(t(`workflows.runState.${state}`));
         expect(formatWorkflowRunOutcomeLabel({ state: 'running', coverage, machineReachable: false, machineName }))
             .toBe(t('workflows.runState.running'));
     });
@@ -1012,14 +1012,24 @@ describe('managed workflow Run presentation', () => {
             failure: { step: describeWorkflowRunFailedStep({ name: title, ordinal: '1' })!.reference, lifecycle: 'failed' } }))
             .toBe('Step 1 didn’t finish.');
     });
+    it.each([
+        ['failed', 'workflows.run.failedStepOnlySentence'],
+        ['interrupted', 'workflows.run.interruptedStepOnlySentence'],
+    ] as const)('does not claim finished work for a %s Run before any is known', (state, stepOnly) => {
+        const run = createWorkflowRunSummaryFixture({ state });
+        const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: false })).toBe(t(`workflows.runState.${state}`));
+        expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: false, failure: { step: 'Publish summary' } }))
+            .toBe(t(stepOnly, { step: 'Publish summary' }));
+    });
     it('names the failed step and retained work without an attention row or complete history', () => {
-        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', stepProgress: { completed: 1, total: 3 } });
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, historyComplete: false,
             failure: { step: 'Publish summary' },
         })).toBe('Publish summary didn’t finish. Completed work is kept.');
         expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe('Completed work is kept.');
-        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, state: 'cancelled', workflowCustodyState: 'settled' }, coverage,
+        expect(formatWorkflowRunOutcomeSentence({ run: { ...run, state: 'cancelled', workflowCustodyState: 'settled', stepProgress: undefined }, coverage,
             failure: { step: 'Publish summary' },
         })).toBe(t('workflows.runState.cancelled'));
     });
@@ -1041,14 +1051,14 @@ describe('managed workflow Run presentation', () => {
             failure: { step: 'For each issue' } })).toBe(t('workflows.run.interruptedStepOnlySentence', { step: 'For each issue' }));
     });
     it('says what an interrupted Run stopped on and that finished work is retained, never the bare word (H3)', () => {
-        const run = createWorkflowRunSummaryFixture({ state: 'interrupted' });
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', stepProgress: { completed: 1, total: 3 } });
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
         expect(formatWorkflowRunOutcomeSentence({ run, coverage, failure: { step: 'For each issue' } }))
             .toBe(t('workflows.run.interruptedStepSentence', { step: 'For each issue' }));
         expect(formatWorkflowRunOutcomeSentence({ run, coverage })).toBe(t('workflows.run.interruptedSentence'));
     });
     it('retains an interrupted aggregate while naming the known failed child as failed', () => {
-        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', workflowCustodyState: 'pending' });
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', workflowCustodyState: 'pending', stepProgress: { completed: 1, total: 3 } });
         const coverage = summarizeWorkflowInvocationCoverage([], { kindsByInvocationId: new Map(), historyComplete: false });
         const word = formatWorkflowRunOutcomeLabel({ state: run.state, workflowCustodyState: run.workflowCustodyState, coverage });
         expect(word).toBe(t('workflows.runState.interrupted'));

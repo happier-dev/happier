@@ -1248,8 +1248,9 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         });
     }, [props.run, props.invocations, flowProjection, structureProgressById, derivedStructure, props.workspaceHomeDirectory, primaryFailureId]);
     const runQueued = props.run.state === 'queued';
-    // A queued Run's creation timestamp records admission, before execution starts.
-    const startedAtMs = runQueued ? Number.NaN : Date.parse(props.run.createdAt);
+    // Until a Run starts, its creation timestamp only records admission.
+    const waitsToStart = runQueued || (props.run.state === 'claimed' && machineWaitIsWhole);
+    const startedAtMs = waitsToStart ? Number.NaN : Date.parse(props.run.createdAt);
     // Only the server's own terminal-transition instant ends the range; `updatedAt` also moves for
     // later custody and delivery bookkeeping, so it never stands in for a finish.
     const finishedAtMs = props.run.finishedAt == null ? Number.NaN : Date.parse(props.run.finishedAt);
@@ -1689,8 +1690,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 {/* Contact loss is all that is known; resume choices come from
                     the recovery owner once the current state is. */}
                 {props.machineReachable === false && (!props.machineStatus || props.machineStatus.bucket === 'offline') && !isTerminalWorkflowRunState(props.run.state)
-                    // A queued Run never started on that Machine: it lost nothing, and its outcome line says what it waits for.
-                    && props.run.state !== 'queued'
+                    // A Run that never started on that Machine lost nothing, and its outcome line says what it waits for.
+                    && !waitsToStart
                     && !failureSaysReconnect
                     // A selected step that stopped says when its choices appear, in its recovery card (DESIGN-17 R1).
                     && !(selectedInvocation?.lifecycle === 'failed' || selectedInvocation?.lifecycle === 'outcome_uncertain') ? (

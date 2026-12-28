@@ -99,6 +99,11 @@ describe('describeWorkflowInvocationLifecycle', () => {
         // An explicit composed word (the Run page headline) stays the caller's.
         expect(describeWorkflowRunState('running', { inAttentionWindow: true, word: 'Running' }).label).toBe('Running');
     });
+    it('waits, without starting motion, once the Machine that took the Run is offline', () => {
+        expect(describeWorkflowRunState('claimed', { machineReachable: false, machineName: 'Build box' }))
+            .toMatchObject({ marker: describeWorkflowRunState('queued').marker, terminal: false });
+        expect(describeWorkflowRunState('claimed', { machineReachable: true, machineName: 'Build box' }).marker.kind).toBe('activity');
+    });
     it.each(['pause_requested', 'paused'] as const)('keeps %s visible while a child still needs attention (RUN-BAND B2)', state => {
         expect(describeWorkflowRunState(state, { inAttentionWindow: true }).label).toBe(`workflows.runState.${state}`);
     });
