@@ -50,7 +50,7 @@ export function formatPluginWebhookEndpointIdV1(randomBytes: Uint8Array): Plugin
   );
 }
 
-const PluginWebhookSourceInstanceIdV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u)));
+export const PluginWebhookSourceInstanceIdV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9._:-]{1,128}$/u)));
 const PluginWebhookIdempotencyKeyV1Schema = lazyZodSchema(() => z.string().check(z.regex(/^[A-Za-z0-9._:-]{16,128}$/u)));
 const PluginWebhookRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.positive(), z.maximum(Number.MAX_SAFE_INTEGER)));
 /**

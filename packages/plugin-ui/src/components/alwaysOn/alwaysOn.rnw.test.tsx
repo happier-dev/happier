@@ -572,6 +572,23 @@ describe('Always-On wake view', () => {
     view.unmount();
   });
 
+  it('shows only the wake steps when there are no machine details or chat messages', () => {
+    const view = mount(
+      <AlwaysOnWakeView
+        homeName="Fathom Cloud"
+        current="waking"
+        machine={{ title: 'dev-box-2', summary: '', facts: [] }}
+        channel={{ title: 'chat', agentTyping: false, messages: [] }}
+      />,
+    );
+
+    expect(view.container.querySelector('[data-testid="always-on-wake-rail"]')?.textContent)
+      .toContain('Waking the machine');
+    expect(view.container.textContent).not.toContain('dev-box-2');
+    expect(view.container.querySelector('[data-testid="always-on-wake-chat"]')).toBeNull();
+    view.unmount();
+  });
+
   it('replied: the reply shows and nothing is still writing', () => {
     const view = mount(
       <AlwaysOnWakeView

@@ -23,13 +23,14 @@ import { validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1 } from "./st
 export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
     accountId: string;
     deliveryId: string;
+    connectionWake?: boolean;
 }>): Promise<PluginWebhookDeliveryWakeReadResultV1 | null> {
     return await inReadSnapshot(async (tx) => {
         const row = await tx.pluginWebhookDelivery.findFirst({
             where: { id: input.deliveryId, accountId: input.accountId },
             select: {
                 endpointId: true, endpoint: { select: { route: { select: { verifierKind: true } } } },
-                targetMachineId: true, state: true, payload: true,
+                targetMachineId: true, state: true, payload: true, receivedAt: true,
                 statusNoticeSentAt: true, statusNoticeOutcome: true, automationRunId: true, repliedAt: true,
                 account: { select: { encryptionMode: true, publicKey: true, contentPublicKey: true, contentPublicKeySig: true } },
             },
@@ -39,15 +40,19 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
             ...input, machineId: row.targetMachineId, endpointId: row.endpointId,
             verifierKind: row.endpoint.route.verifierKind,
         }) : null;
+        const notice = readHostedTelegramNoticeReceipt(row.statusNoticeOutcome);
+        const woke = Boolean(notice || (row.state === 'queued' && wake?.eligibleForWake));
+        if (input.connectionWake && (!woke || (row.repliedAt && Date.now() - row.repliedAt.getTime() >= 24 * 60 * 60 * 1000))) {
+            return null;
+        }
         const currentness = deriveAccountEncryptionCurrentnessFromRow(row.account);
         const incoming = currentness.status === "inconsistent" ? null
             : validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1({ currentness: currentness.currentness, envelope: row.payload });
-        const notice = readHostedTelegramNoticeReceipt(row.statusNoticeOutcome);
         const run = row.automationRunId ? await tx.automationRun.findFirst({
             where: { accountId: input.accountId, id: row.automationRunId },
             select: {
                 id: true, startedAt: true, resultEnvelope: true, resultEnvelopeBytes: true,
-                ...(!incoming?.ok ? { triggerEvidenceEnvelope: true } : {}),
+                ...(!incoming?.ok || input.connectionWake ? { triggerEvidenceEnvelope: true } : {}),
             },
         }) : null;
         const mode = currentness.status === "inconsistent" ? null : currentness.currentness.encryptionMode;
@@ -58,7 +63,7 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
             ? conversation.envelope : null;
         const stages: PluginWebhookDeliveryWakeReadResultV1['stages'] = ['received'];
         if (row.statusNoticeSentAt) stages.push('statusNoteSent');
-        if (notice || (row.state === 'queued' && wake?.eligibleForWake)) stages.push('wakingMachine');
+        if (woke) stages.push('wakingMachine');
         if (run?.startedAt) stages.push('agentWorking');
         if (row.repliedAt) stages.push('replied');
         const noticeText = notice
@@ -77,6 +82,12 @@ export async function readPluginWebhookDeliveryWakeV1(input: Readonly<{
             automationRunId: run?.id ?? null,
             repliedAt: row.repliedAt?.getTime() ?? null,
             reply: row.repliedAt && run && mode ? projectWakeReplyEnvelope(run, mode) : null,
+            ...(input.connectionWake ? { connectionWake: {
+                receivedAt: row.receivedAt.getTime(),
+                agentStartedAt: run?.startedAt?.getTime() ?? null,
+                wakeFailed: notice?.status.notice === 'wakeFailed',
+                endToEndEncrypted: row.account.encryptionMode !== 'plain',
+            } } : {}),
         };
     });
 }
@@ -98,6 +109,7 @@ type AccountStatusRead = Readonly<{
     accountId: string;
     input: PluginWebhookAccountStatusRequestV1;
     now?: Date;
+    wakeSourceInstanceId?: string;
 }>;
 
 export function readPluginWebhookAccountStatusV1(
@@ -110,6 +122,7 @@ export async function readPluginWebhookAccountStatusV1(
     params: AccountStatusRead & Readonly<{ projection?: "safe" | "present_user" }>,
 ): Promise<PluginWebhookAccountSafeStatusResultV1> {
     const input = params.input;
+    const wakeSource = params.projection === "present_user" ? params.wakeSourceInstanceId : undefined;
     const now = params.now ?? new Date();
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     let publicBaseUrl: string | null = null;
@@ -133,6 +146,8 @@ export async function readPluginWebhookAccountStatusV1(
         const rows = await tx.pluginWebhookEndpoint.findMany({
             where: {
                 accountId: params.accountId,
+                ...(wakeSource === undefined ? {} : { sourceInstanceId: wakeSource, enabled: true, revokedAt: null, releasedAt: null,
+                    route: { enabled: true, revokedAt: null } }),
                 ...(input.endpointCursor ? { id: { gt: input.endpointCursor } } : {}),
             },
             orderBy: { id: "asc" },
@@ -248,7 +263,13 @@ export async function readPluginWebhookAccountStatusV1(
             if (bucket) bucket.push(item);
             else transferCountsByEndpointId.set(item.endpointId, [item]);
         }
-        const endpoints: Array<PluginWebhookAccountSafeStatusResultV1["endpoints"][number] & { publicUrl?: string }> = [];
+        const latest = wakeSource === undefined || configuredEndpoints.length === 0 ? null
+            : await tx.pluginWebhookDelivery.findFirst({
+                where: { accountId: params.accountId, endpointId: { in: configuredEndpoints.map(row => row.id) } },
+                orderBy: [{ receivedAt: "desc" }, { id: "desc" }],
+                select: { id: true, endpointId: true },
+            });
+        const endpoints: Array<PluginWebhookAccountStatusResultV1["endpoints"][number] | PluginWebhookAccountSafeStatusResultV1["endpoints"][number]> = [];
         for (const row of configuredEndpoints) {
             const targetStatus = currentKeys.has(targetKey(row.target)) ? "current" : "unavailable";
             const endpointCounts = countsByEndpointId.get(row.id) ?? [];
@@ -324,6 +345,7 @@ export async function readPluginWebhookAccountStatusV1(
                 targetStatus,
                 ...(publicBaseUrl ? {
                     publicUrl: formatPluginWebhookEndpointPublicUrlV1(publicBaseUrl, row.route.opaqueRouteId),
+                    ...(latest?.endpointId === row.id ? { latestDeliveryId: latest.id } : {}),
                 } : {}),
                 createdAt: row.createdAt.getTime(),
                 ...(row.revokedAt ? { revokedAt: row.revokedAt.getTime() } : {}),

@@ -105,7 +105,7 @@ import {
   type SessionStateReadV1,
   SetupSteps,
 } from '@happier-dev/plugin-ui';
-import { useHomeChannelApps, usePluginSettingsLink, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
+import { useChannelWakeRenderer, useHomeChannelApps, usePluginSettingsLink, useWaitingMachine, type PluginUiHomeChannelApps, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import {
   usePluginUiDataClient,
   type PluginUiAccountCollectionForDefinition,
@@ -139,6 +139,7 @@ import {
   ConversationPairingFinalizeInputV1Schema,
   ConversationPairingFinalizeResultV1Schema,
   ConversationPairingResourceV1Schema,
+  conversationConnectionWebhookSourceInstanceIdV1,
   conversationBindingInputModesForEndpointV1,
   conversationBindingPolicyForOmittedFieldsV1,
   CONVERSATION_SESSION_PERMISSION_CEILING_FOR_OMITTED_FIELD_V1,
@@ -10560,7 +10561,9 @@ function ConnectionRow(props: Readonly<{
   useClearRefusalWhenReachable(policyExecution, resetPolicy);
   const providerDependentOperationsAvailable = props.providerDependentOperationsAvailable !== false;
   const updateUnavailable = props.connection.deletionState !== 'none';
-  const waiting = useConnectionWaiting(props.connection, props.untakenMessages, props.t);
+  const { waiting, machine } = useConnectionWaiting(props.connection, props.untakenMessages, props.t);
+  const renderChannelWake = useChannelWakeRenderer();
+  const waitingBanner = waiting === null ? null : <ConnectionWaitingBanner waiting={waiting} connection={props.connection} t={props.t} />;
   const requestRefresh = useExplicitFreshRereadAfterUnknownOutcome({
     // A refused change also needs a fresh read before the next one.
     outcomeUnknown: policyExecution.status === 'outcomeUnknown' || policyExecution.status === 'error',
@@ -10669,7 +10672,16 @@ function ConnectionRow(props: Readonly<{
       ) : (
         // What needs the reader comes first, then its one recommended repair; a healthy bot opens on its settings.
         <Stack testID={`channels-connection-expanded-${props.connection.connectionId}`} gap="medium">
-          {waiting === null ? null : <ConnectionWaitingBanner waiting={waiting} connection={props.connection} t={props.t} />}
+          {props.expanded && props.connection.enabled && props.connection.selectedTransport === 'durablePush' && renderChannelWake
+            ? renderChannelWake({
+                sourceInstanceId: conversationConnectionWebhookSourceInstanceIdV1(props.connection.connectionId),
+                channelTitle: connectionLabel(props.connection),
+                waiting,
+                waitingBanner,
+                wakeFailureBanner: machine && machine !== waiting
+                  ? <ConnectionWaitingBanner waiting={machine} connection={props.connection} t={props.t} /> : waitingBanner,
+              })
+            : waitingBanner}
           <ConnectionContinuityDisclosures connection={props.connection} t={props.t} />
           <ConnectionHistoryGapNotice
             connection={props.connection}

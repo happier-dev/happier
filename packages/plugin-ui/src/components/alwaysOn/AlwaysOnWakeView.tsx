@@ -41,8 +41,12 @@ export type AlwaysOnWakeViewProps = Readonly<{
   homeName: string;
   /** The step being worked on; every earlier step is done, `replied` finishes the rail. */
   current: AlwaysOnWakeStep;
+  /** Recorded completions. A skipped step stays unmarked. */
+  completed?: readonly AlwaysOnWakeStep[];
+  /** A plaintext Account names the machine without an encryption label. */
+  plainMachineLabel?: string;
   /** When each finished step happened ("02:13:08"). */
-  stepTimes?: Partial<Record<AlwaysOnWakeStep, string>>;
+  stepTimes?: Partial<Record<AlwaysOnWakeStep, string | undefined>>;
   machine: Readonly<{
     title: string;
     summary: string;
@@ -86,7 +90,7 @@ export function AlwaysOnWakeView(props: AlwaysOnWakeViewProps): ReactElement {
   const currentIndex = ALWAYS_ON_WAKE_STEPS.indexOf(props.current);
   const finished = props.current === 'replied';
   const steps: SetupStep[] = ALWAYS_ON_WAKE_STEPS.map((key, index) => {
-    const done = index < currentIndex || (finished && index === currentIndex);
+    const done = props.completed?.includes(key) ?? (index < currentIndex || (finished && index === currentIndex));
     const time = props.stepTimes?.[key];
     return {
       key,
@@ -97,6 +101,9 @@ export function AlwaysOnWakeView(props: AlwaysOnWakeViewProps): ReactElement {
     };
   });
   const border = { borderColor: palette.controlBorder };
+  const hasMachineFacts = props.machine.facts.length > 0;
+  const showMachine = Boolean(props.machine.summary || props.machine.elapsed || props.machine.mark || hasMachineFacts);
+  const showChat = props.channel.messages.length > 0 || props.channel.agentTyping;
   return (
     <Stack gap="large" testID={props.testID ?? 'always-on-wake'}>
       <View style={[styles.card, border]}>
@@ -130,7 +137,7 @@ export function AlwaysOnWakeView(props: AlwaysOnWakeViewProps): ReactElement {
             testID={`${props.testID ?? 'always-on-wake'}-machine`}
           >
             <Text
-              value={t(
+              value={props.plainMachineLabel ?? t(
                 `${K}.machine.title`,
                 'On your machine · end-to-end encrypted',
               )}
@@ -153,77 +160,87 @@ export function AlwaysOnWakeView(props: AlwaysOnWakeViewProps): ReactElement {
           testID={`${props.testID ?? 'always-on-wake'}-rail`}
         />
       </View>
-      <View style={styles.grid}>
-        <View style={[styles.card, styles.cell, border]}>
-          <View style={styles.machineHead}>
-            {props.machine.mark ?? null}
-            <View style={styles.grow}>
-              <Text value={props.machine.title} variant="label" />
-              <Text
-                value={props.machine.summary}
-                variant="body"
-                tone="secondary"
-              />
-            </View>
-            {props.machine.elapsed ? (
-              <Text value={props.machine.elapsed} variant="meta" tone="muted" />
-            ) : null}
-          </View>
-          <View
-            style={[styles.rule, { backgroundColor: palette.rowDivider }]}
-          />
-          <HappierMetadata theme={theme} entries={props.machine.facts} />
-        </View>
-        <View
-          style={[styles.card, styles.cell, border]}
-          testID={`${props.testID ?? 'always-on-wake'}-chat`}
-        >
-          <View style={styles.chatHead}>
-            {props.channel.mark ?? null}
-            <Text value={props.channel.title} variant="meta" tone="secondary" />
-          </View>
-          <Stack gap="small">
-            {props.channel.messages.map((message, index) => (
-              <View
-                key={index}
-                style={[
-                  styles.bubble,
-                  message.kind === 'incoming'
-                    ? [
-                        styles.bubbleIncoming,
-                        { backgroundColor: theme.colors.text },
-                      ]
-                    : [border, styles.bubbleOutgoing],
-                ]}
-              >
-                {message.kind === 'incoming' ? (
-                  // The person's own message, as their chat app draws it: ink bubble, page-coloured words.
-                  <HappierText variant="body" style={{ color: palette.page }}>{message.text}</HappierText>
-                ) : (
-                  <Text value={message.text} variant="body" />
-                )}
-                <View style={styles.bubbleMeta}>
-                  {message.kind === 'statusNote' ? (
-                    <Icon name="run" size="small" tone="secondary" />
+      {showMachine || showChat ? (
+        <View style={styles.grid}>
+          {showMachine ? (
+            <View style={[styles.card, styles.cell, border]}>
+              <View style={styles.machineHead}>
+                {props.machine.mark ?? null}
+                <View style={styles.grow}>
+                  <Text value={props.machine.title} variant="label" />
+                  {props.machine.summary ? (
+                    <Text value={props.machine.summary} variant="body" tone="secondary" />
                   ) : null}
-                  {message.kind === 'reply' ? (
-                    <Icon name="locked" size="small" tone="secondary" />
-                  ) : null}
-                  <Text value={message.meta} variant="meta" tone="secondary" />
                 </View>
+                {props.machine.elapsed ? (
+                  <Text value={props.machine.elapsed} variant="meta" tone="muted" />
+                ) : null}
               </View>
-            ))}
-            {props.channel.agentTyping ? (
-              <Text
-                value={t(`${K}.typing`, 'The agent is writing…')}
-                variant="meta"
-                tone="muted"
-                testID={`${props.testID ?? 'always-on-wake'}-typing`}
-              />
-            ) : null}
-          </Stack>
+              {hasMachineFacts ? (
+                <>
+                  <View style={[styles.rule, { backgroundColor: palette.rowDivider }]} />
+                  <HappierMetadata theme={theme} entries={props.machine.facts} />
+                </>
+              ) : null}
+            </View>
+          ) : null}
+          {showChat ? (
+            <View
+              style={[styles.card, styles.cell, border]}
+              testID={`${props.testID ?? 'always-on-wake'}-chat`}
+            >
+              <View style={styles.chatHead}>
+                {props.channel.mark ?? null}
+                <Text value={props.channel.title} variant="meta" tone="secondary" />
+              </View>
+              <Stack gap="small">
+                {props.channel.messages.map((message, index) => (
+                  <View
+                    key={index}
+                    style={[
+                      styles.bubble,
+                      message.kind === 'incoming'
+                        ? [
+                            styles.bubbleIncoming,
+                            { backgroundColor: theme.colors.text },
+                          ]
+                        : [border, styles.bubbleOutgoing],
+                    ]}
+                  >
+                    {message.kind === 'incoming' ? (
+                      // The person's own message, as their chat app draws it: ink bubble, page-coloured words.
+                      <HappierText variant="body" style={{ color: palette.page }}>{message.text}</HappierText>
+                    ) : (
+                      <Text value={message.text} variant="body" />
+                    )}
+                    <View style={styles.bubbleMeta}>
+                      {message.kind === 'statusNote' ? (
+                        <Icon name="run" size="small" tone="secondary" />
+                      ) : null}
+                      {message.kind === 'reply' && !props.plainMachineLabel ? (
+                        <Icon name="locked" size="small" tone="secondary" />
+                      ) : null}
+                      {message.kind === 'incoming' ? (
+                        <HappierText variant="meta" style={{ color: palette.page, opacity: 0.7 }}>{message.meta}</HappierText>
+                      ) : (
+                        <Text value={message.meta} variant="meta" tone="secondary" />
+                      )}
+                    </View>
+                  </View>
+                ))}
+                {props.channel.agentTyping ? (
+                  <Text
+                    value={t(`${K}.typing`, 'The agent is writing…')}
+                    variant="meta"
+                    tone="muted"
+                    testID={`${props.testID ?? 'always-on-wake'}-typing`}
+                  />
+                ) : null}
+              </Stack>
+            </View>
+          ) : null}
         </View>
-      </View>
+      ) : null}
     </Stack>
   );
 }

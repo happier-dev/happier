@@ -346,6 +346,14 @@ export type PluginUiPresentationHost = Readonly<{
   taskShareSheet?: HostTaskShareSheet;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
   useWaitingMachine?(machine: PluginUiMachineTarget): PluginUiWaitingMachine | null;
+  /** Renders the Home’s wake steps for the opened connection. */
+  renderChannelWake?(input: Readonly<{
+    sourceInstanceId: string;
+    channelTitle: string;
+    waiting: PluginUiWaitingMachine | null;
+    waitingBanner: ReactElement | null;
+    wakeFailureBanner: ReactElement | null;
+  }>): ReactElement;
   /** Same-realm hook: a role this content needs on a Machine that doesn't run it; null once it does or is unknown. */
   useMachineRoleOff?(machine: PluginUiMachineTarget, roleId: string): PluginUiMachineRoleOff | null;
   /** Same-realm hook: the channel apps this Home runs, and adding one to the person's workspace. */
@@ -849,6 +857,11 @@ export function useProjectFolderAudienceGroupNames(
 ): ReadonlyMap<string, string | null> {
   const host = useOptionalPluginUiPresentationHost();
   return host?.useProjectFolderAudienceGroupNames?.(grants) ?? EMPTY_PROJECT_FOLDER_GROUP_NAMES;
+}
+
+/** Returns the mounted host’s renderer for a channel wake. */
+export function useChannelWakeRenderer(): PluginUiPresentationHost['renderChannelWake'] {
+  return useOptionalPluginUiPresentationHost()?.renderChannelWake;
 }
 
 /** The Machine this content waits for, while it is off. `null` asks nothing; a host without the reader says nothing. */

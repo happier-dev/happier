@@ -2338,6 +2338,22 @@ describe("Channels first-party provider Automation Event composition", () => {
         const read = async () => PluginWebhookDeliveryWakeReadResultV1Schema.parse(await post(
             "/v1/plugins/webhooks/delivery/wake/read", { deliveryId: delivery.id }, false,
         ));
+        const statusPath = "/v1/plugins/webhooks/status/read";
+        const selectedStatusPath = `${statusPath}?wakeSourceInstanceId=${encodeURIComponent(sourceInstanceId)}`;
+        const connectionWakePath = "/v1/plugins/webhooks/delivery/wake/read?connectionWake=1";
+        const readConnectionWake = () => post(connectionWakePath, { deliveryId: delivery.id }, false);
+        expect(await post(selectedStatusPath, { deadLetterPageSize: 0 }, false)).toMatchObject({
+            endpoints: [{ sourceInstanceId, latestDeliveryId: delivery.id }],
+        });
+        expect((await post(statusPath, { deadLetterPageSize: 0 }, false) as {
+            endpoints: Array<Record<string, unknown>>;
+        }).endpoints[0]).not.toHaveProperty("latestDeliveryId");
+        expect(await readConnectionWake()).toMatchObject({
+            connectionWake: { receivedAt: delivery.receivedAt.getTime(), agentStartedAt: null, wakeFailed: false },
+        });
+        const crossAccount = await app.inject({ method: "POST", url: connectionWakePath,
+            payload: { deliveryId: delivery.id }, headers: { "x-test-user-id": "different-account" } });
+        expect(crossAccount.statusCode).toBe(404);
         const wakeStages = providerTimesOut ? ["received", "wakingMachine"] : ["received", "statusNoteSent", "wakingMachine"];
         await vi.waitFor(async () => expect(await read()).toMatchObject({
             stages: wakeStages,
@@ -2366,6 +2382,15 @@ describe("Channels first-party provider Automation Event composition", () => {
                 if (!refused) {
                     expect(await read()).toMatchObject({ machine: { power: "running" } });
                     expect(providerSends).toHaveLength(1);
+                    expect((await deliverUpdate({ update_id: 801, message: { ...update.message, message_id: 10 } })).status).toBe(202);
+                    const status = await post(selectedStatusPath, { deadLetterPageSize: 0 }, false) as {
+                        endpoints: Array<{ latestDeliveryId: string }>;
+                    };
+                    const latestDeliveryId = status.endpoints[0]!.latestDeliveryId;
+                    expect(latestDeliveryId).not.toBe(delivery.id);
+                    const ordinary = await app.inject({ method: "POST", url: connectionWakePath,
+                        payload: { deliveryId: latestDeliveryId }, headers: { "x-test-user-id": ACCOUNT_ID } });
+                    expect(ordinary.statusCode).toBe(404);
                     return;
                 }
                 const readMachine = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } }));
@@ -2381,6 +2406,7 @@ describe("Channels first-party provider Automation Event composition", () => {
                 expect(await read()).toMatchObject({
                     statusNotice: { outcome: "delivered", text: "Your machine could not be started. Open Happier to retry." },
                 });
+                expect(await readConnectionWake()).toMatchObject({ connectionWake: { wakeFailed: true } });
             } finally {
                 await worker.stop();
             }
