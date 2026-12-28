@@ -163,6 +163,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
       ...(resumePromptMode ? { resumePromptMode } : {}),
     };
   }
+  const reportedServiceId = sanitizedClassification.serviceId;
   const reportBody: RuntimeAuthFailureNotifyBody = {
     reportId: input.createReportId?.() ?? `runtime-auth-report:${randomUUID()}`,
     sessionId: input.sessionId,
@@ -178,7 +179,7 @@ export async function reportConnectedServiceRuntimeAuthFailureToDaemon(input: Re
       const report = await notify(reportBody, {
         timeoutMs: CONNECTED_SERVICE_RUNTIME_AUTH_FAILURE_REPORT_TIMEOUT_MS,
       });
-      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report, sanitizedClassification.serviceId);
+      const statusNote = resolveConnectedServiceRuntimeAuthFailureStatusMessage(report, reportedServiceId);
       const projection = normalizeConnectedServiceRuntimeAuthRecoveryProjection({
         report,
         statusNote,
