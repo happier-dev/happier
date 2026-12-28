@@ -157,7 +157,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     [machines.targets],
   );
   const [pending, setPending] = React.useState(false);
-  const [error, setError] = React.useState<string | ActionExecuteFailure | { plan: ActionExecuteFailure } | null>(null);
+  const [error, setError] = React.useState<string | ActionExecuteFailure | { plan: ActionExecuteFailure; retry?: () => void } | null>(null);
   const approval = useActionApprovalContinuation({
     scopeKey: JSON.stringify([
       props.scope.serverId,
@@ -244,7 +244,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
   }, [hostUnavailableReason, prepareOn, replanning, retargetOnHostChange]);
   const reviewSelection = React.useCallback(async (
     machineId: string, removeItemKeys?: string[], selectedHost?: string,
-  ) => {
+  ): Promise<void> => {
     if ((!row && !pickingSetupMachine) || !binding?.isCurrent() || binding.accountId !== props.scope.accountId) return;
     const homeId = getServerProfileById(props.scope.serverId)?.serverIdentityId;
     if (!homeId) return;
@@ -253,6 +253,7 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
     preparation.current = controller;
     setReplanning(true);
     setError(null);
+    const retry = row ? () => { void reviewSelection(machineId, removeItemKeys); } : undefined;
     try {
       const request = { executeAction: execute,
         context: { surface: 'ui' as const, serverId: props.scope.serverId, expectedAccountId: props.scope.accountId, signal: controller.signal },
@@ -289,9 +290,19 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
         return;
       }
       if (next.ok) setPrepared(next);
-      else setError({ plan: next });
+      else {
+        // The plan on screen no longer matches the choice, so it can't be carried out.
+        if (row) setPrepared(null);
+        setError({ plan: next, retry });
+      }
     } catch {
-      if (!controller.signal.aborted && binding.isCurrent()) setError('managed_request_failed');
+      if (!controller.signal.aborted && binding.isCurrent()) {
+        if (row) setPrepared(null);
+        setError(retry ? {
+          plan: { ok: false, errorCode: 'managed_request_failed', error: 'managed_request_failed' },
+          retry,
+        } : 'managed_request_failed');
+      }
     } finally {
       if (preparation.current === controller) { preparation.current = null; setReplanning(false); }
     }
@@ -446,6 +457,9 @@ function StoreSoftwareReview(props: ReviewProps & CustomModalInjectedProps) {
           diagnosticCode={actionFailure?.errorCode ?? (typeof error === 'string' ? error : null)}
           diagnosticDetail={failurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
             .map(detail => detail.value).join(' · ')}
+          action={planFailure?.retry ? {
+            label: t('common.retry'), testID: 'store.software.review.retry', onPress: planFailure.retry,
+          } : undefined}
         />
       ) : null}
     </ItemList>

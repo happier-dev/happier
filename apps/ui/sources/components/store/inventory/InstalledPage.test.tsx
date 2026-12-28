@@ -366,6 +366,8 @@ it.each([
     { count: 2, outcome: 'approval', grouped: false },
     { count: 2, outcome: 'approval', grouped: true },
     { count: 1, outcome: 'cancel', grouped: false },
+    { count: 1, outcome: 'refused selection change', grouped: false },
+    { count: 1, outcome: 'failed selection change', grouped: false },
     { count: 1, outcome: 'password before the receipt', grouped: false },
 ])('reviews removal of one explicit installed Software Machine ($count installations, $outcome, grouped=$grouped)', async ({ count, outcome, grouped }) => {
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
@@ -423,11 +425,15 @@ it.each([
         startCombined: async () => { throw new Error('Review must not start a Run'); }, waitForRun: async () => { throw new Error('Review must not await a Run'); },
         readInvocations: async () => { throw new Error('Review must not read Run invocations'); } });
     const executor = createActionExecutor({ ...deps, machineSetupPlan: combined.machineSetupPlan });
+    let failReplan = false;
     account.home.answer(home.serverId, '/v1/actions/machines.setup.plan', { select: async input => {
         const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(input);
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : input);
-        return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId,
-            execution: await executor.execute('machines.setup.plan', envelope.input, { surface: 'ui', authority: 'present_user' }) } };
+        if (failReplan && outcome === 'failed selection change') throw new Error('Home request failed');
+        const execution = failReplan && outcome === 'refused selection change'
+            ? { ok: false, errorCode: 'permission_denied', error: 'permission_denied' }
+            : await executor.execute('machines.setup.plan', envelope.input, { surface: 'ui', authority: 'present_user' });
+        return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution } };
     } });
     const { computeExternalActionRequestEnvelopeDigestV1 } = await import('@happier-dev/protocol/actions/externalActionExecutionAuthorization');
     const { readOriginalAccountActionAuthentication } = await import('@/sync/api/externalActionAccountTransport');
@@ -571,14 +577,34 @@ it.each([
         expect(removals[0]).not.toHaveProperty('targets');
         await waitForHomeGovernance(async () => { await flushHookEffects(); expect(modal.findByTestId('store.software.review.waiting')).not.toBeNull(); });
     } else {
+        const failedSelectionChange = outcome === 'refused selection change' || outcome === 'failed selection change';
+        failReplan = failedSelectionChange;
         await act(async () => { modal.findByTestId(switchId)!.props.onValueChange(false); });
+        if (failedSelectionChange) {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(modal.findByTestId('store.software.review.error')).not.toBeNull();
+            });
+            expect(modal.findByTestId('store.software.review.remove')).toBeNull();
+            expect(removals).toEqual([]);
+
+            failReplan = false;
+            await modal.pressByTestIdAsync('store.software.review.retry');
+        }
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(modal.findByType(MachineSetupPlanReview).props.prepared.input).toMatchObject({ removeItemKeys: [], removalPlans: [] });
         });
-        await modal.pressByTestIdAsync('store.software.review.cancel');
-        expect(close).toHaveBeenCalledOnce();
-        expect(removals).toEqual([]);
+        if (failedSelectionChange) {
+            await modal.pressByTestIdAsync('store.software.review.remove');
+            await waitForHomeGovernance(() => {
+                expect(removals).toEqual([expect.objectContaining({ removeItemKeys: [], removalPlans: [] })]);
+            });
+        } else {
+            await modal.pressByTestIdAsync('store.software.review.cancel');
+            expect(close).toHaveBeenCalledOnce();
+            expect(removals).toEqual([]);
+        }
     }
 });
 
