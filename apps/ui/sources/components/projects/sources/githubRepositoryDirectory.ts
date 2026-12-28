@@ -74,7 +74,7 @@ export async function readGithubRepositoryDirectory(input: Readonly<{
     };
 }
 
-export function filterConnectedGithubAccounts(listed: AccountProfile['connectedAccountsV4']) {
+export function filterConnectedGithubAccounts(listed: Readonly<AccountProfile['connectedAccountsV4']>) {
     return listed.filter(account => account.status === 'connected'
         && account.authenticationModeId !== GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID
         && account.ref.service.pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId
