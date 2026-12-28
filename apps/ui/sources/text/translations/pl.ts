@@ -18136,7 +18136,7 @@ settingsSession: {
     signInOptionsLoadingTitle: "Wyszukiwanie opcji logowania",
     signInOptionsLoadingSource: ({ name }: { name: string }) => `Z ${name}.`,
     signInOptionsPartialTitle: "Nie udało się wczytać niektórych opcji logowania",
-    signInServiceUnsupportedBody: "Ten adres jest Home albo nie oferuje logowania do konta. Wybierz inną usługę.",
+    signInServiceUnsupportedBody: "Wybierz inną usługę logowania lub zaloguj się bezpośrednio, jeśli to Twój Home.",
     chooseAnotherSignInService: "Wybierz inną usługę",
     useDifferentHome: "Użyj innego Home",
     keyEntryDescription: "Wklej swój klucz odzyskiwania.",

@@ -18534,7 +18534,7 @@ settingsSession: {
     signInOptionsLoadingTitle: "Ricerca delle opzioni di accesso",
     signInOptionsLoadingSource: ({ name }: { name: string }) => `Da ${name}.`,
     signInOptionsPartialTitle: "Alcune opzioni di accesso non sono state caricate",
-    signInServiceUnsupportedBody: "Questo indirizzo è un Home o non offre l’accesso all’account. Scegli un altro servizio.",
+    signInServiceUnsupportedBody: "Scegli un altro servizio di accesso o accedi direttamente se questo è il tuo Home.",
     chooseAnotherSignInService: "Scegli un altro servizio",
     useDifferentHome: "Usa un altro Home",
     keyEntryDescription: "Incolla la tua chiave di recupero.",

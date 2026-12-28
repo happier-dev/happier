@@ -17392,7 +17392,7 @@ settingsSession: {
         signInOptionsLoadingTitle: "S’estan cercant opcions d’inici de sessió",
         signInOptionsLoadingSource: ({ name }: { name: string }) => `De ${name}.`,
         signInOptionsPartialTitle: 'No s’han pogut carregar algunes opcions d’inici de sessió',
-        signInServiceUnsupportedBody: 'Aquesta adreça és un Home o no ofereix inici de sessió de compte. Tria un altre servei.',
+        signInServiceUnsupportedBody: 'Tria un altre servei d’inici de sessió o inicia la sessió directament si aquest és el teu Home.',
         chooseAnotherSignInService: "Tria un altre servei",
         useDifferentHome: 'Fes servir un altre Home',
         keyEntryDescription: "Enganxa la teva clau de recuperació.",

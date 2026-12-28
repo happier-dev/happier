@@ -18414,7 +18414,7 @@ settingsSession: {
     signInOptionsLoadingTitle: "A procurar opções de início de sessão",
     signInOptionsLoadingSource: ({ name }: { name: string }) => `De ${name}.`,
     signInOptionsPartialTitle: "Não foi possível carregar algumas opções de início de sessão",
-    signInServiceUnsupportedBody: "Este endereço é um Home ou não oferece início de sessão da conta. Escolha outro serviço.",
+    signInServiceUnsupportedBody: "Escolha outro serviço de login ou entre diretamente se este for o seu Home.",
     chooseAnotherSignInService: "Escolher outro serviço",
     useDifferentHome: "Usar outra Home",
     keyEntryDescription: "Cole a sua chave de recuperação.",

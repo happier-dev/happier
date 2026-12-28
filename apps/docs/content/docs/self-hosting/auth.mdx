@@ -334,6 +334,8 @@ A server acts as an Account Service when all of these hold:
 - It publishes a stable public HTTPS address via `HAPPIER_CANONICAL_SERVER_URL` (or `HAPPIER_PUBLIC_SERVER_URL`). Without a canonical URL, clients do not treat it as an Account Service.
 - Optionally, `HAPPIER_ACCOUNT_SERVICE_DISPLAY_NAME` sets the name shown in client copy ("Sign in to Acme Accounts").
 
+If the Home's main address uses HTTP and is not a loopback address, people can still sign in directly with the Home's enabled methods.
+
 Sign-in methods are published through `POST /v1/auth/entry` with `purpose: "account_service"`:
 
 - **Account key** sign-in (Key Challenge v2) is on by default.

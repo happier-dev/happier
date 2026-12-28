@@ -62,7 +62,8 @@ export class CliAccountServiceSessionError extends Error {
 
   constructor(code: CliAccountServiceSessionErrorCode) {
     super(code === 'account_service_invalid_selection'
-      ? 'Use an HTTPS address or an HTTP address on this computer for the sign-in service.'
+      ? 'Use an HTTPS address or an HTTP address on this computer for the sign-in service. '
+        + 'If this is your Home, sign in directly with `happier setup --home-url <home-address>`.'
       : code);
     this.name = 'CliAccountServiceSessionError';
     this.code = code;

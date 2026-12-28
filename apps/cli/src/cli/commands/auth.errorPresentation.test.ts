@@ -86,6 +86,7 @@ describe('auth command error presentation', () => {
         .rejects.toThrow('test_exit');
       expect(exit).toHaveBeenCalledWith(1);
       expect(output.mock.calls.flat().join(' ')).toContain('Use an HTTPS address');
+      expect(output.mock.calls.flat().join(' ')).toContain('happier setup --home-url <home-address>');
     } finally {
       vi.unstubAllGlobals();
     }

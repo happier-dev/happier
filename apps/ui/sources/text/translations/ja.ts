@@ -18596,7 +18596,7 @@ settingsSession: {
     signInOptionsLoadingTitle: "サインインの方法を検索中",
     signInOptionsLoadingSource: ({ name }: { name: string }) => `${name} から。`,
     signInOptionsPartialTitle: "一部のサインイン方法を読み込めませんでした",
-    signInServiceUnsupportedBody: "このアドレスは Home であるか、アカウントサインインを提供していません。別のサービスを選択してください。",
+    signInServiceUnsupportedBody: "別のサインインサービスを選ぶか、ここが自分の Home なら直接サインインしてください。",
     chooseAnotherSignInService: "別のサービスを選ぶ",
     useDifferentHome: "別のHomeを使う",
     keyEntryDescription: "リカバリーキーを貼り付けます。",

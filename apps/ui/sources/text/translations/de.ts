@@ -18397,7 +18397,7 @@ settingsSession: {
         signInOptionsLoadingTitle: "Anmeldeoptionen werden gesucht",
         signInOptionsLoadingSource: ({ name }: { name: string }) => `Von ${name}.`,
         signInOptionsPartialTitle: 'Einige Anmeldeoptionen konnten nicht geladen werden',
-        signInServiceUnsupportedBody: 'Diese Adresse ist ein Home oder bietet keine Kontoanmeldung an. Wähle einen anderen Dienst.',
+        signInServiceUnsupportedBody: 'Wähle einen anderen Anmeldedienst oder melde dich direkt an, wenn dies dein Home ist.',
         chooseAnotherSignInService: "Anderen Dienst wählen",
         useDifferentHome: 'Anderes Home verwenden',
         keyEntryDescription: "Füge deinen Wiederherstellungsschlüssel ein.",

@@ -17823,7 +17823,7 @@ settingsSession: {
     signInOptionsLoadingTitle: "正在查找登录方式",
     signInOptionsLoadingSource: ({ name }: { name: string }) => `来自${name}。`,
     signInOptionsPartialTitle: "部分登录方式无法加载",
-    signInServiceUnsupportedBody: "此地址是 Home，或不提供账户登录。请选择其他服务。",
+    signInServiceUnsupportedBody: "请选择其他登录服务，或者如果这是你的 Home，请直接登录。",
     chooseAnotherSignInService: "选择其他服务",
     useDifferentHome: "使用其他 Home",
     keyEntryDescription: "粘贴你的恢复密钥。",

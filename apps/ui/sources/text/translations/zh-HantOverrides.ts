@@ -15323,7 +15323,7 @@ settingsSession: {
         signInOptionsLoadingTitle: "正在尋找登入方式",
         signInOptionsLoadingSource: ({ name }: { name: string }) => `來自${name}。`,
         signInOptionsPartialTitle: '部分登入方式無法載入',
-        signInServiceUnsupportedBody: '此位址是 Home，或不提供帳戶登入。請選擇其他服務。',
+        signInServiceUnsupportedBody: '請選擇其他登入服務，或在這是你的 Home 時直接登入。',
         chooseAnotherSignInService: "選擇其他服務",
         useDifferentHome: '使用其他 Home',
         keyEntryDescription: "貼上你的復原金鑰。",

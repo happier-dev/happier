@@ -18135,7 +18135,7 @@ settingsSession: {
     signInOptionsLoadingTitle: "Поиск способов входа",
     signInOptionsLoadingSource: ({ name }: { name: string }) => `От ${name}.`,
     signInOptionsPartialTitle: "Не удалось загрузить некоторые способы входа",
-    signInServiceUnsupportedBody: "Этот адрес относится к Home или не поддерживает вход в аккаунт. Выберите другую службу.",
+    signInServiceUnsupportedBody: "Выберите другую службу входа или войдите напрямую, если это ваш Home.",
     chooseAnotherSignInService: "Выбрать другой сервис",
     useDifferentHome: "Использовать другой Home",
     keyEntryDescription: "Вставьте ключ восстановления.",

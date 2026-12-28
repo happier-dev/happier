@@ -43,7 +43,10 @@ export function describeHomeAuthEntryRefusal(refusal: HomeAuthEntryRefusal): Rea
         case 'client_update_required':
             return { title: t('welcome.homeSignInClientUpdateTitle') };
         case 'not_account_service':
-            return { title: t('welcome.signInServiceUnsupportedTitle') };
+            return {
+                title: t('welcome.signInServiceUnsupportedTitle'),
+                reason: t('welcome.signInServiceUnsupportedBody'),
+            };
     }
 }
 

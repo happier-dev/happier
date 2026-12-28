@@ -392,6 +392,9 @@ it.each(serviceEntryRefusals)('reports the selected sign-in service refusal %s o
     await vi.waitFor(() => expect(screen?.findByTestId('authenticated-account-entry-unavailable')).not.toBeNull());
     const visible = screen.getTextContent();
     expect(visible.split(t(title))).toHaveLength(2);
+    if (reason === 'not_account_service') {
+        expect(visible).toContain('Choose another sign-in service or sign in directly if this is your Home.');
+    }
     expect(visible).not.toContain(t('common.retry'));
     await act(async () => screen!.findByType(WizardModalShell as never).props.onBack());
     expect(onExit).toHaveBeenCalledExactlyOnceWith('/settings/account');
@@ -410,6 +413,9 @@ it.each(serviceEntryRefusals)('reports the selected sign-in service refusal %s o
     screen = await renderScreen(<AuthProvider initialCredentials={null}><WelcomeWithSelectedService /></AuthProvider>);
     await vi.waitFor(() => expect(screen?.findByTestId('welcome-account-service-recovery')).not.toBeNull());
     expect(screen.getTextContent().split(t(title))).toHaveLength(2);
+    if (reason === 'not_account_service') {
+        expect(screen.getTextContent()).toContain('Choose another sign-in service or sign in directly if this is your Home.');
+    }
     expect(screen.findByTestId('welcome-account-service-retry')).toBeNull();
     await screen.pressByTestIdAsync('welcome-account-service-choose-another');
     expect(chooseAnotherService).toHaveBeenCalledOnce();

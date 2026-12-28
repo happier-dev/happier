@@ -18185,7 +18185,7 @@ settingsSession: {
     signInOptionsLoadingTitle: "Recherche des options de connexion",
     signInOptionsLoadingSource: ({ name }: { name: string }) => `Depuis ${name}.`,
     signInOptionsPartialTitle: "Certaines options de connexion n’ont pas pu être chargées",
-    signInServiceUnsupportedBody: "Cette adresse correspond à un Home ou ne propose pas de connexion au compte. Choisis un autre service.",
+    signInServiceUnsupportedBody: "Choisis un autre service de connexion ou connecte-toi directement si c’est ton Home.",
     chooseAnotherSignInService: "Choisir un autre service",
     useDifferentHome: "Utiliser un autre Home",
     keyEntryDescription: "Colle ta clé de récupération.",

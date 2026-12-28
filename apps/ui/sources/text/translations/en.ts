@@ -20558,7 +20558,7 @@ const enWelcome = {
   signInOptionsLoadingSource: ({ name }: { name: string }) => `From ${name}.`,
   signInOptionsPartialTitle: 'Some sign-in options couldn’t be loaded',
   signInServiceUnsupportedBody:
-    'This address is a Home, or it does not offer account sign-in. Choose another sign-in service.',
+    'Choose another sign-in service or sign in directly if this is your Home.',
   chooseAnotherSignInService: "Choose another service",
   useDifferentHome: 'Use a different Home',
   keyEntryDescription: "Paste your recovery key.",
