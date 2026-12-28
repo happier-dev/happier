@@ -4230,11 +4230,10 @@ describe('ProviderConnectionDetailScreen', () => {
         } as const;
         installSavedSecretCatalogHttpBoundary({ home: account.home, serverId: account.serverId, resources: [oldResource] });
         const createPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
-        let replacementResource: Parameters<typeof installSavedSecretCatalogHttpBoundary>[0]['resources'][number] | undefined;
         account.home.answer(account.serverId, `POST ${createPath}`, {
             select: input => {
                 const created = SharedSavedSecretCreateInputV1Schema.parse(input);
-                replacementResource = {
+                const replacementResource = {
                     resourceId: created.resourceId, encryptionMode: created.encryptionMode, recipientEnvelope: null,
                     storedContent: created.storedContent,
                     entry: SavedSecretCatalogEntryV1Schema.parse({
@@ -4265,10 +4264,10 @@ describe('ProviderConnectionDetailScreen', () => {
             }),
         });
         await enableDetailAccountConnection(stored);
-        const initial = { revision: stored.revision, catalog: stored.catalog };
+        const initialRevision = stored.revision;
         const beforeReplace = accountCatalogWrites().length;
         const replacementWrites = () => accountCatalogWrites().slice(beforeReplace);
-        const capture: { replacement?: typeof initial } = {};
+        let replacementBindingRef: string | undefined;
         account.home.answer(account.serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
             select: value => {
                 if (replacementWrites().length === 1) {
@@ -4276,9 +4275,9 @@ describe('ProviderConnectionDetailScreen', () => {
                 }
                 const mutation = ProviderConnectionsRowMutationV1Schema.parse(value);
                 if (mutation.content?.t !== 'plain') throw new Error('Expected the Account catalog write');
-                expect(mutation.expectedRevision).toBe(initial.revision);
-                const revision = initial.revision + 1;
-                capture.replacement = { revision, catalog: mutation.content.v };
+                expect(mutation.expectedRevision).toBe(initialRevision);
+                const revision = initialRevision + 1;
+                replacementBindingRef = mutation.content.v.secretBindingsByConnectionId[saved.id]?.account?.apiKey;
                 return { body: { status: 'updated', revision, cursor: revision } };
             },
         });
@@ -4316,17 +4315,9 @@ describe('ProviderConnectionDetailScreen', () => {
 
         await sheet.pressByTestIdAsync('connect-key-sheet:bind-retry');
         await waitForHomeGovernance(() => expect(Modal.hide).toHaveBeenCalledOnce());
-        expect(capture.replacement?.catalog.secretBindingsByConnectionId[saved.id]?.account?.apiKey).toBe(actualRef);
+        expect(replacementBindingRef).toBe(actualRef);
         expect(replacementWrites()).toHaveLength(2);
         expect(creations()).toHaveLength(1);
-
-        const handoff = process.env.HAPPIER_TEST_PROVIDER_KEY_REPLACEMENT_HANDOFF;
-        if (handoff) {
-            const { writeFile } = await import('node:fs/promises');
-            await writeFile(handoff, JSON.stringify({
-                ownerAccountId, initial, replacement: capture.replacement, resources: [oldResource, replacementResource],
-            }, null, 2) + '\n');
-        }
     });
 
     it('offers separate same-source and custom duplication actions', async () => {

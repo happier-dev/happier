@@ -5,7 +5,11 @@ import { z } from 'zod';
 import { accountSettingsParse, type SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, ProviderConnectionsCatalogV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { ApiMachineClient } from '@/api/apiMachine';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import * as persistence from '@/persistence';
@@ -13,22 +17,22 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
 import { prepareDirectProviderLaunch } from '../lifecycle/prepareDirectLaunch';
-import { refreshDemandedActiveProviderConnectionsCatalog } from '../settings/hydrate';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from './authorize';
 import { OPENCODE_CONFIG_CONTENT_ENV_KEY } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
 
+vi.mock('socket.io-client', () => ({ io: () => createApiSessionSocketStub() }));
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   resetActiveAccountSettingsSnapshotForTests();
 });
 
 const accountCatalog = z.object({ revision: z.number(), catalog: ProviderConnectionsCatalogV1Schema });
 
-it('uses the key saved by Account Replace at the next launch of a resumed or new OpenCode Session', async () => {
-  // ProviderConnectionDetailScreen.test.tsx captures the Home writes when the
-  // same handoff path is supplied to the UI run.
-  const path = process.env.HAPPIER_TEST_PROVIDER_KEY_REPLACEMENT_HANDOFF
-    ?? new URL('./providerKeyReplacement.fixture.json', import.meta.url);
+it('uses the replacement key after the Machine Account feed for Session launches and later detached Runs', async () => {
+  vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'true');
+  const path = new URL('./providerKeyReplacement.fixture.json', import.meta.url);
   const fixture = z.object({
     ownerAccountId: z.string(),
     initial: accountCatalog,
@@ -44,6 +48,8 @@ it('uses the key saved by Account Replace at the next launch of a resumed or new
     token: 'e30.' + Buffer.from(JSON.stringify({ sub: fixture.ownerAccountId })).toString('base64url') + '.fixture',
     encryption: null,
   };
+  const readCursor = vi.spyOn(persistence, 'readAccountChangesCursor').mockResolvedValue(0);
+  const writeCursor = vi.spyOn(persistence, 'writeAccountChangesCursor').mockResolvedValue(undefined);
   let current = fixture.initial;
   let boundaryError: unknown;
   const server = createServer((request, response) => {
@@ -61,8 +67,14 @@ it('uses the key saved by Account Replace at the next launch of a resumed or new
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
           return;
         case '/v1/account/profile':
-          response.statusCode = 403;
-          response.end(JSON.stringify({ error: 'forbidden' }));
+          response.end(JSON.stringify({ id: fixture.ownerAccountId }));
+          return;
+        case '/v2/changes':
+          response.end(JSON.stringify({
+            changes: [{ cursor: 1, kind: 'account', entityId: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
+              changedAt: 1, hint: { providerConnectionsCatalog: true, revision: current.revision } }],
+            nextCursor: 1,
+          }));
           return;
         case '/v2/account/settings':
           response.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
@@ -107,10 +119,52 @@ it('uses the key saved by Account Replace at the next launch of a resumed or new
       });
       await runtime.registry.acquireAgentCatalogEntry('opencode');
 
-      const send = async (sessionId: string, previousBinding: SessionProviderBindingMetadataV1 | null) => {
+      const send = async (environment: Readonly<Record<string, string | undefined>>) => {
+        const nativeConfig = environment[OPENCODE_CONFIG_CONTENT_ENV_KEY];
+        if (!nativeConfig) throw new Error('Expected the OpenCode Provider config');
+        const config = z.object({
+          enabled_providers: z.tuple([z.string()]),
+          provider: z.record(z.string(), z.object({ options: z.object({ baseURL: z.string(), apiKey: z.string() }) })),
+        }).parse(JSON.parse(nativeConfig));
+        const options = config.provider[config.enabled_providers[0]]?.options;
+        expect(options?.baseURL).toBe('https://gateway.test/v1');
+        const envKey = /^\{env:([A-Z_]+)\}$/.exec(options?.apiKey ?? '')?.[1];
+        if (!envKey || !environment[envKey]) throw new Error('Expected the Provider credential environment');
+        // The stand-in consumes the launch config and environment at the Agent boundary.
+        const response = await fetch(`${origin}/v1/responses`, {
+          method: 'POST', headers: { authorization: `Bearer ${environment[envKey]}` },
+        });
+        await response.arrayBuffer();
+          return response.status;
+      };
+      const selectionRef = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
+        providerConnectionId: connection.id, modelId: 'gpt-5' };
+      const resolver = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine-a', serverHttpBaseUrl: origin,
+        readCredentials: async () => credentials, isOwnerCurrent: () => true, onSettings() {} });
+      const machine = new ApiMachineClient(credentials.token, { id: 'machine-a', encryptionMode: 'plain', metadata: null,
+        metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+      Reflect.set(machine, 'executionRunAccountSnapshots', resolver);
+      const syncChanges = () => (machine as unknown as {
+        syncChangesOnConnect(options: { reason: 'live' }): Promise<void>;
+      }).syncChangesOnConnect({ reason: 'live' });
+
+      const sendRun = async (runId: string, reader = resolver) => {
+        const launch = await prepareExecutionRunRuntimeProviderLaunch({
+          scope: 'detached', runId, machineId: 'machine-a', agentId: 'opencode', connectedServices: null,
+          backendTarget: { kind: 'backend', backendId: 'opencode' }, happyHomeDir: runtime.happyHomeDir,
+          selection: selectionRef, runtimeRegistryLease: runtime.lease, resolveProvidersFeatureEnabled: () => true,
+          resolveAccountSettingsSnapshot: reader,
+        });
+        try {
+          return await send(launch.environment);
+        } finally {
+          await launch.cleanupOnExit?.();
+        }
+      };
+      const sendSession = async (sessionId: string, previousBinding: SessionProviderBindingMetadataV1 | null) => {
         const scope = { kind: 'session' as const, sessionId };
         const selection = { v: 1 as const, updatedAt: 1,
-          ref: { agentTargetKey: 'agent:happier.agent.opencode/opencode', providerConnectionId: connection.id, modelId: 'gpt-5' } };
+          ref: selectionRef };
         const launch = await prepareDirectProviderLaunch({
           selection, machineId: 'machine-a', agentId: 'opencode', backendTarget: { kind: 'backend', backendId: 'opencode' },
           scope, previousBinding, connectedServices: null, featureEnabled: true,
@@ -124,35 +178,34 @@ it('uses the key saved by Account Replace at the next launch of a resumed or new
         expect(launch.ok ? launch.kind : launch.error).toBe('provider');
         if (!launch.ok || launch.kind !== 'provider') throw new Error('Expected external OpenCode launch');
         try {
-          const nativeConfig = launch.environment[OPENCODE_CONFIG_CONTENT_ENV_KEY];
-          if (!nativeConfig) throw new Error('Expected the OpenCode Provider config');
-          const config = z.object({
-            enabled_providers: z.tuple([z.string()]),
-            provider: z.record(z.string(), z.object({ options: z.object({ baseURL: z.string(), apiKey: z.string() }) })),
-          }).parse(JSON.parse(nativeConfig));
-          const options = config.provider[config.enabled_providers[0]]?.options;
-          expect(options?.baseURL).toBe('https://gateway.test/v1');
-          const envKey = /^\{env:([A-Z_]+)\}$/.exec(options?.apiKey ?? '')?.[1];
-          if (!envKey || !launch.environment[envKey]) throw new Error('Expected the Provider credential environment');
-          // The stand-in consumes the launch config and environment at the Agent boundary.
-          const response = await fetch(`${origin}/v1/responses`, {
-            method: 'POST', headers: { authorization: `Bearer ${launch.environment[envKey]}` },
-          });
-          await response.arrayBuffer();
-          return { status: response.status, binding: launch.bindingMetadata };
+          return { status: await send(launch.environment), binding: launch.bindingMetadata };
         } finally {
           await launch.cleanupOnExit?.();
         }
       };
-
-      const before = await send('restarted-session', null);
-      expect(before.status).toBe(401);
-      current = fixture.replacement;
-      // This is the refresh invoked by the daemon's Account change subscriber.
-      await refreshDemandedActiveProviderConnectionsCatalog({ token: credentials.token });
-      expect((await send('restarted-session', before.binding)).status).toBe(200);
-      expect((await send('new-session', null)).status).toBe(200);
-      expect(boundaryError).toBeUndefined();
+      try {
+        const before = await sendSession('restarted-session', null);
+        expect(before.status).toBe(401);
+        expect(await sendRun('run-before')).toBe(401);
+        current = fixture.replacement;
+        await syncChanges();
+        expect(readCursor).toHaveBeenCalledWith(fixture.ownerAccountId);
+        expect(writeCursor).toHaveBeenCalledWith(fixture.ownerAccountId, 1);
+        expect((await sendSession('restarted-session', before.binding)).status).toBe(200);
+        expect((await sendSession('new-session', null)).status).toBe(200);
+        const fresh = createExecutionRunAccountSettingsSnapshotResolver({ machineId: 'machine-a', serverHttpBaseUrl: origin,
+          readCredentials: async () => credentials, isOwnerCurrent: () => true, onSettings() {} });
+        try {
+          expect(await sendRun('run-after-with-fresh-reader', fresh)).toBe(200);
+        } finally {
+          await fresh.dispose();
+        }
+        expect(boundaryError).toBeUndefined();
+        expect(await sendRun('run-after')).toBe(200);
+      } finally {
+        await machine.shutdown();
+        await resolver.dispose();
+      }
     });
   } finally {
     await runtime.dispose();

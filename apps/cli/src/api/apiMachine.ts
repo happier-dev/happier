@@ -8392,6 +8392,7 @@ export class ApiMachineClient {
             refreshDemandedActiveApprovalProfileCatalog(input),
             this.refreshDemandedPromptLibraryCatalog({ signal: input.signal, initializeMachineInstallDemand: true }),
             refreshDemandedActiveProviderConnectionsCatalog(input),
+            this.executionRunAccountSnapshots?.refreshDemandedProviderCatalog(input.signal),
             refreshDemandedActiveMcpServerCatalog(input),
             refreshDemandedActiveAcpCatalog(input),
             refreshDemandedActiveConnectedAccountCatalogs(input),
@@ -8871,7 +8872,10 @@ export class ApiMachineClient {
                     signal.throwIfAborted();
                 }
                 if (reason !== 'live' || hasProviderConnectionsChange || legacyCatalogRefreshNeeded('providerConnections')) {
-                    await refreshDemandedActiveProviderConnectionsCatalog({ token: this.token, signal });
+                    await Promise.all([
+                        refreshDemandedActiveProviderConnectionsCatalog({ token: this.token, signal }),
+                        this.executionRunAccountSnapshots?.refreshDemandedProviderCatalog(signal),
+                    ]);
                     signal.throwIfAborted();
                 }
                 if (reason !== 'live' || hasAcpCatalogChange || legacyCatalogRefreshNeeded('acp')) {

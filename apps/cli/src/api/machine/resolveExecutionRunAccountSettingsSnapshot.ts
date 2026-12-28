@@ -9,6 +9,7 @@ import { createInvocationSavedSecretOperationContextV1, createRequesterSettingsU
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
 import { createCliMcpServerStoreForOperation } from '@/settings/mcp/mcpServerStore';
 import { projectMcpServerCatalogRefreshFailure } from '@/settings/mcp/hydrateMcpServerCatalog';
+import { refreshActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -274,6 +275,13 @@ export function createExecutionRunAccountSettingsSnapshotResolver(input: Readonl
     return Object.assign(resolveSnapshot, {
         forInvocation,
         readOperationContext: () => operation,
+        refreshDemandedProviderCatalog: async (signal?: AbortSignal) => {
+            const captured = operation;
+            if (captured?.readSnapshot()?.providerConnectionsCatalog === undefined) return;
+            await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () =>
+                refreshActiveProviderConnectionsCatalog({ credentials: captured.credentials, operationContext: captured, signal },
+                    { afterChange: true }));
+        },
         refreshDemandedMcpCatalog: async (signal?: AbortSignal) => {
             const captured = operation;
             if (captured?.readSnapshot()?.mcpServerCatalog === undefined) return;
