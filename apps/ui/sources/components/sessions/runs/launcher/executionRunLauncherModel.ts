@@ -1,3 +1,4 @@
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { resolveExecutionRunAvailableBackends, type ExecutionRunBackendCapabilityMap } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
@@ -42,6 +43,10 @@ export function resolveExecutionRunLauncherActionId(intent: ExecutionRunIntent):
         case 'delegate':
             return 'subagents.delegate.start';
     }
+}
+
+export function resolveExecutionRunLauncherIntentForAction(actionId: ActionId): ExecutionRunIntent | null {
+    return EXECUTION_RUN_LAUNCH_INTENTS.find(intent => resolveExecutionRunLauncherActionId(intent) === actionId) ?? null;
 }
 
 /** The Action input field that lists who runs the launch: reviews use their roster, everything else Agent targets. */

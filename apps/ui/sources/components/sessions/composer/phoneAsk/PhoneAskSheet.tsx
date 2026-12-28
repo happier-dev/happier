@@ -16,7 +16,7 @@ import { usePhoneAskSheet } from './phoneAskSheetState';
  * raises the whole Chat scene over the File page and shows it through the sheet window (`PhoneAskSheetFrame`);
  * this slot adds the grabber, reports the sheet's height and follows a downward drag. The composer, already
  * holding the quote chip the Ask saved, never moves or remounts: Send is its own, and the sheet collapses to the
- * working capsule when that submission starts.
+ * working capsule when the Session accepts the message.
  */
 export function PhoneAskSheet(
   props: Readonly<{ composer: SessionComposerModel }>,
@@ -35,15 +35,6 @@ export function PhoneAskSheet(
   React.useEffect(() => {
     if (open) focusRef.current();
   }, [open]);
-
-  // Send started from the sheet: hand the turn to the working capsule.
-  const sending = composer.sending;
-  const sentRef = React.useRef(sending);
-  React.useEffect(() => {
-    const started = sending && !sentRef.current;
-    sentRef.current = sending;
-    if (started && open) sheet?.sent();
-  }, [open, sending, sheet]);
 
   // The window is as tall as this slot plus the composer's keyboard lift (the composer's own geometry owner).
   const lift = keyboard?.bottomInset ?? null;

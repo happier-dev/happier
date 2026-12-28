@@ -1042,6 +1042,7 @@ const SessionCockpitSurfaceScreenContent = React.memo((props: SessionCockpitSurf
             <PaneRegionProvider region="details">
                 <SessionDetailsPanel
                     sessionId={props.sessionId}
+                    routeServerId={servicesServerId}
                     scopeId={props.scopeId}
                     presentation={props.safeAreaPadding === false ? 'screen' : undefined}
                     showHeaderActions={false}

@@ -2702,7 +2702,12 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
-    it('saves a pending edit through updatePendingMessage and restores the previous draft', async () => {
+    it.each(['save', 'cancel'] as const)('keeps the ordinary recipient through pending edit %s', async (outcome) => {
+        const priorRecipient = { kind: 'execution_run' as const, runId: 'run-a' };
+        sessionSubagentSourceMessagesState.current = [createRunningSubAgentRunMessage(priorRecipient.runId)];
+        writeSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient', priorRecipient);
+        const hasRecipientControl = (input: renderer.ReactTestInstance) =>
+            input.props.extraActionChips?.some((chip: { controlId?: string }) => chip.controlId === 'recipient') === true;
         const queuedMessage: PendingMessage = {
             id: 'p-edit',
             localId: 'p-edit',
@@ -2746,6 +2751,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             expect(readComposerText(agentInput)).toBe('Queued edit text');
+            expect(hasRecipientControl(agentInput)).toBe(false);
             expect(readSessionShellDraftTextForTest('s1')).toBe('Existing draft');
             expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: 's1' })?.text).toBe('Existing draft');
             await act(async () => {
@@ -2754,6 +2760,17 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             const pendingEditSourceSession = originalStorageModule.storage.getState().sessions.s1;
+            if (outcome === 'cancel') {
+                const badge = agentInput.props.statusBadges.find((item: { key: string }) => item.key === 'pending-message-edit');
+                expect(badge?.onPress).toEqual(expect.any(Function));
+                await act(async () => badge.onPress());
+                agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
+                expect(readComposerText(agentInput)).toBe('Existing draft');
+                expect(hasRecipientControl(agentInput)).toBe(true);
+                expect(readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient')).toEqual(priorRecipient);
+                expect(updatePendingMessageSpy).not.toHaveBeenCalled();
+                return;
+            }
             await act(async () => {
                 invokeTestInstanceHandler(agentInput, 'onSend', undefined, 'AgentInput');
             });
@@ -2778,6 +2795,8 @@ describe('SessionView (attachments.uploads resumable send)', () => {
 
             agentInput = findTestInstanceByTypeWithProps(renderedTree, 'AgentInput' as any, {}) as any;
             expect(readComposerText(agentInput)).toBe('Existing draft');
+            expect(hasRecipientControl(agentInput)).toBe(true);
+            expect(readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.recipient')).toEqual(priorRecipient);
             expect(readSessionShellDraftTextForTest('s1')).toBe('Existing draft');
         } finally {
             act(() => {

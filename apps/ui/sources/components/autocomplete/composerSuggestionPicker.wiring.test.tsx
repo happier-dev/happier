@@ -1,4 +1,5 @@
 import { storage } from '@/sync/domains/state/storage';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { seedAutocompleteSessions, seedAutocompleteSessionRows } from './autocompleteTestFixtures';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -292,6 +293,44 @@ describe('composer suggestion picker — host wiring', () => {
             },
         });
         seedAutocompleteSessionRows({});
+    });
+
+    it('searches the opened Home folder when two Homes list the same Session ID', async () => {
+        const { useSessionComposerSuggestions } = await import('@/components/sessions/agentInput/useSessionComposerSuggestions');
+        const serverId = 'server-b';
+        const metadata = { machineId: 'machine-b', path: '/home-b/repo' };
+        seedAutocompleteSessions({ [SESSION_ID]: { serverId, active: true, metadata } });
+        seedAutocompleteSessionRows({
+            'server-a': { [SESSION_ID]: { metadata: { machineId: 'machine-a', path: '/home-a/repo' } } },
+            [serverId]: { [SESSION_ID]: { metadata } },
+        });
+        storage.setState({
+            ordinarySessionListMembershipByServerId: { 'server-a': [SESSION_ID], [serverId]: [SESSION_ID] },
+            machineListByServerId: { [serverId]: [createMachineFixture({ id: 'machine-b', active: true })] },
+            machineListStatusByServerId: { [serverId]: 'idle' },
+        });
+        const signal = new AbortController().signal;
+        const common = { sessionId: SESSION_ID, accountLifetime: null, kinds: SESSION_COMPOSER_SUGGESTION_KINDS,
+            composerReferenceHost: null, actionController: { listSlashCommands: () => [] }, skillSource: null };
+        const addressed = { ...common, sessionAddress: { serverId, sessionId: SESSION_ID } };
+        const hook = await renderHook(() => ({
+            addressed: useSessionComposerSuggestions(addressed),
+            bare: useSessionComposerSuggestions(common),
+        }));
+        try {
+            expect(await hook.getCurrent().bare['@']('@readme', signal)).toEqual([]);
+            expect(searchFilesMock.mock.calls.map(([scope]) => scope)).toEqual([null]);
+
+            searchFilesMock.mockClear();
+            searchFilesMock.mockResolvedValue([file('/home-b/repo/readme.md')]);
+            expect(await hook.getCurrent().addressed['@']('@readme', signal)).toHaveLength(1);
+            expect(searchFilesMock.mock.calls.map(([scope]) => scope)).toEqual([
+                expect.objectContaining({ serverId, machineId: 'machine-b', rootPath: '/home-b/repo' }),
+            ]);
+        } finally {
+            await hook.unmount();
+            storage.setState({ ordinarySessionListMembershipByServerId: {}, machineListByServerId: {}, machineListStatusByServerId: {} });
+        }
     });
 
     it('keeps an unchanged skill query through unrelated host publications and refreshes changed sources', async () => {

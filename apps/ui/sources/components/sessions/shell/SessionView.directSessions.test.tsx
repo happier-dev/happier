@@ -727,6 +727,7 @@ const externalRpcRequests: Array<Readonly<{ serverUrl?: string; targetId: string
 const composerMediaCaptureIds = new Set<string>();
 let legacyAttachmentUpload: {
   sessionId?: string;
+  refuseFirstFinalize?: () => Promise<{ success: false; error: string }>;
   uploads: Array<{ uploadId: string; attachmentId: string; path: string; bytes: number[]; messageLocalId: string }>;
 } | undefined;
 
@@ -926,7 +927,8 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         const upload = legacyAttachmentUpload.uploads.find(upload => upload.uploadId === request.uploadId);
         if (!upload) throw new Error('Unknown attachment upload');
         expect(new TextDecoder().decode(new Uint8Array(upload.bytes))).toBe('hello');
-        result = { success: true, path: upload.path, sizeBytes: 5, sha256: 'a'.repeat(64),
+        const refusal = upload === legacyAttachmentUpload.uploads[0] ? await legacyAttachmentUpload.refuseFirstFinalize?.() : undefined;
+        result = refusal ?? { success: true, path: upload.path, sizeBytes: 5, sha256: 'a'.repeat(64),
           attachmentHandle: SessionAttachmentHandleV1Schema.parse({
             v: 1, sessionId: legacyAttachmentUpload.sessionId ?? 'peer-session', id: upload.attachmentId,
           }) };
@@ -9304,17 +9306,28 @@ describe('SessionView (direct sessions)', () => {
     } finally { canonicalDraftScope = originalDraftScope; }
   });
 
-  it.each(['session_attachment_upload_checkpoint_stale', 'action_failed', 'a failed start on a shared computer'] as const)(
+  it.each(['session_attachment_upload_checkpoint_stale', 'action_failed', 'a failed start on a shared computer', 'a refused phone upload'] as const)(
     'keeps the mounted own Session attachment for another try after %s',
     async failureCode => {
       const sharedStopped = failureCode === 'a failed start on a shared computer';
+      const phoneUpload = failureCode === 'a refused phone upload';
+      const uploadStarted = createDeferred<void>();
+      const releaseUpload = createDeferred<void>();
       const access = { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' } as const;
       installRunnerActiveDirectSubmitStatus();
       const originalDraftScope = canonicalDraftScope;
       const { homeServerId, serverId } = await restorePresentUserComposerHome();
       try {
         const { transferFeatures, transferMachine } = await import('@/components/sessions/files/sessionFileTransferTestkit');
-        legacyAttachmentUpload = { sessionId: 's1', uploads: [] };
+        legacyAttachmentUpload = {
+          sessionId: 's1',
+          uploads: [],
+          ...(phoneUpload ? { refuseFirstFinalize: async () => {
+            uploadStarted.resolve();
+            await releaseUpload.promise;
+            return { success: false, error: 'Upload refused' };
+          } } : {}),
+        };
         featureEnabledState['attachments.uploads'] = true;
         storageState.machines['machine-1'] = { ...transferMachine({ id: 'machine-1', storageMode: 'plain', activeAt: Date.now() }), ...(sharedStopped ? { access } : {}) };
         if (sharedStopped) storageState.sessions.s1 = createSessionFixture({ ...storageState.sessions.s1, active: false });
@@ -9361,7 +9374,7 @@ describe('SessionView (direct sessions)', () => {
           if (!('message' in input)) throw new Error('Expected the user message fixture variant');
           sentInputs.push(input);
           return { body: { v: 1, actionId: 'session.message.send', requestId: envelope.requestId,
-            execution: sentInputs.length === 1 ? { ok: false, errorCode: failureCode, error: failureCode }
+            execution: !phoneUpload && sentInputs.length === 1 ? { ok: false, errorCode: failureCode, error: failureCode }
               : { ok: true, result: { status: 'accepted', localId: input.localId } } } };
         } });
 
@@ -9372,7 +9385,18 @@ describe('SessionView (direct sessions)', () => {
         const { writeSessionAttachmentDrafts, resolveSessionAttachmentDraftScope } =
           await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
         writeSessionAttachmentDrafts(resolveSessionAttachmentDraftScope({ ...canonicalDraftScope, sessionId: 's1' }), drafts);
-        const screen = await renderSessionViewAndSettle({ routeServerId: serverId, initialAttachmentDrafts: drafts });
+        const { PhoneAskSheet } = await import('@/components/sessions/composer/phoneAsk/PhoneAskSheet');
+        const { PhoneAskSheetProvider, usePhoneAskSheetState } = await import('@/components/sessions/composer/phoneAsk/phoneAskSheetState');
+        function PhoneHost({ children }: React.PropsWithChildren) {
+          const sheet = usePhoneAskSheetState(true)!;
+          React.useEffect(() => { sheet.open(); }, [sheet.open]);
+          return <PhoneAskSheetProvider value={sheet}>{children}</PhoneAskSheetProvider>;
+        }
+        const screen = await renderSessionViewAndSettle({
+          routeServerId: serverId,
+          initialAttachmentDrafts: drafts,
+          ...(phoneUpload ? { wrapper: PhoneHost, renderComposer: composer => <PhoneAskSheet composer={composer} /> } : {}),
+        });
         homes.answer(homeServerId, '/v1/machines/machine-1', { body: { machine } });
         const message = 'Read the attached note.';
         await act(async () => { findAgentInput(screen).props.onChangeText(message); });
@@ -9406,6 +9430,26 @@ describe('SessionView (direct sessions)', () => {
           expect(readComposerText(findAgentInput(screen))).toBe(message);
           expect(findAgentInput(screen).props.hasSendableAttachments).toBe(true);
           expect(legacyAttachmentUpload.uploads).toEqual([]);
+          return;
+        }
+        if (phoneUpload) {
+          let sending: ReturnType<typeof submitSessionDraft> | undefined;
+          await act(async () => { sending = submitSessionDraft({ sessionTarget }); });
+          try {
+            await uploadStarted.promise;
+            await flushHookEffects({ cycles: 3 });
+            expect(screen.findAllByProps({ testID: 'phone-ask-sheet.slot' }).length).toBeGreaterThan(0);
+            expect(sentInputs).toHaveLength(0);
+          } finally {
+            await act(async () => { releaseUpload.resolve(); await sending; });
+          }
+          await expect(sending).resolves.toMatchObject({ ok: false });
+          expect(screen.findAllByProps({ testID: 'phone-ask-sheet.slot' }).length).toBeGreaterThan(0);
+          expect(readComposerText(findAgentInput(screen))).toBe(message);
+          expect(findAgentInput(screen).props.hasSendableAttachments).toBe(true);
+          await expect(send(1)).resolves.toMatchObject({ ok: true });
+          expect(sentInputs[0]).toMatchObject(attemptedInput('legacy-target-issued-2'));
+          expect(screen.findAllByProps({ testID: 'phone-ask-sheet.slot' })).toHaveLength(0);
           return;
         }
         await expect(send(1)).resolves.toMatchObject({ ok: false, errorCode: failureCode });

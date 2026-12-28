@@ -22,7 +22,7 @@ const { useAskSessionReveal } =
 type SessionComposerModel =
   import('@/components/sessions/composer/sessionComposerModel').SessionComposerModel;
 
-type Harness = Readonly<{ reveal: () => void; phase: () => string | null }>;
+type Harness = Readonly<{ reveal: () => void; accept: () => void; phase: () => string | null }>;
 
 const contentNodes = new Set<object>();
 /** The composer's rendered content: one node identity for as long as it stays mounted. */
@@ -69,7 +69,7 @@ function FilePageAsk(
 ) {
   const reveal = useAskSessionReveal();
   const sheet = usePhoneAskSheet();
-  props.harness.current = { reveal, phase: () => sheet?.phase ?? null };
+  props.harness.current = { reveal, accept: () => sheet?.sent(), phase: () => sheet?.phase ?? null };
   return null;
 }
 
@@ -107,8 +107,13 @@ describe('PhoneAskSheet', () => {
     ).toBeGreaterThan(0);
     expect(focus).toHaveBeenCalledTimes(1);
 
-    // The composer's own Send starts: the sheet gives way to the working capsule's phase.
     await screen.update(<Cockpit sending focus={focus} harness={harness} />);
+    expect(harness.current!.phase()).toBe('open');
+    expect(sheetCount()).toBeGreaterThan(0);
+    await screen.update(<Cockpit sending={false} focus={focus} harness={harness} />);
+    expect(harness.current!.phase()).toBe('open');
+
+    await act(async () => harness.current!.accept());
     expect(harness.current!.phase()).toBe('working');
     expect(sheetCount()).toBe(0);
     expect(contentCount()).toBe(1);

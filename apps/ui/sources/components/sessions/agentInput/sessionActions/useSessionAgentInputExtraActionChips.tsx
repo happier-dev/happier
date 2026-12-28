@@ -60,6 +60,8 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
     defaultBackendId: string | null;
     /** The composer text, read when an action chip is pressed. */
     readInstructionsText: () => string;
+    openFork?: () => void;
+    openSideQuestion?: () => void;
     browserContext?: Readonly<{
         state: BrowserContextState;
         onAttachPageReference?: () => void;
@@ -174,6 +176,8 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
             defaultBackendId: params.defaultBackendId,
             readInstructionsText: params.readInstructionsText,
             openExecutionRunDraft,
+            openFork: params.openFork,
+            openSideQuestion: params.openSideQuestion,
         }));
         if (publishChip) chips.push(publishChip);
 
@@ -191,6 +195,8 @@ export function useSessionAgentInputExtraActionChips(params: Readonly<{
         params.defaultBackendId,
         params.defaultBackendTarget,
         params.readInstructionsText,
+        params.openFork,
+        params.openSideQuestion,
         params.isReadOnly,
         params.isUploadingAttachments,
         params.onAppendLinkedPath,

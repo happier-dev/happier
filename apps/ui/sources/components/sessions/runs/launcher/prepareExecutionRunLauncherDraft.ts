@@ -7,7 +7,7 @@ import { executionRunLauncherDraftKey } from '@/components/sessions/agents/launc
 import { findRoleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readKnownRoleCatalogEntry } from '@/components/roles/catalog/useRoleCatalog';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
-import { createExecutionRunLauncherDetailsTab, type ExecutionRunIntent } from './executionRunLauncherModel';
+import { createExecutionRunLauncherDetailsTab, resolveExecutionRunLauncherIntentForAction } from './executionRunLauncherModel';
 
 export type ExecutionRunLauncherDraftSeed = Readonly<{ scope: ServerAccountScope }> & (
     /** `input` prefills the form and replaces its unsent draft. Without it the form opens as the person left it. */
@@ -22,8 +22,7 @@ export function detachedReviewStartSeed(scope: ServerAccountScope): ExecutionRun
 }
 
 export function prepareExecutionRunLauncherDraft(seed: ExecutionRunLauncherDraftSeed & Readonly<{ sessionId: string }>) {
-    const intent: ExecutionRunIntent = seed.actionId === 'subagents.plan.start' ? 'plan'
-        : seed.actionId === 'subagents.delegate.start' ? 'delegate' : 'review';
+    const intent = resolveExecutionRunLauncherIntentForAction(seed.actionId) ?? 'review';
     if (!seed.input) return createExecutionRunLauncherDetailsTab(intent);
     const roleId = typeof seed.input.roleId === 'string' ? seed.input.roleId : null;
     writeExistingSessionDraft({ scope: seed.scope, sessionId: seed.sessionId, patch: {

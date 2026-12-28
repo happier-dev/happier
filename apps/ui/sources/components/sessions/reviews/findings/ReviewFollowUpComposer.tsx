@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { randomUUID } from '@/platform/randomUUID';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
@@ -137,10 +138,11 @@ export function ReviewFollowUpComposer(props: Readonly<{
         }), { tag: 'ReviewFollowUpComposer.send' });
     }, [onSendProp, owner]);
 
-    const suggestFiles = React.useCallback(async (query: string, signal: AbortSignal) => sessionId === null ? [] : resolveSessionComposerSuggestions(sessionId, query, {
-        kinds: REVIEW_FOLLOW_UP_SUGGESTION_KINDS,
-        signal,
-    }), [sessionId]);
+    const suggestFiles = React.useCallback(async (query: string, signal: AbortSignal) => sessionId === null ? [] :
+        resolveSessionComposerSuggestions(normalizeSessionAddress(serverId, sessionId) ?? sessionId, query, {
+            kinds: REVIEW_FOLLOW_UP_SUGGESTION_KINDS,
+            signal,
+        }), [serverId, sessionId]);
 
     const renderMark = React.useCallback((backendId: string) => (
         hasAgentIconMark(backendId, theme) ? <AgentIcon agentId={backendId} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} /> : null

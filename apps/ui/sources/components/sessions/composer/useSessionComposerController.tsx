@@ -65,6 +65,8 @@ import { AttachmentFilePicker } from "@/components/sessions/attachments/Attachme
 import { readSessionImageInputAvailability } from '@/sync/domains/session/media/sessionImageInputAvailability';
 import type { AttachmentDraft } from "@/components/sessions/attachments/attachmentDraftModel";
 import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from "@/components/sessions/attachments/attachmentFilePickerActions";
+import { usePhoneAskSheet } from '@/components/sessions/composer/phoneAsk/phoneAskSheetState';
+import { useSessionReplayForkLauncher } from '@/components/sessions/model/useSessionReplayForkLauncher';
 import { useSessionAgentInputExtraActionChips } from "@/components/sessions/agentInput/sessionActions/useSessionAgentInputExtraActionChips";
 import { useSessionWorkflowRunChip } from "@/components/sessions/agents/launch/useSessionWorkflowRunChip";
 import { useSessionAccessComposerChip } from "@/components/sessions/access/useSessionAccessComposerChip";
@@ -675,6 +677,7 @@ export function useSessionComposerController({
         ? accountBinding
         : null;
     const sessionAccountScope = sessionAccountLifetime?.scope ?? null;
+    const phoneAskSheet = usePhoneAskSheet();
     const sessionManagedCreation = useSessionManagedCreation({ serverId: sessionAccountScope?.serverId ?? routeServerId ?? null,
         accountId: sessionAccountScope?.accountId ?? null, sessionId }, session);
     const managedCreationStop = useActionOperationStopControl(sessionManagedCreation?.operation);
@@ -5816,6 +5819,23 @@ export function useSessionComposerController({
                 return `${base}${spacer}@${path} `;
             });
         }, [setVisibleComposerDraftValue]);
+        const openComposerFork = useSessionReplayForkLauncher({
+            sessionId,
+            session,
+            serverId: companionAddress?.serverId ?? null,
+            machineId: machineId ?? null,
+            enabled: companionAddress !== null,
+            currentAgentCapabilities: currentLifecycleAgentCapabilities,
+            executionRunsEnabled,
+            readDraftText: readVisibleComposerText,
+            draftAccountLifetime: sessionAccountLifetime,
+            router,
+        });
+        const openComposerSideQuestion = useEventCallback(() => {
+            if (sessionAccountLifetime?.isCurrent()) openSessionSideQuestionFromComposer({
+                scope: sessionAccountLifetime.scope, sessionId,
+            }, { isCurrent: sessionAccountLifetime.isCurrent, editedAsk: editedSideQuestionAsk });
+        });
         const imageInputAvailability = readSessionImageInputAvailability(armedContinuationTarget ? null : session);
         const sessionExtraActionPresentation = useSessionAgentInputExtraActionChips({
             sessionId,
@@ -5842,6 +5862,8 @@ export function useSessionComposerController({
             defaultBackendTarget: resolveSessionActionDefaultTarget(sessionActionDefaultBackend),
             defaultBackendId: sessionActionDefaultBackend?.defaultBackendId ?? null,
             readInstructionsText: readVisibleComposerText,
+            openFork: openComposerFork,
+            openSideQuestion: executionRunsEnabled ? openComposerSideQuestion : undefined,
             browserContext: browserContextComposerContext,
         });
         const removeComposerAttachment = React.useCallback((instanceId: string) => {
@@ -7216,6 +7238,7 @@ export function useSessionComposerController({
         // Memoized so the chips prop keeps a stable identity across SessionView
         // re-renders (each combine call allocates a fresh array); an unstable
         // array would defeat AgentInput's memo on every turn-state commit (R1).
+        const visibleRoutingActionChips = pendingComposerDocument ? undefined : routingControls.extraActionChips;
         const agentInputExtraActionChips = React.useMemo(
             // Plugin/embed mounts stay minimal; the trusted app peek retains the Session's controls.
             () => embedded && embedded.composerControls !== 'session' ? sessionExtraActionPresentation.actionChips : combineSessionViewExtraActionChips(
@@ -7234,7 +7257,7 @@ export function useSessionComposerController({
                         ? [sessionConnectedServicesAuthSwitch.connectedServicesAuthChip]
                         : undefined,
                 ),
-                routingControls.extraActionChips,
+                visibleRoutingActionChips,
             ),
             [
                 sessionExtraActionPresentation.actionChips,
@@ -7244,7 +7267,7 @@ export function useSessionComposerController({
                 armedContinuationTarget,
                 sessionCapabilitiesChip,
                 sessionConnectedServicesAuthSwitch.connectedServicesAuthChip,
-                routingControls.extraActionChips,
+                visibleRoutingActionChips,
                 embedded,
             ],
         );
@@ -7284,6 +7307,7 @@ export function useSessionComposerController({
     }), [lifecycleAgentId, publishedRuntimeCapabilities, currentLifecycleAgentCapabilities]);
     const getAutocompleteSuggestions = useSessionComposerSuggestions({
         sessionId,
+        sessionAddress: companionAddress,
         accountLifetime: sessionAccountLifetime,
         kinds: SESSION_COMPOSER_SUGGESTION_KINDS,
         composerReferenceHost,
@@ -8788,6 +8812,9 @@ export function useSessionComposerController({
                             if (localId) submissionResult = { ok: true, result: { status: 'accepted', localId } };
                             if (didRecordOutboundAccepted) return;
                             didRecordOutboundAccepted = true;
+                            if (embedded === null && composerPresentationMountedRef.current && phoneAskSheet?.phase === 'open') {
+                                phoneAskSheet.sent();
+                            }
                             if (includesBrowserContext) clearSubmittedBrowserContext();
                             redirectDelivered = Boolean(redirectTargets);
                             if (currentPermissionRedirectFailure) setPermissionRedirectFailure(null);

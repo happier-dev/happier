@@ -10,12 +10,14 @@ import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/b
 import { createAgentInputActionShortcutChip } from '@/components/sessions/agentInput/sessionActions/createAgentInputActionShortcutChip';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { getAgentInputActionShortcutDefinition } from './agentInputActionShortcutPlacements';
+import { getAgentInputActionShortcutDefinition, resolveAgentInputActionShortcutBinding } from './agentInputActionShortcutPlacements';
 
 
 export function buildSessionAgentInputActionChips(params: Readonly<{
     address: SessionAddress;
     openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => void;
+    openFork?: () => void;
+    openSideQuestion?: () => void;
     accountScope: ServerAccountScope | null;
     accountScopeIsCurrent?: (() => boolean) | null;
     defaultBackendTarget?: BackendTargetRefV2Input | null;
@@ -36,15 +38,23 @@ export function buildSessionAgentInputActionChips(params: Readonly<{
     const backendId = typeof params.defaultBackendId === 'string' && params.defaultBackendId.trim().length > 0
         ? params.defaultBackendId.trim()
         : null;
-    return actionIds.map((actionId) => {
-        return createAgentInputActionShortcutChip({
+    return actionIds.flatMap((actionId) => {
+        const binding = resolveAgentInputActionShortcutBinding('session', actionId);
+        if (!binding) return [];
+        const openSessionFlow = binding === 'fork' ? params.openFork : binding === 'sideQuestion' ? params.openSideQuestion : undefined;
+        if (binding !== 'executionRun' && !openSessionFlow) return [];
+        return [createAgentInputActionShortcutChip({
             ...getAgentInputActionShortcutDefinition('session', actionId),
             layout: 'row',
             onPress: () => {
                 if (params.accountScopeIsCurrent?.() === false) return;
+                if (openSessionFlow) {
+                    openSessionFlow();
+                    return;
+                }
                 const instructions = params.readInstructionsText();
                 const input = instructions.trim() ? buildExecutionRunActionDraftInputForUi({
-                    actionId: actionId as any,
+                    actionId,
                     sessionId: params.address.sessionId,
                     defaultBackendTarget: params.defaultBackendTarget ?? null,
                     defaultBackendId: backendId,
@@ -52,6 +62,6 @@ export function buildSessionAgentInputActionChips(params: Readonly<{
                 }) : undefined;
                 params.openExecutionRunDraft({ scope: accountScope, sessionId: params.address.sessionId, actionId, ...(input ? { input } : {}) });
             },
-        });
+        })];
     });
 }

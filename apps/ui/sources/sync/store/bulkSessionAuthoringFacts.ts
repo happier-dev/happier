@@ -37,7 +37,8 @@ export function projectBulkSessionAuthoringFact(address: ActionSessionAddressV1,
     const sessionConfigOptionOverrides = metadata ? parseSessionConfigOptionOverridesState({ v: 1, updatedAt: 0,
         overrides: Object.fromEntries(Object.entries(resolveSessionConfigOptionOverridesFromMetadata({ metadata,
             configOptions: configOptions?.configOptions })).map(([id, override]) => [id, { value: override.value, updatedAt: 0 }])) }) : null;
-    const reason = !session ? 'session_not_hydrated' as const
+    const hydrationFailed = !session && hydrationErrorCode !== null;
+    const reason = !session ? hydrationErrorCode ?? 'session_not_hydrated'
         : actionTarget?.isArchived ? 'archived' as const
         : !session.access ? 'access_not_hydrated' as const
         : session.access?.capabilities.submitAgentInput !== true ? 'read_only' as const
@@ -64,7 +65,7 @@ export function projectBulkSessionAuthoringFact(address: ActionSessionAddressV1,
     // out of the result unless they change a value a bulk consumer reads.
     return {
         address,
-        status: reason === null ? 'ready' as const : reason === 'archived' || reason === 'cannot_resume' || reason === 'read_only'
+        status: reason === null ? 'ready' as const : hydrationFailed || reason === 'archived' || reason === 'cannot_resume' || reason === 'read_only'
             ? 'skipped' as const : 'unavailable' as const,
         reason,
         hydrationErrorCode,

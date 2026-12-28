@@ -9,6 +9,7 @@ import type {
 } from '@/components/autocomplete/composerSuggestionKinds';
 import { getSuggestions } from '@/components/autocomplete/suggestions';
 import type { PluginContributedActionDescriptor } from '@/components/plugins/actions/pluginContributedActionController';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SkillComposerSource } from '@/sync/domains/skills/skillComposerGroups';
@@ -16,10 +17,8 @@ import type { SkillComposerSource } from '@/sync/domains/skills/skillComposerGro
 /**
  * How a composer attached to an EXISTING session asks for suggestions.
  *
- * There are three such hosts (session view, automation composer, participant composer) and
- * they differ in exactly one thing that matters here: their eligible-kind subset (R-9).
- * Everything else — including which machine and folder the file search is addressed to — is a
- * property of the session, not of the host, so it is decided here once.
+ * Each host supplies its eligible kinds and the address it opened. The Session's workspace
+ * determines the Machine and folder for file suggestions.
  *
  * That is deliberate rather than tidy. `workspace` is optional on `getSuggestions` (the
  * new-session composer legitimately has no folder yet), so a host that resolved the scope
@@ -27,7 +26,7 @@ import type { SkillComposerSource } from '@/sync/domains/skills/skillComposerGro
  * with no test signal anywhere. Hosts cannot forget what they never pass.
  */
 export function resolveSessionComposerSuggestions(
-    sessionId: string,
+    session: SessionAddress | string,
     query: string,
     options: Readonly<{
         kinds: readonly ComposerSuggestionKindId[];
@@ -43,13 +42,13 @@ export function resolveSessionComposerSuggestions(
         onUpdate?: AutocompleteSuggestionUpdate;
     }>,
 ): Promise<AutocompleteSuggestion[]> {
-    return getSuggestions(sessionId, query, {
+    return getSuggestions(typeof session === 'string' ? session : session.sessionId, query, {
         kinds: options.kinds,
         // Files are workspace state, not session state: the session supplies the machine and
         // the folder, and the search is addressed by those. Resolved per call, not captured,
         // so a session that only becomes resolvable mid-composition starts offering files
         // without needing the host to rerender.
-        workspace: resolveWorkspaceTargetForSession(sessionId),
+        workspace: resolveWorkspaceTargetForSession(session),
         signal: options.signal,
         accountLifetime: options.accountLifetime,
         composerReferenceHost: options.composerReferenceHost,

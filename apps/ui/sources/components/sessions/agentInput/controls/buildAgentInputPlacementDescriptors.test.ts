@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { SIDE_QUESTION_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 
 import { AGENT_INPUT_CONTROL_REGISTRY } from './agentInputControlRegistry';
 import { buildAgentInputPlacementCatalog, buildAgentInputPlacementCatalogGroups, buildAgentInputPlacementDescriptors, resolveAgentInputPlacementContext } from './buildAgentInputPlacementDescriptors';
@@ -259,10 +260,16 @@ describe('composer control catalog', () => {
     });
 
     it('admits configured Action shortcuts only in their declared contexts without rebuilding their keys', () => {
-        const definitions = buildConfiguredActionShortcutPlacementDefinitions(['review.start']);
+        const definitions = buildConfiguredActionShortcutPlacementDefinitions(['session.fork', SIDE_QUESTION_START_ACTION_ID, 'review.start']);
         const groups = buildAgentInputPlacementCatalogGroups({ admittedDefinitions: definitions });
-        expect(groups.flatMap(group => group.descriptors).filter(control => control.id.includes('action:review.start')).map(control => control.id)).toEqual([
-            'shortcuts:session-action:review.start', 'shortcuts:new-session-action:review.start',
+        const shortcuts = (context: 'session' | 'newSession') => groups.find(group => group.id === context)?.descriptors
+            .map(control => control.id)
+            .filter(id => id.startsWith('shortcuts:session-action:') || id.startsWith('shortcuts:new-session-action:'));
+        expect(shortcuts('newSession')).toEqual(['shortcuts:new-session-action:review.start']);
+        expect(shortcuts('session')).toEqual([
+            'shortcuts:session-action:session.fork',
+            `shortcuts:session-action:${SIDE_QUESTION_START_ACTION_ID}`,
+            'shortcuts:session-action:review.start',
         ]);
     });
 

@@ -494,7 +494,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         const onUpdate: AutocompleteSuggestionUpdate | undefined = publish === undefined ? undefined
             : (rows, status) => publish([...local, ...rows], status);
         if (sessionId !== null) {
-            const suggestions = await resolveSessionComposerSuggestions(sessionId, query, {
+            const suggestions = await resolveSessionComposerSuggestions(voiceSessionAddress ?? sessionId, query, {
                 kinds: SESSION_AUTHORING_SUGGESTION_KINDS,
                 signal,
                 accountLifetime,
@@ -526,6 +526,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         referenceHost,
         serverId,
         sessionId,
+        voiceSessionAddress,
     ]);
 
     const current = documentOwner.read().document;

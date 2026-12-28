@@ -1047,11 +1047,11 @@ it.each(['tabs', 'git', 'git-review', 'git-uncommitted', 'git-uncommitted-pinned
 
 
 it.each([
-    { safeAreaPadding: undefined, initiallyFocused: true },
-    { safeAreaPadding: false, initiallyFocused: true },
-    { safeAreaPadding: undefined, initiallyFocused: false },
-    { safeAreaPadding: false, initiallyFocused: false },
-])('acquires a fullscreen file only while its retained scene is focused: %o', async ({ safeAreaPadding, initiallyFocused }) => {
+    { safeAreaPadding: undefined, initiallyFocused: true, hydrated: false },
+    { safeAreaPadding: false, initiallyFocused: true, hydrated: true },
+    { safeAreaPadding: undefined, initiallyFocused: false, hydrated: true },
+    { safeAreaPadding: false, initiallyFocused: false, hydrated: false },
+])('acquires the addressed Home’s fullscreen file only while its retained scene is focused: %o', async ({ safeAreaPadding, initiallyFocused, hydrated }) => {
     fixture = await createSessionFilesViewFixture({ rootPath: '/work/artifacts', serverIdentityId: 'srv_fullscreen_file_activity',
         rpc: request => request.method === 'daemon.filesystem.readFile'
             ? { success: true, content: Buffer.from('fullscreen report').toString('base64') }
@@ -1059,7 +1059,10 @@ it.each([
                 : { success: false, error: 'RPC method not available', errorCode: 'METHOD_NOT_AVAILABLE' },
     });
     fixture.setSnapshot(null);
-    fixture.storage.setState({ isDataReady: true });
+    fixture.storage.setState({
+        isDataReady: true,
+        ordinarySessionListMembershipByServerId: { 'other-home': ['s1'], [fixture.scope.serverId]: ['s1'] },
+    });
     fixture.storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: 'cockpit' });
     const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
     const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
@@ -1073,7 +1076,9 @@ it.each([
         focus = setFocused;
         pane = useAppPaneScope('session:s1');
         return <Focus.Provider value={focused}><SessionCockpitSurfaceScreen catalog={mountedCatalog}
-            sessionId="s1" scopeId="session:s1" surface="tabs" routeServerId={fixture.scope.serverId}
+            sessionId="s1" scopeId="session:s1" surface="tabs"
+            routeServerId={hydrated ? undefined : fixture.scope.serverId}
+            routeHydrationState={hydrated ? { kind: 'available', sessionId: 's1', serverId: fixture.scope.serverId } : undefined}
             safeAreaPadding={safeAreaPadding} /></Focus.Provider>;
     }
     const screen = await fixture.render(<MainAppTabStateProvider><SessionCockpitChromeRegistryProvider>

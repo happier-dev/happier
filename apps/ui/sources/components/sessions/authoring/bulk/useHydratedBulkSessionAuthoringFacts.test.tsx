@@ -7,6 +7,7 @@ import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/act
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionPermissionMode } from '@happier-dev/protocol/sessions/metadata/sessionPermissionModes';
 import '@/sync/syncEngine';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -70,6 +71,84 @@ it('hydrates exact Homes, ignores streaming publications, and refreshes changed 
     }
     expect(mounted.getCurrent().facts[0]?.permissionMode).toBe('read-only');
     expect(renders - initialRenders).toBe(1);
+});
+
+it('accounts for a refused Session read alongside a delivered message', async () => {
+    const serverUrl = 'https://bulk-read-refusal.test';
+    const serverIdentityId = 'srv_bulk_read_refusal';
+    const accountId = 'bulk-read-account';
+    const machineId = 'bulk-read-machine';
+    const delayedRead = createDeferred<Response>();
+    const refused = () => Response.json({ error: 'forbidden' }, { status: 403 });
+    onTestFinished(() => delayedRead.resolve(refused()));
+    let allowRead = false;
+    const record = (id: string) => createPlainSessionCurrentProjectionRecordFixture({
+        id, active: true, metadata: { path: '/repo', host: 'host', machineId, flavor: 'codex' },
+    });
+    const deliveries: unknown[] = [];
+    const message = await createExternalActionAccountHttpBoundary({
+        serverUrl, serverIdentityId, accountId, machineId, tokenEpoch: 0,
+        actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        execute: input => {
+            const { localId } = input as { localId: string };
+            deliveries.push(input);
+            return { status: 'accepted', localId };
+        },
+    });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true } } });
+    const reads = createSessionReadBatchHttpBoundary(request => {
+        if (request.path === '/v2/sessions/unread' && !allowRead) return delayedRead.promise.then(response => response.clone());
+        const id = /^\/v2\/sessions\/(ready|unread)$/.exec(request.path)?.[1];
+        return id ? Response.json({ session: record(id) }) : undefined;
+    });
+    const homes = await serveAccountHomes({
+        homes: [{ key: 'target', serverUrl, serverIdentityId, accountId, currentAccount: true }],
+        route: async request => {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
+            const snapshot = await reads.handle(request);
+            if (snapshot) return snapshot;
+            return (await message.handle(request.url, { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })) ?? undefined;
+        },
+    });
+    onTestFinished(() => homes.dispose());
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const serverId = homes.homes.target!.id;
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const ready = { serverId, sessionId: 'ready' };
+    const unread = { serverId, sessionId: 'unread' };
+    const targets = [ready, unread];
+    const mounted = await renderHook(() => {
+        const { facts, retry } = useHydratedBulkSessionAuthoringFacts(targets);
+        const composer = useBulkSessionComposer({
+            targets: facts.flatMap(fact => fact.planningTarget ? [fact.planningTarget] : []),
+            skippedTargets: facts.filter(fact => fact.status === 'skipped')
+                .map(fact => ({ address: fact.address, reason: fact.reason ?? 'target_unavailable' })),
+            initialText: 'Bulk message',
+        });
+        return { facts, retry, composer };
+    });
+    onTestFinished(() => mounted.unmount());
+    await waitForHomeGovernance(() => expect(reads.componentRequests.some(request => request.path === '/v2/sessions/unread')).toBe(true));
+    expect(mounted.getCurrent().facts[1]).toMatchObject({ status: 'unavailable', reason: 'session_not_hydrated' });
+    expect(mounted.getCurrent().composer.getPlan().skippedTargets).toEqual([]);
+
+    await act(async () => delayedRead.resolve(refused()));
+    await waitForHomeGovernance(() => expect(mounted.getCurrent().facts[1]?.hydrationErrorCode).toBe('forbidden'));
+    expect(mounted.getCurrent().facts).toMatchObject([{ address: ready, status: 'ready' },
+        { address: unread, status: 'skipped', reason: 'forbidden' }]);
+    await act(async () => mounted.getCurrent().composer.send());
+    expect(deliveries).toEqual([expect.objectContaining({ sessionId: ready.sessionId, message: 'Bulk message' })]);
+    expect(mounted.getCurrent().composer.rows).toMatchObject([
+        { target: ready, state: 'sent' },
+        { target: unread, state: 'skipped', code: 'forbidden' },
+    ]);
+
+    allowRead = true;
+    await act(async () => mounted.getCurrent().retry());
+    await waitForHomeGovernance(() => expect(mounted.getCurrent().facts[1]).toMatchObject({
+        status: 'ready', planningTarget: { address: unread },
+    }));
 });
 
 it('delivers Retry only to the failed Sessions, including the inactive Session on its new Agent', async () => {

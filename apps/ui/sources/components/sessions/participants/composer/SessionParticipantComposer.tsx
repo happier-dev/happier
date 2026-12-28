@@ -1181,7 +1181,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                 submitAccessibilityLabel={props.submitAccessibilityLabel}
                 submitLabel={props.submitLabel}
                 autocompleteKinds={props.sessionId === null ? [] : autocompleteKinds}
-                autocompleteSuggestions={(query, signal) => props.sessionId === null ? Promise.resolve([]) : resolveSessionComposerSuggestions(props.sessionId, query, {
+                autocompleteSuggestions={(query, signal) => props.sessionId === null ? Promise.resolve([]) : resolveSessionComposerSuggestions(participantSessionAddress ?? props.sessionId, query, {
                     kinds: autocompleteKinds,
                     accountLifetime: composerAccountLifetime,
                     signal,

@@ -1,6 +1,7 @@
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { SIDE_QUESTION_START_ACTION_ID, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 
+import { resolveExecutionRunLauncherIntentForAction } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { resolveHostActionIcon } from '@/sync/domains/workflows/workflowActionPresentation';
 import { resolveActionTitle } from '@/text/actionTitles';
@@ -8,6 +9,14 @@ import { resolveActionTitle } from '@/text/actionTitles';
 import type { AgentInputControlPlacement, AgentInputPlacementContext } from '../controls/agentInputControlTypes';
 
 export type AgentInputActionShortcutContext = 'session' | 'newSession';
+
+export function resolveAgentInputActionShortcutBinding(context: AgentInputActionShortcutContext, actionId: ActionId) {
+    if (resolveExecutionRunLauncherIntentForAction(actionId)) return 'executionRun';
+    if (context !== 'session') return null;
+    if (actionId === 'session.fork') return 'fork';
+    if (actionId === SIDE_QUESTION_START_ACTION_ID) return 'sideQuestion';
+    return null;
+}
 
 export function getAgentInputActionShortcutKey(context: AgentInputActionShortcutContext, actionId: ActionId): string {
     return `${context === 'session' ? 'session-action' : 'new-session-action'}:${actionId}`;
@@ -32,9 +41,11 @@ export function buildConfiguredActionShortcutPlacementDefinitions(actionIds: rea
     placement: AgentInputControlPlacement;
     contexts: readonly AgentInputPlacementContext[];
 }>[] {
-    return actionIds.flatMap(actionId => (['session', 'newSession'] as const).map(context => ({
-        controlId: 'shortcuts' as const,
-        contexts: [context],
-        placement: getAgentInputActionShortcutPlacement(getAgentInputActionShortcutDefinition(context, actionId)),
-    })));
+    return actionIds.flatMap(actionId => (['session', 'newSession'] as const)
+        .filter(context => resolveAgentInputActionShortcutBinding(context, actionId) !== null)
+        .map(context => ({
+            controlId: 'shortcuts' as const,
+            contexts: [context],
+            placement: getAgentInputActionShortcutPlacement(getAgentInputActionShortcutDefinition(context, actionId)),
+        })));
 }
