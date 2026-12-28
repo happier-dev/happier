@@ -362,7 +362,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     diagnostics: opened.diagnostics,
     confirmedFiles: new Map<string, string>(),
     failure: undefined as DesignRepoEditorFailure | undefined,
-    pendingEdits: new Set<DesignLayerHistoryEntry>(),
+    pendingEdits: new Map<DesignLayerHistoryEntry, boolean>(),
     refreshing: false,
     /** The draft on the canvas after Undo brought it back: the checkout it was made on, and the open checkout's media. */
     draft: undefined as { previous: DesignWorkV1; checkoutMedia: Pick<NonNullable<DesignArtifactEditorOpened['media']>, 'assets' | 'fontFaces'> | undefined } | undefined,
@@ -1824,10 +1824,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!repo) return;
     if (!isRecord(result)) throw new Error(say('plugins.design.ui.theSavedDesignWorkCould', 'The saved Design work could not be read.'));
     const next = DesignWorkV1Schema.parse(result.work);
-    // The saved design also carries what somebody else changed in other frames meanwhile.
+    const basis = DesignRepoSaveBasisSchema.parse(result.repoSaveBasis);
     const diagnostics = DesignRepoReadResultSchema.shape.diagnostics.optional().parse(result.diagnostics);
+    if (!repo.draft) {
+      // A queued edit still belongs to the scene the person saw before this receipt.
+      for (const [entry, overlapped] of repo.pendingEdits) {
+        if (!overlapped && historyLost(entry, committed, next)) repo.pendingEdits.set(entry, true);
+      }
+    }
     layerHistory.invalidate(entry => historyLost(entry, committed, next));
-    acceptRepoSave(DesignRepoSaveBasisSchema.parse(result.repoSaveBasis), result.workspaceFileWrite, diagnostics);
+    acceptRepoSave(basis, result.workspaceFileWrite, diagnostics);
     committed = next;
   }
 
@@ -3631,7 +3637,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         message: code === 'version_mismatch' ? say('plugins.design.ui.theCheckoutChangedBeforeThis', 'The checkout changed before this edit was saved.') : errorMessage(error, fallback),
       };
       repo.failure = checkoutFailure;
-      for (const entry of repo.pendingEdits) layerHistory.record(entry);
+      for (const entry of repo.pendingEdits.keys()) layerHistory.record(entry);
       repo.pendingEdits.clear();
       if (input.hostApi && isPluginError(error)) {
         void presentDesignActionFailure(input.hostApi, error, input.signal)?.then(presentation => {
@@ -3864,10 +3870,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (repo?.failure) {
       if (entry) layerHistory.record(entry);
     } else {
-      if (entry) repo?.pendingEdits.add(entry);
+      if (entry) repo?.pendingEdits.set(entry, false);
       const kept = local && !repo ? waitingEdits.keep({ frameId, frameRevision: frame.frameRevision, operations, inverse: local.inverse }, restored?.id) : undefined;
       let recordedDraftHistory = false;
       const send: SaveWrite = async (snapshot, refuse, retrying) => {
+        if (entry && repo?.pendingEdits.get(entry)) throw new PluginError({ code: 'version_mismatch' });
         if (local && restoredCheckoutDraft()) {
           await saveRestoredCheckoutDraft(draftBasis, refuse, { frameId, operations, revision: draftVersion });
           if (entry) repo?.pendingEdits.delete(entry);

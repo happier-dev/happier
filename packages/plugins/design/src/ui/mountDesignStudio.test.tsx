@@ -1141,11 +1141,11 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
   expect(repoHeadline(studio.root).textContent).toBe('Edit five');
 });
 
-it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on touch',
+it.each(['save the draft', 'type twice while saving the restored draft', 'delete after Undo', 'undo and redo after Refresh on touch',
   'reconnect to a confirmed edit', 'reconnect to an externally changed frame', 'a mounted agent edit after Refresh', 'an ordinary save and Refresh', 'conflicting layer order', 'refresh after replacing a photo', 'return after replacing a photo', 'a paragraph put in front of a hand-written one',
   'checkout reorders CSS', 'draft reorders CSS', 'refresh after replacing a photo beside a changed frame', 'two conflicts in a row', 'an edit beside a frame somebody else changed',
   'save text over a replaced photo', 'edit text over a replaced photo', 'save text over a photo replaced at the same path',
-  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
+  'edit text over a photo replaced at the same path', 'fill with a replacement photo', 'confirm only the reviewed checkout markup', 'type during Add viewport', 'type during Add Page', 'type beside a changed frame during Add viewport', 'opens the exact manifest in Files and shows the acknowledged checkout revision'] as const)(
   'FC1 and FC2: edits a checkout Work opened from its exact manifest (%s)', async recovery => {
   const checkChrome = recovery === 'opens the exact manifest in Files and shows the acknowledged checkout revision';
   const touchHistory = recovery === 'undo and redo after Refresh on touch';
@@ -1253,6 +1253,7 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
   };
   let checkoutOffline = false;
   const firstSaveReceipt = Promise.withResolvers<void>();
+  let holdWrite: Promise<void> | undefined;
   let holdReceipt = true;
   onTestFinished(() => {
     hostNotice.resolve(presentation);
@@ -1281,12 +1282,15 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
         ? hostNotice.promise : lateNotice.promise;
     }, workAction: (id, value) => {
     const firstRead = readPaths.length;
+    const invoke = () => account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+    const hold = id === DESIGN_ACTION_IDS.viewports || id === DESIGN_ACTION_IDS.pages || id === DESIGN_ACTION_IDS.restore
+      ? holdWrite : undefined;
     pending = checkoutOffline && id === DESIGN_ACTION_IDS.read
       ? Promise.reject(new PluginError({
         code: 'source_unavailable', details: { machineId: REPO.machineId, requestId: 'offline-refresh' },
         remediation: { kind: 'retry' },
       }))
-      : account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+      : hold ? hold.then(invoke) : invoke();
     if (id === DESIGN_ACTION_IDS.read) observeRead?.({ result: pending });
     else written = pending;
     if (id === DESIGN_ACTION_IDS.edit) observeLayerWrite?.({ result: pending });
@@ -1329,6 +1333,39 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
   expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
   await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
   expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+  const addPageWhileTyping = recovery === 'type during Add Page';
+  const changedSibling = recovery === 'type beside a changed frame during Add viewport';
+  if (addPageWhileTyping || changedSibling || recovery === 'type during Add viewport') {
+    const held = Promise.withResolvers<void>();
+    holdWrite = held.promise;
+    holdReceipt = false;
+    onTestFinished(held.resolve);
+    await act(async () => button(studio.root, addPageWhileTyping ? 'New page' : 'Add viewport').click());
+    await vi.waitFor(() => expect(written).toBeDefined());
+    const structuralWrite = written;
+    const changedPath = changedSibling ? otherPath : framePath;
+    const external = (await readFile(changedPath, 'utf8')).replace(changedSibling ? 'Launch' : 'From Git', 'External headline');
+    await writeFile(changedPath, external);
+    await setRepoHeadline(studio.root, 'Waiting local edit');
+    expect(repoHeadline(studio.root).textContent).toBe('Waiting local edit');
+    expect(written).toBe(structuralWrite);
+    await act(async () => {
+      held.resolve();
+      await expect(structuralWrite).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    });
+    if (changedSibling) {
+      await vi.waitFor(() => expect(written).not.toBe(structuralWrite));
+      await act(async () => { await expect(written).resolves.toMatchObject({ verdict: 'committed' }); });
+      expect(await readFile(framePath, 'utf8')).toContain('Waiting local edit');
+    } else {
+      await vi.waitFor(async () => {
+        expect(await readFile(framePath, 'utf8')).toBe(external);
+        expect(studio.root.querySelector('[role=alert]')?.textContent).toContain('checkout changed');
+      });
+    }
+    expect(await readFile(changedPath, 'utf8')).toBe(external);
+    return;
+  }
   if (reviewMarkup) {
     const file = manifest.frames[FRAME]!.file;
     const siblingFile = manifest.frames[otherFrame]!.file;
@@ -1871,6 +1908,30 @@ it.each(['save the draft', 'delete after Undo', 'undo and redo after Refresh on 
   expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
   expect(pending).toBe(afterRefresh);
   expect(await readFile(framePath, 'utf8')).toBe(external);
+  if (recovery === 'type twice while saving the restored draft') {
+    const held = Promise.withResolvers<void>();
+    holdWrite = held.promise;
+    onTestFinished(held.resolve);
+    const previousWrite = written;
+    await setRepoHeadline(studio.root, 'First edit in restored draft');
+    await vi.waitFor(() => expect(written).not.toBe(previousWrite));
+    const restoreWrite = written;
+    const subtitle = studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)!.shadowRoot!
+      .querySelector<HTMLElement>('[data-sc-layer="subtitle"]')!;
+    await setRepoLayerText(subtitle, 'Second edit in restored draft');
+    expect(written).toBe(restoreWrite);
+    await act(async () => {
+      held.resolve();
+      await expect(restoreWrite).resolves.toMatchObject({ repoSaveBasis: expect.anything() });
+    });
+    await vi.waitFor(async () => {
+      const html = await readFile(framePath, 'utf8');
+      expect(html).toContain('First edit in restored draft');
+      expect(html, studio.root.querySelector('[role="alert"]')?.textContent ?? '').toContain('Second edit in restored draft');
+    });
+    expect(studio.root.querySelector('[role="alert"]')).toBeNull();
+    return;
+  }
   if (recovery === 'delete after Undo') {
     const subtitle = studio.root.querySelector(`[data-dce-placement="${FRAME}:mobile"]`)?.shadowRoot
       ?.querySelector<HTMLElement>('[data-sc-layer="subtitle"]');

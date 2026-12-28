@@ -265,7 +265,14 @@ async function saveRepo(context: PluginAccountActionContext, basis: RepoMutation
     }));
     const frames = Object.fromEntries(Object.entries(work.frames).map(([id, frame]) =>
         [id, { ...frame, frameRevision: result.frameRevisions[id] ?? frame.frameRevision }]));
-    return { ...result, work: { ...work, frames } };
+    // The full Work includes the untouched members from the read. Keep actual writes from the
+    // save receipt, and pair the other retained members with the hashes from the same read as the Work.
+    const files = Object.fromEntries(Object.entries(result.repoSaveBasis.files).map(([file, hash]) => [
+        file, hash === basis.expectedRepoSaveBasis.files[file] ? basis.repoSaveBasis.files[file] ?? hash : hash,
+    ]));
+    const diagnostics = basis.diagnostics.filter(({ file }) =>
+        files[file] !== undefined && files[file] === basis.repoSaveBasis.files[file]);
+    return { ...result, repoSaveBasis: { ...result.repoSaveBasis, files }, work: { ...work, frames }, diagnostics };
 }
 
 type SavedArtifactWork = Awaited<ReturnType<typeof saveDesignPackageContent>> | Awaited<ReturnType<typeof saveDesignSnapshotContent>>;
