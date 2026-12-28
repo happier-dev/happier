@@ -268,21 +268,14 @@ describe('BrowserSurfaceHost runtime control registration', () => {
     });
 
     it('reopens a Service at its address in the retained view after cross-origin navigation', async () => {
-        const accessUrl = 'https://service.preview.test/';
-        const previewState = applyLocalServicePreviewSnapshot(createLocalServicePreviewState(), {
-            generatedAt: 1_000, refreshState: 'idle', diagnostics: [], previews: [{
-                previewId: target.targetId, accessUrl, expiresAt: null, diagnostics: [],
-                resource: { previewId: target.targetId, machineId: 'machine_1', sessionId: 'session_1',
-                    owner: { kind: 'session', id: 'session_1' }, browserTarget: target,
-                    target: { scheme: 'http', host: '127.0.0.1', port: 5173 },
-                    initialPath: { pathname: '/', search: '' }, display: { title: 'Preview', addressLabel: 'localhost:5173' },
-                    originMode: 'host' },
-            }],
-        });
+        const accessUrl = 'https://service.preview.test/?previewToken=viewer-admission';
+        actionRequest = async input => new URL(String(input)).pathname === '/v1/local-services/preview/preview_1/access'
+            ? Response.json(LocalServicePreviewServerAccessV1Schema.parse({ v: 1, kind: 'server_preview',
+                previewId: target.targetId, machineId: target.machineId, accessUrl, expiresAt: 2_000_000_000_000 }))
+            : null;
         const accountLifetime = captureActiveServerAccountScopeLifetime();
         const resolved = resolveBrowserViewTargetOpenTab({ scope: 'sessionDetails', platform: 'web',
-            accountId: accountLifetime?.scope.accountId,
-            localServicePreviewState: previewState }, target);
+            accountId: accountLifetime?.scope.accountId }, target);
         const initialBrowserState = openViewState({ ...resolved, target, currentUrl: 'https://example.com/elsewhere',
             capabilities: buildBrowserAdapterCapabilities({ adapterKind: 'localPreview',
                 supportedTargetKinds: ['localServicePreview'], supportedRenderEngines: ['webIframe'] }) });
@@ -303,13 +296,14 @@ describe('BrowserSurfaceHost runtime control registration', () => {
         await flushHookEffects();
         const tabs: unknown[] = [];
         const workspace = createBrowserWorkspaceOpeningFixture({ scope: 'sessionDetails', platform: 'web',
-            accountLifetime, localServicePreviewState: previewState, openDetailsTab: tab => { tabs.push(tab); } });
+            accountLifetime, openDetailsTab: tab => { tabs.push(tab); } });
         try {
             await act(async () => expect(await workspace.open(target)).toMatchObject({ ok: true,
                 result: { status: 'dispatched', outcome: 'workspaceTab' } }));
             const state = screen.findByType(BrowserShell).props.state;
-            expect(state.viewsById[resolved.viewId]).toMatchObject({ target, currentUrl: accessUrl, pendingUrl: null });
+            expect(state.viewsById[resolved.viewId]).toMatchObject({ target, currentUrl: null, pendingUrl: null });
             expect(Object.keys(state.viewsById)).toEqual([resolved.viewId]);
+            await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(accessUrl));
             expect(foreign.findByType(BrowserShell).props.state.viewsById[resolved.viewId].currentUrl)
                 .toBe('https://example.com/elsewhere');
             expect(tabs).toHaveLength(1);

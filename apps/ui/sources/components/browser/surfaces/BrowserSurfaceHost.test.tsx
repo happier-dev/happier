@@ -1273,6 +1273,10 @@ describe('BrowserSurfaceHost', () => {
         browserPreviewBoundary.response = { protocolVersion: 1, status: 'existing', preview,
             snapshot: { v: 1, machineId: 'machine_1', generatedAt: 1, refreshState: 'idle',
                 resources: [resource], previews: [preview], diagnostics: [] } };
+        browserActionHttp = async input => new URL(String(input)).pathname === '/v1/local-services/preview/preview_1/access'
+            ? Response.json({ v: 1, kind: 'server_preview', previewId: resource.previewId,
+                machineId: resource.machineId, accessUrl: preview.accessUrl, expiresAt: Date.now() + 60_000 })
+            : null;
         const launchpadRows = [{ id: 'localService:preview_1', section: 'running', sourceKind: 'localService',
             title: 'Preview', subtitle: 'localhost:5173', detail: 'vite', target,
             currentUrl: preview.accessUrl, disabledReason: null, lastSeenAt: 1, launchMode: 'currentView' }] as const;
@@ -1306,7 +1310,7 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['standalone', 'from supplied launchpad rows', 'with launchpad'] as const)('moves the open Service to Ended from the existing Machine watch without Reload (%s)', async mode => {
+    it.each(['standalone', 'from supplied launchpad rows', 'with launchpad', 'restart and restore'] as const)('updates the open Service from the existing Machine watch (%s)', async mode => {
         const { BrowserDetailsSurface } = await import('./browserDetailsSurfaceRenderer');
         const { BrowserShell } = await import('../BrowserShell');
         const { DaemonLocalServicePreviewSnapshotResponseV1Schema } = await import('@happier-dev/protocol/local/services/preview/v1');
@@ -1317,12 +1321,21 @@ describe('BrowserSurfaceHost', () => {
         } } });
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
+        const restarting = mode === 'restart and restore';
+        const stableTarget = restarting ? { ...target, targetId: 'service_web' } : target;
         const resource: LocalServicePreviewResourceV1 = { previewId: target.targetId,
             sessionId: target.sessionId, machineId: target.machineId, owner: { kind: 'session', id: target.sessionId },
             target: { scheme: 'http', host: 'localhost', port: 5173 },
-            initialPath: { pathname: '/', search: '' }, display: target.display, originMode: 'host', browserTarget: target };
+            initialPath: { pathname: '/', search: '' }, display: target.display, originMode: 'host', browserTarget: stableTarget };
         const preview = { previewId: resource.previewId, resource, accessUrl: 'https://preview.happier.test/',
             expiresAt: Date.now() + 60_000, diagnostics: [] };
+        const nextResource = { ...resource, previewId: 'preview_2' };
+        const nextPreview = { ...preview, previewId: nextResource.previewId, resource: nextResource,
+            accessUrl: 'https://preview-two.example.test/' };
+        browserActionHttp = async input => new URL(String(input)).pathname === '/v1/local-services/preview/preview_2/access'
+            ? Response.json({ v: 1, kind: 'server_preview', previewId: nextResource.previewId,
+                machineId: nextResource.machineId, accessUrl: nextPreview.accessUrl, expiresAt: Date.now() + 60_000 })
+            : null;
         const firstWatch = createDeferred<unknown>();
         const parkedWatch = createDeferred<unknown>();
         let ended = false;
@@ -1342,7 +1355,8 @@ describe('BrowserSurfaceHost', () => {
                 previewReads++;
                 return DaemonLocalServicePreviewSnapshotResponseV1Schema.parse({ protocolVersion: 1,
                     snapshot: { v: 1, machineId: target.machineId, generatedAt: ended ? 2 : 1,
-                        refreshState: 'idle', resources: ended ? [] : [resource], previews: ended ? [] : [preview], diagnostics: [] } });
+                        refreshState: 'idle', resources: ended ? restarting ? [nextResource] : [] : [resource],
+                        previews: ended ? restarting ? [nextPreview] : [] : [preview], diagnostics: [] } });
             }
             if (input.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH) {
                 const request = DaemonLocalServiceInventoryWatchRequestV1Schema.parse(input.payload);
@@ -1363,7 +1377,8 @@ describe('BrowserSurfaceHost', () => {
             browserFeatureDecision: enabledBrowserDecision, keepAliveAboveRouter: false } as const;
         const renderSurface = (visible: boolean) => <BrowserDetailsSurface {...sharedScope}
             launchpadRows={mode === 'from supplied launchpad rows' ? [] : undefined}
-            resource={{ kind: 'browserSurface', target, browserSessionId: 'stop-browser', viewId: 'stop-view', currentUrl: preview.accessUrl }}
+            resource={{ kind: 'browserSurface', target: stableTarget, browserSessionId: 'stop-browser',
+                viewId: 'stop-view', currentUrl: restarting ? '/saved?tab=one#section' : preview.accessUrl }}
             presentationSlotId="stop-preview" active={visible} visible={visible} testID="pushed-ended" />;
         const renderSurfaces = (launchpad: boolean, details: boolean | null) => <>
             {launchpad && <BrowserDetailsSurface {...sharedScope}
@@ -1372,7 +1387,7 @@ describe('BrowserSurfaceHost', () => {
             {details !== null && renderSurface(details)}
         </>;
         const hasLaunchpad = mode === 'with launchpad';
-        const screen = await renderScreen(renderSurfaces(hasLaunchpad, hasLaunchpad ? null : true));
+        let screen = await renderScreen(renderSurfaces(hasLaunchpad, hasLaunchpad ? null : true));
         try {
             if (hasLaunchpad) {
                 await vi.waitFor(() => expect(watches).toBe(1));
@@ -1387,6 +1402,15 @@ describe('BrowserSurfaceHost', () => {
             const probes = fetchProbe.mock.calls.length;
             ended = true;
             await act(async () => firstWatch.resolve({ protocolVersion: 1, changed: true, snapshot: launcher() }));
+            if (restarting) {
+                const expectCurrentRegistration = () => expect(screen.findByType('iframe').props.src)
+                    .toBe('https://preview-two.example.test/saved?tab=one#section');
+                await vi.waitFor(expectCurrentRegistration);
+                await screen.unmount();
+                screen = await renderScreen(renderSurfaces(false, true));
+                await vi.waitFor(expectCurrentRegistration);
+                return;
+            }
             await vi.waitFor(() => expect(screen.findHostByTestId('pushed-ended-view-unavailable-diagnostic-preview_ended')).not.toBeNull());
             expect(screen.findAllByType('iframe')).toHaveLength(0);
             const details = screen.findAllByType(BrowserShell).find(shell => shell.props.testID === 'pushed-ended');
@@ -1505,7 +1529,7 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); vi.unstubAllGlobals(); }
     });
 
-    it.each(['refused', 'openAgain', 'services'] as const)('restores an ended preview with its last location and running-Service recovery without a retained inventory row (%s)', async (entry) => {
+    it.each(['refused', 'openAgain', 'services', 'launchpad'] as const)('restores an ended preview with its last location and running-Service recovery without a retained inventory row (%s)', async (entry) => {
         const { createBrowserWorkspaceOpeningFixture } = await import('@/dev/testkit/fixtures/browserWorkspaceOpening');
         const { createBrowserRuntimeActionExecutor } = await import('@/sync/domains/browser/actions/runtimeActionExecutor');
         const { createLocalServicesRuntimeActionExecutor } = await import('@/sync/domains/local/services/actions/runtimeActionExecutor');
@@ -1520,13 +1544,14 @@ describe('BrowserSurfaceHost', () => {
         browserPreviewBoundary.emptySnapshot = true;
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { BrowserShell } = await import('@/components/browser/BrowserShell');
+        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
         browserFeatures = createRootLayoutFeaturesResponse({ features: { browser: {
             enabled: true, viewTargets: { enabled: true }, internal: { enabled: true },
         } } });
         browserPreviewBoundary.accessRefusal = { status: 404, error: 'preview_not_found' };
         expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
         const declaration = { workspaceRefId: 'workspace_1', selection: { kind: 'manifest', name: 'web' } } as const;
-        const restoredTarget = { kind: target.kind, targetId: target.targetId, machineId: target.machineId, display: target.display,
+        const restoredTarget = { kind: target.kind, targetId: 'service_web', machineId: target.machineId, display: target.display,
             serviceTarget: { kind: 'managed_service', managedServiceId: 'instance_old',
             machineId: 'machine_1', cwd: '/repo', declaration } } as const;
         const launcherSnapshot: import('@/sync/domains/local/services/launch').LocalServiceLauncherSnapshot = {
@@ -1550,13 +1575,16 @@ describe('BrowserSurfaceHost', () => {
             openDetailsTab: (tab, options) => pane!.openDetailsTab(tab, options),
         }, { runtimeActionExecute: args => runtimeActionExecute(args),
             isActionEnabled: (id, context) => isActionEnabledByActionsSettings(id, openingSettings, context) });
+        const serviceTarget = { ...restoredTarget.serviceTarget, managedServiceId: 'instance_new' };
         const resource: LocalServicePreviewResourceV1 = {
-            previewId: 'preview_1', sessionId: 'session_1', machineId: 'machine_1',
-            owner: { kind: 'session', id: 'session_1' },
+            previewId: 'preview_1', machineId: 'machine_1', serviceTarget,
+            owner: { kind: 'user', id: 'account-1' },
             target: { scheme: 'http', host: 'localhost', port: 5173 },
             initialPath: { pathname: '/', search: '' }, display: target.display,
-            originMode: 'host', browserTarget: restoredTarget,
+            originMode: 'host', browserTarget: { ...restoredTarget, serviceTarget },
         };
+        browserActionHttp = async input => new URL(String(input)).pathname === '/v1/local-services/preview/service_web/access'
+            ? Response.json({ error: 'preview_not_found' }, { status: 404 }) : null;
         const preview = { previewId: resource.previewId, resource, accessUrl: 'https://preview.happier.test/current-registration', expiresAt: null, diagnostics: [] };
         browserPreviewBoundary.response = { protocolVersion: 1, status: 'existing', preview,
             snapshot: { v: 1, machineId: resource.machineId, generatedAt: 100, refreshState: 'idle',
@@ -1572,11 +1600,17 @@ describe('BrowserSurfaceHost', () => {
                 pluginAccountLifetime: accountLifetime,
                 browserFeatureDecision: enabledBrowserDecision, onOpenTarget: opener.open });
             const current = pane.scopeState?.details.tabs[0];
-            return current ? renderer.render({ tab: current, descriptor: {
+            return <>{current ? renderer.render({ tab: current, descriptor: {
                 surfaceId: 'restored-ended-preview', resourceKey: 'restored-ended-preview',
                 scope: { kind: 'global' }, region: 'details', status: 'available',
             }, scope: { kind: 'global' }, region: 'details', active: true,
-            callbacks: { replaceTab: pane.replaceDetailsTab } }) : null;
+            callbacks: { replaceTab: pane.replaceDetailsTab } }) : null}
+                {entry === 'launchpad' && <BrowserLaunchpad rows={launchpadRows} platform="web"
+                    refreshStatus="idle" browserFeatureDecision={enabledBrowserDecision}
+                    onOpenTarget={opener.open} localServicePreviewServerId={serverId}
+                    previewAccountLifetime={previewController.accountLifetime} previewCredentialKey={previewController.credentialKey ?? undefined}
+                    testID="reopen-launchpad" />}
+            </>;
         }
         let screen = await renderScreen(<AppPaneProvider><Workspace /></AppPaneProvider>);
         try {
@@ -1610,7 +1644,16 @@ describe('BrowserSurfaceHost', () => {
                 fallback: createBrowserRuntimeActionExecutor({}),
             });
             if (entry !== 'refused') browserPreviewBoundary.accessRefusal = null;
-            if (entry === 'services') {
+            const other = createBrowserViewDetailsTab({ target: externalTarget });
+            if (entry === 'launchpad' || entry === 'services') {
+                await act(async () => pane!.openDetailsTab(other, { intent: 'pinned' }));
+                expect(pane!.scopeState?.details.activeTabKey).toBe(other.key);
+            }
+            if (entry === 'launchpad') {
+                const serviceRow = launchpadRows.find(row => row.serviceRow)?.serviceRow;
+                expect(serviceRow).toBeDefined();
+                await screen.pressByTestIdAsync(`reopen-launchpad-service:${serviceRow!.id}-open`);
+            } else if (entry === 'services') {
                 const service = selectRunningServiceForEndedPreview(launchpadRows, restoredTarget);
                 expect(service).not.toBeNull();
                 await act(async () => {
@@ -1639,13 +1682,17 @@ describe('BrowserSurfaceHost', () => {
                 // Registration can reuse the preview and the workspace tab. Both entry points
                 // must retry admission at that retained view rather than strand or close it.
                 await vi.waitFor(() => expect(previewController?.state.previewIds).toContain(resource.previewId));
+                expect(pane!.scopeState?.details.tabs.map(item => item.key)).toEqual(
+                    entry === 'openAgain' ? [tab.key] : [tab.key, other.key],
+                );
+                expect(pane!.scopeState?.details.activeTabKey).toBe(tab.key);
                 expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById)[0]).toMatchObject({ lastError: null });
                 await vi.waitFor(() => expect(screen.findAllByType('iframe')).toHaveLength(1));
                 await act(async () => screen.findByType('iframe').props.onLoad());
                 expect(Object.values(screen.findByType(BrowserShell).props.state.viewsById)[0]).toMatchObject({
                     loadingState: 'ready', lastError: null,
                 });
-                expect(pane!.scopeState?.details.tabs).toHaveLength(1);
+                expect(pane!.scopeState?.details.tabs).toHaveLength(entry === 'openAgain' ? 1 : 2);
             }
         } finally { opener.dispose(); await screen.unmount(); resetLocalServicePreviewStoreForTests(); }
     });
@@ -1695,7 +1742,7 @@ describe('BrowserSurfaceHost', () => {
         } finally { await screen.unmount(); resetLocalServicePreviewStoreForTests(); }
     });
 
-    it.each([false, true])('bootstraps a cold relay document and persists its title and location without reloading (collectors enabled=%s)', async (collectorsEnabled) => {
+    it.each([false, true])('persists the cold relay document title and location and reloads with fresh admission (collectors enabled=%s)', async (collectorsEnabled) => {
         const { BrowserShell } = await import('../BrowserShell');
         const { createBrowserViewDetailsSurfaceRenderer } = await import('./browserDetailsSurfaceRenderer');
         const { createBrowserViewDetailsTab } = await import('./browserSurfaceDetailsTabModel');
@@ -1735,6 +1782,13 @@ describe('BrowserSurfaceHost', () => {
         };
         // Access is resolved through the real viewer-Home HTTP boundary. A registration
         // fixture with an accessUrl would pre-seed currentUrl and hide this cold-start seam.
+        let admissions = 0;
+        browserActionHttp = async input => {
+            if (new URL(String(input)).pathname !== '/v1/local-services/preview/preview_1/access') return null;
+            admissions += 1;
+            return Response.json({ v: 1, kind: 'server_preview', previewId: target.targetId, machineId: target.machineId,
+                accessUrl: `https://preview.happier.test/?previewToken=viewer-${admissions}`, expiresAt: Date.now() + 60_000 });
+        };
         const previewState = createLocalServicePreviewState();
         const renderer = createBrowserViewDetailsSurfaceRenderer({ platform: 'web', keepAliveAboveRouter: false,
             localServicePreviewState: previewState, browserFeatureDecision: enabledBrowserDecision });
@@ -1796,6 +1850,14 @@ describe('BrowserSurfaceHost', () => {
             expect(screen.findByType('iframe').props.src).toBe(initialSrc);
             expect(pane!.scopeState?.details.tabs).toHaveLength(1);
             expect(pane!.scopeState?.details.tabs[0].key).toBe(tab.key);
+            expect(admissions).toBe(1);
+            await screen.pressByTestIdAsync('browser-view-details-surface-reload');
+            await vi.waitFor(() => expect(admissions).toBe(2));
+            const reloaded = new URL(screen.findByType('iframe').props.src);
+            expect(reloaded.pathname).toBe('/details');
+            expect(reloaded.searchParams.get('qa93')).toBe('1');
+            expect(reloaded.searchParams.get('previewToken')).toBe('viewer-2');
+            expect(reloaded.hash).toBe('#section');
             await screen.unmount();
             screen = await renderScreen(<AppPaneProvider><Workspace /></AppPaneProvider>, {
                 createNodeMock: node => node.type === 'iframe' ? { contentWindow: frame } : null,
@@ -1850,6 +1912,43 @@ describe('BrowserSurfaceHost', () => {
             resetLocalServicePreviewStoreForTests();
         }
     });
+    it('retries the first Services read from the mounted launchpad', async () => {
+        const { useBrowserSurfaceHostProps } = await import('./useBrowserSurfaceHostProps');
+        const { resetLocalServiceLauncherStoreForTests } = await import('@/sync/domains/local/services/launch/sharedStore');
+
+        const serverId = getActiveServerAccountScope()!.serverId;
+        let reads = 0;
+        const snapshotClient: import('@/sync/domains/local/services/launch/useLocalServiceLauncherState').LocalServiceLauncherSnapshotClient = async () => {
+            if (++reads === 1) return { ok: false, reason: 'request_failed' };
+            return { ok: true, snapshot: {
+                v: 1, machineId: 'machine_services_retry', sessionId: 'services-retry-session', updatedAt: 1_000,
+                targets: [{ id: 'managed:retry-web', source: 'managed_service', title: 'Recovered Web Service',
+                    sourceClass: { kind: 'managed_service', managedServiceId: 'retry-web' },
+                    machineId: 'machine_services_retry', sessionId: 'services-retry-session', state: 'available',
+                    serviceState: 'running', endpointUrl: 'http://localhost:5173/',
+                    confidence: 'high', actions: ['register_preview'], browserTarget: target }],
+            } };
+        };
+        const previewState = createLocalServicePreviewState();
+        function LaunchpadHost() {
+            const props = useBrowserSurfaceHostProps({ scope: 'sessionDetails', platform: 'web', sessionId: 'services-retry-session',
+                machineId: 'machine_services_retry', serverId, launcherSnapshotClient: snapshotClient, localServicePreviewState: previewState });
+            return <BrowserSurfaceHost {...props} keepAliveAboveRouter={false} testID="services-retry"
+                policy={{ browserEnabled: true, viewTargetsEnabled: true, diagnosticsEnabled: false, contextEnabled: false }} />;
+        }
+        resetLocalServiceLauncherStoreForTests();
+        const screen = await renderScreen(<LaunchpadHost />);
+        try {
+            await flushHookEffects();
+            expect(reads, screen.getTextContent()).toBe(1);
+            expect(screen.findByTestId('services-retry-launchpad-error'), screen.getTextContent()).toBeTruthy();
+            await screen.pressByTestIdAsync('services-retry-launchpad-error-action');
+            await vi.waitFor(() => expect(screen.findByTestId('services-retry-launchpad-error')).toBeNull());
+            expect(reads).toBe(2);
+            expect(screen.getTextContent()).toContain('Recovered Web Service');
+        } finally { await screen.unmount(); resetLocalServiceLauncherStoreForTests(); }
+    });
+
     it('settles Browser navigation facts through the real retained binder and keeps reload current', async () => {
         const { RetainedPresentationSlotBinder, RetainedPresentationSlotsProvider } = await import('@/components/ui/presentation/retainedPresentationSlots');
         const { SessionViewerControllerProvider } = await import('@/components/sessions/viewer/SessionViewerControllerProvider');
@@ -3346,6 +3445,11 @@ describe('BrowserSurfaceHost', () => {
         expect((await getServerFeaturesSnapshot({ force: true })).status).toBe('ready');
         const onViewTargetChange = vi.fn();
         const registeredUrl = 'https://preview.happier.test/current-registration';
+        const admittedUrl = 'https://preview.happier.test/current-registration?previewToken=viewer';
+        browserActionHttp = async input => new URL(String(input)).pathname === '/v1/local-services/preview/preview_1/access'
+            ? Response.json({ v: 1, kind: 'server_preview', previewId: target.targetId,
+                machineId: target.machineId, accessUrl: admittedUrl, expiresAt: Date.now() + 60_000 })
+            : null;
         const resource: LocalServicePreviewResourceV1 = {
             previewId: 'preview_1',
             sessionId: 'session_1',
@@ -3407,9 +3511,9 @@ describe('BrowserSurfaceHost', () => {
         });
 
         await vi.waitFor(() => expect(screen.findByTestId('browser-surface-launchpad')).toBeNull());
-        // Blurred address field names a relay preview by the service it exposes, keeping the path.
-        expect(screen.findByTestId('browser-surface-address')?.props.value).toBe('localhost:5173/current-registration');
-        expect(screen.findByType('iframe').props.src).toBe(registeredUrl);
+        // The address names the Service before the new page reports its location.
+        expect(screen.findByTestId('browser-surface-address')?.props.value).toBe('localhost:5173');
+        await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(admittedUrl));
         expect(onViewTargetChange).toHaveBeenCalledWith({
             browserSessionId: 'browser_session_default',
             viewId: 'browser_view:preview_1',
@@ -3442,8 +3546,14 @@ describe('BrowserSurfaceHost', () => {
             snapshot: { v: 1, machineId: resource.machineId, generatedAt: 100, refreshState: 'idle',
                 resources: [resource], previews: [preview], diagnostics: [] } };
         const opens: unknown[] = [];
+        const admittedUrl = `${registeredUrl}?previewToken=viewer`;
         browserActionHttp = async (input) => {
-            if (new URL(String(input)).pathname === '/v1/actions/browser.view.open') opens.push(input);
+            const path = new URL(String(input)).pathname;
+            if (path === '/v1/actions/browser.view.open') opens.push(input);
+            if (path === '/v1/local-services/preview/preview_1/access') {
+                return Response.json({ v: 1, kind: 'server_preview', previewId: resource.previewId,
+                    machineId: resource.machineId, accessUrl: admittedUrl, expiresAt: Date.now() + 60_000 });
+            }
             return null;
         };
         const localServiceTargets = project ? [{ id: 'managed:project-web', source: 'managed_service',
@@ -3483,11 +3593,17 @@ describe('BrowserSurfaceHost', () => {
                 testID="browser-surface" />,
         );
         const addressId = project ? 'browser-view-details-surface-address' : 'browser-surface-address';
-        await act(async () => { screen.changeTextByTestId(addressId, 'localhost:5173'); });
+        await act(async () => { screen.changeTextByTestId(addressId, '127.0.0.1:5173/docs?tab=one#section'); });
         await act(async () => {
             (screen.findByTestId(addressId)?.props as { onSubmitEditing?: () => void }).onSubmitEditing?.();
         });
-        await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(registeredUrl));
+        await vi.waitFor(() => {
+            const frame = new URL(screen.findByType('iframe').props.src);
+            expect(frame.origin).toBe('https://preview.happier.test');
+            expect(frame.pathname).toBe('/docs');
+            expect(frame.searchParams.get('tab')).toBe('one');
+            expect(frame.hash).toBe('#section');
+        });
         expect(opens).toEqual([]);
         expect(browserRecentsState.read(serverAccountScopeKeySuffix(getActiveServerAccountScope()!)))
             .toEqual([expect.objectContaining({ target: previewTarget })]);

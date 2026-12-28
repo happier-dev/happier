@@ -125,7 +125,6 @@ export function BrowserScopedWorkspace(props: Readonly<{
         scope: props.openScope,
         platform: props.platform,
         browserProfile: props.productModels?.browserProfile?.profile,
-        localServicePreviewState: props.localServicePreviewState,
         localServiceTargets: props.localServiceTargets,
         launchpadRows: props.launchpadRows,
         localServiceAddressScope: props.scope.kind !== 'global' && props.scope.machineId ? {

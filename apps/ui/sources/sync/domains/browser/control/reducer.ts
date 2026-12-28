@@ -146,10 +146,8 @@ function removeViewsForSession(
 }
 
 /**
- * A relay preview's address never holds its one-use admission: the opener seeds the status row's
- * access URL and the frame commits a freshly admitted one, which are the same document. Keeping the
- * credential out of the address keeps it out of the field, Copy and every reader of the view, and
- * keeps that first load from counting as a navigation (a new generation re-navigates the frame).
+ * Strip the frame's one-use admission from reported and requested locations. The view and its
+ * consumers use the document address without the credential.
  */
 function withoutViewAdmission(state: BrowserControlState, event: BrowserEventV1): BrowserEventV1 {
     const target = event.kind === 'viewOpened' ? event.target

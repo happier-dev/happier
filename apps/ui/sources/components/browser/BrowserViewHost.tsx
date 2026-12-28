@@ -311,6 +311,7 @@ function LocalPreviewView(props: Readonly<{
     target: Extract<BrowserControlViewState['target'], { kind: 'localServicePreview' }>;
     preview: LocalServicePreviewRow | null;
     previewSnapshotComplete: boolean;
+    admittedPreviewId?: string;
     serverId?: string | null;
     profileId?: string | null;
     lifecycleState?: BrowserSurfaceLifecycleState;
@@ -337,7 +338,7 @@ function LocalPreviewView(props: Readonly<{
         && preview.nativeDirect.machineId === preview.resource.machineId);
     const access = useNativeDirectPreview({
         // These are routing identities. The selected Home resolves the actual current registration.
-        previewId: preview?.previewId ?? target.targetId,
+        previewId: preview?.previewId ?? props.admittedPreviewId ?? target.targetId,
         machineId: preview?.resource.machineId ?? target.machineId,
         serverId: props.serverId,
         enabled: !ended && lifecycleAllowsLease && (view.engineKind === 'webIframe' || view.engineKind === 'nativeWebView' || view.engineKind === 'desktopWebView'),
@@ -425,6 +426,7 @@ export function BrowserViewHost(props: Readonly<{
     navigationEffect?: BrowserControlCommandEffect | null;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
+    localServicePreviewAdmission?: Readonly<{ targetId: string; previewId: string }>;
     pluginUiProjection?: PluginUiProjectionModel | null;
     projectionInteractionEnabled?: boolean;
     simulatorPreviewRuntime?: SimulatorPreviewSurfaceRuntime | null;
@@ -485,6 +487,8 @@ export function BrowserViewHost(props: Readonly<{
             view={view}
             target={view.target}
             preview={localPreview}
+            admittedPreviewId={props.localServicePreviewAdmission?.targetId === view.target.targetId
+                ? props.localServicePreviewAdmission.previewId : undefined}
             previewSnapshotComplete={props.localServicePreviewState?.generatedAt != null
                 && props.localServicePreviewState.refreshState === 'idle'}
             serverId={props.localServicePreviewServerId}

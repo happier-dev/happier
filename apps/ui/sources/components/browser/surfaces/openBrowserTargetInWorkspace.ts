@@ -49,9 +49,6 @@ import {
 import { isDaemonAuthoritativeBrowserView } from '@/sync/domains/browser/control/commands';
 import { listBrowserDaemonViewsViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
 import type { BrowserViewState } from '@/sync/domains/browser/types';
-import type { LocalServicePreviewState } from '@/sync/domains/local/services/preview/store';
-import { selectLocalServicePreviewByBrowserTarget } from '@/sync/domains/local/services/preview/store';
-import { getLocalServicePreviewState } from '@/sync/domains/local/services/preview/sharedStore';
 import { resolveLocalServiceBrowserTarget, type LocalServiceBrowserOpenTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import type { BrowserAddressFacts } from '@/sync/domains/browser/actions/address';
 
@@ -83,7 +80,6 @@ export type ResolveBrowserViewTargetOpenInput = Readonly<{
     /** The person opening it: a Browser outside any Session is theirs alone. */
     accountId?: string;
     platform: BrowserPlatformV1;
-    localServicePreviewState?: LocalServicePreviewState | null;
     browserFeatureDecision?: FeatureDecision | null;
     browserProfile?: BrowserProfileV1 | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -180,14 +176,12 @@ const SCOPE_SESSION_ID_PART: Readonly<Record<OpenBrowserTargetScope, string>> = 
  * The pure open-options resolver shared by the details renderer's mount-seed and this opener's
  * tab pre-seed. External-URL targets are routed through `evaluateBrowserTargetPolicy`; a denied
  * decision flows into the store as a non-navigating record (the adapter is unavailable), never a
- * blind navigation. Local-service previews resolve their access URL/expiry from the live preview
- * state. (Extracted out of `browserDetailsSurfaceRenderer.tsx` so seed parity is structural.)
+ * blind navigation. The mounted Service viewer acquires its own access.
  */
 export function resolveBrowserTargetOpenOptions(params: Readonly<{
     browserSessionId: string;
     viewId?: string;
     target: BrowserViewTargetV1;
-    localServicePreviewState?: LocalServicePreviewState | null;
     browserFeatureDecision?: FeatureDecision | null;
     browserProfile?: BrowserProfileV1 | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -197,9 +191,8 @@ export function resolveBrowserTargetOpenOptions(params: Readonly<{
     currentUrlExpiresAt?: number;
     engineOverride?: BrowserOpenEngineOverride;
 }>): Parameters<typeof openBrowserTarget>[2] {
-    const engineOptions = params.engineOverride ? { engineOverride: params.engineOverride } : {};
-    if (params.target.kind === 'externalUrl') {
-        const targetPolicyDecision = evaluateBrowserTargetPolicy({
+    const targetPolicy = params.target.kind === 'externalUrl' ? {
+        targetPolicyDecision: evaluateBrowserTargetPolicy({
             target: params.target,
             // The in-app browser engines carry no daemon-issued profile; fall back to the host-local
             // default so an opened external URL is evaluated against a usable profile instead of
@@ -207,45 +200,17 @@ export function resolveBrowserTargetOpenOptions(params: Readonly<{
             profile: resolveLocalBrowserProfile(params.browserProfile),
             browserFeatureDecision: params.browserFeatureDecision,
             allowExternalUrlBrowsing: params.allowExternalUrlBrowsing ?? true,
-        });
-        return {
-            browserSessionId: params.browserSessionId,
-            ...(params.viewId ? { viewId: params.viewId } : {}),
-            platform: params.platform,
-            ...engineOptions,
-            targetPolicyDecision,
-            desktopWebViewAvailability: params.desktopWebViewAvailability,
-            ...(params.currentUrl ? { currentUrl: params.currentUrl } : {}),
-            ...(params.currentUrlExpiresAt !== undefined ? { currentUrlExpiresAt: params.currentUrlExpiresAt } : {}),
-        };
-    }
-
-    if (params.target.kind !== 'localServicePreview' || !params.localServicePreviewState) {
-        return {
-            browserSessionId: params.browserSessionId,
-            ...(params.viewId ? { viewId: params.viewId } : {}),
-            platform: params.platform,
-            ...engineOptions,
-            desktopWebViewAvailability: params.desktopWebViewAvailability,
-            ...(params.currentUrl ? { currentUrl: params.currentUrl } : {}),
-            ...(params.currentUrlExpiresAt !== undefined ? { currentUrlExpiresAt: params.currentUrlExpiresAt } : {}),
-        };
-    }
-
-    const preview = selectLocalServicePreviewByBrowserTarget(params.localServicePreviewState, params.target);
-    const currentUrl = params.currentUrl && preview?.accessUrl
-        ? new URL(params.currentUrl, preview.accessUrl).href
-        : params.currentUrl ?? preview?.accessUrl;
-    const previewExpiresAt = typeof preview?.expiresAt === 'number' ? preview.expiresAt : undefined;
-    const currentUrlExpiresAt = params.currentUrlExpiresAt ?? previewExpiresAt;
+        }),
+    } : {};
     return {
         browserSessionId: params.browserSessionId,
         ...(params.viewId ? { viewId: params.viewId } : {}),
         platform: params.platform,
-        ...engineOptions,
+        ...(params.engineOverride ? { engineOverride: params.engineOverride } : {}),
+        ...targetPolicy,
         desktopWebViewAvailability: params.desktopWebViewAvailability,
-        ...(currentUrl ? { currentUrl } : {}),
-        ...(currentUrlExpiresAt !== undefined ? { currentUrlExpiresAt } : {}),
+        ...(params.currentUrl ? { currentUrl: params.currentUrl } : {}),
+        ...(params.currentUrlExpiresAt !== undefined ? { currentUrlExpiresAt: params.currentUrlExpiresAt } : {}),
     };
 }
 
@@ -275,7 +240,7 @@ function readResolvedCurrentUrl(target: BrowserViewTargetV1, options: Parameters
  * of re-evaluating: `options.targetPolicyDecision` short-circuits policy, and the resolved
  * url/expiry/availability/platform are preferred. Otherwise it falls back to the shared
  * `deps`-based resolver so a context-less caller (e.g. the Services binding) still resolves
- * policy/preview-url correctly.
+ * external URL policy correctly.
  */
 function resolveOpenOptions(
     input: ResolveBrowserViewTargetOpenInput,
@@ -298,7 +263,6 @@ function resolveOpenOptions(
         : resolveBrowserTargetOpenOptions({
             browserSessionId,
             target,
-            localServicePreviewState: input.localServicePreviewState,
             browserFeatureDecision: input.browserFeatureDecision,
             browserProfile: input.browserProfile,
             desktopWebViewAvailability,
@@ -321,6 +285,7 @@ export function resolveBrowserViewTargetOpenTab(
     input: ResolveBrowserViewTargetOpenInput,
     target: BrowserViewTargetV1,
     options?: BrowserLaunchpadOpenTargetOptions,
+    serviceAddressLocation?: string,
 ): ResolvedBrowserViewTargetOpenTab {
     const surfaceSessionId = resolveBrowserTargetSurfaceSessionId(SCOPE_SESSION_ID_PART[input.scope], target);
     const browserSessionId = bindBrowserSurfaceSessionIdToAccountV1(surfaceSessionId, input.accountId);
@@ -329,9 +294,10 @@ export function resolveBrowserViewTargetOpenTab(
     const resolvedUrl = readResolvedCurrentUrl(target, openOptions);
     // The canonical `browser-view` workspace tab — a CONSUMER of the one details-workspace engine.
     // Its `browserSessionId` names no Account; the renderer and this opener both add the person looking,
-    // so the tab the host later mounts and the live record agree on identity. The tab seam is
-    // URL-free: the live URL/expiry live on the resolver-derived record, not on the resource.
+    // so the tab the host later mounts and the live record agree on identity. A typed Service
+    // location survives the mount as a relative path, query and fragment.
     const tab = createBrowserViewDetailsTab({ target, browserSessionId: surfaceSessionId, viewId,
+        currentUrl: serviceAddressLocation,
         ...(options?.engineOverride ? { engineOverride: options.engineOverride } : {}) });
     return {
         tab,
@@ -379,16 +345,11 @@ export function createOpenBrowserTargetInWorkspace(
                 && deps.isCurrent?.() !== false && !context.signal?.aborted;
             if (!current()) return unavailable();
             const target = request.target;
-            const workspaceFacts = deps.readOpenFacts?.() ?? deps;
-            // Details can own presentation without mounting a preview feed. An
-            // explicit open still reads the registration already published by
-            // the Service action from its canonical Machine/Home store.
-            const facts = target.kind === 'localServicePreview' && !workspaceFacts.localServicePreviewState
-                ? { ...workspaceFacts, localServicePreviewState: getLocalServicePreviewState({
-                    machineId: target.machineId, serverId: deps.accountLifetime?.scope.serverId,
-                    accountId: deps.accountLifetime?.scope.accountId,
-                }) } : workspaceFacts;
-            const resolved = resolveBrowserViewTargetOpenTab({ ...facts, accountId: deps.accountLifetime?.scope.accountId }, target, { engineOverride: request.engineOverride, platform: facts.platform });
+            const facts = deps.readOpenFacts?.() ?? deps;
+            const serviceAddressLocation = presentation?.localServiceCurrentUrl;
+            const resolved = resolveBrowserViewTargetOpenTab({ ...facts, accountId: deps.accountLifetime?.scope.accountId }, target, {
+                engineOverride: request.engineOverride, platform: facts.platform, currentUrl: serviceAddressLocation,
+            }, serviceAddressLocation);
             // Launchpad policy/URL options are presentation hints, not authority. UI and Agent
             // resolve the same current workspace facts after approval, at this one selector.
             const openOptions = resolveOpenOptions(facts, target, undefined, resolved.browserSessionId);
@@ -586,7 +547,7 @@ export function bindServicesOpenInBrowser(
         });
         if (!('status' in resolved) || resolved.status !== 'succeeded') return resolved;
         const opened = await openBrowserViewTarget(resolved.target, resolved.target.kind === 'localServicePreview'
-            ? { platform: deps.platform, ...(resolved.currentUrl ? { currentUrl: resolved.currentUrl } : {}) }
+            ? { platform: deps.platform }
             : undefined);
         if (opened && !opened.ok) return opened;
         const approval = opened && ActionApprovalRequestCreatedResultSchema.safeParse(opened.result);

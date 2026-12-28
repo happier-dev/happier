@@ -9,12 +9,16 @@ import type { BrowserControlViewState } from '../control';
 import { withoutPreviewAdmission } from '@/sync/domains/local/services/preview/url';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 
+function isMachineLocalHostname(hostname: string): boolean {
+    return isLoopbackHostname(hostname) || hostname === '0.0.0.0';
+}
+
 /** The Machine-local endpoint identity shared by address resolution and Service suggestions. */
 export function readBrowserLoopbackAddressPort(address: string | null | undefined): string | null {
     if (!address) return null;
     try {
         const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(address) ? address : `http://${address}`);
-        if (!isLoopbackHostname(parsed.hostname) && parsed.hostname !== '0.0.0.0') return null;
+        if (!isMachineLocalHostname(parsed.hostname)) return null;
         return parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
     } catch {
         return null;
@@ -47,9 +51,9 @@ function parseHttpUrl(input: string): string | null {
     }
 }
 
-function looksLikeLocalhost(input: string): boolean {
-    return /^localhost(?::\d+)?(?:\/.*)?$/i.test(input)
-        || /^127(?:\.[0-9]{1,3}){3}(?::\d+)?(?:\/.*)?$/i.test(input);
+function looksLikeLocalAddress(input: string): boolean {
+    const hostname = /^(\[[0-9a-f:.]+\]|[a-z][a-z0-9.-]*|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:[/?#]|$)/i.exec(input)?.[1];
+    return hostname !== undefined && isMachineLocalHostname(hostname);
 }
 
 function looksLikeDomain(input: string): boolean {
@@ -145,7 +149,7 @@ export function normalizeBrowserAddressInput(
         return { ok: true, url: directUrl };
     }
 
-    if (looksLikeLocalhost(input)) {
+    if (looksLikeLocalAddress(input)) {
         const localUrl = parseHttpUrl(`http://${input}`);
         return localUrl ? { ok: true, url: localUrl } : { ok: false, reasonCode: 'invalid_url' };
     }

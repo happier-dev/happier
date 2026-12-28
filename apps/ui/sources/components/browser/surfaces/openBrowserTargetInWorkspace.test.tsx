@@ -393,8 +393,8 @@ describe('openBrowserTargetInWorkspace', () => {
         const serviceTarget = { kind: 'managed_service' as const, machineId: 'machine_123', managedServiceId: 'actual-instance',
             workspaceId: 'workspace_1', cwd: '/workspace/app',
             declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest' as const, name: 'web' } } };
-        const browserTarget = { ...localServicePreviewTarget, sessionId: undefined };
-        const resource = { previewId: browserTarget.targetId, machineId: serviceTarget.machineId,
+        const browserTarget = { ...localServicePreviewTarget, targetId: 'declared_web', sessionId: undefined };
+        const resource = { previewId: 'preview_actual_instance', machineId: serviceTarget.machineId,
             owner: { kind: 'user', id: 'starter' }, serviceTarget, browserTarget,
             target: { scheme: 'http', host: '127.0.0.1', port: 5173 }, initialPath: { pathname: '/', search: '' },
             display: { title: 'Web', addressLabel: 'localhost:5173' }, originMode: 'host' };
@@ -573,7 +573,7 @@ describe('openBrowserTargetInWorkspace', () => {
         fixture.dispose();
     });
 
-    it('registers a detected service through the server preview owner before opening its returned URL', async () => {
+    it('registers a detected service before opening its admitted preview', async () => {
         const openDetailsTab = vi.fn();
         const fixture = createBrowserWorkspaceOpeningFixture({ openDetailsTab, scope: 'sessionDetails', platform: 'web' }, {
             runtimeActionExecute: createLocalServicesRuntimeActionExecutor({ executeOnMachine, fallback: createBrowserRuntimeActionExecutor({}) }),
@@ -609,7 +609,7 @@ describe('openBrowserTargetInWorkspace', () => {
         const onOpenTarget = vi.fn();
         const reopen = bindServicesOpenInBrowser({ ...deps, onOpenTarget });
         expect(await reopen({ ...target, browserTarget: localServicePreviewTarget, actions: ['open_preview'] })).toEqual({ status: 'succeeded' });
-        expect(onOpenTarget).toHaveBeenCalledWith(localServicePreviewTarget, { platform: 'web', currentUrl: reopenedPreview.accessUrl });
+        expect(onOpenTarget).toHaveBeenCalledWith(localServicePreviewTarget, { platform: 'web' });
         expect(getLocalServicePreviewState(previewScope).previewsById.get('preview_123')?.accessUrl).toBe(reopenedPreview.accessUrl);
 
         // The typed no-private-domain response preserves the existing Elsewhere + Share surface.
@@ -678,7 +678,7 @@ describe('openBrowserTargetInWorkspace', () => {
             expect(executeOnMachine).toHaveBeenCalledWith(expect.objectContaining({
                 input: { machineId: 'machine_123', ...(sessionId ? { sessionId } : {}), launchTargetId: 'preview_123' },
             }));
-            expect(onOpenTarget).toHaveBeenCalledWith(browserTarget, { platform: 'web', currentUrl: preview.accessUrl });
+            expect(onOpenTarget).toHaveBeenCalledWith(browserTarget, { platform: 'web' });
             fixture.dispose();
         }
     });

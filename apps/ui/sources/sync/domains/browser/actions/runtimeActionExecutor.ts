@@ -97,7 +97,7 @@ export type BrowserRuntimeWorkspaceOpeningAdapter = Readonly<{
         context: ActionExecutorContext,
         presentation?: Readonly<{ openerRegion?: BrowserWorkspaceOpenerRegion; sessionAddressed?: boolean;
             executeControl: RuntimeActionExecute; managedBrowserAvailable: boolean;
-            localServiceAddressScope?: BrowserAddressFacts['localServiceAddressScope'] }>,
+            localServiceAddressScope?: BrowserAddressFacts['localServiceAddressScope']; localServiceCurrentUrl?: string }>,
     ) => Promise<unknown>;
 }>;
 
@@ -319,6 +319,7 @@ async function executeBrowserControlAction(
         return await owner.open({ ...request, target: resolved.target }, args.context, {
             sessionAddressed: owner.scopeId !== request.scopeId,
             localServiceAddressScope: facts?.localServiceAddressScope,
+            localServiceCurrentUrl: resolved.localServiceCurrentUrl,
             ...(openerRegion ? { openerRegion } : {}),
             executeControl: controlArgs => executeBrowserControlAction(controlArgs, { ...input,
                 resolveControl: input.resolveControl ?? (view => readRegisteredBrowserRuntimeControlAdapter(
@@ -400,7 +401,7 @@ async function executeBrowserControlAction(
         if (resolved.status === 'failed') return resolved.result;
         if (resolved.target.kind === 'localServicePreview') {
             return await executeBrowserControlAction({ ...args, input: {
-                ...command.data, target: resolved.target, currentUrl: resolved.currentUrl,
+                ...command.data, target: resolved.target, currentUrl: resolved.localServiceCurrentUrl, currentUrlExpiresAt: undefined,
             } }, { ...input, control });
         }
     }
@@ -439,7 +440,8 @@ async function executeBrowserControlAction(
                 return await executeBrowserControlAction({ ...args, actionId: 'browser.view.open', input: {
                     kind: 'openView', commandId: command.data.commandId, browserSessionId: command.data.browserSessionId,
                     viewId: command.data.viewId, target: resolved.target, platform: view.platform,
-                    currentUrl: resolved.currentUrl, focus: true,
+                    currentUrl: resolved.localServiceCurrentUrl,
+                    focus: true,
                 } }, { ...input, control });
             }
             if (!isDaemonAuthoritativeBrowserView(view) && target.kind === 'externalUrl'

@@ -144,7 +144,6 @@ function createInitialBrowserState(params: Readonly<{
     browserSessionId: string;
     viewId?: string;
     target: BrowserViewTargetV1 | null;
-    localServicePreviewState?: LocalServicePreviewState | null;
     browserFeatureDecision?: FeatureDecision | null;
     browserProfile?: BrowserProfileV1 | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -164,7 +163,6 @@ function createInitialBrowserState(params: Readonly<{
         browserSessionId: params.browserSessionId,
         ...(params.viewId ? { viewId: params.viewId } : {}),
         target,
-        localServicePreviewState: params.localServicePreviewState,
         browserFeatureDecision: params.browserFeatureDecision,
         browserProfile: params.browserProfile,
         desktopWebViewAvailability: params.desktopWebViewAvailability,
@@ -184,6 +182,7 @@ export function BrowserDetailsSurface(props: Readonly<{
     visible?: boolean;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
+    localServicePreviewAdmission?: Readonly<{ targetId: string; previewId: string }>;
     localServiceLauncherState?: LocalServiceLauncherState | null;
     /** Session launcher scope; project augmentation does not turn a workspace feed into a Session feed. */
     sessionId?: string | null;
@@ -252,9 +251,6 @@ export function BrowserDetailsSurface(props: Readonly<{
         pluginUiProjection: props.pluginUiProjection,
         nowMs: props.nowMs,
     });
-    const localServicePreviewState = props.launchpadRows === undefined
-        ? liveFeed.localServicePreviewState
-        : props.localServicePreviewState;
     const surfaceSessionId = readOptionalString(props.resource.browserSessionId)
         ?? createBrowserSurfaceSessionId(['slot', props.presentationSlotId]);
     const borrowedAccountLifetime = useSessionViewerSourceAccountLifetime();
@@ -319,7 +315,6 @@ export function BrowserDetailsSurface(props: Readonly<{
             browserSessionId,
             ...(viewId ? { viewId } : {}),
             target,
-            localServicePreviewState,
             browserFeatureDecision,
             browserProfile,
             desktopWebViewAvailability,
@@ -339,7 +334,6 @@ export function BrowserDetailsSurface(props: Readonly<{
             desktopWebViewAvailability,
             platform,
             props.allowExternalUrlBrowsing,
-            localServicePreviewState,
             target,
             viewId,
         ],
@@ -356,6 +350,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             visible={props.visible ?? props.active ?? true}
             active={props.active ?? true}
             localServicePreviewState={props.localServicePreviewState}
+            localServicePreviewAdmission={props.localServicePreviewAdmission}
             localServicePreviewServerId={props.localServicePreviewServerId === undefined ? liveFeed.localServicePreviewServerId : props.localServicePreviewServerId}
             pluginUiProjection={props.pluginUiProjection}
             pluginAccountLifetime={props.pluginAccountLifetime}

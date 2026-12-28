@@ -251,6 +251,21 @@ describe('BrowserUrlField — toolbar address density', () => {
         expect(onNavigate).toHaveBeenCalledWith('https://example.org/next');
     });
 
+    it.each([
+        ['[::1]:5173/docs?tab=1#intro', 'http://[::1]:5173/docs?tab=1#intro'],
+        ['0.0.0.0:5173/docs?tab=1#intro', 'http://0.0.0.0:5173/docs?tab=1#intro'],
+        ['5173', 'https://duckduckgo.com/?q=5173'],
+    ])('submits the toolbar address %s', async (draft, expected) => {
+        const onNavigate = vi.fn();
+        const screen = await renderScreen(<BrowserUrlField testID={TEST_ID} density="toolbar"
+            value="https://example.com/" onSubmitUrl={onNavigate} />);
+        const field = () => screen.findByTestId(TEST_ID);
+        await act(async () => field()?.props.onFocus?.({}));
+        await act(async () => field()?.props.onChangeText?.(draft));
+        await act(async () => field()?.props.onSubmitEditing?.({}));
+        expect(onNavigate).toHaveBeenCalledWith(expected);
+    });
+
     it('does not submit when disabled', async () => {
         const onNavigate = vi.fn();
         const screen = await renderScreen(

@@ -75,7 +75,10 @@ function PrivatePreviewLanding({ locator }: Readonly<{ locator: LocalServiceDecl
         return <BrowserDetailsSurface
             presentationSlotId={JSON.stringify([binding.scope.serverId, locator.machineId, locator.targetId])}
             keepAliveAboveRouter={false}
-            resource={{ kind: 'browserSurface', target: result.target, currentUrl: result.currentUrl }}
+            resource={{ kind: 'browserSurface', target: result.target }}
+            localServicePreviewAdmission={result.registeredTarget && {
+                targetId: result.target.targetId, previewId: result.registeredTarget.targetId,
+            }}
             serverId={binding.scope.serverId}
             machineId={locator.machineId}
             pluginAccountLifetime={binding}

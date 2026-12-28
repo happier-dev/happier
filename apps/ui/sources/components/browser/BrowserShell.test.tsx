@@ -1040,7 +1040,7 @@ describe('BrowserShell', () => {
     });
   });
 
-  it('copies the active frame destination and reopens that registered private preview from a fresh route', async ({ onTestFinished }) => {
+  it('copies a stable Service link and admits a fresh viewer before Machine status arrives', async ({ onTestFinished }) => {
     const { BrowserShell } = await import('./BrowserShell');
     const { createProjectServiceDeclarationTargetIdV1 } = await import('@happier-dev/protocol/local/services/actions/v1');
     const { buildLocalServiceDeclarationPreviewLandingUrlV1, parseLocalServiceDeclarationPreviewLandingUrlV1 } =
@@ -1091,9 +1091,9 @@ describe('BrowserShell', () => {
     }));
     const preview = { previewId: serviceTarget.managedServiceId,
         resource: { previewId: serviceTarget.managedServiceId, machineId: target.machineId, serviceTarget, browserTarget,
-          owner: { kind: 'user', id: 'viewer-account' }, target: { host: '127.0.0.1', port: 5173, scheme: 'http' },
+          owner: { kind: 'user', id: 'service-owner' }, target: { host: '127.0.0.1', port: 5173, scheme: 'http' },
           initialPath: { pathname: '/', search: '' }, display: target.display, originMode: 'host' },
-        accessUrl: 'https://preview.happier.test/', expiresAt: null, diagnostics: [],
+        accessUrl: 'https://relay.example.test/?previewToken=open-only', expiresAt: 2_000_000_000_000, diagnostics: [],
     } satisfies DaemonLocalServicePreviewOpenOrCreateResponseV1['preview'];
     const snapshot = { v: 1, machineId: target.machineId, generatedAt: 1, refreshState: 'idle',
       diagnostics: [], previews: [preview], resources: [preview.resource] } satisfies DaemonLocalServicePreviewOpenOrCreateResponseV1['snapshot'];
@@ -1114,7 +1114,12 @@ describe('BrowserShell', () => {
     const locator = parseLocalServiceDeclarationPreviewLandingUrlV1(clipboard.mock.calls[0]![0]);
     expect(locator).not.toBeNull();
     testState.routeParams = { ...locator! };
-    const admitted = { protocolVersion: 1, status: 'existing', preview, snapshot } satisfies DaemonLocalServicePreviewOpenOrCreateResponseV1;
+    const requesterSnapshot = { ...snapshot, previews: [{ ...preview, accessUrl: null, expiresAt: null }] };
+    let statusReply = createDeferred<{ protocolVersion: 1; snapshot: typeof requesterSnapshot }>();
+    const machineRpc = testState.machineRpc.getMockImplementation()!;
+    testState.machineRpc.mockImplementation(request => request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT
+      ? statusReply.promise : machineRpc(request));
+    const admitted = { protocolVersion: 1, status: 'existing', preview, snapshot: requesterSnapshot } satisfies DaemonLocalServicePreviewOpenOrCreateResponseV1;
     const admit = vi.fn<(_input: unknown, context: Readonly<{ requestId?: string }>) => unknown>().mockReturnValue(admitted);
     previewBoundaries.set(serverUrl, await createExternalActionAccountHttpBoundary({
       serverUrl, serverIdentityId, accountId: 'viewer-account',
@@ -1125,14 +1130,45 @@ describe('BrowserShell', () => {
         return parsed.success ? parsed.data : null;
       },
     }));
+    let admissionCount = 0;
+    let runningPreviewId = preview.previewId;
+    const viewerAccess = vi.fn(() => Response.json({
+      v: 1, kind: 'server_preview', previewId: runningPreviewId, machineId: target.machineId,
+      accessUrl: `https://relay.example.test/welcome?previewToken=viewer-${++admissionCount}`,
+      expiresAt: 2_000_000_000_000,
+    }));
+    const request = testState.previewFetch.getMockImplementation()!;
+    testState.previewFetch.mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.origin !== serverUrl || !url.pathname.endsWith('/access')) return request(input, init);
+      if (url.pathname !== `/v1/local-services/preview/${runningPreviewId}/access`
+          || new Headers(init?.headers).get('Authorization') !== `Bearer ${testState.previewToken}`) {
+        return Response.json({ error: 'preview_not_found' }, { status: 404 });
+      }
+      return viewerAccess();
+    });
     const { WorkspaceRouteBody } = await import('../../app/(app)/preview-service/[machineId]/[targetId]');
     const landing = await renderScreen(<WorkspaceRouteBody />);
     const { BrowserViewHost } = await import('./BrowserViewHost');
-    await vi.waitFor(() =>
-      expect(landing.findAllByType(BrowserViewHost)[0]?.props.view?.target, landing.getTextContent()).toEqual(browserTarget));
+    await vi.waitFor(() => {
+      expect(findBrowserIframe(landing).props.src).toBe('https://relay.example.test/welcome?previewToken=viewer-1');
+      expect(viewerAccess).toHaveBeenCalledOnce();
+    });
+    expect(landing.findByTestId('private-service-preview-address')?.props.value).toBe('localhost:5173');
     expect(admit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       machineId: target.machineId, launchTargetId: stableId,
     }), expect.anything());
+    await act(async () => {
+      statusReply.resolve({ protocolVersion: 1, snapshot: requesterSnapshot });
+      findBrowserIframe(landing).props.onLoad();
+    });
+    expect(viewerAccess).toHaveBeenCalledOnce();
+    await landing.pressByTestIdAsync('private-service-preview-reload');
+    await vi.waitFor(() => {
+      expect(viewerAccess).toHaveBeenCalledTimes(2);
+      expect(findBrowserIframe(landing).props.src).toBe('https://relay.example.test/welcome?previewToken=viewer-2');
+    });
+    const stableViewId = landing.findByType(BrowserViewHost).props.view.viewId;
     await landing.unmount();
 
     let previewRefusalRequestId: string | undefined;
@@ -1157,9 +1193,29 @@ describe('BrowserShell', () => {
     expect(stopped.getTextContent()).toContain('false');
     expect(stopped.getTextContent()).toContain('preview.lifecycle');
     expect(stopped.getTextContent()).not.toContain('private preview refusal');
+    const restartedService = { ...serviceTarget, managedServiceId: 'attempt_2' };
+    runningPreviewId = 'preview_restarted';
+    const restartedResource = { ...preview.resource, previewId: runningPreviewId, serviceTarget: restartedService };
+    const restartedPreview = { ...preview, previewId: runningPreviewId, resource: restartedResource };
+    const restartedSnapshot = { ...requesterSnapshot, generatedAt: 2,
+      resources: [restartedResource], previews: [{ ...restartedPreview, accessUrl: null, expiresAt: null }] };
+    statusReply = createDeferred();
+    admit.mockReturnValue({ ...admitted, preview: restartedPreview, snapshot: restartedSnapshot });
     await stopped.pressByTestIdAsync('private-service-preview-retry');
-    await vi.waitFor(() => expect(stopped.findByType(BrowserViewHost).props.view.target).toEqual(browserTarget));
+    await vi.waitFor(() => {
+      expect(stopped.findByType(BrowserViewHost).props.view).toMatchObject({
+        viewId: stableViewId,
+        target: { kind: 'localServicePreview', machineId: target.machineId, targetId: stableId },
+      });
+      expect(viewerAccess, stopped.getTextContent()).toHaveBeenCalledTimes(3);
+      const frames = stopped.findAllByType('iframe');
+      expect(frames.map(frame => frame.props.src), stopped.getTextContent()).toContain(
+        'https://relay.example.test/welcome?previewToken=viewer-3');
+    });
     expect(admit).toHaveBeenCalledTimes(3);
+    await act(async () => statusReply.resolve({ protocolVersion: 1, snapshot: restartedSnapshot }));
+    expect(findBrowserIframe(stopped).props.src).toBe('https://relay.example.test/welcome?previewToken=viewer-3');
+    expect(viewerAccess).toHaveBeenCalledTimes(3);
     await stopped.unmount();
   });
 
@@ -2239,12 +2295,7 @@ describe('BrowserShell', () => {
 
     await vi.waitFor(() => expect(onOpenTarget).toHaveBeenCalledWith(target, {
       platform: 'ios',
-      currentUrl: 'https://preview.happier.test/app/?previewToken=renewed',
     }));
-    // Admission expiry does not expire an already admitted viewer. Cached row URLs are not reused.
-    expect(onOpenTarget.mock.calls[0]?.[1]).not.toHaveProperty(
-      'currentUrlExpiresAt',
-    );
     expect(onCommand).not.toHaveBeenCalled();
   });
 

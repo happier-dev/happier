@@ -365,6 +365,7 @@ export function BrowserShell(props: Readonly<{
     allowExternalUrlBrowsing?: boolean;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
+    localServicePreviewAdmission?: Readonly<{ targetId: string; previewId: string }>;
     openExternalAvailability?: BrowserOpenExternalAvailability;
     pluginUiProjection?: PluginUiProjectionModel | null;
     pluginUiInteractionEnabled?: boolean;
@@ -1046,6 +1047,7 @@ export function BrowserShell(props: Readonly<{
                         occlusionProbe={annotating ? pageCoveredByApp : undefined}
                         localServicePreviewState={localServicePreviewState}
                         localServicePreviewServerId={props.localServicePreviewServerId}
+                        localServicePreviewAdmission={props.localServicePreviewAdmission}
                         pluginUiProjection={props.pluginUiProjection}
                         projectionInteractionEnabled={props.pluginUiInteractionEnabled}
                         simulatorPreviewRuntime={props.simulatorPreviewRuntime}

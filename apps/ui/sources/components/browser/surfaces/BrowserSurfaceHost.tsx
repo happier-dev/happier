@@ -259,6 +259,7 @@ type BrowserSurfaceHostProps = Readonly<{
     allowExternalUrlBrowsing?: boolean;
     localServicePreviewState?: LocalServicePreviewState | null;
     localServicePreviewServerId?: string | null;
+    localServicePreviewAdmission?: Readonly<{ targetId: string; previewId: string }>;
     pluginUiProjection?: PluginUiProjectionModel | null;
     pluginAccountLifetime?: ServerAccountScopeLifetime | null;
     pluginUiInteractionEnabled?: boolean;
@@ -1156,6 +1157,7 @@ function BrowserSurfaceRuntime(props: BrowserSurfaceHostProps): React.ReactEleme
                 allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
                 localServicePreviewState={localServicePreviewState}
                 localServicePreviewServerId={props.localServicePreviewServerId}
+                localServicePreviewAdmission={props.localServicePreviewAdmission}
                 pluginUiProjection={props.pluginUiProjection}
                 pluginUiInteractionEnabled={props.pluginUiInteractionEnabled}
                 pluginBrowserProjection={props.pluginBrowserProjection}

@@ -98,11 +98,17 @@ export function observeActionOperation(input: OperationObservation & (
                     operationId, waitForTerminal: true });
                 if (finished) return;
                 if (read.kind === 'not_found') {
+                    if (retained?.operationId !== selected?.operationId || retained?.revision !== selected?.revision) {
+                        changedWhileReading = true;
+                        return;
+                    }
                     actionOperationStore.markOperationUnavailable({ serverId: input.serverId, accountId: input.accountId,
                         machineId: input.machineId, operationId,
                         actionId: input.requestIdentity ? input.requestIdentity.actionId : input.actionId,
                         expectedRevision: selected?.revision });
-                    if (retained?.revision === selected?.revision) { retained = null; retainedComplete = false; }
+                    if (!input.requestIdentity) { finish(null); return; }
+                    retained = null;
+                    retainedComplete = false;
                     return;
                 }
                 if (!matches(read.operation) || read.operation.operationId !== operationId) { finish(null); return; }
