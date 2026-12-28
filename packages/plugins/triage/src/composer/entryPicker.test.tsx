@@ -39,7 +39,7 @@ import {
     testkitSnapshot,
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
-import { refreshTriageListWindow, setTriageListWindowLens } from '../ui/window/mountedWindow.js';
+import { readTriageListWindowSnapshot, refreshTriageListWindow, setTriageListWindowLens } from '../ui/window/mountedWindow.js';
 import { TRIAGE_LIST_DEFAULT_LENS_V1 } from '../projection/listWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../ui/window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderPickerSurface } from './entryPicker.js';
@@ -108,6 +108,7 @@ type OpenCall = Readonly<{ view: unknown; input: unknown }>;
 
 function createHarness(options: Readonly<{
     scanFailure?: TriageSourceFailureV1;
+    scanPage?: (page: TriageScanInputV1['page']) => TriageScanResultV1;
     cancelFirstComposerApply?: boolean;
     observations?: readonly TriageSourceScanObservationV1[];
 }> = {}) {
@@ -119,8 +120,8 @@ function createHarness(options: Readonly<{
     const publishedContexts: unknown[] = [];
 
     const scan = async (input: TriageScanInputV1): Promise<TriageScanResultV1> => {
-        void input;
         scanCalls.count += 1;
+        if (options.scanPage) return options.scanPage(input.page);
         if (options.scanFailure !== undefined) {
             return { kind: 'failed', failure: options.scanFailure };
         }
@@ -555,6 +556,53 @@ describe('the mounted Composer entry picker', () => {
         await expect(picker.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
         expect(await picker.queryByText('Up to date')).toBeUndefined();
         await expect(picker.getByRole('button', { name: 'Refresh' })).resolves.toBeDefined();
+    });
+
+    it.each(['button', 'action', 'unresumable'] as const)('uses the owner frontier for picker continuation (%s)', async (path) => {
+        const harness = createHarness({ scanPage: (page) => page.kind === 'initial'
+            ? path === 'unresumable'
+                ? { kind: 'complete', observations: [observation('1', 'First page')], evidence: { kind: 'partial', reason: 'projection-budget' } }
+                : { kind: 'page', observations: Array.from({ length: page.limit }, (_, index) => observation(String(index), 'First page')),
+                    evidence: { kind: 'partial', reason: 'more-pages' }, continuation: { v: 1, token: 'next-page' } }
+            : { kind: 'complete', observations: [observation('next', 'The second page match')], evidence: { kind: 'walkFinished' } },
+        });
+        const picker = await mountPicker(harness, COMPOSER_A, 'triage-picker-continuation');
+        const host = picker.context.hostApi;
+        const scope = harness.ephemeralSharedScope;
+        const pageLens = { ...TRIAGE_LIST_DEFAULT_LENS_V1, query: 'First page' };
+        await act(async () => { setTriageListWindowLens(pageLens, host, scope); });
+        const enrichment = harness.publishedContexts.at(-1) as { detail: { mountedAction: { mountId: string } } };
+        const { declaration, handler } = await activateMountedUiAction();
+        const invoke = async (operation: unknown) => {
+            let result;
+            await act(async () => { result = await handler(TriageMountedUiInputV1Schema.parse({
+                mountId: enrichment.detail.mountedAction.mountId, operation,
+            }), {
+                plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
+                contribution: { id: declaration.id, qualifiedId: `${PLUGIN_MANIFEST.id}/actions/${declaration.id}` },
+                invocationSurface: 'agent', signal: new AbortController().signal, ui: host, ephemeralSharedScope: scope,
+            }); });
+            return TriageMountedUiResultV1Schema.parse(result);
+        };
+        expect(await invoke({ kind: 'setPickerQuery', query: 'second page match' })).toEqual({ status: 'applied' });
+        expect(await picker.queryByText('The second page match')).toBeUndefined();
+        const continuation = { kind: 'loadMore', section: 'entries' };
+        if (path === 'unresumable') {
+            expect(readTriageListWindowSnapshot(host, scope).loadMore).toEqual({ kind: 'unresumable' });
+            expect(await picker.queryByRole('button', { name: 'Load more' })).toBeUndefined();
+            expect(await invoke(continuation)).toEqual({ status: 'unavailable' });
+            return;
+        }
+        expect(readTriageListWindowSnapshot(host, scope).loadMore).toEqual({ kind: 'available' });
+        if (path === 'button') await picker.press(await picker.getByRole('button', { name: 'Load more' }));
+        else expect(await invoke(continuation)).toEqual({ status: 'applied' });
+        await expect(picker.getByText('The second page match')).resolves.toBeDefined();
+        expect(await picker.queryByText('First page')).toBeUndefined();
+        const pageRows = readTriageListWindowSnapshot(host, scope).window?.rows.map(row => row.entryRef.entryId);
+        expect(pageRows).toContain('0');
+        expect(pageRows).not.toContain('next');
+        expect(await picker.queryByRole('button', { name: 'Load more' })).toBeUndefined();
+        expect(await invoke(continuation)).toEqual({ status: 'unavailable' });
     });
 
     it('lists every retained entry when the page left its window narrowed by a search', async () => {

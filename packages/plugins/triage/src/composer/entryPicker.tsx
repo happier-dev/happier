@@ -55,6 +55,7 @@ import { deriveTriageComposerEntryAttachmentKey } from './attachmentValue.js';
 import { bindTriageMountedUiActions } from '../ui/mountedActions.js';
 import { useTriageCurrentUiContextPublication } from '../ui/currentContextPublication.js';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../actions/mountedUiProtocol.js';
+import { planTriageListContinuationV1 } from '../ui/list/continuation.js';
 import { TriageSourceMark } from '../ui/list/sourceMark.js';
 import { readTriageListFailureLine } from '../ui/shell/windowState.js';
 
@@ -393,6 +394,9 @@ export function TriageEntryPicker(context: RenderContext): React.ReactElement {
         await window.refresh('manual');
     }, [window]);
 
+    const continuation = planTriageListContinuationV1({ section: 'entries', state: window.snapshot.loadMore, text });
+    const loadMoreLabel = continuation.busy ? undefined : continuation.actionLabel;
+
     const settle = React.useCallback(async () => {
         await composerView.refresh();
     }, [composerView]);
@@ -406,6 +410,11 @@ export function TriageEntryPicker(context: RenderContext): React.ReactElement {
         if (operation.kind === 'refresh') {
             if (requestTriagePickerRefresh(view).status !== 'invoke') return { status: 'unavailable' };
             await refresh();
+            return { status: 'applied' };
+        }
+        if (operation.kind === 'loadMore') {
+            if (operation.section !== 'entries' || loadMoreLabel === undefined) return { status: 'unavailable' };
+            await window.loadMore();
             return { status: 'applied' };
         }
         if (operation.kind !== 'attachEntry' && operation.kind !== 'removeEntry' && operation.kind !== 'openDetail') return { status: 'unavailable' };
@@ -445,12 +454,19 @@ export function TriageEntryPicker(context: RenderContext): React.ReactElement {
             view: 'attachment-picker',
             mountedAction: { action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1 }, mountId },
         },
-        commands: view.rows.filter((row) => row.viewDetails.kind === 'open').map((row) => ({
-            title: text('plugins.triage.picker.viewDetailsEntryLabel', 'View details {title}', { title: row.title }),
-            command: { kind: 'executeAction' as const, action: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1,
-                input: { mountId, operation: { kind: 'openDetail', entryRef: row.entryRef } } },
-        })),
-    }), [mountId, text, view.rows]);
+        commands: [
+            ...(loadMoreLabel === undefined ? [] : [{
+                title: loadMoreLabel,
+                command: { kind: 'executeAction' as const, action: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1,
+                    input: { mountId, operation: { kind: 'loadMore', section: 'entries' } } },
+            }]),
+            ...view.rows.filter((row) => row.viewDetails.kind === 'open').map((row) => ({
+                title: text('plugins.triage.picker.viewDetailsEntryLabel', 'View details {title}', { title: row.title }),
+                command: { kind: 'executeAction' as const, action: TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1,
+                    input: { mountId, operation: { kind: 'openDetail', entryRef: row.entryRef } } },
+            })),
+        ],
+    }), [loadMoreLabel, mountId, text, view.rows]);
     useTriageCurrentUiContextPublication(context.hostApi, currentUiContext);
 
     const originComposer = mount.status === 'bound' ? mount.composer : undefined;
@@ -573,6 +589,12 @@ export function TriageEntryPicker(context: RenderContext): React.ReactElement {
                     />
                 )}
             />
+            {continuation.actionLabel === undefined ? null : (
+                <Stack style={gutter}>
+                    <Button title={continuation.actionLabel} variant="secondary" size="small"
+                        busy={continuation.busy} disabled={continuation.busy} onPress={window.loadMore} />
+                </Stack>
+            )}
         </Stack>
     );
 }
