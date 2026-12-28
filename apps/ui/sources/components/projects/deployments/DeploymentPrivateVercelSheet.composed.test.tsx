@@ -28,6 +28,8 @@ import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployment
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { deriveRecoveryContentKey } from '@/auth/storage/tokenStorage';
+import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -196,9 +198,12 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
 }
 
 it.each(['available', 'already linked', 'different branch', 'saved branch', 'paired device',
-    'enrollment refused in sheet', 'enrollment refused in draft'] as const)('checks a Cloud Environment grant before Link (%s)', async scenario => {
-    const draft = scenario === 'enrollment refused in draft';
-    const rejectEnrollment = draft || scenario === 'enrollment refused in sheet';
+    'enrollment refused in sheet', 'enrollment refused in draft', 'branch changes in draft'] as const)('checks a Cloud Environment grant before Link (%s)', async scenario => {
+    const changesBranch = scenario === 'branch changes in draft';
+    const draft = scenario === 'enrollment refused in draft' || changesBranch;
+    const rejectEnrollment = scenario === 'enrollment refused in draft' || scenario === 'enrollment refused in sheet';
+    const releaseCheck = createDeferred<void>();
+    const topicCheck = createDeferred<void>();
     const { serverId, screen, account, enrollment, installed, frame, wrappingKey } = await openSheet('fresh-cloud-grant', 1,
         draft ? 'grant-draft' : 'grant', { paired: scenario === 'paired device', savedBranch: scenario === 'saved branch' ? 'release' : undefined });
     const { providerAccountId, providerProjectId, projectSourceId } = enrollment.target;
@@ -241,6 +246,11 @@ it.each(['available', 'already linked', 'different branch', 'saved branch', 'pai
             return Response.json({ repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'app' }] });
         }
         expect(url.pathname).toBe(`/v9/projects/${providerProjectId}`);
+        const checkCount = reads.filter(path => path === url.pathname).length;
+        if (changesBranch && checkCount > 1) {
+            await (checkCount === 2 ? releaseCheck : topicCheck).promise;
+            return Response.json({ ...project, link: { ...project.link, productionBranch: checkCount === 2 ? 'release' : 'topic' } });
+        }
         return Response.json(project);
     });
     homes.answer(serverId, 'POST /v1/deployments/environments/environment/targets', { select: input => {
@@ -321,6 +331,27 @@ it.each(['available', 'already linked', 'different branch', 'saved branch', 'pai
             await act(async () => { void frame()?.press(); });
             await waitForHomeGovernance(() => expect(frame()?.step).toBe('configure'));
             await waitForHomeGovernance(() => expect(frame()?.primary.disabled, screen.getTextContent()).toBe(false));
+            if (changesBranch) {
+                const changeBranch = async (value: string) => {
+                    const picker = screen.findAllByType(ProjectRefSelect)
+                        .find(node => node.props.testID === 'project-deployments.draft.ref');
+                    expect(picker).toBeDefined();
+                    await act(async () => picker!.props.onChange(value));
+                };
+                const projectReads = () => reads.filter(path => path === `/v9/projects/${providerProjectId}`);
+                await changeBranch('release');
+                expect(frame()?.primary.disabled).toBe(true);
+                await waitForHomeGovernance(() => expect(projectReads()).toHaveLength(2));
+                await changeBranch('topic');
+                await act(async () => releaseCheck.resolve());
+                await waitForHomeGovernance(() => expect(projectReads()).toHaveLength(3));
+                expect(frame()?.primary.disabled).toBe(true);
+                expect(creates).toHaveLength(0);
+                expect(associations).toHaveLength(0);
+                await act(async () => topicCheck.resolve());
+                await waitForHomeGovernance(() => expect(frame()?.primary.disabled, screen.getTextContent()).toBe(false));
+                return;
+            }
             await act(async () => { void frame()?.press(); });
         } else {
             await screen.pressByTestIdAsync(link);

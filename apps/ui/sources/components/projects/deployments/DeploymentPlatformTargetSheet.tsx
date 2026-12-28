@@ -496,16 +496,6 @@ export function DeploymentPlatformTargetEditor(
   const [outcome, setOutcome] = React.useState<PlatformInspectOutcome | null>(
     null,
   );
-  // Changing controllerMachineId invalidates an existing-mode Check without remounting the editor.
-  const previousControllerMachineId = React.useRef(props.environment.controllerMachineId);
-  React.useEffect(() => {
-    if (previousControllerMachineId.current === props.environment.controllerMachineId) return;
-    previousControllerMachineId.current = props.environment.controllerMachineId;
-    if (mode === 'existing') {
-      setOutcome(null);
-      props.onPrepared?.(null);
-    }
-  }, [props.environment.controllerMachineId, mode, props.onPrepared]);
   const [busy, setBusy] = React.useState<'check' | 'link' | null>(null);
   const [linkRefused, setLinkRefused] = React.useState<Readonly<{ code: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }> | null>(null);
   const [enrollmentRefusal, setEnrollmentRefusal] = React.useState<InstalledVercelEnrollmentRefusal | null>(null);
@@ -546,6 +536,19 @@ export function DeploymentPlatformTargetEditor(
     return name;
   }, [knownResourceNames, repositoryName, resourceNameRule, takesRepositoryBranch]);
   const projectBranch = source?.defaultRef ?? source?.repository?.repository.defaultBranch;
+  const checkedBranch = installedGrant
+    ? props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch ?? undefined
+    : undefined;
+  const checkBasis = JSON.stringify([props.environment.controllerMachineId, checkedBranch]);
+  const previousCheckBasis = React.useRef(checkBasis);
+  React.useLayoutEffect(() => {
+    if (previousCheckBasis.current === checkBasis) return;
+    previousCheckBasis.current = checkBasis;
+    if (mode === 'existing') {
+      setOutcome(null);
+      props.onPrepared?.(null);
+    }
+  }, [checkBasis, mode, props.onPrepared]);
   const draftBranch = usesDraftBranch ? props.environment.repositoryBranch : projectBranch;
   const seededValues = React.useMemo(() => {
     const staged = Object.entries(newParent?.defaults ?? {}).reduce(
@@ -938,7 +941,7 @@ export function DeploymentPlatformTargetEditor(
       );
       if (installedGrant && !source) throw Object.assign(new Error('deployment_content_unavailable'), { code: 'deployment_content_unavailable' });
       const inspected = installedGrant && source ? await installedGrant.check({ ...draft, sourceMethod: 'gitIntegration' }, {
-        owner: source.owner, environmentId, branch: props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch ?? undefined,
+        owner: source.owner, environmentId, branch: checkedBranch,
         target: { pluginId: target.pluginId, localId: target.targetId }, targetKind: target.targetKind,
       })
         : await actions.checkPlatformTarget({
@@ -946,10 +949,10 @@ export function DeploymentPlatformTargetEditor(
         target: { pluginId: target.pluginId, localId: target.targetId },
         fields: mutableFields,
       });
-      if (!shouldContinue() || !props.lifetime.isCurrent() || previousControllerMachineId.current !== checkingController) return;
+      if (!shouldContinue() || !props.lifetime.isCurrent() || previousCheckBasis.current !== checkBasis) return;
       applyInspection(inspected);
     } catch (error) {
-      if (!shouldContinue() || !props.lifetime.isCurrent() || previousControllerMachineId.current !== checkingController) return;
+      if (!shouldContinue() || !props.lifetime.isCurrent() || previousCheckBasis.current !== checkBasis) return;
       const refusal = readDeploymentActionError(error);
       if (refusal.kind === 'approval') { onClose(); onApproval(refusal.artifactId); return; }
       if (refusal.kind === 'refused') setOutcome(refusal);
@@ -1084,7 +1087,7 @@ export function DeploymentPlatformTargetEditor(
   // outcome line says what Deploy does once the provider answers, and a refusal says itself under the fields.
   const autoCheck = props.presentation === 'card' && Boolean(props.setChrome === undefined && onPrepared) && !create;
   const autoCheckKey = autoCheck && draft && hasCredential && !missing && drawn.canCheck && !connectionNeeded && !reviewingCreate
-    ? JSON.stringify([props.environment.controllerMachineId, draft]) : null;
+    ? JSON.stringify([checkBasis, draft]) : null;
   const autoChecked = React.useRef<string | null>(null);
   const runAutoCheck = useEventCallback(() => { void check(); });
   // A choice made while a read is out reads again once it settles; each draft is read once.
