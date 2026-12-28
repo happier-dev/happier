@@ -151,7 +151,10 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       if (matches.size === 0) return unknown(operation, MANAGED_NATIVE_NO_MATCH_V1);
       if (matches.size !== 1) return unknown(operation);
       return { kind: 'bound', resource: { ...reference(resourceOf([...matches][0]!, operation.managedId, launchWithDeadline(operation.launch, deadlineAt))), origin: 'created' as const } };
-    } catch (error) { return projectE2bNativeFailure(error, () => unknown(operation)); }
+    } catch (error) {
+      return projectE2bNativeFailure(error, () =>
+        unknown(operation, safeCode(error) === 'credential_unavailable' ? 'credential_unavailable' : undefined));
+    }
   }
   async function inspect(resource: E2bResource): Promise<MachineProvisionerObservationV1> {
     try {
@@ -282,7 +285,9 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
   async function destroy(input: ReturnType<typeof RECONCILIATION.destroyInput.parse>): Promise<Destruction> {
     if ('nativeOperation' in input) {
       const recovered = await recover(input.nativeOperation);
-      if (recovered.kind !== 'bound') return { kind: 'unknown', code: 'e2b_acquisition_unconfirmed' };
+      if (recovered.kind !== 'bound') return { kind: 'unknown',
+        code: recovered.kind === 'unknown' && recovered.recovery.reason === 'credential_unavailable'
+          ? recovered.recovery.reason : 'e2b_acquisition_unconfirmed' };
       return destroy({ resource: recovered.resource.value });
     }
     if (!await read(input.resource)) return { kind: 'confirmed' };

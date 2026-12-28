@@ -218,8 +218,10 @@ export function buildManagedBootstrapInput(input: Readonly<{
 
 function acquisitionFailure(result: Exclude<AcquireResultV1, { kind: 'bound' }>) {
     const details = result.nativeCause ? { kind: 'managedNative' as const, nativeCause: result.nativeCause } : undefined;
-    return result.kind === 'rejected' ? new ManagedMachineNativeRefusal(result.code, undefined, details)
-        : new ManagedMachineControllerError('native_acquisition_unconfirmed', undefined, details);
+    if (result.kind === 'rejected') return new ManagedMachineNativeRefusal(result.code, undefined, details);
+    const code = result.kind === 'unknown' && result.recovery.reason === 'credential_unavailable'
+        ? result.recovery.reason : 'native_acquisition_unconfirmed';
+    return new ManagedMachineControllerError(code, undefined, details);
 }
 
 /** Initial issued acquisitions retain the same facts as the configurator, without changing admitted input. */

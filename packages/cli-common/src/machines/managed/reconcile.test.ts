@@ -873,7 +873,8 @@ describe('portable managed reconciliation', () => {
                 nativeCause: { httpStatusClass: '5xx' } } })]);
     });
 
-    it('surfaces the Retry credential refusal and resumes the same retained acquisition after credentials recover', async () => {
+    it.each(['thrown refusal', 'unknown result'] as const)(
+        'surfaces the Retry credential refusal (%s) and resumes the same retained acquisition', async refusal => {
         const initial = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'may-exist', nativeOperationRef: resource });
         const run = boundary(initial);
         const nativeCause = { httpStatusClass: '4xx' as const };
@@ -892,10 +893,14 @@ describe('portable managed reconciliation', () => {
                 return { ...native, invoke: async (role, payload, io) => {
                     calls.push([role, payload]);
                     if (role !== 'reconcile') return native.invoke(role, payload, io);
-                    if (!credentialsRestored) throw ManagedMachineControllerError.fromActionFailure({
-                        ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable',
-                        details: { kind: 'managedNative', nativeCause },
-                    }, 'machines.managed.bootstrap.retry');
+                    if (!credentialsRestored) {
+                        if (refusal === 'unknown result') return { kind: 'unknown',
+                            recovery: { reference: initial.id, reason: 'credential_unavailable' }, nativeCause };
+                        throw ManagedMachineControllerError.fromActionFailure({
+                            ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable',
+                            details: { kind: 'managedNative', nativeCause },
+                        }, 'machines.managed.bootstrap.retry');
+                    }
                     return { kind: 'bound', resource };
                 } };
             },
