@@ -16,15 +16,33 @@ import { EventEmitter, once } from 'node:events';
 import { createServer, type Socket } from 'node:net';
 import { connectPeerTcpTunnelTcp } from './open';
 import { startFirstBytesLocalCapabilityProxy, type FirstBytesLocalCapabilityProxy } from '../loopback/firstBytesLocalCapability';
-import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import type { Server } from 'socket.io';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 
+import {
+    createLocalServicePreviewRegistry, registerLocalServicePreview, resolveLocalServicePreviewApplication,
+} from '@/daemon/local/services/preview/registry';
+import { localServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
+
 type RelayModule = typeof import('./relay');
+let previewRegistry: ReturnType<typeof createLocalServicePreviewRegistry>;
+beforeEach(() => {
+    previewRegistry = createLocalServicePreviewRegistry();
+});
 
 async function loadRelayModule(): Promise<RelayModule | null> {
     const modulePath = './relay.js';
-    return import(modulePath).catch(() => null) as Promise<RelayModule | null>;
+    const mod: RelayModule | null = await import(modulePath).catch(() => null);
+    if (!mod) return null;
+    return {
+        ...mod,
+        registerPeerTcpTunnelRelayTerminator: (options) => mod.registerPeerTcpTunnelRelayTerminator({
+            voicePort: 3000,
+            resolvePreviewApplication: (binding) => resolveLocalServicePreviewApplication(previewRegistry, binding),
+            ...options,
+        }),
+    };
 }
 
 type ServerRelaySocket = Readonly<{
@@ -105,6 +123,7 @@ function createRelayAuthorization(
         iat?: number;
         exp?: number;
         signatureBase64Url?: string;
+        unbound?: boolean;
         targetMachineId?: string;
         relaySocketId?: string;
         applicationKind?: 'speech_transcription';
@@ -114,11 +133,26 @@ function createRelayAuthorization(
 ): PeerTcpTunnelRelayAuthorizationV2 {
     const destination = overrides?.destination ?? { host: '127.0.0.1', port: 3000 };
     const flowKind = overrides?.flowKind ?? 'tcp_tunnel';
+    const targetMachineId = overrides?.targetMachineId ?? 'machine_1';
+    let preview;
+    if (flowKind === 'tcp_tunnel' && !overrides?.unbound) {
+        const registered = registerLocalServicePreview(previewRegistry, {
+            previewId: tunnelId,
+            machineId: targetMachineId,
+            owner: { kind: 'user', id: 'user_1' },
+            target: { scheme: 'http', ...destination },
+            initialPath: { pathname: '/', search: '' },
+            display: { title: 'Preview', addressLabel: destination.host },
+            originMode: 'host',
+        });
+        if (!registered.ok) throw new Error(registered.reasonCode);
+        preview = localServicePreviewDirectBindingV1(registered.resource);
+    }
     const payload = {
         v: 2,
         grantId: `relay_grant_${tunnelId}`,
         accountId: 'user_1',
-        targetMachineId: overrides?.targetMachineId ?? 'machine_1',
+        targetMachineId,
         flowKind,
         routeKind: 'server_relay',
         tunnelId,
@@ -132,7 +166,7 @@ function createRelayAuthorization(
         relaySocketId: overrides?.relaySocketId ?? 'relay_socket_a',
         ...(flowKind === 'provider_broker'
             ? { providerBroker: overrides?.providerBroker }
-            : { destination }),
+            : { destination, ...(preview ? { preview } : {}) }),
         capProfileId: 'interactive',
         maxFrameBytes: overrides?.maxFrameBytes ?? 64 * 1024,
         ...(flowKind === 'tcp_tunnel' ? {} : {
@@ -297,6 +331,31 @@ function deferred<T>() {
 }
 
 describe('registerPeerTcpTunnelRelayTerminator', () => {
+    it.each(['tcp_tunnel', 'voice_media'] as const)('refuses a %s port without a matching local application', async (flowKind) => {
+        const mod = await loadRelayModule();
+        if (!mod) throw new Error('Relay module unavailable');
+        const socket = createSocket();
+        const connectTcp = vi.fn(async () => { throw new Error('Unexpected TCP connection'); });
+        const terminator = mod.registerPeerTcpTunnelRelayTerminator({
+            accountId: 'user_1', machineId: 'machine_1', socket,
+            nowMs: () => 2_000, resolveRelayAuthorizationTrustRoots: () => relayAuthorizationTrustRoots,
+            connectTcp,
+        });
+        try {
+            const destination = { host: '127.0.0.1', port: 3001 };
+            await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createOpenEnvelope('unbound_port', {
+                destination,
+                relayAuthorization: createRelayAuthorization('unbound_port', { flowKind, destination, unbound: true }),
+            }));
+            expect(socket.emit).toHaveBeenCalledWith(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, expect.objectContaining({
+                frame: expect.objectContaining({ kind: 'abort', reasonCode: 'destination_port_not_allowed' }),
+            }));
+            expect(connectTcp).not.toHaveBeenCalled();
+        } finally {
+            await terminator.dispose();
+        }
+    });
+
     it('admits signed TCP authority without a dummy peer and carries child data and EOF over real TCP', async () => {
         const mod = await loadRelayModule();
         if (!mod) throw new Error('Relay module unavailable');
@@ -991,12 +1050,9 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             await socket.trigger(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, createBinarySubstreamEnvelope({
                 tunnelId: 'tun_activation_failed', substreamId: 'request', kind: 'open',
             }));
-            expect(socket.emit.mock.calls.some(([, envelope]) => {
-                if (envelope.v !== 2) return false;
-                const decoded = decodePeerTcpTunnelBinaryFrameV2({ frame: envelope.frame, maxHeaderBytes: 1024, maxPayloadBytes: 1024 });
-                return decoded.ok && decoded.header.substreamId === 'request'
-                    && decoded.header.kind === 'abort' && decoded.header.reasonCode === 'tcp_connect_failed';
-            })).toBe(true);
+            expect(socket.emit).toHaveBeenCalledWith(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, expect.objectContaining({
+                frame: expect.objectContaining({ kind: 'abort', reasonCode: 'preview_target_unresolved' }),
+            }));
         } else {
             expect(socket.emit).toHaveBeenCalledWith(PEER_TCP_TUNNEL_RELAY_SOCKET_EVENT, expect.objectContaining({
                 frame: expect.objectContaining({ kind: 'abort', reasonCode: 'tcp_connect_failed' }),

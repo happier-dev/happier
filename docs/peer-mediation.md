@@ -1069,7 +1069,11 @@ Both gates are enforced when the relay authorization is minted
 | port absent from the scope, or neither operator-listed nor the admitted product-service port | `destination_port_not_allowed` |
 | requested caps exceed server caps | `relay_cap_exceeded` |
 
-The canonical port decision is `isPeerTcpTunnelRelayPortAllowed`. The preview registration
+The Home's relay port decision is `isPeerTcpTunnelRelayPortAllowed`. The daemon applies
+its own destination policy on both direct and relayed routes. TCP tunnels use local preview
+registrations or service-export bindings. Voice uses the port bound by the daemon's own
+control server and dispatches to the speech application in process.
+The preview registration
 and access routes obtain the exact managed occurrence and endpoint through
 `readLocalServicePreviewAdmission` (`app/local/services/preview/admission.ts`), which asks
 the Machine's existing declared-service owner and preserves viewer/starter Machine admission.
@@ -1509,7 +1513,7 @@ The configuration table reflects the 0.3 development signer default as of 2026-1
 
 | Configuration | What runs |
 | --- | --- |
-| Defaults with the Home master secret | The derived signer enables the peer-mediation substrate and the loopback-direct half (`directPeerEnabled` is already true), and the preview relay, whose tunnel gate is on by default. Arbitrary ports still need the operator allowlist. Observability is off (fail-closed). |
+| Defaults with the Home master secret | The derived signer enables the peer-mediation substrate and the loopback-direct half (`directPeerEnabled` is already true), and the preview relay, whose tunnel gate is on by default. The daemon accepts destinations from its local product bindings. Observability is off (fail-closed). |
 | Explicit signing override | A complete, valid override replaces the derived authority. Partial, invalid or expired configuration refuses signing, disables peer mediation and makes the mint route return 404. |
 | + `…PEER_MEDIATION_OBSERVABILITY__ENABLED` with a usable signer | PMS-9 observability, readable through the socket subscription and the daemon snapshot action. |
 | + `…TUNNEL_SERVER_ROUTED__ENABLED` and a non-empty `…TUNNEL_ALLOWED_PORTS` | Historical ~16,000 LOC inventory: voice tunnel, private preview, simulator relay, direct machine RPC. This is not the current speech enablement contract. |
@@ -1517,7 +1521,7 @@ The configuration table reflects the 0.3 development signer default as of 2026-1
 
 In 0.3 development, binary speech relay instead consumes the canonical voice relay feature
 and application caps plus socket-bound grant signing. It does not require a non-empty TCP
-port allowlist; the same empty allowlist still denies generic TCP relay destinations.
+port allowlist. The daemon requires its own bound control port.
 Its payload privacy follows Account mode through a daemon-issued stream key; see
 [Encryption: daemon speech stream payloads](encryption-wire.md#daemon-speech-stream-payloads-03-development).
 

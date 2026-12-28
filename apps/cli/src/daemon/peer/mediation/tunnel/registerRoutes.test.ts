@@ -16,9 +16,12 @@ import { once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { WebSocket } from 'ws';
 import tweetnacl from 'tweetnacl';
-import type { LocalServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
+import { localServicePreviewDirectBindingV1, type LocalServicePreviewDirectBindingV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { createLocalServicePreviewRoutes } from '@/daemon/local/services/preview/routes';
-import { createLocalServicePreviewRegistry, registerLocalServicePreview } from '@/daemon/local/services/preview/registry';
+import {
+    createLocalServicePreviewRegistry, registerLocalServicePreview,
+    resolveLocalServicePreviewApplication, retainLocalServicePreviewLifetime,
+} from '@/daemon/local/services/preview/registry';
 
 import { createPeerMediationLoopbackApp } from '../loopback/server';
 import { peerTcpTunnelSocketConnection } from './open';
@@ -79,8 +82,8 @@ function createSignedDirectOpen(input: Readonly<{
         randomBytes: (length) => new Uint8Array(length).fill(length === 32 ? 9 : input.nonceByte ?? 3),
     });
     const endpointFingerprint = input.endpointFingerprint ?? (input.preview ? 'b'.repeat(64) : 'endpoint_1');
-    const flowKind = input.flowKind ?? 'tcp_tunnel';
-    const destinationPort = input.destinationPort ?? 3000;
+    const flowKind = input.flowKind ?? (input.preview ? 'tcp_tunnel' : 'voice_media');
+    const destinationPort = input.preview?.target.port ?? input.destinationPort ?? 3000;
     const payload: DirectRouteGrantPayloadV2 = {
         v: 2,
         grantId: input.grantId,
@@ -138,13 +141,37 @@ function createSignedDirectOpen(input: Readonly<{
     }
 }
 
+function createPreviewFixture(port: number) {
+    const registry = createLocalServicePreviewRegistry();
+    const registered = registerLocalServicePreview(registry, {
+        previewId: 'test-preview', machineId: 'machine_1', owner: { kind: 'user', id: 'account_1' },
+        target: { scheme: 'http', host: '127.0.0.1', port },
+        initialPath: { pathname: '/', search: '' },
+        display: { title: 'Preview', addressLabel: 'localhost' },
+        originMode: 'host',
+    });
+    if (!registered.ok) throw new Error(registered.reasonCode);
+    const acquirePreviewApplication = async (binding: LocalServicePreviewDirectBindingV1) => {
+        const { target } = await resolveLocalServicePreviewApplication(registry, binding);
+        const lifetime = retainLocalServicePreviewLifetime(registry, binding.previewId);
+        return {
+            destination: { host: target.host, port: target.port },
+            signal: lifetime.signal,
+            close: async () => lifetime.close(),
+        };
+    };
+    return { binding: localServicePreviewDirectBindingV1(registered.resource), acquirePreviewApplication };
+}
+
 function registerRealDirectOpenRoute(
     mod: RegisterRoutesModule,
     app: ReturnType<typeof createPeerMediationLoopbackApp>,
     input: Readonly<{
         nowMs?: () => number;
         resolveTrustRoots?: () => readonly { keyId: string; publicKey: string }[];
-        connectTcp: NonNullable<Parameters<typeof mod.registerPeerTcpTunnelLoopbackRoutes>[1]['connectTcp']>;
+        connectTcp?: NonNullable<Parameters<typeof mod.registerPeerTcpTunnelLoopbackRoutes>[1]['connectTcp']>;
+        voicePort?: number;
+        preview?: ReturnType<typeof createPreviewFixture>;
         openStreamTimeoutMs?: number;
         voiceBinaryAppendConsumer?: NonNullable<Parameters<typeof mod.registerPeerTcpTunnelLoopbackRoutes>[1]['voiceBinaryAppendConsumer']>;
         voiceBinaryTerminalConsumer?: NonNullable<Parameters<typeof mod.registerPeerTcpTunnelLoopbackRoutes>[1]['voiceBinaryTerminalConsumer']>;
@@ -156,8 +183,11 @@ function registerRealDirectOpenRoute(
             accountId: 'account_1',
             machineId: 'machine_1',
             endpointFingerprint: 'endpoint_1',
+            ...(input.preview ? { irohEndpointId: 'b'.repeat(64) } : {}),
         },
         trustRoots: routeTrustRoots,
+        voicePort: input.voicePort ?? 3000,
+        ...(input.preview ? { acquirePreviewApplication: input.preview.acquirePreviewApplication } : {}),
         ...(input.resolveTrustRoots ? { resolveTrustRoots: input.resolveTrustRoots } : {}),
         connectTcp: input.connectTcp,
         ...(input.openStreamTimeoutMs !== undefined ? { openStreamTimeoutMs: input.openStreamTimeoutMs } : {}),
@@ -197,7 +227,7 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
         await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
         const address = upstream.address();
         if (!address || typeof address === 'string') throw new Error('missing TCP fixture');
-        mod.registerPeerTcpTunnelLoopbackRoutes(app, { ...loopbackOptions, trustRoots: routeTrustRoots });
+        registerRealDirectOpenRoute(mod, app, { voicePort: address.port });
         try {
             for (let index = 0; index < 9; index += 1) {
                 const response = await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open',
@@ -309,17 +339,12 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
         const address = destination.address();
         if (!address || typeof address === 'string') throw new Error('expected TCP address');
         const app = createPeerMediationLoopbackApp(loopbackOptions);
-        mod.registerPeerTcpTunnelLoopbackRoutes(app, {
-            nowMs: loopbackOptions.nowMs,
-            expected: {
-                accountId: 'account_1', machineId: 'machine_1', endpointFingerprint: 'endpoint_1',
-            },
-            trustRoots: routeTrustRoots,
-        });
+        const preview = createPreviewFixture(address.port);
+        registerRealDirectOpenRoute(mod, app, { preview });
         try {
             const opened = await app.inject({
                 method: 'POST', url: '/peer-mediation/v2/tunnel/open',
-                payload: createSignedDirectOpen({ grantId: 'grant_eof', tunnelId: 'tun_eof', destinationPort: address.port }),
+                payload: createSignedDirectOpen({ grantId: 'grant_eof', tunnelId: 'tun_eof', preview: preview.binding }),
             });
             expect(opened.statusCode).toBe(200);
             await app.ready();
@@ -330,7 +355,7 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
                     off(event: 'message', handler: (payload: Buffer) => void): void;
                     terminate: () => void;
                 }>;
-            }).injectWS('/peer-mediation/v1/tunnel/stream');
+            }).injectWS('/peer-mediation/v1/tunnel/stream?tunnelId=tun_eof');
             const response = waitForBinaryFrameKind(ws, 'data');
             const eof = waitForBinaryFrameKind(ws, 'close');
             ws.send(encodePeerTcpTunnelBinaryFrameV2({
@@ -370,23 +395,38 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             const address = destination.address();
             if (!address || typeof address === 'string') throw new Error('expected TCP address');
             const flows = createPeerMediationObservabilityFlowStore({ nowMs: loopbackOptions.nowMs });
+            const preview = createPreviewFixture(address.port);
             const app = createPeerMediationLoopbackApp({ ...loopbackOptions, trustRoots: routeTrustRoots,
-                tunnel: {}, observability: { emit: event => { flows.publish(event); } } });
+                tunnel: { acquirePreviewApplication: preview.acquirePreviewApplication },
+                irohMachineAdmission: {
+                    localEndpointId: 'b'.repeat(64), role: 'acceptor', allowedFlows: [],
+                    resolveApplicationTarget: async () => null,
+                },
+                observability: { emit: event => { flows.publish(event); } } });
             const signedOpen = createSignedDirectOpen({
-                grantId: `grant_${terminal}`, tunnelId: 'tun_real', destinationPort: address.port,
+                grantId: `grant_${terminal}`, tunnelId: 'tun_real', preview: preview.binding,
             });
+            const agent = new Agent({ keepAlive: true });
+            let ws: WebSocket | undefined;
             try {
-                expect((await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open', payload: signedOpen })).statusCode).toBe(200);
+                const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+                const open = async (payload: PeerTcpTunnelOpenV2): Promise<number | undefined> => new Promise((resolve, reject) => {
+                    const request = httpRequest(origin + '/peer-mediation/v2/tunnel/open', {
+                        agent,
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                    }, (response) => {
+                        response.resume();
+                        response.once('end', () => resolve(response.statusCode));
+                        response.once('error', reject);
+                    });
+                    request.once('error', reject);
+                    request.end(JSON.stringify(payload));
+                });
+                expect(await open(signedOpen)).toBe(200);
                 expect(sockets).toHaveLength(0);
-                await app.ready();
-                const ws = await (app as unknown as {
-                    injectWS: (path: string) => Promise<{
-                        send: (payload: Uint8Array) => void;
-                        on(event: 'message', handler: (payload: Buffer) => void): void;
-                        off(event: 'message', handler: (payload: Buffer) => void): void;
-                        terminate: () => void;
-                    }>;
-                }).injectWS('/peer-mediation/v1/tunnel/stream');
+                ws = new WebSocket(origin.replace('http:', 'ws:') + '/peer-mediation/v1/tunnel/stream?tunnelId=tun_real');
+                await once(ws, 'open');
                 for (const substreamId of ['first', 'second']) {
                     ws.send(encodePeerTcpTunnelBinaryFrameV2({
                         header: { version: 2, kind: 'open', tunnelId: 'tun_real', substreamId, payloadLength: 0 },
@@ -412,14 +452,14 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
                 expect(flows.delta(tunnelFlowScope).events.filter(event => event.kind === 'flow.closed' || event.kind === 'flow.aborted'))
                     .toMatchObject([{ kind: terminalKind }]);
                 await vi.waitFor(async () => {
-                    const next = await app.inject({
-                        method: 'POST', url: '/peer-mediation/v2/tunnel/open',
-                        payload: createSignedDirectOpen({ grantId: `replacement_${terminal}`, tunnelId: 'tun_real', destinationPort: address.port }),
-                    });
-                    expect(next.statusCode).toBe(200);
+                    const status = await open(createSignedDirectOpen({
+                        grantId: `replacement_${terminal}`, tunnelId: 'tun_real', preview: preview.binding,
+                    }));
+                    expect(status).toBe(200);
                 });
-                ws.terminate();
             } finally {
+                ws?.terminate();
+                agent.destroy();
                 await app.close();
                 for (const socket of sockets) socket.destroy();
                 await new Promise<void>((resolve) => destination.close(() => resolve()));
@@ -430,7 +470,7 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
     it.each(['timeout', 'shutdown'] as const)('settles a direct reservation once through the real flow fold on %s', async terminal => {
         const flows = createPeerMediationObservabilityFlowStore({ nowMs: loopbackOptions.nowMs });
         const app = createPeerMediationLoopbackApp({ ...loopbackOptions, trustRoots: routeTrustRoots,
-            tunnel: { openStreamTimeoutMs: terminal === 'timeout' ? 10 : undefined },
+            tunnel: { voicePort: 3000, openStreamTimeoutMs: terminal === 'timeout' ? 10 : undefined },
             observability: { emit: event => { flows.publish(event); } } });
         try {
             expect((await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open',
@@ -572,8 +612,9 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
         const connectTcp = vi.fn()
             .mockRejectedValueOnce(new Error('refused'))
             .mockResolvedValueOnce({ close: vi.fn(async () => undefined) });
-        registerRealDirectOpenRoute(mod, app, { connectTcp });
-        const payload = createSignedDirectOpen({ grantId: 'grant_retry', tunnelId: 'tun_retry' });
+        const preview = createPreviewFixture(3000);
+        registerRealDirectOpenRoute(mod, app, { connectTcp, preview });
+        const payload = createSignedDirectOpen({ grantId: 'grant_retry', tunnelId: 'tun_retry', preview: preview.binding });
 
         try {
             const admitted = await app.inject({ method: 'POST', url: '/peer-mediation/v2/tunnel/open', payload });
@@ -587,7 +628,7 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
                     off(event: 'message', handler: (payload: Buffer) => void): void;
                     terminate: () => void;
                 }>;
-            }).injectWS('/peer-mediation/v1/tunnel/stream');
+            }).injectWS('/peer-mediation/v1/tunnel/stream?tunnelId=tun_retry');
             const abort = waitForBinaryFrameKind(ws, 'abort');
             ws.send(encodePeerTcpTunnelBinaryFrameV2({
                 header: { version: 2, kind: 'open', tunnelId: 'tun_retry', substreamId: 'failed', payloadLength: 0 },
@@ -1179,7 +1220,9 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
         const mod = await loadRegisterRoutesModule();
         if (!mod) throw new Error('expected direct tunnel route module');
         const writes: string[] = [];
+        const preview = createPreviewFixture(address.port);
         registerRealDirectOpenRoute(mod, app, {
+            preview,
             connectTcp: async ({ host, port }) => {
                 const socket = createConnection({ host, port, allowHalfOpen: true });
                 const index = clients.push(socket) - 1;
@@ -1205,13 +1248,13 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             const opened = await app.inject({
                 method: 'POST',
                 url: '/peer-mediation/v2/tunnel/open',
-                payload: createSignedDirectOpen({ grantId: 'independent-tcp', tunnelId, destinationPort: address.port }),
+                payload: createSignedDirectOpen({ grantId: 'independent-tcp', tunnelId, preview: preview.binding }),
             });
             expect(opened.statusCode).toBe(200);
             await app.listen({ host: '127.0.0.1', port: 0 });
             const loopback = app.server.address();
             if (!loopback || typeof loopback === 'string') throw new Error('HTTP listener did not bind');
-            ws = new WebSocket(`ws://127.0.0.1:${loopback.port}/peer-mediation/v1/tunnel/stream`);
+            ws = new WebSocket(`ws://127.0.0.1:${loopback.port}/peer-mediation/v1/tunnel/stream?tunnelId=${tunnelId}`);
             await once(ws, 'open');
 
             const send = (substreamId: string, text?: string, sequence = 0) => {
@@ -2149,14 +2192,9 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
             flowKind?: 'tcp_tunnel' | 'voice_media';
         }>) => {
             const app = createPeerMediationLoopbackApp(loopbackOptions);
-            mod.registerPeerTcpTunnelLoopbackRoutes(app, {
-                nowMs: loopbackOptions.nowMs,
-                expected: {
-                    accountId: 'account_1',
-                    machineId: 'machine_1',
-                    endpointFingerprint: 'endpoint_1',
-                },
-                trustRoots: routeTrustRoots,
+            const preview = params.flowKind === 'voice_media' ? undefined : createPreviewFixture(destinationPort);
+            registerRealDirectOpenRoute(mod, app, {
+                voicePort: destinationPort, preview,
                 ...(params.flowKind === 'voice_media'
                     ? { voiceBinaryAppendConsumer: vi.fn(async () => ({ ok: true, ackSeq: 0, events: [] })) }
                     : {}),
@@ -2169,13 +2207,14 @@ describe('registerPeerTcpTunnelLoopbackRoutes', () => {
                     tunnelId: `tun_${params.label}`,
                     ...(params.flowKind ? { flowKind: params.flowKind } : {}),
                     destinationPort,
+                    preview: preview?.binding,
                 }),
             });
             expect(response.statusCode).toBe(200);
             await app.ready();
             const ws = await (app as unknown as {
                 injectWS: (path: string) => Promise<{ send: (payload: Uint8Array) => void; terminate: () => void }>;
-            }).injectWS('/peer-mediation/v1/tunnel/stream');
+            }).injectWS(preview ? `/peer-mediation/v1/tunnel/stream?tunnelId=tun_${params.label}` : '/peer-mediation/v1/tunnel/stream');
             if (params.flowKind !== 'voice_media') {
                 const before = acceptedSockets.length;
                 ws.send(encodePeerTcpTunnelBinaryFrameV2({

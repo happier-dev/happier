@@ -15,7 +15,7 @@ import {
     peerTcpTunnelBinaryDecodeFailureReason,
     type PeerTcpTunnelFrame,
 } from './frames';
-import { isPeerTcpTunnelLoopbackDestinationHost, type PeerTcpTunnelTcpConnection } from './open';
+import { validatePeerTcpTunnelDestination, type PeerTcpTunnelTcpConnection } from './open';
 import {
     createDaemonPeerMediationFlowEvent,
     type DaemonPeerMediationObservabilityEmitter,
@@ -59,6 +59,7 @@ export type RegisterPeerTcpTunnelRelayTerminatorOptions = Readonly<{
     nowMs: () => number;
     resolveRelayAuthorizationTrustRoots: () => readonly PeerTcpTunnelRelayAuthorizationTrustRootV1[];
     connectTcp: (target: Readonly<{ host: string; port: number }>) => Promise<PeerTcpTunnelTcpConnection>;
+    voicePort?: number;
     resolvePreviewApplication?: (binding: LocalServicePreviewDirectBindingV1) => Promise<LocalServicePreviewResourceV1>;
     resolveProviderBrokerApplicationTarget?: (input: Readonly<{
         binding: ProviderBrokerRelayApplicationBindingV1;
@@ -480,6 +481,24 @@ export function registerPeerTcpTunnelRelayTerminator(
             emitAbort(tunnelId, 'relay_authorization_invalid');
             return;
         }
+        if (verification.payload.flowKind !== 'provider_broker' && open.destination) {
+            const reasonCode = validatePeerTcpTunnelDestination(
+                open.destination,
+                verification.payload.flowKind,
+                { preview: verification.payload.preview, voicePort: options.voicePort },
+            );
+            if (reasonCode) {
+                emitObservability({
+                    kind: 'policy.denied',
+                    tunnelId,
+                    reasonCode,
+                    routeGrantId: verification.payload.grantId,
+                    metadata: { destinationHost: open.destination.host, destinationPort: open.destination.port },
+                });
+                emitAbort(tunnelId, reasonCode);
+                return;
+            }
+        }
         if (activeTunnels.has(tunnelId) || openingTunnels.has(tunnelId)) {
             emitObservability({
                 kind: 'flow.denied',
@@ -555,18 +574,6 @@ export function registerPeerTcpTunnelRelayTerminator(
                     emitAbort(tunnelId, admission.signal.aborted ? 'relay_authorization_invalid' : 'provider_broker_application_unavailable');
                     return;
                 }
-            } else if (!open.destination || !isPeerTcpTunnelLoopbackDestinationHost(open.destination.host)) {
-                emitObservability({
-                    kind: 'policy.denied',
-                    tunnelId,
-                    reasonCode: 'destination_host_not_allowed',
-                    routeGrantId: verification.payload.grantId,
-                    metadata: open.destination
-                        ? { destinationHost: open.destination.host, destinationPort: open.destination.port }
-                        : undefined,
-                });
-                emitAbort(tunnelId, 'destination_host_not_allowed');
-                return;
             }
             grantReservation ??= grantConsumption.reserve({
                 grantId: verification.payload.grantId,
@@ -663,14 +670,13 @@ export function registerPeerTcpTunnelRelayTerminator(
                 configured: options.substreamCaps,
                 authorization: verification.payload,
             });
-            const substreamMux = verification.payload.flowKind === 'tcp_tunnel'
-                && encoding === PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2
-                && open.destination
+            const preview = verification.payload.preview;
+            const substreamMux = preview && encoding === PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2
                 ? createPeerTcpTunnelSubstreamMuxSession({
                     tunnelId,
                     destination: {
-                        host: normalizeDestinationHost(open.destination.host),
-                        port: open.destination.port,
+                        host: normalizeDestinationHost(preview.target.host),
+                        port: preview.target.port,
                     },
                     initialWindowBytes: options.initialWindowBytes ?? PEER_TCP_TUNNEL_DEFAULT_INITIAL_WINDOW_BYTES,
                     maxFrameBytes,
@@ -678,16 +684,14 @@ export function registerPeerTcpTunnelRelayTerminator(
                     maxRawPayloadBytes,
                     caps: resolvedSubstreamCaps,
                     connectTcp: async (target) => {
-                        const binding = verification.payload.preview;
-                        if (!binding) return await options.connectTcp(target);
                         let connected: PeerTcpTunnelTcpConnection | undefined;
                         try {
                             if (!options.resolvePreviewApplication) throw Object.assign(new Error('preview_target_unresolved'), { reasonCode: 'preview_target_unresolved' });
-                            await options.resolvePreviewApplication(binding);
+                            await options.resolvePreviewApplication(preview);
                             connected = await options.connectTcp(target);
                             // No request/response bytes enter the stream until identity
                             // is checked again after the asynchronous OS connect.
-                            await options.resolvePreviewApplication(binding);
+                            await options.resolvePreviewApplication(preview);
                             return connected;
                         } catch (error) {
                             await connected?.close();

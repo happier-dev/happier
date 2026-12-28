@@ -519,6 +519,7 @@ export function createDaemonMachineBootstrapRuntime(
     }),
     credentials: params.credentials,
     peerMediationApi: params.api,
+    voicePort: params.controlPort,
     ...(params.machineRoles ? { machineRoles: params.machineRoles } : {}),
     providerAccountSettings: params.providerAccountSettings,
     ...(params.providerAccountUsageStore ? { providerAccountUsageStore: params.providerAccountUsageStore } : {}),
