@@ -125,7 +125,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         { enabled: input.active && index !== null });
     // Viewport pause is independent of acquisition pause: keep receiving pushed lines above the tail.
     const [viewport, setViewport] = React.useState(() => ({ sourceKey, accountLifetime,
-        logId: index?.logId, atLatest: true, seenLines: index?.lines.length ?? 0 }));
+        logId: index?.logId, atLatest: true, seenThrough: index?.lines.at(-1)?.number ?? 0 }));
     const sameSource = viewport.sourceKey === sourceKey && viewport.accountLifetime === accountLifetime
         && viewport.logId === index?.logId;
     const atLatest = !sameSource || viewport.atLatest;
@@ -139,7 +139,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
             if (previous.sourceKey === current.sourceKey && previous.accountLifetime === current.accountLifetime
                 && previous.logId === current.index?.logId && previous.atLatest === next) return previous;
             return { sourceKey: current.sourceKey, accountLifetime: current.accountLifetime,
-                logId: current.index?.logId, atLatest: next, seenLines: current.index?.lines.length ?? 0 };
+                logId: current.index?.logId, atLatest: next, seenThrough: current.index?.lines.at(-1)?.number ?? 0 };
         });
     }, []);
     const clearContext = React.useCallback(() => {
@@ -197,7 +197,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         clear: contextWindow ? clearContext : null,
     } : null;
     const navigation = { atLatest, following: atLatest && follow && followable,
-        newLineCount: atLatest ? 0 : Math.max(0, (index?.lines.length ?? 0) - viewport.seenLines),
+        newLineCount: atLatest ? 0 : Math.max(0, (index?.lines.at(-1)?.number ?? 0) - viewport.seenThrough),
         jumpTarget: index?.lines.at(-1) ?? null, contextTarget, contextWindow,
         setAtLatest, jumpToLatest, showContext };
     useCurrentUiContextLocalCommands(input.active && viewer?.available ? [

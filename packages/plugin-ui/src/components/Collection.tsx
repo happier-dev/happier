@@ -972,6 +972,7 @@ type CollectionStage<Item> = Readonly<{
    * take two lines and rows size to them. Beside a detail rows keep the exact height the travel plans with.
    */
   wrapTitles: boolean;
+  growTableRows: boolean;
   discloseDetail?: (item: Item) => boolean;
   /**
    * A resting list on a narrow stage (a phone): a row's wrapping accessory (`accessoryWraps`) moves under its title,
@@ -1731,6 +1732,7 @@ export function CollectionCellText(props: Readonly<{
 function TableCells<Item>(props: Readonly<{
   item: Item | null;
   height: number;
+  grow?: boolean;
   textStyle: HappierPortableStyle;
   /** Draw the title (the resting table) or leave its place empty (the fading overlay above a list row). */
   withTitle: boolean;
@@ -1756,7 +1758,7 @@ function TableCells<Item>(props: Readonly<{
   // control (a stale row, a source with no workflow) still says what it is.
   const leadingControl = item !== null && props.withTitle ? anatomy.leadingControl?.(item) ?? null : null;
   return (
-    <View pointerEvents={layer?.content} style={[tableRowContentStyle, { height: props.height }]}>
+    <View pointerEvents={layer?.content} style={[tableRowContentStyle, props.grow ? { minHeight: props.height } : { height: props.height }]}>
       {props.leading === undefined || props.leading === null ? null : (
         <View pointerEvents={layer?.control} style={[treeLeadingStyle, { width: props.leading.width }]}>{props.leading.content}</View>
       )}
@@ -2458,7 +2460,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   }), [branchOpen, node]);
   const cursorColumn = useHappierCollectionCellCursorColumn(itemKey);
   const rowContents = geometry === 'table' ? (
-    <TableCells item={item} itemKey={itemKey} height={height} textStyle={metrics.tableTextStyle} withTitle anatomy={anatomy} leading={leading}
+    <TableCells item={item} itemKey={itemKey} height={height} grow={stage.growTableRows} textStyle={metrics.tableTextStyle} withTitle anatomy={anatomy} leading={leading}
       cursorColumn={cursorColumn} onColumnFocus={stage.onColumnFocus} />
   ) : (
     <View pointerEvents={anatomy.bylineHasControls || listDisclosure ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>
@@ -3127,6 +3129,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   const cards = presentation === 'board' || presentation === 'grid';
   // A data grid keeps its columns beside an open detail (lab dbBrowse fk): its rows never become list rows there.
   const gridScroll = anatomy.columnsOverflow === 'scroll' && presentation === 'table';
+  // A standalone page grid can keep multiline controls in the row's normal flow.
+  const growTableRows = gridScroll && props.scroll === 'page' && detail === 'none';
   const gridBesideDetail = gridScroll && (composition === 'split' || (composition === 'list' && pane && openKey !== null));
   const rowGeometry: 'table' | 'list' = transition?.kind === 'travel' || (composition !== 'table' && !gridBesideDetail) ? 'list' : 'table';
   const layoutMode = resolveHappierCollectionLayoutState(geometry).mode;
@@ -3579,6 +3583,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     toggleExpanded: model.actions.toggleExpanded,
     tree: treeStage,
     wrapTitles,
+    growTableRows,
     discloseDetail,
     narrowRows,
     listColumns,
@@ -3603,7 +3608,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, listHasLeading, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, discloseDetail, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
+  }), [anatomy, rowRole, listHasLeading, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, growTableRows, discloseDetail, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, restingTextInsetPx, restingStyles, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, measuredAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
