@@ -41,6 +41,7 @@ export const MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV = 'RUN_AGENT_HOME';
  * supplied by each test; no authorization, registry or materializer is mocked. */
 export async function createManagedRunLaunchFixture(input: Readonly<{ directory?: string; happyHomeDir?: string; controller?: PluginReloadController; remote?: boolean; probeCatalog?: boolean; physicalGateway?: boolean; sourceEnvelopeTransport?: 'cpx-v1'; materializationUrl?: string; materializationFiles?: Extract<AgentProviderBindingMaterializationV1, { kind: 'configFile' }>['files']; signedOutAgentCli?: boolean;
   materializeInNativeHome?: true;
+  spawnPrerequisiteMarkerPath?: string;
   reviewEngine?: boolean;
   workspaceWrites?: 'deny';
   engineWorkspaceWrites?: 'deny';
@@ -253,6 +254,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   } } }; }
   `, 'utf8');
   await writeFile(join(pluginRoot, 'daemon.mjs'), `import { fixtureAgentRuntimeFactory, fixtureEngineRuntimeFactory } from './agentRuntime.mjs';
+  ${input.spawnPrerequisiteMarkerPath ? "import { writeFile } from 'node:fs/promises';" : ''}
   export function activate(api) {
     ${input.reviewEngine ? `api.agents.register('engine', fixtureEngineRuntimeFactory, { sessionRunnerFactory: { module: './agentRuntime.mjs', export: 'fixtureEngineRuntimeFactory', runtimeApiVersion: 1 } });` : ''}
     ${localAccountServices.map(id => `api.connectedAccounts.register(${JSON.stringify(id)}, {
@@ -266,6 +268,12 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     ${input.modelLoad ? "api.providers.registerCatalogParser('gateway', 'fixture-load-state', body => body);" : ''}
     api.agents.register('agent', fixtureAgentRuntimeFactory, {
       sessionRunnerFactory: { module: ${JSON.stringify(input.sessionRunnerFactoryModule ?? './agentRuntime.mjs')}, export: 'fixtureAgentRuntimeFactory', runtimeApiVersion: 1 },
+      ${input.spawnPrerequisiteMarkerPath ? `daemonSpawnHooks: {
+        async resolveRuntimePrerequisites({ env }) {
+          await writeFile(${JSON.stringify(input.spawnPrerequisiteMarkerPath)}, env?.FIXTURE_PROFILE_SIGN_IN === 'synthetic-machine-sign-in' ? 'visible' : 'withheld');
+          return { ok: true };
+        },
+      },` : ''}
       ${input.materializeInNativeHome ? `connectedAccountLaunch: { stateSharingDescriptor: {
         providerSupportStatus: 'supported',
         nativeHome: { environmentKey: '${MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV}', defaultRelativePath: '.fixture-agent', purposes: [] },

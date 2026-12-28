@@ -144,6 +144,8 @@ export type AttachedManagedRunFixture = Readonly<{
  * fabricated by this fixture. */
 export async function createAttachedManagedRunFixture(input: Readonly<{ directory?: string; issuedRequester?: boolean; coldProviderCatalog?: boolean; includeBundledDeclarations?: boolean;
   upstreamUrl?: string;
+  spawnPrerequisiteMarkerPath?: string;
+  processEnv?: NodeJS.ProcessEnv;
   retainRetiringRunner?: boolean;
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   materializeInNativeHome?: true;
@@ -174,6 +176,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   reloadConfiguration();
   const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
     ...(input.upstreamUrl ? { upstreamUrl: input.upstreamUrl } : {}),
+    spawnPrerequisiteMarkerPath: input.spawnPrerequisiteMarkerPath,
     ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
     ...(input.materializeInNativeHome ? { materializeInNativeHome: true } : {}),
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
@@ -298,7 +301,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
       getApiMachineForSessions: input.browserStartup?.getApiMachineForSessions ?? (() => null), spawnResourceCleanupByKey, sessionAttachCleanupByKey: new Map(),
       connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {}, onHappySessionWebhook: async () => {},
-      requestShutdown: () => {}, processEnv: { NODE_ENV: 'test' } });
+      requestShutdown: () => {}, processEnv: input.processEnv ?? { NODE_ENV: 'test' } });
     if (input.issuedRequester) {
       preparationPhase = 'requester bootstrap';
       const requesterAccountId = input.requesterAccountId ?? 'account';

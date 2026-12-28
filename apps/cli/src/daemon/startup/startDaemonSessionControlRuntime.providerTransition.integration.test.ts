@@ -1,5 +1,6 @@
-import { access, readdir } from 'node:fs/promises';
+import { access, mkdtemp, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { expect, it } from 'vitest';
 import { DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { projectSelectedProviderConnectionV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
@@ -19,11 +20,19 @@ const modelId = 'selected-model';
 const replacementModelId = 'replacement-model';
 const providerKey = 'synthetic-requester-provider-key';
 
-/** An isolated requester Account (not the Machine's custodian) with its own Provider connection and key. */
-async function createRequesterProviderFixture({ catalog = 'manual', ...options }: Readonly<{ materializeInNativeHome?: true; requesterEncryption?: 'e2ee'; catalog?: 'manual' | 'probe' }> = {}) {
+async function createRequesterProviderFixture({
+  catalog = 'manual', requesterAccountId = 'session-requester', ...options
+}: Readonly<{
+  materializeInNativeHome?: true;
+  requesterEncryption?: 'e2ee';
+  catalog?: 'manual' | 'probe';
+  requesterAccountId?: string;
+  directory?: string;
+  spawnPrerequisiteMarkerPath?: string;
+  processEnv?: NodeJS.ProcessEnv;
+}> = {}) {
   let selected: SelectedProviderConnectionV1 | null = null;
   const endpointUrl = 'https://1.1.1.1/v1';
-  const requesterAccountId = 'session-requester';
   const resourceId = 'requester-provider-key';
   const ref = formatSharedSavedSecretRefV1(resourceId);
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId, ...options,
@@ -90,6 +99,34 @@ async function createRequesterProviderFixture({ catalog = 'manual', ...options }
   };
   return { fixture, transport, send, lent };
 }
+
+it.each([
+  { requesterAccountId: 'account', visibility: 'visible' },
+  { requesterAccountId: 'session-requester', visibility: 'withheld' },
+])('passes the admitted native sign-in scope to a Provider switch for $requesterAccountId', { timeout: 60_000 }, async ({ requesterAccountId, visibility }) => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-provider-transition-'));
+  const marker = join(directory, 'spawn-prerequisite');
+  const { fixture, transport, send } = await createRequesterProviderFixture({
+    requesterAccountId, directory, spawnPrerequisiteMarkerPath: marker,
+    processEnv: { NODE_ENV: 'test', FIXTURE_MACHINE_SIGN_IN: 'synthetic-machine-sign-in' },
+  });
+  const spawnOptions = fixture.tracked.spawnOptions;
+  try {
+    if (!spawnOptions) throw new Error('Expected the running Session launch options');
+    fixture.tracked.spawnOptions = {
+      ...spawnOptions,
+      environmentVariables: { FIXTURE_PROFILE_SIGN_IN: '${FIXTURE_MACHINE_SIGN_IN}' },
+    };
+    await expect(send({
+      kind: 'plugin_services.prepare_v1', requestId: 'prepare-sign-in', invocationId: 'replacement',
+      providerTransition: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId },
+    })).resolves.toMatchObject({ providerTransition: { handoff: { sessionBindingMetadata: { connectionId } } } });
+    await expect(readFile(marker, 'utf8')).resolves.toBe(visibility);
+  } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
 
 it('prepares an external Provider for an admitted native Session using its requester Account and retires it on close', { timeout: 60_000 }, async () => {
   const { fixture, transport, send } = await createRequesterProviderFixture();

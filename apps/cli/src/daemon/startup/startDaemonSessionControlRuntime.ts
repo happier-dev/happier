@@ -8310,6 +8310,7 @@ export async function startDaemonSessionControlRuntime(
             async release() {},
           },
           launchResourceScope, signal, memberLaunch, isolatedNativeHomeSourceRoot,
+          allowNativeAccountCredentials: requester?.bootstrap.allowNativeAccountCredentials,
           processEnv: params.processEnv ?? process.env,
           readAccountSettingsSnapshot,
           ...(requester ? { providerRuntimeHomeDir: requester.activeServerDir, savedSecretOperationContext } : {}),
