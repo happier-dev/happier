@@ -1,6 +1,10 @@
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
+import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+
+import { normalizePathForComparison } from './pathShape.js';
+
 export function resolveHomeDirFromEnvironment(
   processEnv: Readonly<Record<string, string | undefined>> = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -38,4 +42,21 @@ export function expandHomeDirPath(
     return `${home}${home.endsWith(api.sep) ? '' : api.sep}${relativePathSegments.join(api.sep)}`;
   }
   return value;
+}
+
+/** Windows stable setup persists its default home for every new terminal. */
+export function readHappierHomeDirOverride(
+  processEnv: Readonly<Record<string, string | undefined>>,
+  ring: PublicReleaseRingId,
+): string {
+  const override = processEnv.HAPPIER_HOME_DIR?.trim() ?? '';
+  if (!override || process.platform !== 'win32' || ring !== 'alpha') return override;
+
+  const stableDefault = win32.join(
+    resolveHomeDirFromEnvironment(processEnv),
+    getReleaseRingCatalogEntry('stable').defaultHomeDirName ?? '.happier',
+  );
+  return normalizePathForComparison(expandHomeDirPath(override, processEnv)) === normalizePathForComparison(stableDefault)
+    ? ''
+    : override;
 }

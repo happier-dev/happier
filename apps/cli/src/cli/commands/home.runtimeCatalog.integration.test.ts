@@ -24,8 +24,6 @@ import {
   cleanupPersonalHomeRelocationUpload,
   PersonalHomeRelocationTransferCleanupError,
 } from '@happier-dev/cli-common/firstPartyRuntime';
-import { reloadConfiguration } from '@/configuration';
-import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { captureConsoleText, captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 import { handleHomeCliCommand, handleHomeCommand, type HomeCommandDeps } from './home';
@@ -311,20 +309,6 @@ describe('handleHomeCommand', () => {
     expect(text).toContain('Work Accounts (https://accounts.example.test)');
     expect(createPersonalHome).toHaveBeenCalledOnce();
     expect(promptInput).not.toHaveBeenCalled();
-  });
-
-  it('refuses an alpha CLI before it prepares a Home', async () => {
-    const env = createEnvKeyScope(['HAPPIER_PUBLIC_RELEASE_CHANNEL']);
-    env.patch({ HAPPIER_PUBLIC_RELEASE_CHANNEL: 'alpha' });
-    reloadConfiguration();
-    try {
-      // The refusal comes before the real default deps can install anything.
-      await expect(handleHomeCommand(['create', '--json'])).rejects.toMatchObject({ code: 'unsupported' });
-      await expect(handleHomeCommand(['create', '--json', '--channel', 'alpha'])).rejects.toMatchObject({ code: 'unsupported' });
-    } finally {
-      env.restore();
-      reloadConfiguration();
-    }
   });
 
   it('leaves it to the linking step when no sign-in service answers before creation', async () => {
@@ -685,7 +669,11 @@ describe('handleHomeCommand', () => {
     expect(start).not.toHaveBeenCalled();
   });
 
-  it('uses the current CLI release ring when --channel is omitted', async () => {
+  it.each([
+    { currentChannel: 'dev', args: [], expectedChannel: 'dev' },
+    { currentChannel: 'alpha', args: [], expectedChannel: 'alpha' },
+    { currentChannel: 'stable', args: ['--channel', 'alpha'], expectedChannel: 'alpha' },
+  ] as const)('creates a Home on $expectedChannel from $currentChannel with $args', async ({ currentChannel, args, expectedChannel }) => {
     const controller = new AbortController();
     const createPersonalHome = vi.fn(async () => ({
       profileId: 'personal-home',
@@ -696,14 +684,14 @@ describe('handleHomeCommand', () => {
     const { deps } = createDeps([], {
       createPersonalHome,
       reconcileCreatedHome: async () => undefined,
-      resolveDefaultChannel: () => 'dev',
+      resolveDefaultChannel: () => currentChannel,
       isInteractiveTerminal: () => false,
     });
 
-    await handleHomeCommand(['create', '--yes'], deps, controller.signal);
+    await handleHomeCommand(['create', '--yes', ...args], deps, controller.signal);
 
     expect(createPersonalHome).toHaveBeenCalledWith(
-      { channel: 'dev', mode: 'user' },
+      { channel: expectedChannel, mode: 'user' },
       { allowErasedRuntimeRecreate: true, signal: controller.signal },
     );
   });

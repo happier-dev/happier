@@ -7,6 +7,7 @@ import {
   joinPathForPathShape,
   resolvePathForPathShape,
 } from '../path/pathShape.js';
+import { readHappierHomeDirOverride } from '../path/homeDirPath.js';
 
 function resolveConfiguredHomeOverride(rawOverride: string, processEnv: Readonly<Record<string, string | undefined>>): string {
   const override = rawOverride.trim();
@@ -33,7 +34,7 @@ export function resolveHappyHomeDirFromEnvironment(
   processEnv: Readonly<Record<string, string | undefined>> = process.env,
   ring: PublicReleaseRingId = 'stable',
 ): string {
-  const override = typeof processEnv.HAPPIER_HOME_DIR === 'string' ? processEnv.HAPPIER_HOME_DIR.trim() : '';
+  const override = readHappierHomeDirOverride(processEnv, ring);
   if (override) {
     return resolveConfiguredHomeOverride(override, processEnv);
   }

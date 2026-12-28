@@ -4,7 +4,7 @@ import { isAbsolute, join, resolve as resolvePath } from 'node:path';
 
 import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
-import { expandHomeDirPath } from '@happier-dev/cli-common/path/homeDirPath';
+import { expandHomeDirPath, readHappierHomeDirOverride } from '@happier-dev/cli-common/path/homeDirPath';
 
 function isWindowsShapedAbsolutePath(pathLike: string): boolean {
   const value = String(pathLike ?? '').trim();
@@ -19,11 +19,11 @@ export function resolveCliHappyHomeDir(
   env: NodeJS.ProcessEnv,
   ring?: PublicReleaseRingId,
 ): string {
-  const override = typeof env.HAPPIER_HOME_DIR === 'string' ? env.HAPPIER_HOME_DIR.trim() : '';
+  const releaseRing = ring ?? resolveManagedCliReleaseChannelSync({ processEnv: env, argv: process.argv }).ringId;
+  const override = readHappierHomeDirOverride(env, releaseRing);
   if (!override) {
     const sudoInvokerHomeDir = resolveSudoInvokerHomeDir(env);
     const baseHomeDir = sudoInvokerHomeDir ?? expandHomeDirPath('~', env);
-    const releaseRing = ring ?? resolveManagedCliReleaseChannelSync({ processEnv: env, argv: process.argv }).ringId;
     return join(baseHomeDir, getReleaseRingCatalogEntry(releaseRing).defaultHomeDirName ?? '.happier');
   }
   const expandedOverride = expandHomeDirPath(override, env);
@@ -37,7 +37,7 @@ export function resolveCliHappyHomeDirForLightweightRead(
   env: NodeJS.ProcessEnv,
   ring: PublicReleaseRingId,
 ): string | null {
-  const override = env.HAPPIER_HOME_DIR?.trim();
+  const override = readHappierHomeDirOverride(env, ring);
   if (override) {
     if (!isAbsolute(override)) return null;
   } else if (process.getuid?.() === 0 && (env.SUDO_USER?.trim() || env.SUDO_UID?.trim())) {

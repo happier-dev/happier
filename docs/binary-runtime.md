@@ -865,6 +865,13 @@ The binary install directory can remain separate from an explicit data home.
 On Windows, `HAPPIER_NO_PATH_UPDATE` skips PATH changes only, not state-home persistence.
 This does not copy or migrate credentials from a previous data home.
 
+Alpha defaults to its own install and state home, `~/.happier-alpha` on POSIX
+and `%USERPROFILE%\.happier-alpha` on Windows. The shell installer, SSH setup,
+Desktop setup, and the CLI updater use this same layout. Alpha exposes
+`halpha` and leaves the default `happier` command and user-wide state-home
+setting in place. On Windows, alpha treats the stock stable user-wide
+`HAPPIER_HOME_DIR` as part of the stable installation.
+
 ## Desktop component cleanup
 
 - **Desktop cleanup is implemented in development source, not yet released.** Machine settings ›

@@ -50,6 +50,22 @@ describe('resolveHappyHomeDirFromEnvironment', () => {
     });
   });
 
+  it('keeps alpha separate from the stock stable home inherited by Windows terminals', () => {
+    withPlatform('win32', () => {
+      const env = {
+        HAPPIER_HOME_DIR: 'c:/users/tester/.HAPPIER/',
+        USERPROFILE: 'C:\\Users\\tester',
+      };
+      expect(resolveHappyHomeDirFromEnvironment(env, 'stable')).toBe(env.HAPPIER_HOME_DIR);
+      expect(resolveHappyHomeDirFromEnvironment(env, 'publicdev')).toBe(env.HAPPIER_HOME_DIR);
+      expect(resolveHappyHomeDirFromEnvironment(env, 'alpha')).toBe('C:\\Users\\tester\\.happier-alpha');
+      expect(resolveHappyHomeDirFromEnvironment({
+        ...env,
+        HAPPIER_HOME_DIR: 'C:\\Users\\tester\\.happier-alpha-local',
+      }, 'alpha')).toBe('C:\\Users\\tester\\.happier-alpha-local');
+    });
+  });
+
   it('rejects Windows-shaped absolute overrides on non-Windows hosts', () => {
     withPlatform('darwin', () => {
       expect(() => resolveHappyHomeDirFromEnvironment({

@@ -64,6 +64,7 @@ import { resolveLinuxSystemUserPaths } from './resolveLinuxSystemUserPaths';
 import { getReleaseRingCatalogEntry, getReleaseRingPublicLabel, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { resolveDaemonServiceNamespace } from '@happier-dev/cli-common/service';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
+import { readHappierHomeDirOverride } from '@happier-dev/cli-common/path/homeDirPath';
 import {
   DAEMON_SERVICE_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS,
   resolveManagedCliReleaseChannelSync,
@@ -1074,9 +1075,10 @@ export function resolveDaemonServiceCliRuntimeFromEnv(options: Readonly<{
         runtimeTarget.nodePath,
       ],
     }).ringId;
+  const homeDirOverride = readHappierHomeDirOverride(processEnv, channel);
   const happierHomeDir = channel === 'alpha'
-    ? explicitHappierHomeDir || (processEnv.HAPPIER_HOME_DIR?.trim()
-      ? expandHomeDirPath(processEnv.HAPPIER_HOME_DIR, processEnv)
+    ? explicitHappierHomeDir || (homeDirOverride
+      ? expandHomeDirPath(homeDirOverride, processEnv)
       : join(userHomeDir, getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier'))
     : systemUserPaths?.happierHomeDir
       || explicitHappierHomeDir

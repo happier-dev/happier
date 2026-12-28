@@ -29,9 +29,9 @@ export function resolveFirstPartyInstallHomeDir(
   ring: PublicReleaseRingId = 'stable',
 ): string {
   const override = processEnv[FIRST_PARTY_INSTALL_HOME_ENV_KEY]?.trim();
-  return resolveHappyHomeDirFromEnvironment(override
-    ? { ...processEnv, HAPPIER_HOME_DIR: override }
-    : processEnv, ring);
+  return override
+    ? resolveHappyHomeDirFromEnvironment({ ...processEnv, HAPPIER_HOME_DIR: override })
+    : resolveHappyHomeDirFromEnvironment(processEnv, ring);
 }
 
 export function resolveFirstPartyInstallLayout(params: Readonly<{
