@@ -8,7 +8,6 @@ import { useSiteData } from '../i18n/siteData';
 import { Island } from '../islands';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { R11Layout } from '../r11/components/R11Layout';
-import { CATALOG } from '../r11/data/cloudPlans';
 
 const CIPHER_SAMPLE = 'hQx2Vb9k4Tn1Rm7c…';
 const PLAIN_SAMPLE = 'push the hotfix branch';
@@ -469,7 +468,7 @@ export function R11SecurityPage() {
                             </p>
                             <p>
                                 <b>Who can read the content.</b> The computer that runs your agent can read what you send it for that work.
-                                Hosted services you turn on can process the data they receive, including {CATALOG.hostedVoiceAvailable ? 'Happier Voice and ' : ''}Always-On inbound payloads.
+                                Hosted services you turn on can process the data they receive, including Happier Voice and Always-On inbound payloads.
                             </p>
                         </div>
                     </div>

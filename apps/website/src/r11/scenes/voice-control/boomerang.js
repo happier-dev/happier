@@ -8,23 +8,23 @@ import { keys, person, voice, paintVoice } from '../voice/parts.js';
 const tree = (x, h, hue) => `<g transform="translate(${x} ${h})"><path d="M-5 0h10v46h-10z" fill="#6b4a33"/><path d="M-34 6q-8-30 14-38 6-26 30-16 28 0 24 28 14 22-12 28z" fill="${hue}"/></g>`;
 const HOUSE = `<svg viewBox="0 0 300 220" aria-hidden="true"><path d="M30 96h200v124H30z" fill="#f7ecd9"/><path d="M12 102L130 20l118 82-9 13L130 40 21 115z" fill="#a8432f"/><path d="M182 44V18h22v42z" fill="#a8432f"/><rect x="52" y="122" width="78" height="56" rx="4" fill="var(--pane)"/><path d="M91 122v56M52 150h78" stroke="#fff" stroke-width="5"/><path d="M160 220v-82h46v82z" fill="#7a4c33"/><circle cx="198" cy="180" r="3" fill="#f3c04b"/></svg>`;
 /** Where it can go. `far` is how far across the page: the building stands where it turns round. */
-const all = (hosted) => [
+const places = [
   { name: 'Your own computer', far: 0.33, say: 'Speech and model run at home. Your words and your screen never leave your machines.' },
   { name: 'Your subscription', far: 0.6, marks: ['claude', 'codex'], say: 'Claude Code, Codex or another agent does the thinking, on the plan you already have.' },
   { name: 'Your own key', far: 0.86, marks: ['openai', 'grok', 'elevenlabs'], say: 'It goes straight to the provider whose key you put in.' },
-  ...(hosted ? [{ name: 'Happier Voice', far: 0.74, voice: true, say: 'Happier runs all of it for you. No key to paste, no other account to make.' }] : []),
+  { name: 'Happier Voice', far: 0.74, voice: true, say: 'Happier runs all of it for you. No key to paste, no other account to make.' },
 ];
 const T = { throw: 0.25, fly: 2.7, end: 6.6 };
 
-export const html = ({ hosted }) => { const places = all(hosted); return `<div class="vbo"><svg class="vbo__hills" viewBox="0 0 1600 260" preserveAspectRatio="none" aria-hidden="true"><path d="M0 120Q200 40 420 110T860 90t420 20 320-30v170H0z" fill="var(--hill)"/><path d="M0 190q300-60 640-20t960-20v110H0z" fill="var(--lawn)"/></svg>
-  <svg class="vbo__trees" viewBox="0 0 1600 200" preserveAspectRatio="xMidYMax slice" aria-hidden="true">${tree(700, 118, '#c8622d')}${hosted ? '' : tree(1120, 96, '#e0a03a') + tree(1190, 122, '#b5432f')}${tree(1530, 112, '#e0a03a')}</svg>
+export const html = () => `<div class="vbo"><svg class="vbo__hills" viewBox="0 0 1600 260" preserveAspectRatio="none" aria-hidden="true"><path d="M0 120Q200 40 420 110T860 90t420 20 320-30v170H0z" fill="var(--hill)"/><path d="M0 190q300-60 640-20t960-20v110H0z" fill="var(--lawn)"/></svg>
+  <svg class="vbo__trees" viewBox="0 0 1600 200" preserveAspectRatio="xMidYMax slice" aria-hidden="true">${tree(700, 118, '#c8622d')}${tree(1530, 112, '#e0a03a')}</svg>
   <div class="vbo__house" aria-hidden="true">${HOUSE}${person('#33547f')}</div><i class="vbo__fence" aria-hidden="true"></i>
   ${places.slice(1).map((p) => `<div class="vbo__place" style="--x:${p.far * 100}%"><span>${p.voice ? voice(34) : p.marks.map((id) => `<i class="mk mk--${id}">${logo(id, 28)}</i>`).join('')}</span><b>${p.name}</b></div>`).join('')}
   <canvas aria-hidden="true"></canvas><p class="vbo__a" aria-hidden="true">It’s the blue one.</p></div>
-  ${keys('Who runs it', places.map((p) => p.name))}<p class="vbo__n ed-reserve"><span aria-live="polite">${places[0].say}</span>${reserveHTML(places.map((p) => p.say))}</p>`; };
+  ${keys('Who runs it', places.map((p) => p.name))}<p class="vbo__n ed-reserve"><span aria-live="polite">${places[0].say}</span>${reserveHTML(places.map((p) => p.say))}</p>`;
 
 export function mount(host) {
-  const el = host.querySelector('.vbo'), canvas = el.querySelector(':scope > canvas'), asks = [...host.querySelectorAll('.v-keys button')], places = all(asks.length > 3), spots = [...el.querySelectorAll('.vbo__place')], answer = el.querySelector('.vbo__a'), note = host.querySelector('.vbo__n span'), hand = el.querySelector('.v-person');
+  const el = host.querySelector('.vbo'), canvas = el.querySelector(':scope > canvas'), asks = [...host.querySelectorAll('.v-keys button')], spots = [...el.querySelectorAll('.vbo__place')], answer = el.querySelector('.vbo__a'), note = host.querySelector('.vbo__n span'), hand = el.querySelector('.v-person');
   let W, H, trail, on = 0, start = 0, now = 0; paintVoice(el);
   const go = (i) => { on = i; start = now; press(asks, i); set(note, places[i].say); spots.forEach((s, k) => s.toggleAttribute('data-on', k === i - 1)); };
   const scene = {

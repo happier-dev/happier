@@ -237,7 +237,7 @@ export function renderPlans(
 
     /* ── Questions ── */
     const FAQ: ReadonlyArray<readonly [string, string]> = [
-        [esc(copy.whatIsFreeAndWhat), esc(substitute(CATALOG.hostedVoiceAvailable ? copy.happierDoesNotSellPermission : copy.happierDoesNotSellPermissionWithoutVoice, { teamSeats: teamSeatCopy }))],
+        [esc(copy.whatIsFreeAndWhat), esc(substitute(copy.happierDoesNotSellPermission, { teamSeats: teamSeatCopy }))],
         [esc(copy.whatHappensWhenIReach), `${esc(copy.meteredFeaturesStopAtYour)} ${esc(copy.concurrentLimit)}${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer || PUBLISHED_ADD_ONS.extraServerMonitors || CATALOG.addOns.backupVault.length > 0 ? ' ' + esc(copy.availableAddOnsAreSeparate.trim()) : ''}`],
         [esc(copy.whatDoesTheSupporterPack), esc(copy.theSupporterPackIsA)],
         [esc(substitute(copy.whatHappensWhenASession, { retention: retention(free.sessionRetentionDays) })), esc(copy.theAppShowsEligibleSessions)],
@@ -266,7 +266,7 @@ export function renderPlans(
     return `
   <div class="wrap plainhero plainhero--center" data-sky="dawn" data-quiet>
     <h1>${esc(copy.allTheSoftwareFree)} <span class="soft">${esc(copy.payOnlyForWhatWe)}</span></h1>
-    <p class="lede">${esc(substitute(CATALOG.hostedVoiceAvailable ? copy.setYourOwnLimitsOn : copy.setYourOwnLimitsOnWithoutVoice, { teamSeats: teamSeatCopy }))}</p>
+    <p class="lede">${esc(substitute(copy.setYourOwnLimitsOn, { teamSeats: teamSeatCopy }))}</p>
     <p class="lede plainhero__note"><span>${esc(copy.mitLicensedWithNoLock)}</span> <span>${esc(copy.builtInSwitzerlandHappierCloud)}</span></p>
   </div>
 
@@ -295,7 +295,7 @@ export function renderPlans(
       <ul class="cloudfoot">
         <li>${GAUGE}<span>${esc(copy.meteredFeaturesStopAtYour)}</span></li>
         <li data-plans-capacity-note>${GAUGE}<span>${esc(copy.duringTheBetaAPaid)}</span></li>
-        <li>${LOCK}<span>${esc(CATALOG.hostedVoiceAvailable ? copy.endToEndEncryptedBy : copy.endToEndEncryptedByWithoutVoice)}</span></li>
+        <li>${LOCK}<span>${esc(copy.endToEndEncryptedBy)}</span></li>
       </ul>
     </div>
 

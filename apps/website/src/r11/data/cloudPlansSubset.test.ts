@@ -31,14 +31,15 @@ it('keeps only Free when no paid plan is published', async () => {
   expect([...HTML.matchAll(/data-plan-col="([^"]+)"/g)].map(([, id]) => id)).toEqual(['free']);
 });
 
-it.each([false, true])('shows the same ladder with catalog Voice gated by production availability (%s)', async (voiceLive) => {
+it.each([false, true])('shows the catalog’s Voice minutes on the plan ladder, whether or not the production Home runs Voice today (%s)', async (voiceLive) => {
   const plus = catalog.config.plans.find(plan => plan.id === 'plus')!;
   const pro = catalog.config.plans.find(plan => plan.id === 'pro')!;
   const limits = { ...plus.limits, voiceMinutesPerMonth: 20, voiceConcurrentSessions: 1, includedServerMonitors: 5 };
   const plans = catalog.config.plans.map(plan => plan.id === 'plus' ? { ...plan, limits } : plan);
   vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { ...catalog.config, baseLimits: catalog.free.limits, plans,
-    teams: { ...catalog.config.teams, limits: pro.limits },
+    teams: { ...catalog.config.teams, limits: pro.limits }, addOns: { voicePack: catalog.addOns.voicePack },
     voiceFeatures: { voice: { happierVoice: { enabled: voiceLive } } } });
+  vi.resetModules();
   const { HTML } = await import('../pages/html/plans');
   const columns = [...HTML.matchAll(/data-plan-col="([^"]+)"[^>]*>([\s\S]*?)<\/article>/g)];
   expect(columns.map(([, id]) => id)).toEqual(['free', 'plus', 'pro', 'team']);
@@ -46,14 +47,15 @@ it.each([false, true])('shows the same ladder with catalog Voice gated by produc
   expect(plusColumn).toMatch(/data-fact="monitors"[^>]*><dt>[^<]+<\/dt><dd>5<\/dd>/);
   for (const paid of ['plus', 'pro', 'team']) {
     const column = columns.find(([, id]) => id === paid)?.[2];
-    expect(/\d+ voice minutes/.test(column!)).toBe(voiceLive);
-    expect(/Voice sessions at once<\/dt><dd>1<\/dd>/.test(column!)).toBe(voiceLive);
+    expect(column).toMatch(/\d+ voice minutes/);
+    expect(column).toMatch(/Voice sessions at once<\/dt><dd>1<\/dd>/);
   }
   const page = HTML.replace(/<[^>]+>/g, '');
-  expect(/happier voice|voice sessions/i.test(page)).toBe(voiceLive);
-  expect(page.includes('hosted product analytics and Happier Voice')).toBe(voiceLive);
-  expect(page.includes('Happier Voice and Always-On process')).toBe(voiceLive);
-  expect(page.includes('Your plan includes voice minutes')).toBe(voiceLive);
+  expect(page).toContain('hosted product analytics and Happier Voice');
+  expect(page).toContain('Happier Voice and Always-On process');
+  expect(page).toContain('Your plan includes voice minutes');
+  // A pack is a purchase: it needs both the published price and a Home that runs Voice.
+  expect(HTML.includes('data-addon="voice-pack"')).toBe(voiceLive);
 });
 
 it('omits voice pack copy when Pro is published without add-ons', async () => {
