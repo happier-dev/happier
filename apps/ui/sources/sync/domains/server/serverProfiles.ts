@@ -2527,8 +2527,11 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
         && normalizeUrl(params.serverUrl) === profile.serverUrl
         && profile.serverUrl !== descriptor.canonicalServerUrl
         && (!isPrivateHttpHomeApplicationUrl(profile.serverUrl) || previouslyChosePrivateHttpHomeAddress(profile));
+    // The Home just answered at this computer's own address, however that address was first opened.
+    const answeredOnThisComputer = !profile.homeConnectionDescriptor && !selection && !params.reachedDirectly
+        && !announcesAnotherAddress && normalizeUrl(params.serverUrl) === profile.serverUrl && isLoopbackServerUrl(profile.serverUrl);
     const addressInUse = followsNewOrigin ? announcedOrigin
-        : retainEnteredAddress ? profile.serverUrl : announcesAnotherAddress ? keptAddress : null;
+        : retainEnteredAddress || answeredOnThisComputer ? profile.serverUrl : announcesAnotherAddress ? keptAddress : null;
     const updated = adoptHomeProfileWithOptionsUnlocked({
         descriptor,
         source: profile.source ?? 'manual',
@@ -2540,7 +2543,7 @@ function reconcileServerProfileHomeConnectionDescriptorUnlocked(
                 serverIdentityId: observedIdentity,
                 enteredUrl: addressInUse,
                 canonicalServerUrl: descriptor.canonicalServerUrl,
-                useCanonical: false,
+                useCanonical: answeredOnThisComputer,
             },
         } : {}),
     }, { cacheObservedDescriptor: true });

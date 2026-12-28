@@ -108,14 +108,14 @@ describe('serverProfiles adoption authority', () => {
         })).toBe(descriptor.canonicalServerUrl);
     });
 
-    it('keeps the address used on this computer when its Home only declares a private connection', async () => {
+    it.each(['manual', 'url'] as const)('keeps the address used on this computer when its Home only declares a private connection (%s)', async (source) => {
         const descriptor = {
             ...privateHome, canonicalServerUrl: 'http://127.0.0.1:3005',
             endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
         };
         const target = { canonicalServerUrl: descriptor.canonicalServerUrl, serverIdentityId: descriptor.homeServerIdentityId };
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
-        await profiles.upsertServerProfile({ serverUrl: descriptor.canonicalServerUrl, source: 'manual' });
+        await profiles.upsertServerProfile({ serverUrl: descriptor.canonicalServerUrl, source });
         await profiles.setServerProfileIdentityForUrl(descriptor.canonicalServerUrl, descriptor.homeServerIdentityId);
         expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({
             descriptor, serverUrl: descriptor.canonicalServerUrl, observedServerIdentityId: descriptor.homeServerIdentityId,
