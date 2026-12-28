@@ -10379,6 +10379,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             useDefaultModeHint: '使用此代理的預設模式。',
             startIn: ({ name }: { name: string }) => `開始於：${name}`,
             build: '構建',
+            codexPlanActive: ({ name }: { name: string }) => `規劃模式已開啟，選擇「${name}」即可退出。`,
             buildDescription: '預設行為',
             plan: '計畫',
             planDescription: '先思考',

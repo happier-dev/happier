@@ -12183,6 +12183,7 @@ export const zhHans: TranslationStructure = {
       useDefaultModeHint: "使用此代理的默认模式。",
       startIn: ({ name }: { name: string }) => `开始于：${name}`,
       build: "构建",
+      codexPlanActive: ({ name }: { name: string }) => `规划模式已开启，选择「${name}」即可退出。`,
       buildDescription: "默认行为",
       plan: "计划",
       planDescription: "先思考",

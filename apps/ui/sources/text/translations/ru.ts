@@ -12376,6 +12376,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       useDefaultModeHint: "Использовать режим по умолчанию для этого агента.",
       startIn: ({ name }: { name: string }) => `Запуск в: ${name}`,
       build: "Создание",
+      codexPlanActive: ({ name }: { name: string }) => `Режим планирования активен, пока вы не выберете «${name}».`,
       buildDescription: "Поведение по умолчанию",
       plan: "План",
       planDescription: "Сначала подумать",

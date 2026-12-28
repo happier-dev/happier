@@ -12831,6 +12831,7 @@ localTailscale: {
       useDefaultModeHint: "このエージェントのデフォルトモードを使用します。",
       startIn: ({ name }: { name: string }) => `開始: ${name}`,
       build: "ビルド",
+      codexPlanActive: ({ name }: { name: string }) => `${name}を選ぶまでプランモードはオンです。`,
       buildDescription: "デフォルトの動作",
       plan: "プラン",
       planDescription: "最初に考える",

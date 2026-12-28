@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity, getAgentSessionModeDescriptor, type AgentSessionModeDescriptor } from '@happier-dev/agents';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
@@ -335,12 +335,20 @@ export function useSessionAuthoringControls(
 
     const sessionModePickerOptions = React.useMemo<ReadonlyArray<AgentInputChipPickerOption>>(() => {
         if (!sessionModeChipControl) return [];
-        return getSessionModePickerOptions(sessionModeChipControl.options, agentId, modePermissionMode).map((option) => ({
+        const options = getSessionModePickerOptions(sessionModeChipControl.options, agentId, modePermissionMode);
+        const planModeId = getAgentSessionModeDescriptor(agentId)?.planModeId;
+        const defaultOption = input.sessionId && input.sessionActive && areSameAgentRoutingIdentity(agentId, 'codex')
+            && planModeId && sessionModePickerControl?.currentModeId === planModeId
+            ? options.find((option) => option.id === 'default')
+            : undefined;
+        return options.map((option) => ({
             id: option.id,
             label: option.name,
-            subtitle: option.description,
+            subtitle: defaultOption && option.id === planModeId
+                ? t('agentInput.mode.codexPlanActive', { name: defaultOption.name })
+                : option.description,
         }));
-    }, [agentId, modePermissionMode, sessionModeChipControl]);
+    }, [agentId, input.sessionActive, input.sessionId, modePermissionMode, sessionModeChipControl, sessionModePickerControl]);
 
     const showModeDiscovery = canChangeSessionMode && input.canDiscoverSessionModes === true;
     const shouldRenderSessionModeChip = React.useMemo(() => {

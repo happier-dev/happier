@@ -23,6 +23,30 @@ function modeInput(extra: Partial<SessionAuthoringControlsInput> = {}): SessionA
 }
 
 describe('useSessionAuthoringControls session modes', () => {
+    it('shows how to leave Codex Plan while the running Session reports it', async () => {
+        const hook = await renderHook((state: { agentId: string; currentModeId: string; requestedModeId: string }) =>
+            useSessionAuthoringControls(modeInput({
+                agentId: state.agentId,
+                sessionId: 'running-session',
+                sessionActive: true,
+                metadata: MetadataSchema.parse({
+                    path: '/tmp', host: 'test-host', flavor: state.agentId,
+                    sessionModesV2: {
+                        v: 2, agentId: state.agentId, updatedAt: 1, currentModeId: state.currentModeId,
+                        availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }],
+                    },
+                    sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: state.requestedModeId },
+                }),
+            })), { initialProps: { agentId: 'codex', currentModeId: 'plan', requestedModeId: 'plan' } });
+        const plan = () => hook.getCurrent().sessionModePickerOptions.find(option => option.id === 'plan');
+        expect(plan()?.subtitle).toBe('Plan mode is on until you choose Default.');
+        await hook.rerender({ agentId: 'codex', currentModeId: 'default', requestedModeId: 'plan' });
+        expect(plan()?.subtitle).toBeUndefined();
+        await hook.rerender({ agentId: 'devin', currentModeId: 'plan', requestedModeId: 'plan' });
+        expect(plan()?.subtitle).toBeUndefined();
+        await hook.unmount();
+    });
+
     it('uses the Session model title when a composer option only retains the raw id', async () => {
         const hook = await renderHook(() => useSessionAuthoringControls(modeInput({
             agentId: 'claude',

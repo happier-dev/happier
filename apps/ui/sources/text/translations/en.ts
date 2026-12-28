@@ -13437,6 +13437,7 @@ const enAgentInput = {
     useDefaultModeHint: 'Use the default mode for this agent.',
     startIn: ({ name }: { name: string }) => `Start in: ${name}`,
     build: 'Build',
+    codexPlanActive: ({ name }: { name: string }) => `Plan mode is on until you choose ${name}.`,
     buildDescription: 'Default behavior',
     plan: 'Plan',
     planDescription: 'Think first',
