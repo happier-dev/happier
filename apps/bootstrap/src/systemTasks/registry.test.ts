@@ -871,6 +871,7 @@ describe('createHsetupSystemTaskRegistry', () => {
       });
       expect(fakeCli.readInvocations()).toEqual([
         ['daemon', 'status', '--json'],
+        ['--version'],
       ]);
     } finally {
       restoreEnvVar('PATH', previousPath);
@@ -1049,7 +1050,10 @@ describe('createHsetupSystemTaskRegistry', () => {
         ['serve', 'status'],
       ]);
       expect(JSON.parse(readFileSync(join(accessHome, 'relay', 'access', 'local.json'), 'utf8')))
-        .toEqual(relaySelection('tailscaleServe'));
+        .toEqual({
+          ...relaySelection('tailscaleServe'),
+          route: { hostname: '127.0.0.1', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' },
+        });
     } finally {
       restoreEnvVar('HAPPIER_HOME_DIR', previousAccessHome);
       restoreEnvVar('HAPPIER_TAILSCALE_BIN', previousTailscaleBin);
