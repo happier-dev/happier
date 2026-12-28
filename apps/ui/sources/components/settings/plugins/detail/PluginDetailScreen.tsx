@@ -107,7 +107,8 @@ function PluginDetailCurrentContent(props: Readonly<{
     // A recipe added to a preset's Setup opens the one preset editor here, where it was chosen; its Save writes.
     const [presetHandoff, setPresetHandoff] = React.useState<Readonly<{ choice: StorePresetChoice; item: StorePresetDoorItem }> | null>(null);
     const closePresetHandoff = React.useCallback(() => setPresetHandoff(null), []);
-    const accountReleaseVersion = installed?.version ?? props.projection?.version ?? null;
+    // A required plugin this Machine could not get is listed without a version.
+    const accountReleaseVersion = installed?.version || props.projection?.version || null;
     const archiveSettingsUnavailable = (installed?.source.kind ?? props.projection?.provenance?.sourceKind) === 'archive'
         && props.accountAvailability?.readCurrentSettingsDeclaration({ pluginId: props.pluginId })?.kind !== 'available';
     const capabilities = installed ? projectInstalledPluginLifecycleCapabilities(installed) : null;
