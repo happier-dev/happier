@@ -733,6 +733,38 @@ describe('Claude Unified terminal composer clear runtime control', () => {
     }
   });
 
+  it('accepts Clear with the timestamp from the draft notice until the composer state changes', async () => {
+    const configDir = await makeConfigDir();
+    const publishSessionEvent = vi.fn(async (_event: { type: string; stateAtMs?: number }) => ({ status: 'custodied' as const }));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now);
+    const { envelope, runtime, terminalHost, fakePort } = buildRuntime({
+      featureEnabled: true,
+      controlPortCaptures: [USER_DRAFT, IDLE],
+      configDir,
+      publishSessionEvent,
+    });
+    try {
+      (terminalHost.service.captureInputState as ReturnType<typeof vi.fn>).mockResolvedValue({
+        stable: true,
+        currentInput: '✻ Welcome\n❯ check the output',
+        observedAt: Date.now(),
+      });
+      await runtime.sendTurnPrompt('queued after draft');
+      const notice = publishSessionEvent.mock.calls.find(([event]) => event.type === 'terminal-composer-draft-blocked')?.[0];
+      if (notice?.stateAtMs === undefined) throw new Error('Expected the published draft notice to carry a composer state timestamp');
+
+      const nativeRuntime = envelope.nativeRuntime as ComposerClearNativeRuntime;
+      const request = { sessionId: 'happy-session-1', expectedStateAtMs: notice.stateAtMs };
+      expect(await nativeRuntime.clearTerminalComposer?.(request)).toMatchObject({ ok: true, status: 'cleared' });
+      expect(await nativeRuntime.clearTerminalComposer?.(request)).toMatchObject({ ok: false, status: 'stale_state' });
+      expect(fakePort?.sentKeys).toEqual(['Escape']);
+    } finally {
+      clock.mockRestore();
+      await runtime.resetOrDisposeRuntime().catch(() => undefined);
+    }
+  });
+
   it('wakes a prompt that was deferred behind the terminal user draft after clear succeeds', async () => {
     const configDir = await makeConfigDir();
     const { envelope, runtime, terminalHost } = buildRuntime({

@@ -1529,7 +1529,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     }
     if (!isCanonicalTurnActive()) return false;
     steerCapabilityPublisher.publish({ available: false, reason: 'user_terminal_draft' });
-    await publishSessionEvent(createTerminalComposerDraftBlockedEvent('idle_draft_guard'), {
+    await publishSessionEvent(createTerminalComposerDraftBlockedEvent('idle_draft_guard', steerCapabilityPublisher.readStateUpdatedAtMs()), {
       failureWarnMessage: '[ClaudeUnifiedTerminal] runtime-config-blocked pending notice publish failed',
     });
     ensureStaleTurnWake();
@@ -3244,7 +3244,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       },
     });
     steerCapabilityPublisher.publish({ available: false, reason: 'user_terminal_draft' });
-    await publishSessionEvent(createTerminalComposerDraftBlockedEvent('idle_draft_guard'), {
+    await publishSessionEvent(createTerminalComposerDraftBlockedEvent('idle_draft_guard', steerCapabilityPublisher.readStateUpdatedAtMs()), {
       failureWarnMessage: '[ClaudeUnifiedTerminal] terminal-composer-draft-blocked publish failed',
     });
     userDraftEscalated = true;
@@ -3484,7 +3484,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
               liveness,
             });
             if (hasPromptDeliveryDemand() && !captureStyleBlockNoticeCustodied) {
-              await publishSessionEvent(createTerminalComposerDraftBlockedEvent('idle_draft_guard'), {
+              await publishSessionEvent(createTerminalComposerDraftBlockedEvent('idle_draft_guard', steerCapabilityPublisher.readStateUpdatedAtMs()), {
                 failureWarnMessage: '[ClaudeUnifiedTerminal] capture-style pending notice publish failed',
               }).then(() => {
                 captureStyleBlockNoticeCustodied = true;
