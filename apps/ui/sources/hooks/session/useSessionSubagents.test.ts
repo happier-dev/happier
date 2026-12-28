@@ -32,6 +32,7 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 vi.mock('@/hooks/session/useSessionRunningExecutionRuns', () => ({
     useSessionRunningExecutionRuns: (...args: any[]) => useSessionRunningExecutionRunsSpy(...args),
     useSessionFinishedExecutionRuns: () => [],
+    useSessionRunListUnanswered: () => false,
 }));
 
 vi.mock('@/components/sessions/model/useExternalSessionRuntime', () => ({

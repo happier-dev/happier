@@ -48,6 +48,8 @@ export function deriveExecutionRunSubagents(params: Readonly<{
     messages: readonly Message[];
     /** Listed Runs, including those whose current state has no transcript entry. */
     activeExecutionRuns?: readonly ListedExecutionRun[];
+    /** Nobody could list the Runs: a start without a stored end says nothing about work going on now. */
+    runListUnanswered?: boolean;
 }>): readonly SessionSubagent[] {
     const { byRunId, explicitlyStoppedRunIds, orderedMessages } = deriveTranscriptExecutionRunStateIndex(params.messages);
 
@@ -125,7 +127,7 @@ export function deriveExecutionRunSubagents(params: Readonly<{
             isActive: isExecutionRunActive({
                 status: effectiveStatus,
                 runClass: runningFromExternal.get(runId)?.runClass ?? transcriptState?.runClass,
-                turnInFlight: runningFromExternal.get(runId)?.turnInFlight,
+                turnInFlight: liveRun ? liveRun.turnInFlight : params.runListUnanswered ? false : undefined,
             }),
             ...(liveRun?.waitingFor ? { waitingFor: liveRun.waitingFor } : {}),
             display: {

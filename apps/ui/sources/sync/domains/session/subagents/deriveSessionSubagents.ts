@@ -49,6 +49,7 @@ export function deriveSessionSubagents(params: Readonly<{
     >;
     messages: readonly Message[];
     activeExecutionRuns?: readonly SessionSubagentActiveExecutionRunState[];
+    runListUnanswered?: boolean;
     nowMs?: number;
     runtimeLostSinceMs?: number | null;
 }>): readonly SessionSubagent[] {
@@ -64,6 +65,7 @@ export function deriveSessionSubagents(params: Readonly<{
     const executionRuns = deriveExecutionRunSubagents({
         messages: params.messages,
         activeExecutionRuns: params.activeExecutionRuns,
+        runListUnanswered: params.runListUnanswered,
     });
     const providerSubagents = deriveProviderSessionSubagents({
         accountScope: params.accountScope,

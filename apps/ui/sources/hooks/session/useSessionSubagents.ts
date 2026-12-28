@@ -16,7 +16,7 @@ import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
-import { useSessionFinishedExecutionRuns, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
+import { useSessionFinishedExecutionRuns, useSessionRunListUnanswered, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 function normalizeSessionId(sessionId: string): string {
@@ -92,6 +92,7 @@ export function useSessionSubagents(params: Readonly<{
     };
     const runningExecutionRuns = useSessionRunningExecutionRuns({ ...executionRunRoster, refreshKey: executionRunPollingRefreshKey });
     const finishedExecutionRuns = useSessionFinishedExecutionRuns(executionRunRoster);
+    const runListUnanswered = useSessionRunListUnanswered(executionRunRoster);
     const internalExternalSessionRuntime = useSessionExternalSessionRuntime({
         sessionId: normalizedSessionId,
         serverId: sessionServerId,
@@ -130,6 +131,7 @@ export function useSessionSubagents(params: Readonly<{
             messages: subagentMessages,
             runtimeLostSinceMs: sessionRuntimeLostSinceMs,
             activeExecutionRuns: finishedExecutionRuns.length > 0 ? [...runningExecutionRuns, ...finishedExecutionRuns] : runningExecutionRuns,
+            runListUnanswered,
         });
         return applyExecutionRunControlCapabilities(derivedSubagents, {
             canControlExecutionRuns: !externalSessionRuntime.takeoverRequired,
@@ -139,6 +141,7 @@ export function useSessionSubagents(params: Readonly<{
         externalSessionRuntime.takeoverRequired,
         params.session != null,
         finishedExecutionRuns,
+        runListUnanswered,
         runningExecutionRuns,
         sessionRuntimeLostSinceMs,
         stableSessionMetadata,

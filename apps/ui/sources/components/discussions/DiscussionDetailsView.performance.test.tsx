@@ -1195,14 +1195,33 @@ it.each(['standalone', 'embedded', 'phone'] as const)('opens a finished conversa
     }
 });
 
-it('keeps a conversation at the message it was started from while the computer of its Session is away', async () => {
+it.each([
+    ['ended, its computer away', 'ended', false],
+    ['waiting for the next message, its computer away', 'waiting', false],
+    ['working', 'waiting', true],
+] as const)('keeps a conversation at the message it was started from: %s', async (_name, end, working) => {
+    const { t } = await import('@/text');
+    const { SessionSubagentRow } = await import('@/components/sessions/agents/list/SessionSubagentRow');
+    const { useSessionAgentActivity } = await import('@/hooks/session/useSessionAgentActivity');
+    const { socketRpcCodec } = await import('@happier-dev/sync-client');
+    const { ExecutionRunPublicStateSchema } = await import('@happier-dev/protocol/execution/runs/responseSchemas');
     const { createPlainSessionByIdResponseFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
     const { storage } = await import('@/sync/domains/state/storage');
-    const sessionId = 'away-run-source';
+    const sessionId = `away-run-source-${end}-${working}`;
     const discussionId = 'committed-thread';
+    let start: Record<string, unknown> = {};
     const { serverId, client, fixture } = await prepareDiscussionHome(socket => {
         configureConnectedServerSocketBoundary(socket);
-        socket.emitWithAck = vi.fn(async () => ({ ok: false, errorCode: 'target_unavailable', error: 'Session host is unavailable' }));
+        socket.emitWithAck = vi.fn(async (event: string, payload: unknown) => {
+            if (working && event === SOCKET_RPC_EVENTS.CALL && payload && typeof payload === 'object'
+                && 'method' in payload && 'params' in payload && payload.method === `${sessionId}:execution.run.list`) {
+                const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
+                const run = ExecutionRunPublicStateSchema.parse({ ...start, callId: 'away-call', sidechainId: 'away-call',
+                    status: 'running', turnInFlight: true, startedAtMs: 1 });
+                return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { runs: [run] }, request.callId) };
+            }
+            return { ok: false, errorCode: 'target_unavailable', error: 'Session host is unavailable' };
+        });
     });
     expect((await client.create({ creationLocalId: 'away-run', messageLocalId: 'away-root', title: 'Review receipt',
         content: { v: 1, parts: [{ t: 'text', text: 'Is the receipt accurate?' }] } })).kind).toBe('succeeded');
@@ -1212,25 +1231,41 @@ it('keeps a conversation at the message it was started from while the computer o
     } });
     await act(async () => { storage.getState().applySessions([session]); });
     homes.answer(serverId, `GET /v2/sessions/${sessionId}`, { body: createPlainSessionByIdResponseFixture(session) });
+    start = { runId: 'away-run', intent: 'delegate',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'streaming', display: { title: 'Receipt check' },
+        launchOrigin: { kind: 'discussion', serverId, discussionId, messageIds: [fixture.messages[0]!.id] } };
     // What the Session's computer had stored at the Home when it ran the conversation.
     const stored = [
-        { type: 'tool-call', callId: 'away-call', id: 'away-start', name: 'SubAgentRun', input: { runId: 'away-run', intent: 'delegate',
-            backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only', retentionPolicy: 'resumable',
-            runClass: 'long_lived', ioMode: 'streaming', display: { title: 'Receipt check' },
-            launchOrigin: { kind: 'discussion', serverId, discussionId, messageIds: [fixture.messages[0]!.id] } } },
-        { type: 'tool-result', callId: 'away-call', id: 'away-end', output: { runId: 'away-run', status: 'succeeded', summary: 'Checked.' } },
+        { type: 'tool-call', callId: 'away-call', id: 'away-start', name: 'SubAgentRun', input: start },
+        ...(end === 'ended' ? [{ type: 'tool-result', callId: 'away-call', id: 'away-end',
+            output: { runId: 'away-run', status: 'succeeded', summary: 'Checked.' } }] : []),
     ].map((data, index) => ({ id: `stored-${index + 1}`, seq: index + 1, localId: null, createdAt: index + 1, updatedAt: index + 1,
         content: { t: 'plain', v: { role: 'agent', content: { type: 'acp', agentId: 'codex', data } } } }));
     homes.answer(serverId, `/v1/sessions/${sessionId}/messages`, { select: (_input, request) => {
         const after = Number(new URL(request.url).searchParams.get('afterSeq') ?? 0);
         return { body: { messages: stored.filter(row => row.seq > after), hasMore: false } };
     } });
+    // The Session's own Agent list beside the thread: its hook and its row.
+    function SessionAgentList() {
+        const activity = useSessionAgentActivity({ sessionId, serverId });
+        return <>{activity.entries.map(entry => <SessionSubagentRow key={entry.id} sessionId={sessionId} serverId={serverId}
+            row={{ entry, subagent: activity.readSubagentForEntry(entry.id)! }} onPress={() => {}} onOpenFull={null} onOpenAdvanced={null} />)}</>;
+    }
     const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
-        target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface /></AppPaneProvider>);
+        target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface /><SessionAgentList /></AppPaneProvider>);
     try {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Is the receipt accurate?'));
         await vi.waitFor(() => expect(screen.findByTestId('session-discussion-agent-activity:away-run')).not.toBeNull());
         expect(screen.getTextContent()).toContain('Receipt check');
+        for (const summary of ['session-discussion-agent-activity-summary:away-run', 'session-subagent-summary:execution_run:away-run']) {
+            await vi.waitFor(() => {
+                // Only work somebody confirmed gets a running clock.
+                expect(screen.findByTestId(`${summary}:elapsed`) !== null).toBe(working);
+                expect(screen.findByTestId(`${summary}:state:label`)?.props.children ?? null).toBe(working ? null
+                    : t(end === 'ended' ? 'sessionAgentActivity.status.succeeded' : 'diagnosis.machineRuns.idle'));
+            });
+        }
     } finally { await screen.unmount(); }
 });
 
