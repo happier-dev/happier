@@ -6,6 +6,7 @@ import { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectio
 import type { ProviderBoundModelRef, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
 import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
 import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { classifyPrimarySessionRuntimeIssue } from './session/errors/classifyPrimarySessionRuntimeIssue';
@@ -23,7 +24,7 @@ export type RuntimeOverrideTarget = Readonly<{
     valueId: string | number | boolean | null,
   ) => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
   setSessionModelSelection: (selection: ProviderBoundModelRef) => Promise<void>;
-  setPermissionMode?: (permissionMode: PermissionMode) => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
+  setPermissionMode?: (permissionMode: PermissionMode, modeId?: null) => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
 }>;
 
 export type RuntimeOverrideSynchronizers = Readonly<{
@@ -52,8 +53,8 @@ export function createRuntimeOverrideTarget(params: Readonly<{
           result.failureCause ? { details: { failureCause: result.failureCause } } : {});
       }
     },
-    setPermissionMode: async (permissionMode) => {
-      return await params.runtime.updateSessionRuntimeConfig({ permissionMode });
+    setPermissionMode: async (permissionMode, modeId) => {
+      return await params.runtime.updateSessionRuntimeConfig({ permissionMode, ...(modeId === null ? { modeId } : {}) });
     },
     setSessionConfigOption: async (configId, value) => {
       return await params.runtime.updateSessionRuntimeConfig({ configOption: { id: configId, value } });
@@ -63,7 +64,8 @@ export function createRuntimeOverrideTarget(params: Readonly<{
 
 function createPermissionModeOverrideSynchronizer(params: Readonly<{
   session: { getMetadataSnapshot: () => Metadata | null };
-  runtime: { setPermissionMode?: (permissionMode: PermissionMode) => Promise<RuntimeConfigUpdateOutcomeV1 | void> };
+  readConfigurationMetadata: () => Metadata | null;
+  runtime: Pick<RuntimeOverrideTarget, 'setPermissionMode'>;
   isStarted: () => boolean;
   onPermissionModeApplied?: (permissionMode: PermissionMode) => void;
 }>): RuntimeOverrideSynchronizers {
@@ -83,9 +85,13 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
       return Promise.resolve();
     }
 
-    applyingPromise = params.runtime
-      .setPermissionMode(next.permissionMode)
-      .then((outcome) => {
+    const metadata = params.readConfigurationMetadata();
+    const mode = metadata && readAcpSessionModeIntentFromMetadata(metadata);
+    // A native approval that completes a Mode saves both intents with the same timestamp.
+    const update = mode?.modeId === null && mode.updatedAt === next.updatedAt
+      ? params.runtime.setPermissionMode(next.permissionMode, null)
+      : params.runtime.setPermissionMode(next.permissionMode);
+    applyingPromise = update.then((outcome) => {
         if (!isRuntimeConfigUpdateOutcomeApplied(outcome)) return;
         // A runtime that reports nothing takes a new mode only by reopening, which the prompt loop decides.
         if (outcome) params.onPermissionModeApplied?.(next.permissionMode);
@@ -151,6 +157,7 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   });
   const permissionModeSync = createPermissionModeOverrideSynchronizer({
     session: params.session,
+    readConfigurationMetadata: configurationSession.getMetadataSnapshot,
     runtime: params.runtime,
     isStarted: params.isStarted,
     onPermissionModeApplied: params.onPermissionModeApplied,

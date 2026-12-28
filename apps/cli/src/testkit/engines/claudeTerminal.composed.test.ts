@@ -10,6 +10,8 @@ import {
 import {
   CLAUDE_UNIFIED_TERMINAL_FEATURE_ID, CLAUDE_UNIFIED_TERMINAL_SETTING_KEY,
 } from '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/selection';
+import { CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID } from '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/types';
+import { createFakeControlPort } from '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/fakeControlPort';
 import { createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
@@ -18,9 +20,18 @@ import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTran
 import { withClaudeEngine } from './claude';
 import { openSession, type EngineConversation } from './host';
 import { describeEngine } from './engineContract';
-import type { VendorPrompt, WithSimulatedEngine } from './types';
+import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
-const withTerminal: WithSimulatedEngine = run => withClaudeEngine(async engine => {
+type TerminalVendor = SimulatedVendor & {
+  readPermissionMode(): string;
+  readModeCaptures(): number;
+  readModeChanges(): readonly string[];
+};
+
+const withTerminal = (
+  run: (engine: SimulatedEngine & { vendor: TerminalVendor }) => Promise<void>,
+  liveControls = false,
+) => withClaudeEngine(async engine => {
   const terminal = createTerminalHostFixture();
   const transcript = createManualTranscriptFollowFixture();
   const { settings } = createPluginContextFixture(terminal.service, createEventsFixture().service, {
@@ -37,6 +48,32 @@ const withTerminal: WithSimulatedEngine = run => withClaudeEngine(async engine =
   let running = 0;
   let stops = 0;
   let lastRowId: string | undefined;
+  let permissionMode = 'default';
+  const modeChanges: string[] = [];
+  const terminalModes = ['default', 'acceptEdits', 'plan', 'auto'];
+  const control = createFakeControlPort({
+    captures: [],
+    onSendSpecialKey(key) {
+      if (key !== 'ShiftTab') return;
+      permissionMode = terminalModes[(terminalModes.indexOf(permissionMode) + 1) % terminalModes.length]!;
+      modeChanges.push(permissionMode);
+    },
+  });
+  const modeMarkers: Record<string, string> = {
+    default: '? for shortcuts',
+    acceptEdits: '⏵⏵ accept edits on (shift+tab to cycle)',
+    plan: '⏸ plan mode on (shift+tab to cycle)',
+    auto: '⏵⏵ auto mode on (shift+tab to cycle)',
+  };
+  vi.mocked(terminal.service.controlPort).mockResolvedValue(liveControls ? {
+    ...control,
+    async captureScreen() {
+      const result = await control.captureScreen();
+      if (result.status !== 'captured') return result;
+      const text = ['╭─────╮', '│ >   │', '╰─────╯', '  ' + modeMarkers[permissionMode]].join('\n');
+      return { ...result, capture: { ...result.capture, text } };
+    },
+  } : null);
   let startup = Promise.resolve();
   let input = Promise.resolve();
   const configDir = join(engine.cwd, '.claude');
@@ -84,12 +121,22 @@ const withTerminal: WithSimulatedEngine = run => withClaudeEngine(async engine =
   };
   vi.mocked(terminal.service.createOrAttachHost).mockImplementation(async ({ launch }) => {
     const args = launch?.args ?? [];
+    const permissionIndex = args.indexOf('--permission-mode');
+    permissionMode = permissionIndex === -1 ? 'default' : args[permissionIndex + 1]!;
     resumed = args.includes('--resume') ? args[args.indexOf('--resume') + 1] ?? null : null;
     providerSessionId = resumed ?? randomUUID();
     if (!resumed) await writeFile(scope().transcript_path, '');
     running++;
     // The native program sends the startup hook after the host has returned its handle.
-    startup = setImmediate().then(() => hook({ hook_event_name: 'SessionStart', source: resumed ? 'resume' : 'startup' }));
+    startup = setImmediate().then(async () => {
+      await hook({ hook_event_name: 'SessionStart', source: resumed ? 'resume' : 'startup' });
+      if (liveControls) {
+        const modelArg = args.indexOf('--model');
+        await hooks?.onStatuslineUpdate?.({ ...scope(), version: '2.1.358',
+          ...(modelArg === -1 ? {} : { model: { id: args[modelArg + 1] } }),
+        });
+      }
+    });
     void startup.catch(() => undefined);
     return terminal.handle;
   });
@@ -122,7 +169,8 @@ const withTerminal: WithSimulatedEngine = run => withClaudeEngine(async engine =
       async retire() { pushSource = undefined; },
     }) } },
     sessionOwners: {
-      features: { isEnabled: key => key === CLAUDE_UNIFIED_TERMINAL_FEATURE_ID },
+      features: { isEnabled: key => key === CLAUDE_UNIFIED_TERMINAL_FEATURE_ID
+        || (liveControls && key === CLAUDE_UNIFIED_TUI_RUNTIME_CONTROL_FEATURE_ID) },
       terminalHost: terminal.service,
       transcripts: { fileFollow: transcript.service.fileFollow },
       sessionHooks: { ...owners.sessionHooks, startServer: async request => {
@@ -144,12 +192,23 @@ const withTerminal: WithSimulatedEngine = run => withClaudeEngine(async engine =
         await row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }], stop_reason: 'end_turn' } });
       },
       async finishTurn() { await hook({ hook_event_name: 'Stop', stop_hook_active: false }); },
-      async askForTool({ name, input }) {
-        const tool = { ...scope(), tool_name: name, tool_input: input };
-        await hook({ hook_event_name: 'PreToolUse', ...tool, tool_use_id: 'toolu_terminal_smoke' });
+      readPermissionMode: () => permissionMode,
+      readModeCaptures: control.captureCount,
+      readModeChanges: () => modeChanges.slice(),
+      async askForTool({ name, input }, runAllowedTool) {
+        const tool = { ...scope(), tool_name: name, tool_input: input, tool_use_id: randomUUID(), permission_mode: permissionMode };
+        await hook({ hook_event_name: 'PreToolUse', ...tool });
+        if (name === 'Edit' && (permissionMode === 'acceptEdits' || permissionMode === 'auto')) {
+          await runAllowedTool?.();
+          return 'allowed';
+        }
         const reply = await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool }, { signal: new AbortController().signal });
-        expect(reply).toMatchObject({ hookSpecificOutput: { decision: { behavior: 'deny' } } });
-        return 'refused';
+        const decision = reply?.hookSpecificOutput?.decision;
+        if (decision?.behavior !== 'allow') return 'refused';
+        const newMode = decision.updatedPermissions?.find(update => update.type === 'setMode')?.mode;
+        if (typeof newMode === 'string') permissionMode = newMode;
+        await runAllowedTool?.();
+        return newMode ? 'allowed from now on' : 'allowed';
       },
     },
   });
@@ -228,3 +287,57 @@ it('shows Claude terminal progress once with Thinking hidden, in the same order 
       expect(await active.outcome()).toMatchObject({ status: 'completed' });
     } finally { await active.dispose(); }
   }));
+
+
+it('keeps terminal edits allowed in this and the next turn after the App allows all edits', () =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const session = await openSession(engine, null);
+    const edit = (file_path: string) => ({ name: 'Edit', input: { file_path, old_string: 'Draft', new_string: 'Revised' } });
+    const editWithoutAsking = async (path: string) => {
+      let ran = false;
+      const result = vendor.askForTool(edit(path), async () => { ran = true; });
+      void result.catch(() => undefined);
+      await vi.waitFor(() => expect(ran || session.openAsks > 0).toBe(true));
+      expect(session.openAsks, `Claude asked again for ${path}`).toBe(0);
+      expect(await result).toBe('allowed');
+    };
+    try {
+      await session.chooseMode('ask-first');
+      await session.send('Revise the draft');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      expect(vendor.readPermissionMode()).toBe('default');
+      const firstEdit = vendor.askForTool(edit('first.txt'));
+      void firstEdit.catch(() => undefined);
+      await vi.waitFor(() => expect(session.openAsks).toBe(1));
+      const priorCaptures = vendor.readModeCaptures();
+      const priorWrites = session.readMetadataWrites().length;
+      await session.answerNativeChoice('allow_all_edits');
+      expect(await firstEdit).toBe('allowed from now on');
+      expect(session.readMetadata()).toMatchObject({
+        permissionMode: 'safe-yolo', sessionModeOverrideV1: { modeId: null },
+      });
+      expect(session.readMetadataWrites().slice(priorWrites)).not.toContainEqual(expect.objectContaining({
+        permissionMode: 'safe-yolo', sessionModeOverrideV1: expect.objectContaining({ modeId: 'ask-first' }),
+      }));
+      // The real controller has observed the terminal after the approval. It must not cycle back.
+      await vi.waitFor(() => expect(vendor.readModeCaptures()).toBeGreaterThan(priorCaptures));
+      await editWithoutAsking('second.txt');
+      await vendor.say('The drafts were revised.');
+      await vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+
+      await session.send('Update the other draft');
+      await vi.waitFor(() => {
+        expect(vendor.prompts, JSON.stringify({
+          refusals: session.readRefusals(), outcomes: session.readOutcomes(),
+          permissionMode: vendor.readPermissionMode(), modeChanges: vendor.readModeChanges(),
+        })).toHaveLength(2);
+      }, { timeout: 5_000 });
+      await editWithoutAsking('third.txt');
+      expect(session.asked).toBe(1);
+      expect(vendor.readModeChanges()).not.toContain('default');
+      await vendor.finishTurn();
+      expect((await session.outcome()).status).toBe('completed');
+    } finally { await session.dispose(); }
+  }, true));

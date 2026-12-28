@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { resolveClaudePermissionModeFromRuntimeMode } from '../permissionMode.js';
 import { createClaudePermissionHookHandler } from './permissionHookHandler.js';
 import type { PermissionHookData, SessionHookData } from '../../hooks/protocol.js';
 
@@ -103,44 +102,6 @@ describe('Claude permission hook delivery', () => {
       behavior: 'allow',
       ...(expectedUpdates ? { updatedPermissions: expectedUpdates } : {}),
     });
-  });
-
-  it('keeps terminal edits allowed after a session-wide edit approval and configuration refresh', async () => {
-    let agentModeId: string | null = 'ask-first';
-    let permissionMode = 'default';
-    const requestDecision = vi.fn(async ({ nativeChoices }: import('@happier-dev/plugin-sdk/sessions').SessionPermissionDecisionRequest) => {
-      const choice = nativeChoices?.choices.find(({ id }) => id === 'allow_all_edits');
-      if (!choice || !nativeChoices) throw new Error('Expected a session-wide edit approval');
-      permissionMode = choice.response.mode ?? permissionMode;
-      return { ...choice.response, decision: choice.decision, nativeChoice: {
-        requirementId: nativeChoices.requirementId, choiceId: choice.id,
-      } };
-    });
-    const handler = createClaudePermissionHookHandler({
-      agentRuntime: {
-        toolExecution: { before: async request => ({ status: 'continue', input: request.input }) },
-        modes: { bind: () => ({ dispose() {} }), complete: async ({ modeId }) => {
-          if (agentModeId === modeId) agentModeId = null;
-        } },
-      },
-      sessions: { current: { permissions: { requestDecision } } },
-    }, {
-      unifiedTerminalActive: true,
-      responseLocations: { question: 'terminal_only', permission: 'app_only' },
-      onNativePrompt: () => { throw new Error('Expected app permission delivery'); },
-    });
-    const edit = (tool_use_id: string, file_path: string) => handler({
-      hook_event_name: 'PermissionRequest', tool_use_id, tool_name: 'Edit', tool_input: { file_path },
-      permission_mode: resolveClaudePermissionModeFromRuntimeMode({ agentModeId, permissionMode }),
-    });
-    await expect(edit('first-edit', 'first.txt')).resolves.toMatchObject({
-      hookSpecificOutput: { decision: { behavior: 'allow', updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits' }] } },
-    });
-    // The terminal requests permission for an ordinary edit only when the refreshed mode needs it.
-    if (resolveClaudePermissionModeFromRuntimeMode({ agentModeId, permissionMode }) !== 'acceptEdits') {
-      await edit('second-edit', 'second.txt');
-    }
-    expect(requestDecision).toHaveBeenCalledOnce();
   });
 
   it('tells Claude why a confined call was refused before it ran', async () => {

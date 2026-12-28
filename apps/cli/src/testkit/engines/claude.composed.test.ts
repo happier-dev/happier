@@ -39,6 +39,50 @@ it('resumes with Ask first and applies live Mode changes over the Claude SDK tra
 const askFirstEdit = { name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } };
 const askFirstBash = { name: 'Bash', input: { command: 'mv draft.txt revised.txt' } };
 
+it.each([
+  { choiceId: 'approve:acceptEdits', nativeMode: 'acceptEdits', savedPermission: 'safe-yolo' },
+  { choiceId: 'approve:default', nativeMode: 'default', savedPermission: 'default' },
+  { choiceId: 'approve:bypassPermissions', nativeMode: 'bypassPermissions', savedPermission: 'yolo' },
+  { choiceId: 'deny', nativeMode: 'plan', savedPermission: 'default' },
+])('keeps the SDK in the right mode after the App answers ExitPlanMode with $choiceId',
+  ({ choiceId, nativeMode, savedPermission }) => withClaudeEngine(async engine => {
+    const { vendor } = engine;
+    const conversation = await openSession(engine, 'Plan the draft revision', createTestMetadata({
+      path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+      permissionMode: 'default', permissionModeUpdatedAt: 1,
+      sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 1 },
+    }));
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      expect(vendor.readEffectivePermissionMode()).toBe('plan');
+      const priorUpdates = vendor.readLivePermissionModes().length;
+      const priorWrites = conversation.readMetadataWrites().length;
+      const exit = vendor.askForTool({ name: 'ExitPlanMode', input: { plan: 'Revise the draft' } });
+      void exit.catch(() => undefined);
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await conversation.answerNativeChoice(choiceId);
+      const refused = choiceId === 'deny';
+      expect(await exit).toBe(refused ? 'refused' : 'allowed from now on');
+      expect(conversation.readMetadata()).toMatchObject({
+        permissionMode: savedPermission, sessionModeOverrideV1: { modeId: refused ? 'plan' : null },
+      });
+      if (!refused) {
+        expect(conversation.readMetadataWrites().slice(priorWrites)
+          .filter(write => (write.permissionModeUpdatedAt ?? 0) > 1)
+          .map(write => write.sessionModeOverrideV1?.modeId)).not.toContain('plan');
+      }
+      expect(vendor.readEffectivePermissionMode()).toBe(nativeMode);
+      await vendor.finishTurn();
+      expect((await conversation.outcome()).status).toBe('completed');
+      await conversation.send('Continue with the draft');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      expect(vendor.readEffectivePermissionMode()).toBe(nativeMode);
+      expect(vendor.readLivePermissionModes().slice(priorUpdates).filter(mode => mode !== nativeMode)).toEqual([]);
+      await vendor.finishTurn();
+      expect((await conversation.outcome()).status).toBe('completed');
+    } finally { await conversation.dispose(); }
+  }));
+
 it.each(['yolo', 'bypassPermissions'] as const)('waits for the person under Ask first with %s permissions until Build is chosen', permissionMode => withClaudeEngine(async engine => {
   const { vendor } = engine;
   const conversation = await openSession(engine, 'Revise the draft', createTestMetadata({
@@ -73,31 +117,44 @@ it.each(['yolo', 'bypassPermissions'] as const)('waits for the person under Ask 
   } finally { await conversation.dispose(); }
 }));
 
-it('keeps edits allowed after the SDK applies a new configuration following a session-wide edit approval', () => withClaudeEngine(async engine => {
+it('keeps SDK edits allowed in this and the next turn after the App allows all edits', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
   const conversation = await openSession(engine, 'Revise the draft', createTestMetadata({
     path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode: 'default', permissionModeUpdatedAt: 1,
     sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
   }));
+  const editWithoutAsking = async (file_path: string) => {
+    let ran = false;
+    const edit = vendor.runWithNativePermissionMode({ ...askFirstEdit, input: { ...askFirstEdit.input, file_path } },
+      async () => { ran = true; });
+    void edit.catch(() => undefined);
+    await vi.waitFor(() => expect(ran || conversation.openAsks > 0).toBe(true));
+    expect(conversation.openAsks, `Claude asked again for ${file_path}`).toBe(0);
+    await edit;
+    expect(ran).toBe(true);
+  };
   try {
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    expect(vendor.readPermissionMode()).toBe('default');
     const firstEdit = vendor.askForTool(askFirstEdit);
     void firstEdit.catch(() => undefined);
-    await conversation.answer('approved_for_session');
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    const priorUpdates = vendor.readLivePermissionModes().length;
+    await conversation.answerNativeChoice('allow_all_edits');
     expect(await firstEdit).toBe('allowed from now on');
-    const saved = conversation.readMetadata();
-    await conversation.updateConfiguration({
-      modeId: saved?.sessionModeOverrideV1?.modeId ?? 'default',
-      permissionMode: saved?.permissionMode,
+    expect(conversation.readMetadata()).toMatchObject({
+      permissionMode: 'safe-yolo', sessionModeOverrideV1: { modeId: null },
     });
-    expect(saved?.sessionModeOverrideV1?.modeId).toBeNull();
-    // Saved Permissions use the canonical alias for Accept edits. Claude's Auto also permits ordinary workspace edits.
-    expect(saved?.permissionMode).toBe('safe-yolo');
-    expect(vendor.readLivePermissionModes().at(-1)).toBe('auto');
-    let secondEditRan = false;
-    await vendor.runWithNativePermissionMode({ ...askFirstEdit, input: { ...askFirstEdit.input, file_path: 'second.txt' } },
-      async () => { secondEditRan = true; });
-    expect(secondEditRan).toBe(true);
+    await vi.waitFor(() => expect(vendor.readLivePermissionModes().length).toBeGreaterThan(priorUpdates));
+    expect(vendor.readLivePermissionModes().slice(priorUpdates)).not.toContain('default');
+    await editWithoutAsking('second.txt');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+
+    await conversation.send('Update the other draft');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    await editWithoutAsking('third.txt');
     expect(conversation.asked).toBe(1);
     await vendor.finishTurn();
     expect((await conversation.outcome()).status).toBe('completed');

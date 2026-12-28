@@ -25,7 +25,7 @@ export type ClaudeProviderPermissionResponseOutcome =
     }>;
 
 export type ClaudeProviderConfigurationUpdate = Readonly<{
-  modeId?: string;
+  modeId?: string | null;
   modelId?: string | null;
   permissionMode?: string;
   configOption?: Readonly<Record<string, unknown>>;

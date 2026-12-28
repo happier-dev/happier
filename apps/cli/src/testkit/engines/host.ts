@@ -354,6 +354,7 @@ export async function openSession(
   closedTranscript: readonly unknown[] = [],
 ): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
+  readMetadataWrites(): readonly (Metadata | null)[];
   endRuntime(): Promise<void>;
   readTranscriptSources: EngineConversation['readAppTranscriptSources'];
   readRefusals(): readonly string[];
@@ -362,6 +363,7 @@ export async function openSession(
   answerQuestions(labels: readonly string[] | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
   chooseMode(modeId: string): Promise<void>;
+  answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
 }> {
   const { agent, pluginId, backend } = readAgent(engine);
@@ -432,6 +434,15 @@ export async function openSession(
         enqueueAgent: write, enqueueUser: write, clearAssistantSnapshot: () => {},
       }),
       reconcileSessionInputForProviderDispatch: async () => 'admitted', onUserMessage: next => { receive = next; } } });
+  const metadataWrites: (Metadata | null)[] = [];
+  if (!homeSession) {
+    const updateMetadata = session.updateMetadataAsCurrentPublisher.bind(session);
+    vi.spyOn(session, 'updateMetadataAsCurrentPublisher').mockImplementation(updater => updateMetadata(current => {
+      const updated = updater(current);
+      if (updated !== current) metadataWrites.push(updated);
+      return updated;
+    }));
+  }
   let stopTurn: (() => void | Promise<void>) | null = null;
   const permissionHandler = createProviderEnforcedPermissionHandler({ session, logPrefix: '[engine test]',
     // This Session has no Role that could forbid writing.
@@ -521,8 +532,9 @@ export async function openSession(
   const deliver = (message: string, pending: object = {}) => {
     const seq = ++inputs;
     const localId = `input-${seq}`;
+    const admittedPermission = session.getMetadataSnapshot()?.permissionMode ?? permissionMode;
     receive!({ role: 'user', content: { type: 'text', text: message }, localId, seq, ...pending, meta: {
-      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(permissionMode) } } } } as UserMessage);
+      happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' }, permission: { admittedPermissionCeiling: executionRunPermissionIntentV1(admittedPermission) } } } } as UserMessage);
     return localId;
   };
   const send = async (message: string) => { deliver(message); };
@@ -574,6 +586,7 @@ export async function openSession(
     shown: () => JSON.stringify(written),
     readOutcomes: () => outcomes.slice(),
     readMetadata: () => session.getMetadataSnapshot(),
+    readMetadataWrites: () => metadataWrites.slice(),
     endRuntime: () => close({ kind: 'exit', code: 0 }),
     readRefusals: () => [...refused.values()],
     readTranscriptSources,
@@ -583,6 +596,19 @@ export async function openSession(
       const response = labels === null ? { approved: false }
         : { approved: true, answers: readQuestionAnswers(readState().requests![id]!.arguments, labels) };
       const result = await rpc.handlers.get('session.user_action.answer')!({ id, ...response });
+      if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
+      answered++;
+    },
+    async answerNativeChoice(choiceId) {
+      const { id, requirementId } = await vi.waitFor(() => {
+        for (const [id, { nativeChoices }] of Object.entries(readState().requests ?? {})) {
+          if (nativeChoices?.choices.some(choice => choice.id === choiceId)) {
+            return { id, requirementId: nativeChoices.requirementId };
+          }
+        }
+        throw new Error(`The App does not offer ${choiceId}`);
+      });
+      const result = await rpc.handlers.get('permission')!({ id, nativeChoice: { requirementId, choiceId } });
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
     },

@@ -91,7 +91,9 @@ import {
 import { readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
-import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { resolveCanonicalToolNameAliasV2 } from '@happier-dev/protocol/tools/v2/aliases';
 import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { computePendingSessionModeOverrideApplication } from '@/agent/runtime/permissions/modeFromMetadata';
 import { createDaemonRuntimeAuthRefreshService, type RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
@@ -284,7 +286,7 @@ import { consumeRuntimeTranscriptSourceFact } from '@/agent/runtime/session/tran
 import { publishRuntimeSessionEvent } from '@/agent/runtime/session/transcripts/publishRuntimeSessionEvent';
 import { createExternalSessionTerminalFollowProjector } from '@/session/external/terminalFollowProjection';
 import { publishNativeAgentTerminalHostBinding } from '@/agent/runtime/session/terminal/terminalHostBinding';
-import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionTerminalRetirement, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
+import { appendSessionRollbackRanges, applySessionActivityHeadlines, applySessionPermissionModeIntent, applySessionTerminalRetirement, createPermissionModeIntentFact, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts, type SessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
 import { readSessionRuntimeFailureCause, projectSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
@@ -2902,14 +2904,25 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     return await attestOpenOutcome('commit', { ownerRuntimeFacts });
                 }
                 : undefined;
-            const applyPermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['applyPermissionModeIntent']> = async (permissionMode) => {
-                const permissionModeIntent = createPermissionModeIntentFact(permissionMode, Date.now());
+            const applyPermissionModeIntent: NonNullable<NativeAgentSessionInteractionParams['applyPermissionModeIntent']> = async (permissionMode, approvedToolName) => {
+                const metadata = hostRuntimeParams.session.getMetadataSnapshot();
+                const mode = metadata && readAcpSessionModeIntentFromMetadata(metadata);
+                const modeKind = resolveSessionModeKind(metadata);
+                const exitsPlan = approvedToolName !== undefined && (approvedToolName === 'ExitPlanMode'
+                    || resolveCanonicalToolNameAliasV2(approvedToolName, undefined) === 'ExitPlanMode');
+                const completedMode = mode?.modeId && ((modeKind === 'ask-first' && permissionMode === 'acceptEdits')
+                    || (mode.modeId === 'plan' && modeKind === 'plan' && exitsPlan))
+                    ? { modeId: mode.modeId, updatedAt: mode.updatedAt } : undefined;
+                const permissionModeIntent = createPermissionModeIntentFact(
+                    permissionMode, completedMode ? Math.max(Date.now(), completedMode.updatedAt + 1) : Date.now(),
+                );
                 if (!permissionModeIntent) return;
+                if (completedMode) permissionModeIntent.completedMode = completedMode;
                 await writeSessionOwnerRuntimeFacts({
                     session: hostRuntimeParams.session,
                     facts: { permissionModeIntent },
                     writeLocally: () => hostRuntimeParams.session.updateMetadataAsCurrentPublisher((metadata) => (
-                        applyPermissionModeIntentSessionMetadata(metadata, { v: 1, ...permissionModeIntent })
+                        applySessionPermissionModeIntent(metadata, permissionModeIntent)
                     )),
                     publishToDaemon: publishOwnerRuntimeFactsAfterOpen,
                 });

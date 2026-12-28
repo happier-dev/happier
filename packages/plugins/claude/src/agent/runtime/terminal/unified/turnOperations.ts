@@ -70,7 +70,7 @@ import { parseClaudeStatuslinePayload } from '../../../statusline/payload.js';
 
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../accountUsage.js';
 import type { ClaudeRuntimeAccountUsageService } from '../../accountUsage.js';
-import { completeClaudeModeAfterApprovalBestEffort, type ClaudePermissionContext } from '../../../permissions/createClaudePermissionEngine.js';
+import { completeClaudePlanModeBestEffort, type ClaudePermissionContext } from '../../../permissions/createClaudePermissionEngine.js';
 import { CLAUDE_ASK_FIRST_MODE_ID, CLAUDE_NATIVE_PERMISSION_MODES } from '../../../permissionModes.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import { createClaudeTaskCauseLedger, readNotifiedClaudeTasks, type ClaudeTaskCauseEvent, type ClaudeTurnCause } from '../../taskCauseLedger.js';
@@ -1751,7 +1751,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       ctx: params.ctx,
       sessionId: params.happierSessionId,
       isAskFirstSelected: () => launchAgentModeId === CLAUDE_ASK_FIRST_MODE_ID,
-      onNativeToolApproved: (toolName, approvedMode) => completeClaudeModeAfterApprovalBestEffort(params.ctx, toolName, approvedMode),
+      onNativeToolApproved: (toolName) => completeClaudePlanModeBestEffort(params.ctx, toolName),
       policy: params.resumeChoice,
       workspaceTrustPolicy: params.workspaceTrustPolicy,
       port,
@@ -4306,7 +4306,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
     readProviderIdentity() {
       return { sessionId: state.providerSessionId };
     },
-    async updateProviderConfiguration(update) {
+    async updateProviderConfiguration(configurationUpdate) {
+      const update = configurationUpdate.modeId === null
+        ? { ...configurationUpdate, modeId: 'default' }
+        : configurationUpdate;
       if ((update.workspaceWrites === 'allow' || update.workspaceWrites === 'deny')
         && update.workspaceWrites !== launchWorkspaceWrites) {
         if (state.handle) return rememberRuntimeConfigUpdateOutcome(Object.freeze({

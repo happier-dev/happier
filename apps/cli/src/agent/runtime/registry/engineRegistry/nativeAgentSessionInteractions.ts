@@ -113,7 +113,7 @@ export type NativeAgentSessionInteractionParams = Readonly<{
     /** The daemon's already-retained snapshot for this exact Home. */
     resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
     readPermissionMode?: () => string;
-    applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>) => Promise<void>;
+    applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>, approvedToolName?: string) => Promise<void>;
     media?: SessionMediaService;
     presentation?: HostCurrentSessionUiServices['presentation'];
     currentSessionUi?: HostCurrentSessionUiServices;
@@ -220,6 +220,7 @@ async function presentBoundPermissionRequest(
         : 'AskUserQuestion';
     const acknowledgeDecisionApplication = createNativePermissionDecisionApplication({
         applyPermissionModeIntent: params.applyPermissionModeIntent,
+        toolName,
     });
     let result: Awaited<ReturnType<ProviderEnforcedPermissionHandler['handleToolCall']>>;
     try {

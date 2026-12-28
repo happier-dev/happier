@@ -4,8 +4,6 @@ import type { SessionPermissionDecisionRequest, SessionPermissionDecisionResult,
 import { createEventsFixture, createPluginContextFixture, createTerminalHostFixture } from '../../../engine.testkit.js';
 import { createFakeControlPort } from '../tuiControls/fakeControlPort.js';
 import { parseClaudeScreenState } from '../screenState.js';
-import { completeClaudeModeAfterApprovalBestEffort } from '../../../../permissions/createClaudePermissionEngine.js';
-import { resolveClaudePermissionModeFromRuntimeMode } from '../../../permissionMode.js';
 import { createClaudePermissionHookHandler } from '../../../shared/permissionHookHandler.js';
 import { createClaudeUnifiedResumeChoiceStartupHandler } from './startup.js';
 
@@ -19,7 +17,7 @@ type DecisionOptions = Parameters<SessionPermissionsService['requestDecision']>[
 function createHarness(
   captures: readonly string[],
   onEnter?: () => Promise<void> | void,
-  modeCallbacks?: Pick<Parameters<typeof createClaudeUnifiedResumeChoiceStartupHandler>[0], 'isAskFirstSelected' | 'onNativeToolApproved'>,
+  modeCallbacks?: Pick<Parameters<typeof createClaudeUnifiedResumeChoiceStartupHandler>[0], 'isAskFirstSelected'>,
 ) {
   const pending: { request: SessionPermissionDecisionRequest; options: DecisionOptions; resolve: (value: SessionPermissionDecisionResult) => void }[] = [];
   const requestDecision = vi.fn<SessionPermissionsService['requestDecision']>((request, options) => new Promise(resolve => {
@@ -47,23 +45,15 @@ function createHarness(
 
 describe('native occurrences through the generalized Claude dialog owner', () => {
 
-  it('keeps edits allowed when the app chooses the displayed session-wide terminal edit approval', async () => {
+  it('selects accept edits when the app chooses the displayed session-wide terminal edit approval', async () => {
     const screen = [
       '──────────────────', ' Create file', ' draft.txt', '  1 Draft',
       ' Do you want to create draft.txt?', ' ❯ 1. Yes',
       '   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for this session',
       '      (shift+tab)', '   3. No', '', ' Esc to cancel · Tab to amend',
     ].join('\n');
-    let agentModeId: string | null = 'ask-first';
     const h = createHarness([screen, screen.replace('❯ 1. Yes', '  1. Yes').replace('   2. Yes', ' ❯ 2. Yes'), IDLE],
-      undefined, {
-        isAskFirstSelected: () => agentModeId === 'ask-first',
-        onNativeToolApproved: (toolName, approvedMode) => completeClaudeModeAfterApprovalBestEffort({
-          agentRuntime: { modes: { bind: () => ({ dispose() {} }), complete: async ({ modeId }) => {
-            if (agentModeId === modeId) agentModeId = null;
-          } } },
-        }, toolName, approvedMode),
-      });
+      undefined, { isAskFirstSelected: () => true });
     try {
       await h.handler.observeSessionHook({ hook_event_name: 'ClaudeNativePrompt', session_id: 'native',
         tool_use_id: 'edit-1', tool_name: 'Write', tool_input: { file_path: 'draft.txt' },
@@ -79,7 +69,7 @@ describe('native occurrences through the generalized Claude dialog owner', () =>
       pending.resolve(result);
       await vi.waitFor(() => expect(h.handler.hasPendingUserAction()).toBe(false));
       expect(h.port.sentKeys).toEqual(['ArrowDown', 'Enter']);
-      expect(resolveClaudePermissionModeFromRuntimeMode({ agentModeId, permissionMode: result.mode ?? 'default' })).toBe('acceptEdits');
+      expect(result).toMatchObject({ mode: 'acceptEdits', updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits' }] });
     } finally { await h.handler.dispose(); }
   });
 

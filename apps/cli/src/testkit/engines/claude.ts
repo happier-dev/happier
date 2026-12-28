@@ -22,6 +22,7 @@ export type ClaudeVendor = SimulatedVendor & {
   /** The model asks the person; resolves with the answers Claude was given, or null for a refusal. */
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
   readPermissionMode(): string | null;
+  readEffectivePermissionMode(): string | null;
   readLivePermissionModes(): readonly string[];
   runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>): Promise<void>;
 };
@@ -151,6 +152,19 @@ export const withClaudeEngine = (
     } } };
   }) as typeof base.clients.spawn } };
   const unreadEvents = createUnreadEventReport('Claude');
+  const readEffectivePermissionMode = () => {
+    let currentMode = flag(args, '--permission-mode');
+    for (const { request, response } of sdk.written as WireRecord[]) {
+      if (request?.subtype === 'set_permission_mode' && request.mode) currentMode = request.mode;
+      for (const update of response?.response?.updatedPermissions ?? []) {
+        const nativeUpdate = update as { type?: string; mode?: string; destination?: string };
+        if (nativeUpdate.type === 'setMode' && nativeUpdate.destination === 'session' && nativeUpdate.mode) {
+          currentMode = nativeUpdate.mode;
+        }
+      }
+    }
+    return currentMode;
+  };
   const { logger, settings, storage } = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
   vi.spyOn(logger, 'debug').mockImplementation((message, fields) => {
     if (message === 'Unread Claude SDK event') unreadEvents.observe(fields?.type);
@@ -187,6 +201,7 @@ export const withClaudeEngine = (
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
     prompts, steers, get stops() { return stops; }, get running() { return running; },
     readPermissionMode: () => flag(args, '--permission-mode'),
+    readEffectivePermissionMode,
     readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
       request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),
     async say(text, use) {
@@ -210,8 +225,7 @@ export const withClaudeEngine = (
       return behavior !== 'allow' ? 'refused' : updatedPermissions?.length ? 'allowed from now on' : 'allowed';
     },
     async runWithNativePermissionMode({ name, input }, run) {
-      const currentMode = (sdk.written as WireRecord[]).findLast(({ request }) => request?.subtype === 'set_permission_mode')?.request?.mode
-        ?? flag(args, '--permission-mode');
+      const currentMode = readEffectivePermissionMode();
       if (currentMode === 'bypassPermissions' || (name === 'Edit' && (currentMode === 'acceptEdits' || currentMode === 'auto'))
         || (await askPermission(name, input)).behavior === 'allow') await run();
     },

@@ -83,7 +83,7 @@ export function applyNativeAgentConfigurationUpdate(
         ...(current.unlistedTools === undefined ? {} : { unlistedTools: current.unlistedTools }),
         ...(current.nativeSandbox === undefined ? {} : { nativeSandbox: current.nativeSandbox }),
         ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
-        mode: typeof update.modeId === 'string'
+        mode: update.modeId !== undefined
             ? { value: update.modeId, updatedAtMs }
             : current.mode,
         model: typeof update.modelId === 'string'

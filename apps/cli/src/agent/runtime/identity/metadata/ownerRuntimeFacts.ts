@@ -22,6 +22,7 @@ import { SessionLifecycleStateReasonSchema } from '@happier-dev/protocol/session
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/selection/v1';
 import { SessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import {
+  applyAcpSessionModeIntentSessionMetadata,
   applyPermissionModeIntentSessionMetadata,
   applyProviderSessionIdSessionMetadata,
   clearModelIntentSessionMetadata,
@@ -29,7 +30,7 @@ import {
   createModelIntentV2MetadataCasCandidate,
 } from '@happier-dev/agents/session/state/metadataWriters';
 
-import { readModelIntentUpdatedAtFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { readAcpSessionModeIntentFromMetadata, readModelIntentUpdatedAtFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { NonBlankOpaqueIdentifierSchema } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
@@ -157,10 +158,14 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   nativeResumeIdentity: z.optional(z.strictObject({
     providerSessionId: asHostProtocolZod(NonBlankOpaqueIdentifierSchema),
   })),
-  /** The person's permission-mode choice, as the runner received it. */
+  /** The person's permission choice and the matching Mode, if the approval completes it. */
   permissionModeIntent: z.optional(z.strictObject({
     permissionMode: z.enum(PERMISSION_INTENTS),
     updatedAt: asHostProtocolZod(runtime.permissionModeUpdatedAt._zod.def.innerType),
+    completedMode: z.optional(z.strictObject({
+      modeId: asHostProtocolZod(NonBlankOpaqueIdentifierSchema),
+      updatedAt: asHostProtocolZod(runtime.permissionModeUpdatedAt._zod.def.innerType),
+    })),
   })),
   /** A changed Role of the Session: one edit, or the configuration a lead copied to it. */
   sessionRoles: z.optional(z.union([
@@ -236,6 +241,18 @@ export function createSessionModelIntentCandidate(
 export function createPermissionModeIntentFact(permissionMode: string, updatedAt: number): SessionOwnerRuntimeFacts['permissionModeIntent'] | null {
   const intent = parsePermissionIntentAlias(permissionMode);
   return intent ? { permissionMode: intent, updatedAt } : null;
+}
+
+/** Save a native approval's permission and matching Mode completion in the same owner update. */
+export function applySessionPermissionModeIntent(
+  metadata: Metadata,
+  fact: NonNullable<SessionOwnerRuntimeFacts['permissionModeIntent']>,
+): Metadata {
+  const next = applyPermissionModeIntentSessionMetadata(metadata, { v: 1, ...fact });
+  if (next === metadata || !fact.completedMode) return next;
+  const mode = readAcpSessionModeIntentFromMetadata(metadata);
+  if (mode?.modeId !== fact.completedMode.modeId || mode.updatedAt !== fact.completedMode.updatedAt) return next;
+  return applyAcpSessionModeIntentSessionMetadata(next, { v: 1, modeId: null, updatedAt: fact.updatedAt });
 }
 
 /** One merge for a clean exit, run by the runner when it holds the owner key and by its daemon otherwise. */
@@ -327,7 +344,7 @@ export function applySessionOwnerRuntimeFacts(
   if (facts.lifecycleExit) metadata = applySessionLifecycleExit(metadata, facts.lifecycleExit);
   if (facts.nativeResumeIdentity) metadata = applySessionNativeResumeIdentity(metadata, facts.nativeResumeIdentity);
   if (facts.terminalRetirement) metadata = applySessionTerminalRetirement(metadata, facts.terminalRetirement);
-  if (facts.permissionModeIntent) metadata = applyPermissionModeIntentSessionMetadata(metadata, { v: 1, ...facts.permissionModeIntent });
+  if (facts.permissionModeIntent) metadata = applySessionPermissionModeIntent(metadata, facts.permissionModeIntent);
   if (facts.sessionRoles) metadata = applySessionRoleChange(metadata, facts.sessionRoles);
   const { agentRuntimeCapabilitiesV1, agentRuntimeFacetsV1, ...retained } = metadata;
   const capabilities = facts.agentRuntimeCapabilitiesV1 === undefined

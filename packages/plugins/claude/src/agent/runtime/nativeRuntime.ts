@@ -1306,10 +1306,12 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         }
       }
       const modeChanged = configuration.mode.value !== (appliedConfiguration?.mode.value ?? null);
+      const permissionChanged = configuration.permissionIntent.value !== appliedConfiguration?.permissionIntent.value
+        || configuration.permissionIntent.updatedAtMs !== appliedConfiguration?.permissionIntent.updatedAtMs;
       const result = await operations.updateProviderConfiguration({
-        ...(modeChanged ? { modeId: configuration.mode.value ?? 'default' } : {}),
+        ...(modeChanged ? { modeId: configuration.mode.value } : {}),
         ...(configuration.workspaceWrites !== undefined ? { workspaceWrites: configuration.workspaceWrites } : {}),
-        ...(configuration.permissionIntent.value === null
+        ...(!permissionChanged || configuration.permissionIntent.value === null
           ? {}
           : { permissionMode: configuration.permissionIntent.value }),
         modelId: configuration.model.value,

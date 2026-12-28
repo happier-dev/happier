@@ -189,7 +189,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
   /** Event edge used by startup readiness to suspend every timeout/relaunch timer while a human owns the prompt. */
   onPendingUserActionChange?: ((pending: boolean) => void) | undefined;
   isAskFirstSelected?: () => boolean;
-  onNativeToolApproved?: (toolName: string, approvedMode?: string) => Promise<void>;
+  onNativeToolApproved?: (toolName: string) => Promise<void>;
 }>): Readonly<{
   handle(screen: ClaudeScreenState): Promise<ClaudeUnifiedResumeChoiceStartupResult>;
   hasPendingUserAction(): boolean;
@@ -584,9 +584,6 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
       },
     }).then(async (result) => {
       if (pendingRequest !== task || pendingIdentity !== identity || abort.signal.aborted) return;
-      if (nativePermission && result.decision === 'approved' && result.mode === 'acceptEdits') {
-        await params.onNativeToolApproved?.(nativePermission.toolName, result.mode);
-      }
       if (dialog.kind === 'native' && (nativePermission ? Boolean(result.nativeChoice)
         : result.decision !== 'denied' && result.decision !== 'abort')
         && nativePrompt === requestedNativePrompt) nativePrompt = null;

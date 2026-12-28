@@ -3896,12 +3896,17 @@ export function createClaudeAgentSdkTurnOperations(
                 : update.providerBinding.model;
             const effectiveProviderModel = nextProviderModel ?? currentProviderModel;
             const permissionMode = readString(update.permissionMode);
+            const clearsMode = update.modeId === null;
             const agentModeId = readString(update.modeId);
-            if (permissionMode || agentModeId) {
+            if (permissionMode || agentModeId || clearsMode) {
                 const updatePermissionMode = permissionModeUpdate.then(async (): ReturnType<ClaudeRuntimeTurnOperations['updateProviderConfiguration']> => {
+                    // The session stores acceptEdits as Auto. Completing a saved plan carries the
+                    // permission alongside its clear, so keep the exact live choice Claude was given.
+                    const acceptsPlanWithEdits = clearsMode && currentPermission.agentModeId === 'plan'
+                        && permissionMode === 'safe-yolo';
                     const nextPermission = {
-                        permissionMode: permissionMode ?? currentPermission.permissionMode,
-                        agentModeId: agentModeId ?? currentPermission.agentModeId,
+                        permissionMode: acceptsPlanWithEdits ? 'acceptEdits' : permissionMode ?? currentPermission.permissionMode,
+                        agentModeId: clearsMode ? null : agentModeId ?? currentPermission.agentModeId,
                     };
                     const nativeMode = livePermissionModeFor(nextPermission);
                     if (nextPermission.permissionMode === currentPermission.permissionMode

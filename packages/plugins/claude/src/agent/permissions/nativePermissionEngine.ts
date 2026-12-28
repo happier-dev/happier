@@ -9,7 +9,7 @@ import type {
 
 import type { PermissionResult } from '../sdk/types.js';
 import { isAskUserQuestionToolName } from './askUserQuestion.js';
-import { completeClaudeModeAfterApprovalBestEffort, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
+import { completeClaudePlanModeBestEffort, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
 import { buildClaudePermissionChoices, CLAUDE_NATIVE_EDIT_TOOLS, isClaudeExternalMcpTool } from './permissionChoices.js';
 
 type QuestionRecord = Readonly<{
@@ -214,10 +214,8 @@ export function createClaudeNativePermissionEngine(
     async canCallTool(toolName, input, options = {}) {
       if (isAskUserQuestionToolName(toolName)) return await answerClaudeQuestions(context, input, options);
       const result = await requestClaudeNativePermissionDecision(context, toolName, input, options);
-      if (sessionModes && result.decision === 'approved' && result.mode === 'acceptEdits') {
-        await completeClaudeModeAfterApprovalBestEffort({
-          agentRuntime: { modes: sessionModes }, logger: context.services.logger,
-        }, toolName, result.mode);
+      if (sessionModes && result.decision === 'approved') {
+        await completeClaudePlanModeBestEffort({ agentRuntime: { modes: sessionModes }, logger: context.services.logger }, toolName);
       }
       return resolveClaudePermissionResult(toolName, input, result);
     },

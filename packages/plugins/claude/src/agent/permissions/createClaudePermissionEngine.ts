@@ -7,7 +7,6 @@ import {
 } from '@happier-dev/plugin-sdk/sessions';
 
 import type { PermissionResult } from '../sdk/types.js';
-import { CLAUDE_ASK_FIRST_MODE_ID } from '../permissionModes.js';
 import { buildClaudePermissionChoices } from './permissionChoices.js';
 import {
     isAskUserQuestionToolName,
@@ -120,19 +119,16 @@ export function resolveClaudePermissionResult(
     };
 }
 
-/** Complete the matching saved Mode after Claude accepts a permission-mode change. */
-export async function completeClaudeModeAfterApprovalBestEffort(
+/** Complete the saved Plan Mode after Claude accepts the plan. */
+export async function completeClaudePlanModeBestEffort(
     ctx: Pick<ClaudePermissionContext, 'agentRuntime' | 'logger'>,
     toolName: string,
-    approvedMode?: string,
 ): Promise<void> {
-    const modeId = isExitPlanModeToolName(toolName) ? 'plan'
-        : approvedMode === 'acceptEdits' ? CLAUDE_ASK_FIRST_MODE_ID : null;
-    if (!modeId) return;
+    if (!isExitPlanModeToolName(toolName)) return;
+    const modeId = 'plan';
     try {
         const modes = ctx.agentRuntime?.modes;
         if (!modes?.complete) {
-            if (modeId !== 'plan') return;
             throw new Error('claude_native_plan_completion_unavailable');
         }
         await modes.complete({ modeId });
@@ -182,7 +178,7 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                 || result.decision === 'approved_for_session'
                 || result.decision === 'approved_execpolicy_amendment'
             ) {
-                await completeClaudeModeAfterApprovalBestEffort(ctx, toolName, result.mode);
+                await completeClaudePlanModeBestEffort(ctx, toolName);
             }
             return resolveClaudePermissionResult(toolName, normalizedInput, result);
         },

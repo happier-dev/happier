@@ -34,7 +34,7 @@ export type PluginSessionLiveCapabilities = Readonly<{
   permissionHandler?: Pick<ProviderEnforcedPermissionHandler, 'handleToolCall'> & Partial<Pick<ProviderEnforcedPermissionHandler, 'settleObservedDecision'>>;
   interactions?: InteractionsService;
   readPermissionMode: () => string;
-  applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>) => Promise<void>;
+  applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>, approvedToolName?: string) => Promise<void>;
   media?: SessionMediaService;
   signal?: AbortSignal;
   isCurrent?: () => boolean;
@@ -106,6 +106,7 @@ function permissionUnavailable(code: string): never {
 }
 
 export function createNativePermissionDecisionApplication(params: Readonly<{
+  toolName?: string;
   acknowledgeDecisionApplication?: (decision: PermissionResult) => Promise<void>;
   applyPermissionModeIntent?: PluginSessionLiveCapabilities['applyPermissionModeIntent'];
 }>): (decision: PermissionResult) => Promise<void> {
@@ -115,7 +116,7 @@ export function createNativePermissionDecisionApplication(params: Readonly<{
     }
     await params.acknowledgeDecisionApplication?.(decision);
     if (decision.mode !== undefined && params.applyPermissionModeIntent) {
-      await params.applyPermissionModeIntent(decision.mode);
+      await params.applyPermissionModeIntent(decision.mode, decision.decision === 'approved' ? params.toolName : undefined);
     }
   };
 }
