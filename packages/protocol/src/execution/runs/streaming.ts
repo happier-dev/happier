@@ -46,18 +46,16 @@ const executionRunTurnStreamStartWireSchema = lazyZodSchema(() => z.looseObject(
   /** Voice latency preference; provider request-size limits remain separate. */
   speechSegmentTargetChars: z.optional(z.number().check(z.int(), z.minimum(32), z.maximum(2000))),
 }));
-function readTurnImages<Request extends z.infer<typeof executionRunTurnStreamStartWireSchema>>(request: Request) {
-  const { images, imageAnnotations, ...turn } = request;
-  return {
-    ...turn,
-    images: images?.map((image, index): ExecutionRunVoiceTurnImage => {
-      const annotation = imageAnnotations?.[index];
-      return annotation ? { ...image, annotation } : image;
-    }),
-  };
+function readTurnImages({ images, imageAnnotations }: Pick<z.infer<typeof executionRunTurnStreamStartWireSchema>, 'images' | 'imageAnnotations'>) {
+  return images?.map((image, index): ExecutionRunVoiceTurnImage => {
+    const annotation = imageAnnotations?.[index];
+    return annotation ? { ...image, annotation } : image;
+  });
 }
 export const ExecutionRunTurnStreamStartRequestSchema = lazyZodSchema(() => z.pipe(
-  executionRunTurnStreamStartWireSchema, z.transform(request => readTurnImages(request)),
+  executionRunTurnStreamStartWireSchema, z.transform(({ imageAnnotations, ...turn }) => ({
+    ...turn, images: readTurnImages({ images: turn.images, imageAnnotations }),
+  })),
 ));
 export type ExecutionRunTurnStreamStartRequest = z.infer<typeof ExecutionRunTurnStreamStartRequestSchema>;
 
@@ -76,7 +74,9 @@ export type ExecutionRunUserTranscriptDirective = z.infer<typeof ExecutionRunUse
 
 export const ExecutionRunTurnStreamStartV2RequestSchema = lazyZodSchema(() => z.pipe(
   z.extend(executionRunTurnStreamStartWireSchema, { userTranscript: ExecutionRunUserTranscriptDirectiveSchema }),
-  z.transform(request => readTurnImages(request)),
+  z.transform(({ imageAnnotations, ...turn }) => ({
+    ...turn, images: readTurnImages({ images: turn.images, imageAnnotations }),
+  })),
 ));
 export type ExecutionRunTurnStreamStartV2Request = z.infer<typeof ExecutionRunTurnStreamStartV2RequestSchema>;
 
