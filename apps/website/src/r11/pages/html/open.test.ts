@@ -24,10 +24,12 @@ describe('/open money and promises', () => {
     expect(money.textContent).not.toMatch(/\$\s?\d/);
   });
 
-  it('lists what Happier will not do, and keeps the limit log in its own section', () => {
+  it('keeps the five promises, says no list of refusals, and follows the funding with the limit log', () => {
     const doc = page();
-    expect(doc.querySelectorAll('#never .never li').length).toBeGreaterThanOrEqual(3);
-    expect(doc.querySelector('#never')?.textContent).toContain('Charge for export');
+    expect(doc.querySelectorAll('#promises .promises li')).toHaveLength(5);
+    expect([...doc.querySelectorAll('section[id]')].map((section) => section.id))
+      .toEqual(['why', 'promises', 'funding', 'limits', 'supporters', 'faq', 'close']);
+    expect(doc.querySelector('#never, .never, a[href*="#never"]')).toBeNull();
     expect(doc.querySelector('#limits h2')?.textContent).toBe('Changes to Happier Cloud limits.');
   });
 });
