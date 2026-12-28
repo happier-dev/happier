@@ -118,9 +118,15 @@ In 0.3 development builds, Claude's native configuration determines the reasonin
 Happier uses:
 
 - an **Agent-agnostic permission intent** (**Read-only**, **Default**, **Auto**, **YOLO**)
-- a separate Claude **session mode** surface (including **Plan**)
+- a separate Claude **session mode** picker with **Build**, **Plan** and **Ask first**
 
 For CLI flags, UI pickers, defaults, and apply timing, see [Permissions](/sessions/permissions), [Session modes](/sessions/session-modes), and [Agent and model selection](/agents/model-and-engine-selection).
+
+In 0.3 development builds, choose **Ask first** to use Claude Code’s native
+`default` mode and get an approval request before a file edit. **Ask first**
+and **Plan** take precedence over the native mode selected by **Permissions**.
+Workspace restrictions such as **Hands-off** still apply. Choose **Build** to
+return control of the native mode to **Permissions**.
 
 ### Claude plan mode
 

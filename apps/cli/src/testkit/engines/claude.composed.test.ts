@@ -6,8 +6,118 @@ import { openSession, startRun } from './host';
 import { withClaudeEngine } from './claude';
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 describeEngine('Claude', withClaudeEngine, recording);
+
+it('resumes with Ask first and applies live Mode changes over the Claude SDK transport', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Edit the draft', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
+  }));
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    expect(vendor.prompts[0]?.resumed).toBe('4b2f4045-8042-48bd-8f31-d02b96cde67a');
+    expect(vendor.readPermissionMode()).toBe('default');
+    const edit = vendor.askForTool({ name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } });
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    await conversation.answer('approved');
+    expect(await edit).toBe('allowed');
+
+    await expect(conversation.updateConfiguration({ modeId: 'plan' })).resolves.toMatchObject({ status: 'applied' });
+    await expect(conversation.updateConfiguration({ modeId: 'ask-first' })).resolves.toMatchObject({ status: 'applied' });
+    await expect(conversation.updateConfiguration({ modeId: 'default' })).resolves.toMatchObject({ status: 'applied' });
+    expect(vendor.readLivePermissionModes()).toEqual(['plan', 'default', 'default']);
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+  } finally { await conversation.dispose(); }
+}));
+
+const askFirstEdit = { name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } };
+const askFirstBash = { name: 'Bash', input: { command: 'mv draft.txt revised.txt' } };
+
+it.each(['yolo', 'bypassPermissions'] as const)('waits for the person under Ask first with %s permissions until Build is chosen', permissionMode => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Revise the draft', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode, permissionModeUpdatedAt: 1,
+    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
+  }), undefined, undefined, permissionMode);
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    expect(vendor.readPermissionMode()).toBe('default');
+    for (const tool of [askFirstEdit, askFirstBash]) {
+      let ran = false;
+      const decision = vendor.runWithNativePermissionMode(tool, async () => { ran = true; });
+      void decision.catch(() => undefined);
+      await vi.waitFor(() => expect(conversation.openAsks > 0 || ran).toBe(true));
+      expect(conversation.openAsks).toBe(1);
+      expect(ran).toBe(false);
+      await conversation.answer('approved');
+      await decision;
+      expect(ran).toBe(true);
+    }
+
+    await conversation.chooseMode('default');
+    await expect(conversation.updateConfiguration({ modeId: 'default' })).resolves.toMatchObject({ status: 'applied' });
+    expect(vendor.readLivePermissionModes().at(-1)).toBe('bypassPermissions');
+    let built = false;
+    await vendor.runWithNativePermissionMode(askFirstBash, async () => { built = true; });
+    expect(built).toBe(true);
+    expect(conversation.asked).toBe(2);
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+  } finally { await conversation.dispose(); }
+}));
+
+it('keeps edits allowed after the SDK applies a new configuration following a session-wide edit approval', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Revise the draft', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
+  }));
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const firstEdit = vendor.askForTool(askFirstEdit);
+    void firstEdit.catch(() => undefined);
+    await conversation.answer('approved_for_session');
+    expect(await firstEdit).toBe('allowed from now on');
+    const saved = conversation.readMetadata();
+    await conversation.updateConfiguration({
+      modeId: saved?.sessionModeOverrideV1?.modeId ?? 'default',
+      permissionMode: saved?.permissionMode,
+    });
+    expect(saved?.sessionModeOverrideV1?.modeId).toBeNull();
+    // Saved Permissions use the canonical alias for Accept edits. Claude's Auto also permits ordinary workspace edits.
+    expect(saved?.permissionMode).toBe('safe-yolo');
+    expect(vendor.readLivePermissionModes().at(-1)).toBe('auto');
+    let secondEditRan = false;
+    await vendor.runWithNativePermissionMode({ ...askFirstEdit, input: { ...askFirstEdit.input, file_path: 'second.txt' } },
+      async () => { secondEditRan = true; });
+    expect(secondEditRan).toBe(true);
+    expect(conversation.asked).toBe(1);
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+  } finally { await conversation.dispose(); }
+}));
+
+it('honors an explicitly chosen Ask first Mode in a background Claude Run', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const run = await startRun({ ...engine, acpSessionModeId: 'ask-first' }, 'Edit the draft in the background', { bounded: true });
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    expect(vendor.readPermissionMode()).toBe('default');
+    const edit = vendor.askForTool({ name: 'Edit', input: { file_path: 'draft.txt', old_string: 'Draft', new_string: 'Revised' } });
+    await vi.waitFor(() => expect(run.openAsks).toBe(1));
+    await run.answer('approved');
+    expect(await edit).toBe('allowed');
+    await vendor.say('The draft was revised.');
+    await vendor.finishTurn();
+    expect((await run.outcome()).status).toBe('completed');
+    await run.waitForRunTerminal();
+  } finally { await run.dispose(); }
+}));
 
 const startupRefusal = 'The Agent launcher refused to initialize';
 

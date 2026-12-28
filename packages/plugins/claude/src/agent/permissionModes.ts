@@ -1,3 +1,5 @@
+export const CLAUDE_ASK_FIRST_MODE_ID = 'ask-first';
+
 /** Claude's native permission vocabulary, shared by execution and catalog presentation. */
 export const CLAUDE_NATIVE_PERMISSION_MODES = Object.freeze({
     default: 'default',

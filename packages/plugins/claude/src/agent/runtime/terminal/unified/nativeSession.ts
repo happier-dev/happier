@@ -20,7 +20,6 @@ import {
   createClaudeNativeGoalWorkStatePublisher,
   createClaudeTodoWriteObserver,
 } from '../../nativeServices.js';
-import { resolveClaudePermissionModeFromRuntimeMode } from '../../permissionMode.js';
 import {
   DEFAULT_CLAUDE_UNIFIED_RESUME_CHOICE,
   normalizeClaudeUnifiedResumeChoice,
@@ -100,16 +99,6 @@ type ClaudeNativeUnifiedTerminalSessionInput = Readonly<{
   supportsEffort?: boolean;
   supportsSystemPromptSnapshotOff?: boolean;
 }>;
-
-function resolvePermissionMode(input: ClaudeNativeUnifiedTerminalSessionInput) {
-  const permissionMode = input.request.configuration?.permissionIntent.value ?? null;
-  const agentModeId = input.request.configuration?.mode.value ?? null;
-  if (permissionMode === null && agentModeId === null) return null;
-  return resolveClaudePermissionModeFromRuntimeMode({
-    permissionMode: permissionMode ?? 'default',
-    agentModeId,
-  });
-}
 
 export async function openClaudeNativeUnifiedTerminalSession(
   input: ClaudeNativeUnifiedTerminalSessionInput,
@@ -191,7 +180,8 @@ export async function openClaudeNativeUnifiedTerminalSession(
     ...(input.request.providerBinding
       ? { providerModel: input.request.providerBinding.model }
       : {}),
-    permissionMode: resolvePermissionMode(input),
+    permissionMode: input.request.configuration?.permissionIntent.value ?? null,
+    agentModeId: input.request.configuration?.mode.value,
     machineAllowedPermissionIntents: input.request.machineAllowedPermissionIntents,
     responseLocations: resolveClaudeUnifiedTerminalResponseLocations({
       claudeUnifiedTerminalQuestionResponseLocation: questionLocation,

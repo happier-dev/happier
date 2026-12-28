@@ -1,3 +1,4 @@
+import { CLAUDE_NATIVE_EDIT_TOOLS } from '../../../../permissions/permissionChoices.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDeepStrictEqual } from 'node:util';
@@ -125,6 +126,7 @@ function readDecisionAnswers(
 function buildNativeTerminalPermissionChoices(
   dialog: ClaudeUnifiedVisibleNativeToolDialog,
   requestId: string,
+  askFirstSelected: boolean,
 ): NativePermissionChoicesV1 | null {
   const presentation = dialog.permissionPresentation;
   const choices: NativePermissionChoicesV1['choices'][number][] = [];
@@ -146,6 +148,8 @@ function buildNativeTerminalPermissionChoices(
     choices.push({ id: option.choice, label: option.label, decision, scope,
       ...(feedback ? { allowsFeedback: true } : {}),
       response: { approved, decision,
+        ...(askFirstSelected && mode === 'acceptEdits' && CLAUDE_NATIVE_EDIT_TOOLS.includes(dialog.toolName)
+          ? { mode } : {}),
         ...(mode ? { updatedPermissions: [{ type: 'setMode', mode, destination: 'session' }] } : {}),
       },
     });
@@ -184,7 +188,8 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
   isStartupActive?: (() => boolean) | undefined;
   /** Event edge used by startup readiness to suspend every timeout/relaunch timer while a human owns the prompt. */
   onPendingUserActionChange?: ((pending: boolean) => void) | undefined;
-  onNativeToolApproved?: (toolName: string) => Promise<void>;
+  isAskFirstSelected?: () => boolean;
+  onNativeToolApproved?: (toolName: string, approvedMode?: string) => Promise<void>;
 }>): Readonly<{
   handle(screen: ClaudeScreenState): Promise<ClaudeUnifiedResumeChoiceStartupResult>;
   hasPendingUserAction(): boolean;
@@ -272,7 +277,7 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
           permissionPresentation: permission,
           options: permission.options.map((option, index) => ({ choice: `option_${index + 1}`,
             label: option.label, description: '', answer: { kind: 'selection', targetLabel: option.label } })) };
-        const nativeChoices = buildNativeTerminalPermissionChoices(dialog, prompt.occurrenceId);
+        const nativeChoices = buildNativeTerminalPermissionChoices(dialog, prompt.occurrenceId, params.isAskFirstSelected?.() === true);
         return nativeChoices ? { ...dialog, nativeChoices } : createClaudeUnifiedUnrecognizedDialogNotice();
       }
       if (screen.nativeQuestionPresentation || screen.permissionPromptVisible || screen.unrecognizedConfirmationDialogVisible) {
@@ -577,8 +582,11 @@ export function createClaudeUnifiedResumeChoiceStartupHandler(params: Readonly<{
           }
         }
       },
-    }).then((result) => {
+    }).then(async (result) => {
       if (pendingRequest !== task || pendingIdentity !== identity || abort.signal.aborted) return;
+      if (nativePermission && result.decision === 'approved' && result.mode === 'acceptEdits') {
+        await params.onNativeToolApproved?.(nativePermission.toolName, result.mode);
+      }
       if (dialog.kind === 'native' && (nativePermission ? Boolean(result.nativeChoice)
         : result.decision !== 'denied' && result.decision !== 'abort')
         && nativePrompt === requestedNativePrompt) nativePrompt = null;

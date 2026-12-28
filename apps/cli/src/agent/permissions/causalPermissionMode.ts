@@ -1,9 +1,19 @@
+import type { SessionModeKind } from '@happier-dev/agents';
 import type { PermissionMode } from '@/api/types';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import type { EffectivePermissionModeFailureReason, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
+
+export function applySessionModePermissionCeiling(
+  permissionMode: PermissionMode,
+  sessionModeKind: SessionModeKind | null | undefined,
+): PermissionMode {
+  if (sessionModeKind !== 'ask-first') return permissionMode;
+  const resolved = resolveEffectivePermissionMode({ currentMode: permissionMode, admittedPermissionCeiling: 'default' });
+  return resolved.ok ? resolved.effectiveMode : permissionMode;
+}
 
 export type CausalPermissionModeResolution =
   | Readonly<{

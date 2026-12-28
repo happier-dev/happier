@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions';
 
 import type { PermissionResult } from '../sdk/types.js';
+import { CLAUDE_ASK_FIRST_MODE_ID } from '../permissionModes.js';
 import { buildClaudePermissionChoices } from './permissionChoices.js';
 import {
     isAskUserQuestionToolName,
@@ -28,6 +29,7 @@ export type ClaudePermissionEngine = Readonly<{
             requireExplicitApproval?: true;
             preToolUse?: true;
             nativePermissionMode?: string | null;
+            offerSessionEditApproval?: true;
         }>,
     ): Promise<PermissionResult>;
 }>;
@@ -118,17 +120,26 @@ export function resolveClaudePermissionResult(
     };
 }
 
-/** Native acceptance completes the saved Plan intent without guessing its next permission policy. */
-export async function completeClaudePlanModeBestEffort(ctx: ClaudePermissionContext, toolName: string): Promise<void> {
-    if (!isExitPlanModeToolName(toolName)) return;
+/** Complete the matching saved Mode after Claude accepts a permission-mode change. */
+export async function completeClaudeModeAfterApprovalBestEffort(
+    ctx: Pick<ClaudePermissionContext, 'agentRuntime' | 'logger'>,
+    toolName: string,
+    approvedMode?: string,
+): Promise<void> {
+    const modeId = isExitPlanModeToolName(toolName) ? 'plan'
+        : approvedMode === 'acceptEdits' ? CLAUDE_ASK_FIRST_MODE_ID : null;
+    if (!modeId) return;
     try {
         const modes = ctx.agentRuntime?.modes;
-        if (!modes?.complete) throw new Error('claude_native_plan_completion_unavailable');
-        await modes.complete({ modeId: 'plan' });
+        if (!modes?.complete) {
+            if (modeId !== 'plan') return;
+            throw new Error('claude_native_plan_completion_unavailable');
+        }
+        await modes.complete({ modeId });
     } catch (error) {
         if (!ctx.logger) throw error;
-        ctx.logger.warn('[Claude] accepted native Plan completion could not update the saved mode', {
-            error: error instanceof Error ? error.message : String(error),
+        ctx.logger.warn('[Claude] accepted native mode completion could not update the saved mode', {
+            modeId, error: error instanceof Error ? error.message : String(error),
         });
     }
 }
@@ -171,7 +182,7 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                 || result.decision === 'approved_for_session'
                 || result.decision === 'approved_execpolicy_amendment'
             ) {
-                await completeClaudePlanModeBestEffort(ctx, toolName);
+                await completeClaudeModeAfterApprovalBestEffort(ctx, toolName, result.mode);
             }
             return resolveClaudePermissionResult(toolName, normalizedInput, result);
         },

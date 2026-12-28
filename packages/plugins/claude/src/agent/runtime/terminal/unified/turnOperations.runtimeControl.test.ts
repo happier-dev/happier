@@ -503,6 +503,34 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
     }
   });
 
+  it('switches from Accept edits to Ask first, then restores Accept edits on Build', async () => {
+    const captures = [IDLE, ACCEPT_EDITS_IDLE];
+    const publishSessionEvent = vi.fn(async () => ({ status: 'custodied' as const }));
+    const { runtime, fakePort } = buildRuntime({
+      featureEnabled: true, controlPortCaptures: captures,
+      configDir: await makeConfigDir(), publishSessionEvent,
+    });
+    try {
+      await runtime.startProviderSession();
+      await expect(runtime.updateSessionRuntimeConfig({ permissionMode: 'acceptEdits' }))
+        .resolves.toMatchObject({ status: 'applied' });
+      captures.push(ACCEPT_EDITS_IDLE, IDLE);
+      await expect(runtime.updateSessionRuntimeConfig({ modeId: 'ask-first' }))
+        .resolves.toMatchObject({ status: 'applied', timing: 'current_window' });
+      captures.push(IDLE, ACCEPT_EDITS_IDLE);
+      await expect(runtime.updateSessionRuntimeConfig({ modeId: 'default' }))
+        .resolves.toMatchObject({ status: 'applied', timing: 'current_window' });
+      expect(fakePort?.sentKeys).toEqual(['ShiftTab', 'ShiftTab', 'ShiftTab']);
+      expect(publishSessionEvent.mock.calls).toEqual(expect.arrayContaining([
+        [expect.objectContaining({ changes: expect.arrayContaining([
+          expect.objectContaining({ key: 'sessionMode', requested: 'ask-first', effective: 'default' }),
+        ]) })],
+      ]));
+    } finally {
+      await runtime.resetOrDisposeRuntime();
+    }
+  });
+
   it('applies a metadata-only mode-only permission change during generation through the mode-cycle window', async () => {
     const configDir = await makeConfigDir();
     const publishSessionEvent = vi.fn(async () => ({ status: 'custodied' as const }));

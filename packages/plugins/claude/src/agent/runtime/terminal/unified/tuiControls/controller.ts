@@ -1,3 +1,4 @@
+import { readClaudeSessionPermissionModeOverride } from '../../../permissionMode.js';
 import { sleep } from '@happier-dev/plugin-sdk/async';
 
 import { resolveClaudeDefaultEffortForKnownAliasOrModel } from '../../../reasoningEffort.js';
@@ -71,7 +72,7 @@ function mergeDesired(
     model: override.model ?? base.model,
     reasoningEffort: override.reasoningEffort ?? base.reasoningEffort,
     permissionMode: override.permissionMode ?? base.permissionMode,
-    agentModeId: override.agentModeId ?? base.agentModeId,
+    agentModeId: override.agentModeId !== undefined ? override.agentModeId : base.agentModeId,
     maxThinkingTokens: override.maxThinkingTokens ?? base.maxThinkingTokens,
     ultracode: override.ultracode ?? base.ultracode,
   };
@@ -89,7 +90,8 @@ function describeChangeKeys(desired: ClaudeDesiredRuntimeConfig): string {
 
 function modeChangeKey(desired: ClaudeDesiredRuntimeConfig): RuntimeConfigOutcomeChangeKeyV1 {
   const target = resolveTargetModeMarker({ permissionMode: desired.permissionMode, agentModeId: desired.agentModeId });
-  return target.kind === 'cyclable' && target.marker === 'plan' ? 'sessionMode' : 'permissionMode';
+  return readClaudeSessionPermissionModeOverride(desired.agentModeId) !== null
+    || (target.kind === 'cyclable' && target.marker === 'plan') ? 'sessionMode' : 'permissionMode';
 }
 
 function permissionModeToMarker(mode: string): ClaudeTuiModeMarker | null {
@@ -271,7 +273,7 @@ export function createClaudeUnifiedTuiControlController(
       const key = modeChangeKey(desired);
       plans.push({
         key,
-        requested: key === 'sessionMode' ? 'plan' : (desired.permissionMode ?? null),
+        requested: key === 'sessionMode' ? (desired.agentModeId ?? 'plan') : (desired.permissionMode ?? null),
         run: () => applyPermissionModeControl(
           {
             runtime,

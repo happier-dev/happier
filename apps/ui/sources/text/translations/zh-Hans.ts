@@ -12001,6 +12001,7 @@ export const zhHans: TranslationStructure = {
       badgePlanMode: "计划模式",
       defaultDescription: "编辑文件或运行命令前会先询问",
       ownDefaultDescription: ({ agent }: { agent: string }) => `使用 ${agent} 自身的默认设置，可能为 自动`,
+      ownDefaultWithAskFirstDescription: ({ agent, mode }: { agent: string; mode: string }) => `使用 ${agent} 自身的默认设置，可能为自动。若希望先征求你的许可，请在「模式」中选择「${mode}」。`,
       readOnlyDescription: "用于读取和规划。部分智能体仍可能进行编辑。",
       safeYoloDescription: "无需询问即可编辑文件。部分智能体也会直接运行风险较高的命令。",
       yoloDescription: "无需询问即可编辑文件和运行命令。已提出的问题仍需你回答。",
@@ -12153,6 +12154,8 @@ export const zhHans: TranslationStructure = {
       buildDescription: "默认行为",
       plan: "计划",
       planDescription: "先思考",
+
+      askFirstDescription: '执行操作前先征求许可',
     },
     acp: {
       modeSectionTitle: "模式",

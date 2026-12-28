@@ -9,8 +9,8 @@ import type {
 
 import type { PermissionResult } from '../sdk/types.js';
 import { isAskUserQuestionToolName } from './askUserQuestion.js';
-import { resolveClaudePermissionResult, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
-import { buildClaudePermissionChoices, isClaudeExternalMcpTool } from './permissionChoices.js';
+import { completeClaudeModeAfterApprovalBestEffort, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
+import { buildClaudePermissionChoices, CLAUDE_NATIVE_EDIT_TOOLS, isClaudeExternalMcpTool } from './permissionChoices.js';
 
 type QuestionRecord = Readonly<{
   id: string;
@@ -173,7 +173,8 @@ export async function requestClaudeNativePermissionDecision(
   const toolCallId = readString(options.toolUseId) ?? readString(options.requestId);
   const requirementId = toolCallId ?? randomUUID();
   const requireExplicitApproval = options.requireExplicitApproval === true;
-  const allowSessionPersistence = !requireExplicitApproval && allowsClaudeNativeSessionPersistence(toolName);
+  const allowSessionPersistence = !requireExplicitApproval && (allowsClaudeNativeSessionPersistence(toolName)
+    || (options.offerSessionEditApproval === true && CLAUDE_NATIVE_EDIT_TOOLS.includes(toolName)));
   let nativeChoices = buildClaudePermissionChoices({
     requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
   });
@@ -205,12 +206,20 @@ export async function requestClaudeNativePermissionDecision(
     : decision;
 }
 
-export function createClaudeNativePermissionEngine(context: AgentRuntimeContext): ClaudePermissionEngine {
+export function createClaudeNativePermissionEngine(
+  context: AgentRuntimeContext,
+  sessionModes?: NonNullable<ClaudePermissionContext['agentRuntime']>['modes'],
+): ClaudePermissionEngine {
   return Object.freeze({
     async canCallTool(toolName, input, options = {}) {
       if (isAskUserQuestionToolName(toolName)) return await answerClaudeQuestions(context, input, options);
-      return resolveClaudePermissionResult(toolName, input,
-        await requestClaudeNativePermissionDecision(context, toolName, input, options));
+      const result = await requestClaudeNativePermissionDecision(context, toolName, input, options);
+      if (sessionModes && result.decision === 'approved' && result.mode === 'acceptEdits') {
+        await completeClaudeModeAfterApprovalBestEffort({
+          agentRuntime: { modes: sessionModes }, logger: context.services.logger,
+        }, toolName, result.mode);
+      }
+      return resolveClaudePermissionResult(toolName, input, result);
     },
   });
 }

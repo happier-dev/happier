@@ -60,7 +60,8 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
   ] as const)))('routes native $tool under Machine-admitted $allowed modes (asks: $asks)', async ({ tool, input, allowed, asks }) => {
     const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-machine-edit-'));
     onTestFinished(() => rm(configDir, { recursive: true, force: true }));
-    const baseContext = createContext();
+    const requestDecision = vi.fn<SessionPermissionsService['requestDecision']>(async () => ({ decision: 'denied' }));
+    const baseContext = createContext(requestDecision);
     const requestApproval = vi.mocked(baseContext.services.interactions.requestApproval);
     requestApproval.mockResolvedValue({ status: 'declined' });
     const accountSettings = baseContext.services.settings.forScope({ kind: 'account' });
@@ -116,9 +117,13 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
       const defaultMode = await hook.onPermissionHook({ ...toolCall, tool_use_id: 'tool-3', permission_mode: 'default' });
       expect(defaultMode?.hookSpecificOutput?.permissionDecision).toBeUndefined();
       const approval = await hook.onPermissionHook({ ...toolCall, hook_event_name: 'PermissionRequest', tool_use_id: 'tool-1' });
-      expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
-        subject: { kind: 'tool', name: tool, input, toolCallId: 'tool-1' },
-      }), expect.anything());
+      if (tool === 'Edit') {
+        expect(requestDecision).toHaveBeenCalledWith(expect.objectContaining({ toolName: tool, input, toolCallId: 'tool-1' }), expect.anything());
+      } else {
+        expect(requestApproval).toHaveBeenCalledWith(expect.objectContaining({
+          subject: { kind: 'tool', name: tool, input, toolCallId: 'tool-1' },
+        }), expect.anything());
+      }
       expect(approval?.hookSpecificOutput?.decision?.behavior).toBe('deny');
     } finally {
       await operations.disposeProviderSession('test_complete');
@@ -152,6 +157,50 @@ describe('openClaudeNativeUnifiedTerminalSession', () => {
       expect(settings.permissions.disableBypassPermissionsMode).toBe('disable');
       expect(settings.permissions.disableAutoMode).toBe(disableAuto ? 'disable' : undefined);
       expect(args[args.indexOf('--permission-mode') + 1]).toBe('default');
+    } finally {
+      await operations.disposeProviderSession('test_complete');
+    }
+  });
+
+  it.each([
+    { kind: 'create', workspaceWrites: 'allow', permission: 'default' },
+    { kind: 'create', workspaceWrites: 'deny', permission: 'default' },
+    { kind: 'resume', workspaceWrites: 'allow', permission: 'safe-yolo' },
+  ] as const)('launches Ask first explicitly on $kind with $permission permissions and $workspaceWrites writes', async ({ kind, workspaceWrites, permission }) => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-ask-first-'));
+    onTestFinished(() => rm(configDir, { recursive: true, force: true }));
+    const baseContext = createContext();
+    const terminalHost = createTerminalHostFixture().service;
+    const context: AgentSessionRuntimeContext = { ...baseContext, session: {
+      ...baseContext.session, services: {
+        ...baseContext.session.services, terminalHost, sessionHooks: createSessionHooksFixture().service,
+      },
+    } };
+    const operations = await openClaudeNativeUnifiedTerminalSession({
+      context,
+      request: {
+        ...(kind === 'resume' ? { kind, providerSessionId: 'claude-native' } : { kind }),
+        sessionId: 'session', cwd: configDir,
+        launchEnvironment: { values: { HAPPIER_CLAUDE_CONFIG_DIR: configDir } },
+        configuration: {
+          mode: { value: 'ask-first', updatedAtMs: 1 },
+          model: { value: null, updatedAtMs: 0 },
+          permissionIntent: { value: permission, updatedAtMs: 1 },
+          options: {},
+          workspaceWrites,
+        },
+      },
+    });
+    try {
+      await operations.startProviderSession();
+      const args = vi.mocked(terminalHost.createOrAttachHost).mock.calls[0]?.[0].launch?.args ?? [];
+      expect(args.slice(args.indexOf('--permission-mode'), args.indexOf('--permission-mode') + 2))
+        .toEqual(['--permission-mode', 'default']);
+      if (workspaceWrites === 'deny') {
+        const settings = JSON.parse(await readFile(args[args.indexOf('--settings') + 1]!, 'utf8'));
+        expect(settings.permissions.deny).toContain('Edit');
+        expect(settings.permissions.deny).toContain('Write');
+      }
     } finally {
       await operations.disposeProviderSession('test_complete');
     }

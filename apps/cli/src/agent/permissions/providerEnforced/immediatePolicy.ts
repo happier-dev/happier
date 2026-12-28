@@ -1,3 +1,4 @@
+import type { SessionModeKind } from '@happier-dev/agents';
 import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
@@ -16,7 +17,7 @@ import { isManagedMcpTransportTool, isMcpToolOutsideCatalog, resolveMcpToolIdent
 
 import { applyAllowedToolsToAllowlist } from '../applyPermissionAllowlistUpdates';
 import type { PermissionResult } from '../BasePermissionHandler';
-import { resolveCausalPermissionMode } from '../causalPermissionMode';
+import { applySessionModePermissionCeiling, resolveCausalPermissionMode } from '../causalPermissionMode';
 import { filterAutomaticPermissionDecision, isNativeSessionAnswerRecorded, resolveNativePermissionImmediateDecision } from '../nativePermissionChoice';
 import { isToolAllowedForSession } from '../permissionToolIdentifier';
 import { isPermissionGuardToolName, isSharedPermissionSafeToolName, isSharedPermissionWriteLikeToolName } from '../permissionTaxonomy';
@@ -70,8 +71,7 @@ export function readToolPermissionFacts(input: Readonly<{
   toolName: string;
   context?: ToolPermissionCallContext;
   currentMode: PermissionMode;
-  /** The Session's Agent is in its own Plan mode, which can leave the permission mode as it was. Plan can also be that mode. */
-  sessionModeKind?: 'plan' | null;
+  sessionModeKind?: SessionModeKind | null;
   run?: RunToolPolicy;
   readMcpToolContext: () => McpToolPolicyContext | null;
 }>) {
@@ -81,9 +81,11 @@ export function readToolPermissionFacts(input: Readonly<{
     && Object.hasOwn(run ?? {}, 'causalPermissionAuthority')
     ? { ...context, causalPermissionAuthority: run?.causalPermissionAuthority }
     : context;
+  const sessionModeKind = run ? null : input.sessionModeKind ?? (input.currentMode === 'plan' ? 'plan' : null);
   // The attached Run's own mode is bounded by the turn authority admitted by the Run host.
   const effective = resolveCausalPermissionMode({
-    currentPermissionMode: run ? executionRunPermissionIntentV1(run.permissionMode) : input.currentMode,
+    currentPermissionMode: run ? executionRunPermissionIntentV1(run.permissionMode)
+      : applySessionModePermissionCeiling(input.currentMode, sessionModeKind),
     context: causalContext,
   });
   const constrainedMode = (mode: string, ceiling: PermissionMode) => resolveEffectivePermissionMode({
@@ -100,7 +102,6 @@ export function readToolPermissionFacts(input: Readonly<{
     ? resolveMcpToolIdentity({ toolName: input.toolName, context: mcpContext, selectedTool: mcpPolicy?.selectedTool,
         ownWork: mcpPolicy?.ownWork, permissionMode: parseAgentPermissionIntentV1Alias(mcpMode?.ok ? mcpMode.effectiveMode : permissionMode) ?? 'default' })
     : null;
-  const sessionModeKind = run ? null : input.sessionModeKind ?? (input.currentMode === 'plan' ? 'plan' : null);
   return { effective, sessionModeKind, run, mcpContext, mcpTool, managedTransport };
 }
 
@@ -132,7 +133,7 @@ export function sessionGrantCountsNow(
 ): boolean {
   if (!facts.effective.ok) return false;
   // A Run has its own mode; the Session's Agent mode doesn't govern it.
-  const mode = facts.sessionModeKind ?? facts.effective.effectiveMode;
+  const mode = facts.sessionModeKind === 'plan' ? 'plan' : facts.effective.effectiveMode;
   if (!deniesHostMediatedFsWrites(mode)) return true;
   const command = ['bash', 'shell', 'execute'].includes(toolName.trim().toLowerCase()) ? extractShellCommand(toolInput) : null;
   return command ? isReadOnlyWorkspaceShellCommand(command, facts.run?.cwd ?? readHostedSessionScope()?.workingDirectory, toolInput)

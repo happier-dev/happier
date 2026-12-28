@@ -360,6 +360,7 @@ export async function openSession(
   /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
   answerQuestions(labels: readonly string[] | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
+  chooseMode(modeId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
 }> {
   const { agent, pluginId, backend } = readAgent(engine);
@@ -576,6 +577,11 @@ export async function openSession(
       answered++;
     },
     updateConfiguration: update => operations.updateSessionRuntimeConfig(update),
+    chooseMode: async modeId => {
+      await session.updateMetadata(metadata => metadata && {
+        ...metadata, sessionModeOverrideV1: { v: 1, modeId, updatedAt: Date.now() },
+      });
+    },
     chooseEffort: async effort => {
       const updatedAt = Date.now();
       await session.updateMetadata(metadata => metadata && applySessionConfigOptionOverridesToMetadata(metadata,

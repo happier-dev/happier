@@ -61,8 +61,11 @@ installAgentInputCommonModuleMocks({
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         return createTextModuleMock({
-            translate: (key: string, params?: { name?: string }) => {
+            translate: (key: string, params?: { name?: string; agent?: string; mode?: string }) => {
                 if (key === 'agentInput.mode.badgeA11y') return `Mode: ${params?.name ?? ''}`;
+                if (key === 'agentInput.permissionMode.ownDefaultWithAskFirstDescription') {
+                    return `${key}(${params?.agent}, ${params?.mode})`;
+                }
                 return key;
             },
         });
@@ -226,10 +229,6 @@ vi.mock('@/hooks/ui/useKeyboardHeight', () => ({
     useKeyboardHeight: () => 0,
 }));
 
-
-vi.mock('./components/PermissionModePicker', () => ({
-    PermissionModePicker: () => null,
-}));
 
 vi.mock('./components/AgentInputActionMenuPopoverContent', () => ({
     AgentInputActionMenuPopoverContent: (props: any) => {
@@ -967,6 +966,42 @@ describe('AgentInput (modelOptionsOverride)', () => {
         await screen.pressByTestIdAsync('saved-preset-row');
         expect(screen.findByTestId('agent-input-content-popover')).toBeNull();
         expect(closeCatalog).toHaveBeenCalledOnce();
+    });
+
+    it.each([
+        { agentType: 'claude', canChangeMode: true, showsAskFirst: true },
+        { agentType: 'claude', canChangeMode: false, showsAskFirst: false },
+        { agentType: 'qwen', canChangeMode: true, showsAskFirst: false },
+    ] as const)('shows the Ask first option and hint only when available ($agentType, $canChangeMode)', async ({
+        agentType, canChangeMode, showsAskFirst,
+    }) => {
+        const onAcpSessionModeChange = vi.fn();
+        const screen = await renderScreen(React.createElement(AgentInput, {
+            value: '',
+            placeholder: 'Message',
+            onChangeText: () => {},
+            onSend: () => {},
+            autocompleteKinds: [],
+            autocompleteSuggestions: async () => [],
+            agentType,
+            permissionMode: 'default',
+            onPermissionModeChange: () => {},
+            ...(canChangeMode ? { onAcpSessionModeChange } : {}),
+        }));
+        await screen.pressByTestIdAsync('agent-input-permission-chip');
+        const defaultOption = screen.findByTestId('permission-mode-default');
+        expect(defaultOption).toBeTruthy();
+        const defaultDescription = screen.getTextContent(defaultOption!);
+        expect(defaultDescription).toContain(showsAskFirst
+            ? 'agentInput.permissionMode.ownDefaultWithAskFirstDescription(agentInput.agent.claude, settingsActions.modes.askFirst)'
+            : 'agentInput.permissionMode.ownDefaultDescription');
+        if (showsAskFirst) {
+            await screen.pressByTestIdAsync('agent-input-session-mode-chip');
+            expect(screen.getTextContent()).toContain('settingsActions.modes.askFirst');
+            expect(screen.getTextContent()).toContain('agentInput.mode.askFirstDescription');
+            await screen.pressByTestIdAsync('selection-list:session-mode-root:option:ask-first');
+            expect(onAcpSessionModeChange).toHaveBeenCalledWith('ask-first');
+        }
     });
 
     it('opens the permission chip with the shared popover instead of invoking the legacy permission click callback', async () => {

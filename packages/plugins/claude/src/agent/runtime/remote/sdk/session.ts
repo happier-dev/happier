@@ -98,7 +98,6 @@ import type {
     ClaudeTokenUsage,
     ClaudeUsageObservationSubscription,
 } from '../../../usage/types.js';
-import { resolveClaudePermissionModeFromRuntimeMode } from '../../permissionMode.js';
 import { isClaudeUltracodeSupportedModelId } from '../../reasoningEffort.js';
 import { getClaudeProjectPath } from '../../../surfaces/sessions/handoff/path.js';
 import type {
@@ -183,7 +182,14 @@ import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js
 import { resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { buildClaudeEffortCliArgs } from '../../reasoningEffort.js';
-import { buildClaudePermissionModeArgs, mapToClaudePermissionMode, type ClaudeProviderPermissionMode } from '../../permissionMode.js';
+import { CLAUDE_ASK_FIRST_MODE_ID } from '../../../permissionModes.js';
+import {
+    buildClaudePermissionModeArgs,
+    readClaudeSessionPermissionModeOverride,
+    resolveClaudePermissionModeFromRuntimeMode,
+    type ClaudePermissionModeInput,
+    type ClaudeProviderPermissionMode,
+} from '../../permissionMode.js';
 import { materializeClaudeStartupInstructions } from '../../startupInstructions.js';
 import { prepareClaudeTerminalConfigHome } from '../../terminal/configHome.js';
 import { createClaudeAgentSdkResumeIdentityOwner } from './resumeIdentity.js';
@@ -957,6 +963,7 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     advancedOptions?: ClaudeRemoteAdvancedOptions;
     settingSources?: QueryOptions['settingSources'];
     permissionMode: string;
+    agentModeId?: string | null | undefined;
     allowedTools?: readonly string[];
     unlistedTools?: 'ask' | 'deny';
     workspaceWrites?: 'allow' | 'deny';
@@ -1090,10 +1097,13 @@ export function createClaudeAgentSdkTurnOperations(
     }> | null = null;
     let turnSequence = 0;
     let currentTurnId: string | null = null;
-    let currentPermissionMode = params.permissionMode;
-    const livePermissionModeFor = (mode: string): ClaudeProviderPermissionMode =>
-        params.unlistedTools === 'deny' ? 'dontAsk' : mapToClaudePermissionMode(mode);
-    let synchronizedNativePermissionMode: ClaudeProviderPermissionMode | null = livePermissionModeFor(currentPermissionMode);
+    let currentPermission: ClaudePermissionModeInput = {
+        permissionMode: params.permissionMode,
+        agentModeId: params.agentModeId,
+    };
+    const livePermissionModeFor = (mode: ClaudePermissionModeInput): ClaudeProviderPermissionMode =>
+        params.unlistedTools === 'deny' ? 'dontAsk' : resolveClaudePermissionModeFromRuntimeMode(mode);
+    let synchronizedNativePermissionMode: ClaudeProviderPermissionMode | null = livePermissionModeFor(currentPermission);
     let permissionModeUpdate = Promise.resolve();
     let currentWorkspaceWrites = params.workspaceWrites ?? 'allow';
     let currentModelId: string | null = readString(params.initialModelId);
@@ -1780,7 +1790,7 @@ export function createClaudeAgentSdkTurnOperations(
 
     function buildQueryLaunchOptions(hookPluginDir: string | null) {
         return buildClaudeSdkQueryLaunchOptions(params, {
-            skills: currentSkills, permissionMode: currentPermissionMode, workspaceWrites: currentWorkspaceWrites,
+            skills: currentSkills, ...currentPermission, workspaceWrites: currentWorkspaceWrites,
             modelId: currentModelId, providerModel: currentProviderModel, fallbackModel: currentFallbackModel,
             effort: currentEffort, ultracode: currentUltracode, hookPluginDir, mcpServers, skillOverrides,
             resolvePermission, onMcpElicitation, getOAuthToken: getClaudeSdkOAuthToken,
@@ -2206,7 +2216,11 @@ export function createClaudeAgentSdkTurnOperations(
         if (noTools) {
             return { behavior: 'deny', message: 'Tools are disabled for this execution run.', interrupt: true };
         }
-        const result = await permissionEngine.canCallTool(toolName, input, options);
+        const result = await permissionEngine.canCallTool(toolName, input, {
+            ...options,
+            ...(sessionContext && !params.executionRunId && currentPermission.agentModeId === CLAUDE_ASK_FIRST_MODE_ID
+                ? { offerSessionEditApproval: true } : {}),
+        });
         if (result.behavior === 'allow' && Array.isArray(result.updatedPermissions)
             && result.updatedPermissions.some((update: unknown) => isRecord(update) && update.type === 'setMode'
                 && typeof update.mode === 'string' && update.mode !== synchronizedNativePermissionMode)) {
@@ -3340,7 +3354,9 @@ export function createClaudeAgentSdkTurnOperations(
                             ...(currentModelId || params.ownModelAfterProvider ? ['--model', currentModelId || params.ownModelAfterProvider!] : []),
                             ...buildClaudeEffortCliArgs({ modelId: currentModelId, effort: currentEffort,
                                 ...(currentProviderModel ? { providerModel: currentProviderModel } : {}) }),
-                            ...buildClaudePermissionModeArgs(currentPermissionMode),
+                            ...buildClaudePermissionModeArgs(resolveClaudePermissionModeFromRuntimeMode(currentPermission), {
+                                explicitDefault: readClaudeSessionPermissionModeOverride(currentPermission.agentModeId) === 'default',
+                            }),
                             ...terminalMcpConfig.args,
                         ],
                         interactionKind: 'interactive_terminal',
@@ -3348,7 +3364,7 @@ export function createClaudeAgentSdkTurnOperations(
                         cwd: params.directory,
                         skillOverrides,
                         mcpToolPolicy: params.mcpToolPolicy,
-                        permissionMode: mapToClaudePermissionMode(currentPermissionMode),
+                        permissionMode: resolveClaudePermissionModeFromRuntimeMode(currentPermission),
                         launchSettings: currentUltracode && isClaudeUltracodeSupportedModelId(currentModelId, currentProviderModel)
                             ? { ultracode: true } : {},
                         workspaceWrites: currentWorkspaceWrites,
@@ -3880,10 +3896,17 @@ export function createClaudeAgentSdkTurnOperations(
                 : update.providerBinding.model;
             const effectiveProviderModel = nextProviderModel ?? currentProviderModel;
             const permissionMode = readString(update.permissionMode);
-            if (permissionMode) {
+            const agentModeId = readString(update.modeId);
+            if (permissionMode || agentModeId) {
                 const updatePermissionMode = permissionModeUpdate.then(async (): ReturnType<ClaudeRuntimeTurnOperations['updateProviderConfiguration']> => {
-                    const nativeMode = livePermissionModeFor(permissionMode);
-                    if (permissionMode === currentPermissionMode && nativeMode === synchronizedNativePermissionMode) return;
+                    const nextPermission = {
+                        permissionMode: permissionMode ?? currentPermission.permissionMode,
+                        agentModeId: agentModeId ?? currentPermission.agentModeId,
+                    };
+                    const nativeMode = livePermissionModeFor(nextPermission);
+                    if (nextPermission.permissionMode === currentPermission.permissionMode
+                        && nextPermission.agentModeId === currentPermission.agentModeId
+                        && nativeMode === synchronizedNativePermissionMode) return;
                     const liveQueries = new Set([
                         activeQuery,
                         readLiveRetainedQuery(),
@@ -3900,7 +3923,7 @@ export function createClaudeAgentSdkTurnOperations(
                         return { status: 'failed' as const, reason: 'permission_mode_update_failed',
                             failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn') };
                     }
-                    currentPermissionMode = permissionMode;
+                    currentPermission = nextPermission;
                 });
                 permissionModeUpdate = updatePermissionMode.then(() => undefined, () => undefined);
                 const outcome = await updatePermissionMode;

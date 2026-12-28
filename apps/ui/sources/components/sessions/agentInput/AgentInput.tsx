@@ -6,7 +6,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { useAiLaunchProfilesForLegacyUi } from '@/sync/store/useAiLaunchProfiles';
 import type { PromptPickerOpenRequest } from './commandMenu/promptPickerActionPort';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { normalizeSessionAddress, sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { reportSessionTypingEdit, stopSessionTyping } from '@/sync/domains/session/humanPresence/sessionHumanPresenceRuntime';
@@ -4555,11 +4555,23 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
     };
 
     const permissionModeAttribution = props.permissionModeAttribution ?? null;
-    const attributedPermissionModeOptions = React.useMemo(() => permissionModeAttribution === null ? permissionModeOptions
-        : permissionModeOptions.map((option) => option.value !== props.permissionMode ? option : {
-            ...option,
-            attribution: permissionModeAttribution,
-        }), [permissionModeAttribution, permissionModeOptions, props.permissionMode]);
+    const attributedPermissionModeOptions = React.useMemo(() => {
+        const askFirst = shouldRenderSessionModeChip && areSameAgentRoutingIdentity(sessionAgentId, 'claude')
+            ? sessionModePickerOptions.find(option => option.id === 'ask-first')
+            : undefined;
+        if (!askFirst && permissionModeAttribution === null) return permissionModeOptions;
+        return permissionModeOptions.map(option => {
+            const description = option.value === 'default' && askFirst
+                ? t('agentInput.permissionMode.ownDefaultWithAskFirstDescription', {
+                    agent: t('agentInput.agent.claude'),
+                    mode: askFirst.label,
+                })
+                : option.description;
+            return permissionModeAttribution !== null && option.value === props.permissionMode
+                ? { ...option, description, attribution: permissionModeAttribution }
+                : description === option.description ? option : { ...option, description };
+        });
+    }, [permissionModeAttribution, permissionModeOptions, props.permissionMode, sessionAgentId, sessionModePickerOptions, shouldRenderSessionModeChip]);
 
     const overlayLayer = (
         <AgentInputOverlayLayer

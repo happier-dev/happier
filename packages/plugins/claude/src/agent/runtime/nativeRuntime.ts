@@ -83,7 +83,11 @@ import {
   resolveClaudeNativeBaseLaunchEnvironment,
   resolveClaudeNativeLaunchSettings,
 } from './launchSettings.js';
-import { buildClaudePermissionModeArgs, mapToClaudePermissionMode } from './permissionMode.js';
+import {
+  buildClaudePermissionModeArgs,
+  readClaudeSessionPermissionModeOverride,
+  resolveClaudePermissionModeFromRuntimeMode,
+} from './permissionMode.js';
 import type {
   ClaudeContextUsageObservation,
   ClaudeRuntimeUsageObservation,
@@ -1301,7 +1305,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           };
         }
       }
+      const modeChanged = configuration.mode.value !== (appliedConfiguration?.mode.value ?? null);
       const result = await operations.updateProviderConfiguration({
+        ...(modeChanged ? { modeId: configuration.mode.value ?? 'default' } : {}),
         ...(configuration.workspaceWrites !== undefined ? { workspaceWrites: configuration.workspaceWrites } : {}),
         ...(configuration.permissionIntent.value === null
           ? {}
@@ -1323,6 +1329,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           changed: [
             'permissionIntent',
             'model',
+            ...(modeChanged ? ['mode' as const] : []),
             ...(configuration.workspaceWrites !== undefined ? ['workspaceWrites'] : []),
             ...(effectiveConfigOption ? [`options.${effectiveConfigOption.id}`] : []),
           ],
@@ -1522,15 +1529,21 @@ function terminalSurface(): NonNullable<AgentRuntime['surfaces']>['terminal'] {
           message: 'Claude needs an open Session to start its terminal on a Provider connection.' });
       }
       const model = request.modelSelection?.modelId.trim() || null;
-      const permissionMode = request.configuration?.permissionIntent.value ?? null;
+      const agentModeId = request.configuration?.mode.value;
+      const permissionMode = request.configuration ? resolveClaudePermissionModeFromRuntimeMode({
+        permissionMode: request.configuration.permissionIntent.value ?? 'default',
+        agentModeId,
+      }) : null;
       return {
         argv: await resolveClaudeSessionLaunchSettingsOverlayArgs({
           args: [
             ...(model ? ['--model', model] : []),
-            ...buildClaudePermissionModeArgs(permissionMode),
+            ...buildClaudePermissionModeArgs(permissionMode, {
+              explicitDefault: readClaudeSessionPermissionModeOverride(agentModeId) === 'default',
+            }),
           ],
           interactionKind: 'interactive_terminal',
-          permissionMode: permissionMode ? mapToClaudePermissionMode(permissionMode) : null,
+          permissionMode,
           launchEnv: request.launchEnvironment?.values,
           cwd: request.cwd,
           launchSettings: {},
@@ -1740,13 +1753,15 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     ...scopeOptions,
     ctx: sdkContext,
     queryContext: sdkContext.agentRuntime.exec,
-    permissionEngine: createClaudeNativePermissionEngine(context),
+    permissionEngine: createClaudeNativePermissionEngine(context,
+      input.scope === 'session' && !input.context.session.executionRunId ? input.context.session.services.modes : undefined),
     directory: request.cwd,
     launchEnv: launchSettings.launchEnv,
     providerSettingsEnv: launchSettings.providerSettingsEnv,
     advancedOptions: launchSettings.advancedOptions,
     settingSources: launchSettings.settingSources,
     permissionMode: request.configuration?.permissionIntent.value ?? 'default',
+    agentModeId: request.configuration?.mode.value,
     allowedTools: request.configuration?.allowedTools,
     unlistedTools: request.configuration?.unlistedTools,
     workspaceWrites: request.configuration?.workspaceWrites,

@@ -5,6 +5,7 @@ import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/plugin-sdk/agents/r
 
 import { CLAUDE_NATIVE_PERMISSION_MODES } from '../permissionModes.js';
 
+export const CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID = 'allow_all_edits';
 export const CLAUDE_NATIVE_EDIT_TOOLS: readonly string[] = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
 
 /** Claude's existing external MCP tool category. */
@@ -40,7 +41,7 @@ export function buildClaudePermissionChoices(input: Readonly<{
     }
     const edit = CLAUDE_NATIVE_EDIT_TOOLS.includes(toolName);
     if (edit && input.allowSessionPersistence !== false) choices.push({
-        id: 'allow_all_edits', label: 'Allow all edits for this session', decision: 'approved', scope: 'session',
+        id: CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID, label: 'Allow all edits for this session', decision: 'approved', scope: 'session',
         response: {
             approved: true, decision: 'approved',
             // Auto already covers ordinary edits. Keep Claude's Auto policy for later tools.

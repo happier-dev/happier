@@ -3,6 +3,7 @@ import {
   isClaudeUltracodeSupportedModelId,
   resolveClaudeEffortForModel,
 } from '../../reasoningEffort.js';
+import { readClaudeSessionPermissionModeOverride } from '../../permissionMode.js';
 import type { ClaudeProviderConfigurationOutcome } from '../../providerOperations.js';
 import { readClaudeRuntimeConfigModelUpdate } from '../../shared/runtimeHelpers.js';
 import { CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID } from './constants.js';
@@ -58,8 +59,9 @@ const CONTROLLABLE_CONFIG_OPTION_IDS = new Set(['reasoning_effort', 'effort', 'u
 export function mapRuntimeConfigUpdateToDesired(
   update: Readonly<Record<string, unknown>>,
   context: Readonly<{
-    /** Effective permission mode the session launched with (plan-exit cycles back to it). */
+    /** Permission selection underneath the Session Mode. */
     launchPermissionMode: string | null;
+    launchAgentModeId?: string | null | undefined;
     /** Verified-or-launch model id used to capability-gate ultracode requests. */
     effectiveModelId: string | null;
     /** Exact Provider model facts when this is a Provider-bound Claude session. */
@@ -145,14 +147,7 @@ export function mapRuntimeConfigUpdateToDesired(
     if (key === 'modeId') {
       const modeId = readNonEmptyString(value);
       if (modeId === null) continue;
-      if (modeId === 'plan') {
-        desired.agentModeId = 'plan';
-      } else {
-        // Leaving plan (or any non-plan agent mode): hand control back to the launch-effective
-        // permission mode through the verified cycle.
-        desired.agentModeId = null;
-        desired.permissionMode = context.launchPermissionMode ?? 'default';
-      }
+      desired.agentModeId = readClaudeSessionPermissionModeOverride(modeId) === null ? null : modeId;
       continue;
     }
     if (key === 'providerBinding') {
@@ -162,6 +157,13 @@ export function mapRuntimeConfigUpdateToDesired(
     }
     // Unknown directive: never partially honor an update we do not fully understand.
     return { kind: 'not_controllable', reason: `unknown_directive:${key}` };
+  }
+
+  if (desired.agentModeId === null) {
+    // Build returns control to the underlying permission selection.
+    desired.permissionMode ??= context.launchPermissionMode ?? 'default';
+  } else if (desired.agentModeId === undefined && desired.permissionMode !== undefined && context.launchAgentModeId) {
+    desired.agentModeId = context.launchAgentModeId;
   }
 
   const modelId = desired.model ?? context.effectiveModelId;

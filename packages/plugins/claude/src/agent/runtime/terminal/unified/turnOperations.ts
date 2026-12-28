@@ -70,8 +70,8 @@ import { parseClaudeStatuslinePayload } from '../../../statusline/payload.js';
 
 import { recordClaudeRuntimeProviderAccountUsageSnapshot } from '../../accountUsage.js';
 import type { ClaudeRuntimeAccountUsageService } from '../../accountUsage.js';
-import { completeClaudePlanModeBestEffort, type ClaudePermissionContext } from '../../../permissions/createClaudePermissionEngine.js';
-import { CLAUDE_NATIVE_PERMISSION_MODES } from '../../../permissionModes.js';
+import { completeClaudeModeAfterApprovalBestEffort, type ClaudePermissionContext } from '../../../permissions/createClaudePermissionEngine.js';
+import { CLAUDE_ASK_FIRST_MODE_ID, CLAUDE_NATIVE_PERMISSION_MODES } from '../../../permissionModes.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import { createClaudeTaskCauseLedger, readNotifiedClaudeTasks, type ClaudeTaskCauseEvent, type ClaudeTurnCause } from '../../taskCauseLedger.js';
 import {
@@ -88,6 +88,7 @@ import { buildClaudeEffortCliArgs, isClaudeUltracodeSupportedModelId } from '../
 import {
   buildClaudePermissionModeArgs,
   mapToClaudePermissionMode,
+  readClaudeSessionPermissionModeOverride,
   resolveClaudePermissionModeFromRuntimeMode,
 } from '../../permissionMode.js';
 import { usesClaudeGateway } from '../../codeModeEligibility.js';
@@ -432,6 +433,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   initialEffort?: string | null;
   initialUltracode?: boolean;
   permissionMode: string | null;
+  agentModeId?: string | null | undefined;
   machineAllowedPermissionIntents?: AgentSessionOpenRequest['machineAllowedPermissionIntents'];
   allowedTools?: readonly string[];
   unlistedTools?: 'ask' | 'deny';
@@ -1219,9 +1221,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
     ? null
     : readNonEmptyString(params.initialEffort);
   let launchUltracode = params.supportsEffort !== false && params.initialUltracode === true;
-  // Effective permission mode at spawn. Plan-inclusive: a pre-launch `{modeId:'plan'}` toggle
-  // wins over the raw permission mode so the TUI launches in plan rather than the raw mode.
-  let launchPermissionMode: string | null = params.permissionMode;
+  // Keep the Permissions choice so Build can restore it after a Session Mode override.
+  let launchPermissionMode = params.permissionMode;
+  let launchAgentModeId = readClaudeSessionPermissionModeOverride(params.agentModeId) === null ? null : params.agentModeId ?? null;
   let launchWorkspaceWrites = params.workspaceWrites ?? 'allow';
 
   /**
@@ -1748,7 +1750,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
     resumeChoiceStartupHandler = createClaudeUnifiedResumeChoiceStartupHandler({
       ctx: params.ctx,
       sessionId: params.happierSessionId,
-      onNativeToolApproved: (toolName) => completeClaudePlanModeBestEffort(params.ctx, toolName),
+      isAskFirstSelected: () => launchAgentModeId === CLAUDE_ASK_FIRST_MODE_ID,
+      onNativeToolApproved: (toolName, approvedMode) => completeClaudeModeAfterApprovalBestEffort(params.ctx, toolName, approvedMode),
       policy: params.resumeChoice,
       workspaceTrustPolicy: params.workspaceTrustPolicy,
       port,
@@ -2097,6 +2100,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
         ? materializeClaudeStartupInstructions(params.startupInstructions) : undefined;
       mcpConfigForSpawn ??= materializeClaudeMcpConfigArgsForSpawn(buildClaudeMcpConfigArgs(params.mcpServers, params.launchEnv), message => params.ctx.logger.warn(message));
       await launchArgsForSpawn?.cleanup();
+      const nativePermissionMode = resolveClaudePermissionModeFromRuntimeMode({
+        permissionMode: launchPermissionMode ?? 'default',
+        agentModeId: launchAgentModeId,
+      });
       launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(applyClaudeUnifiedTerminalLaunchIntent(await resolveClaudeSessionLaunchSettingsOverlayArgs({
         args: [
           ...buildClaudeSettingSourcesArgs(params.settingSources),
@@ -2113,16 +2120,18 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }),
           // Merely enabling bypass in Claude's mode cycle triggers its native warning
           // and relaxes interactive plan enforcement. Require an explicit bypass choice.
-          ...(!disableBypass && mapToClaudePermissionMode(launchPermissionMode) === 'bypassPermissions'
+          ...(!disableBypass && nativePermissionMode === 'bypassPermissions'
             ? [CLAUDE_TERMINAL_YOLO_ALLOW_FLAG] : []),
           // Claude's own default may be Auto, which can't check actions behind another Provider.
-          ...buildClaudePermissionModeArgs(launchPermissionMode, { explicitDefault: allowed !== undefined
-            || currentProviderModel !== undefined || usesClaudeGateway(params.launchEnv) }),
+          ...buildClaudePermissionModeArgs(nativePermissionMode, {
+            explicitDefault: readClaudeSessionPermissionModeOverride(launchAgentModeId) === 'default'
+              || allowed !== undefined || currentProviderModel !== undefined || usesClaudeGateway(params.launchEnv),
+          }),
         ],
         interactionKind: 'interactive_terminal',
         skillOverrides: Object.fromEntries((params.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
         mcpToolPolicy: params.mcpToolPolicy,
-        permissionMode: mapToClaudePermissionMode(launchPermissionMode),
+        permissionMode: nativePermissionMode,
         launchSettings: settingsOverlay,
         launchEnv: params.launchEnv,
         cwd: params.directory,
@@ -3818,7 +3827,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const permissionMode = readNonEmptyString(value);
         if (permissionMode === null) return null;
         sawRecognizedDirective = true;
-        if (resolveClaudePermissionModeFromRuntimeMode({ permissionMode }) !== launchPermissionMode) return null;
+        if (mapToClaudePermissionMode(permissionMode) !== mapToClaudePermissionMode(launchPermissionMode)) return null;
         continue;
       }
       if (key === 'configOption') {
@@ -4220,7 +4229,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
         // change applies when the queue drains at turn end.
         return { status: 'unsupported', reason: 'tui_runtime_control_unavailable' };
       }
-      const outcome = await controller.applyPermissionModeInFlight({ permissionMode: delta.permissionMode });
+      const outcome = await controller.applyPermissionModeInFlight({
+        permissionMode: delta.permissionMode,
+        agentModeId: launchAgentModeId,
+      });
       await controller.whenControlIdle();
       await publishRuntimeConfigOutcome(outcome);
       if (outcome.status === 'applied' && outcome.promptMayProceed) {
@@ -4321,6 +4333,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const { workspaceWrites: _workspaceWrites, ...tuiUpdate } = update;
         const resolution = mapRuntimeConfigUpdateToDesired(tuiUpdate, {
           launchPermissionMode,
+          launchAgentModeId,
           effectiveModelId: statuslineApplier.readRuntimeTruth().modelId ?? launchModelId,
           ...(effectiveProviderModel ? { providerModel: effectiveProviderModel } : {}),
           supportsEffort: params.supportsEffort !== false,
@@ -4362,12 +4375,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
               // Fold the now-effective values into the launch-effective baseline so the
               // convergence check and a future respawn reflect the applied config.
               if (resolution.desired.model !== undefined) launchModelId = resolution.desired.model;
-              if (resolution.desired.agentModeId === 'plan' || resolution.desired.permissionMode !== undefined) {
-                launchPermissionMode = resolveClaudePermissionModeFromRuntimeMode({
-                  permissionMode: resolution.desired.permissionMode ?? launchPermissionMode ?? 'default',
-                  agentModeId: resolution.desired.agentModeId ?? null,
-                });
-              }
+              launchPermissionMode = resolution.desired.permissionMode ?? launchPermissionMode;
+              if (resolution.desired.agentModeId !== undefined) launchAgentModeId = resolution.desired.agentModeId;
             }
             return commitProviderModelIfApplied(rememberRuntimeConfigUpdateOutcome(
               Object.freeze(mapped),
@@ -4425,16 +4434,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
       const permissionMode = readNonEmptyString(update.permissionMode);
       if (permissionMode) {
-        launchPermissionMode = resolveClaudePermissionModeFromRuntimeMode({ permissionMode });
+        launchPermissionMode = permissionMode;
       }
       const modeId = readNonEmptyString(update.modeId);
       if (modeId) {
-        // Plan wins over the raw permission mode at spawn; a non-plan agent mode leaves the
-        // current launch permission mode intact (it has no Claude permission-mode equivalent).
-        launchPermissionMode = resolveClaudePermissionModeFromRuntimeMode({
-          permissionMode: launchPermissionMode ?? 'default',
-          agentModeId: modeId,
-        });
+        launchAgentModeId = readClaudeSessionPermissionModeOverride(modeId) === null ? null : modeId;
       }
       // Captured into the next launch args; it will take effect before the next prompt.
       return commitProviderModelIfApplied(rememberRuntimeConfigUpdateOutcome(

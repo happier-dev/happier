@@ -13248,6 +13248,7 @@ const enAgentInput = {
     badgePlanMode: 'Plan mode',
     defaultDescription: 'Asks before editing files or running commands',
     ownDefaultDescription: ({ agent }: { agent: string }) => `Uses ${agent}’s own default, which may be Auto`,
+    ownDefaultWithAskFirstDescription: ({ agent, mode }: { agent: string; mode: string }) => `Uses ${agent}’s own default, which may be Auto. To be asked, choose ${mode} under Mode.`,
     readOnlyDescription: 'For reading and planning. Some agents can still make edits.',
     safeYoloDescription: 'Edits files without asking. Some agents also run riskier commands without asking.',
     yoloDescription: 'Edits files and runs commands without asking. Questions already open still need your answer.',
@@ -13404,6 +13405,8 @@ const enAgentInput = {
     buildDescription: 'Default behavior',
     plan: 'Plan',
     planDescription: 'Think first',
+
+    askFirstDescription: 'Asks for permission before acting',
   },
   acp: {
     modeSectionTitle: 'Mode',

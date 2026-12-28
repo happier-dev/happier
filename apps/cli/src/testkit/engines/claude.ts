@@ -20,11 +20,14 @@ export type ClaudeVendor = SimulatedVendor & {
   refuseInitialization(reason: string | null): void;
   /** The model asks the person; resolves with the answers Claude was given, or null for a refusal. */
   askQuestions(questions: readonly ClaudeQuestion[]): Promise<Readonly<Record<string, string>> | null>;
+  readPermissionMode(): string | null;
+  readLivePermissionModes(): readonly string[];
+  runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>): Promise<void>;
 };
 
 type WireRecord = Readonly<{ type?: string; request_id?: string; uuid?: string; message?: { content?: unknown };
   tool_use_result?: { answers?: Readonly<Record<string, string>> };
-  request?: { subtype?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; interrupt?: boolean; message?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
+  request?: { subtype?: string; mode?: string; cancel_queued?: boolean }; response?: { request_id?: string; response?: { behavior?: string; interrupt?: boolean; message?: string; updatedPermissions?: readonly unknown[]; updatedInput?: { answers?: Readonly<Record<string, string>> } } } }>;
 
 const flag = (args: readonly string[], name: string) => {
   const at = args.findIndex(arg => arg === name || arg.startsWith(`${name}=`));
@@ -93,6 +96,8 @@ export const withClaudeEngine = (
         prompts.push({ text, model: flag(args, '--model'), effort: flag(args, '--effort'), conversation: sessionId, resumed: flag(args, '--resume') });
         if (answerLost) { answerLost = false; await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' }); }
       })();
+    } else if (record.type === 'control_request' && record.request?.subtype === 'set_permission_mode') {
+      await sdk.emit({ type: 'control_response', response: { subtype: 'success', request_id: record.request_id, response: {} } });
     } else if (record.type === 'control_request' && record.request?.subtype === 'interrupt') {
       stops += 1;
       if (recordedStop) {
@@ -180,6 +185,9 @@ export const withClaudeEngine = (
   } } }, services: { exec, logger, settings, storage }, sessionOwners, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
     prompts, steers, get stops() { return stops; }, get running() { return running; },
+    readPermissionMode: () => flag(args, '--permission-mode'),
+    readLivePermissionModes: () => (sdk.written as WireRecord[]).flatMap(({ request }) =>
+      request?.subtype === 'set_permission_mode' && typeof request.mode === 'string' ? [request.mode] : []),
     async say(text, use) {
       const row = { type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
         message: { ...(use?.withoutReplyId ? {} : { id: randomUUID() }), role: 'assistant', type: 'message',
@@ -198,6 +206,12 @@ export const withClaudeEngine = (
       const { behavior, updatedPermissions } = await askPermission(name, input);
       if (behavior === 'allow') await runAllowedTool?.();
       return behavior !== 'allow' ? 'refused' : updatedPermissions?.length ? 'allowed from now on' : 'allowed';
+    },
+    async runWithNativePermissionMode({ name, input }, run) {
+      const currentMode = (sdk.written as WireRecord[]).findLast(({ request }) => request?.subtype === 'set_permission_mode')?.request?.mode
+        ?? flag(args, '--permission-mode');
+      if (currentMode === 'bypassPermissions' || (name === 'Edit' && (currentMode === 'acceptEdits' || currentMode === 'auto'))
+        || (await askPermission(name, input)).behavior === 'allow') await run();
     },
     async askQuestions(questions) {
       const toolUseId = `toolu-${randomUUID()}`;

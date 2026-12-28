@@ -1,3 +1,4 @@
+import type { SessionModeKind } from '@happier-dev/agents';
 import type { ActionId, ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol';
 import { SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
@@ -10,7 +11,7 @@ import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/
 import type { PermissionMode } from '@/api/types';
 import { matchesAdmittedReviewVerificationSuggestion, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
-import { resolveCausalPermissionMode } from './causalPermissionMode';
+import { applySessionModePermissionCeiling, resolveCausalPermissionMode } from './causalPermissionMode';
 import { isActionOpenInToolList } from './toolListActions';
 
 const PLAN_REVERSIBLE_SESSION_ACTION_IDS: ReadonlySet<string> = new Set([
@@ -96,7 +97,7 @@ type ActionPermissionWitness = Pick<AcpPermissionCallContext, 'causalPermissionA
 function resolveHappierActionIngressMode(
   currentMode: string | null,
   witness: ActionPermissionWitness | null,
-  sessionModeKind: 'plan' | null | undefined,
+  sessionModeKind: SessionModeKind | null | undefined,
 ): PermissionMode {
   const currentPermissionMode = parseSessionPermissionModeAlias(currentMode ?? '')
     ?? parseSessionPermissionModeAlias(witness?.callerPermissionMode ?? '')
@@ -109,7 +110,7 @@ function resolveHappierActionIngressMode(
     },
   }) : null;
   const permissionMode = effective?.ok ? effective.effectiveMode : currentPermissionMode;
-  if (sessionModeKind !== 'plan') return permissionMode;
+  if (sessionModeKind !== 'plan') return applySessionModePermissionCeiling(permissionMode, sessionModeKind);
   return currentPermissionMode === 'read-only' || permissionMode === 'read-only' ? 'read-only' : 'plan';
 }
 
@@ -118,7 +119,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
   readPermission(): Readonly<{
     mode: string | null;
     witness: ActionPermissionWitness | null;
-    sessionModeKind?: 'plan' | null;
+    sessionModeKind?: SessionModeKind | null;
     reviewVerification?: ReviewVerificationScopeV1;
     /** The Agent's closed tool list; absent when unlisted tools are asked about. */
     onlyTools?: readonly string[];
@@ -132,7 +133,8 @@ export function createHappierActionIngressExecutor(params: Readonly<{
       if (onlyTools && !isActionOpenInToolList(onlyTools, actionId, input)) {
         return { ok: false, errorCode: 'unlisted_tool_denied', error: `The Action ${actionId} isn't in this Agent's tool list.` };
       }
-      const permissionMode = resolveHappierActionIngressMode(mode, witness, sessionModeKind);
+      const permissionMode = resolveHappierActionIngressMode(mode, witness,
+        sessionModeKind === 'ask-first' && params.callerIsSession === false ? null : sessionModeKind);
       if (hasHappierActionEffectCeiling(permissionMode)) {
         let spec = definition ?? findActionSpec(actionId);
         if (!spec && parseQualifiedPluginActionId(actionId)) {

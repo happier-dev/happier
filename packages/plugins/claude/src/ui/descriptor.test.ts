@@ -42,7 +42,7 @@ function collectNoExecuteViolations(value: unknown, path = 'descriptor'): string
 }
 
 describe('CLAUDE_UI_DESCRIPTOR', () => {
-  it('owns Claude UI projection facts including static plan/build modes', () => {
+  it('owns Claude UI projection facts including static Build, Plan, and Ask first modes', () => {
     expect(CLAUDE_UI_DESCRIPTOR).toEqual(expect.objectContaining({
       kind: 'plugin.ui.v1',
       pluginId: PLUGIN_MANIFEST.id,
@@ -70,6 +70,11 @@ describe('CLAUDE_UI_DESCRIPTOR', () => {
               id: 'plan',
               nameKey: 'agentInput.mode.plan',
               descriptionKey: 'agentInput.mode.planDescription',
+            },
+            {
+              id: 'ask-first',
+              nameKey: 'settingsActions.modes.askFirst',
+              descriptionKey: 'agentInput.mode.askFirstDescription',
             },
           ],
         },

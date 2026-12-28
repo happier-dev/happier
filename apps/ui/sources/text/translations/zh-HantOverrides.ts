@@ -10239,6 +10239,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             badgePlanMode: '計畫模式',
             defaultDescription: '編輯檔案或執行指令前會先詢問',
             ownDefaultDescription: ({ agent }: { agent: string }) => `使用 ${agent} 自身的預設設定，可能為 自動`,
+            ownDefaultWithAskFirstDescription: ({ agent, mode }: { agent: string; mode: string }) => `使用 ${agent} 自身的預設設定，可能為自動。若希望先徵求你的同意，請在「模式」中選擇「${mode}」。`,
             readOnlyDescription: '用於讀取與規劃。部分代理程式仍可能進行編輯。',
             safeYoloDescription: '無需詢問即可編輯檔案。部分代理程式也會直接執行風險較高的指令。',
             yoloDescription: '無需詢問即可編輯檔案與執行指令。已提出的問題仍需你回覆。',
@@ -10349,6 +10350,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             buildDescription: '預設行為',
             plan: '計畫',
             planDescription: '先思考',
+
+            askFirstDescription: '執行操作前先徵求同意',
         },
         acp: {
             modeSectionTitle: '模式',

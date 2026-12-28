@@ -184,7 +184,16 @@ For the full guide, see [Model and engine selection](/agents/model-and-engine-se
 
 ### Claude
 
-Claude supports both normal Happier **permission modes** and **Mode = Plan**. While in plan mode, Claude can still request permissions and Happier surfaces **Exit Plan Mode** as a user-action request with plan-specific approval choices.
+Claude’s **Permissions > Default** uses Claude Code’s own default, which may
+be Auto. In 0.3 development builds, choose **Mode > Ask first** to use Claude
+Code’s native `default` mode for approvals. Happier uses Default for any
+more permissive setting while this mode is active. **Read-only** and
+**Hands-off** still apply. **Mode > Build** restores the selected
+**Permissions**. Choosing **Allow all edits for this session** returns to
+**Build** with **Accept edits**.
+
+In **Mode > Plan**, Claude can still request permissions and Happier surfaces
+**Exit Plan Mode** as a user-action request with plan-specific approval choices.
 
 In 0.3 development builds, when Claude's SDK requires a fresh answer for a tool
 call, Happier asks for approval for that call only, even if a Session grant

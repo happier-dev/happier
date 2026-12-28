@@ -1,4 +1,4 @@
-import { CLAUDE_NATIVE_PERMISSION_MODES, type ClaudeProviderPermissionMode } from '../permissionModes.js';
+import { CLAUDE_ASK_FIRST_MODE_ID, CLAUDE_NATIVE_PERMISSION_MODES, type ClaudeProviderPermissionMode } from '../permissionModes.js';
 
 export type { ClaudeProviderPermissionMode } from '../permissionModes.js';
 
@@ -35,8 +35,13 @@ export function buildClaudePermissionModeArgs(
     return providerMode === 'default' && !explicitDefault ? [] : ['--permission-mode', providerMode];
 }
 
+export function readClaudeSessionPermissionModeOverride(agentModeId: string | null | undefined): 'plan' | 'default' | null {
+    const modeId = typeof agentModeId === 'string' ? agentModeId.trim() : '';
+    if (modeId === 'plan') return 'plan';
+    if (modeId === CLAUDE_ASK_FIRST_MODE_ID) return 'default';
+    return null;
+}
+
 export function resolveClaudePermissionModeFromRuntimeMode(mode: ClaudePermissionModeInput): ClaudeProviderPermissionMode {
-    const agentModeId = typeof mode.agentModeId === 'string' ? mode.agentModeId.trim() : '';
-    if (agentModeId === 'plan') return 'plan';
-    return mapToClaudePermissionMode(mode.permissionMode);
+    return readClaudeSessionPermissionModeOverride(mode.agentModeId) ?? mapToClaudePermissionMode(mode.permissionMode);
 }

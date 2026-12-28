@@ -251,6 +251,7 @@ export {
   getAgentSessionModesKind,
   resolveSessionAgentModeId,
   resolveSessionModeKind,
+  type SessionModeKind,
   type AgentSessionModeDescriptor,
   type AgentSessionModeSemantics,
   type AgentSessionModeSource,

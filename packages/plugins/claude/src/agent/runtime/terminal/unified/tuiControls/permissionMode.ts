@@ -14,7 +14,7 @@ import {
 } from '../screenState.js';
 import type { ClaudeTuiControlTelemetrySink } from './telemetry.js';
 import { CLAUDE_NATIVE_PERMISSION_MODES } from '../../../../permissionModes.js';
-import { mapToClaudePermissionMode } from '../../../permissionMode.js';
+import { mapToClaudePermissionMode, readClaudeSessionPermissionModeOverride } from '../../../permissionMode.js';
 
 /**
  * Permission/plan mode control via verified raw ShiftTab cycling.
@@ -68,8 +68,8 @@ function resolveModeCycleBlockedReason(
 }
 
 export function resolveTargetModeMarker(desired: PermissionModeDesired): TargetModeResolution {
-  const agentModeId = typeof desired.agentModeId === 'string' ? desired.agentModeId.trim() : '';
-  if (agentModeId === 'plan') return { kind: 'cyclable', marker: 'plan' };
+  const override = readClaudeSessionPermissionModeOverride(desired.agentModeId);
+  if (override !== null) return { kind: 'cyclable', marker: override };
 
   const permissionMode = typeof desired.permissionMode === 'string'
     && Object.hasOwn(CLAUDE_NATIVE_PERMISSION_MODES, desired.permissionMode)
