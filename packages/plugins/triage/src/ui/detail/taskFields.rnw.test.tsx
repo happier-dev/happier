@@ -406,6 +406,46 @@ function withCreationPlaces(targeted: PluginUiTargetedContributionsV1): PluginUi
     { ...create, role: 'listCreationPlaces', action: { ...create.action, localId: 'list-creation-places' } }] }] }] }] };
 }
 
+it('retries a failed provider directory from the open destination menu', async () => {
+  const internal = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+  const external = createTriageSourceV1Fixture().configuredInstance;
+  const own = targetedTaskSource(INTERNAL_TASK_SOURCE_V1, 'task', 'create');
+  const other = withCreationPlaces(targetedTaskSource(external.instance.source, 'issue', 'create'));
+  const protocol = own.points[0]!.protocols[0]!;
+  const targetedContributions = { ...own, points: [{ ...own.points[0]!, protocols: [{ ...protocol,
+    contributions: [...other.points[0]!.protocols[0]!.contributions, ...protocol.contributions] }] }] };
+  let reads = 0;
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-place-retry', mountNonce: 'places' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageCreateTaskFields sources={[internal, external].map(configured => ({
+        configured, sourceInstanceId: configured.instance.sourceInstanceId, displayLabel: configured.locator?.displayLabel ?? 'Issues',
+      }))} sourcesLoaded sourcesUnavailableReason={null} draft={{ title: 'Update the guide' }}
+        onApplied={async () => undefined} onClose={() => undefined} />),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit },
+        overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      handlers: { executeAction: ({ action }) => {
+        expect(action).toMatchObject({ localId: 'list-creation-places' });
+        if (++reads === 1) throw new Error('Directory unavailable');
+        return { kind: 'page', status: 'complete', places: [{ id: 'docs', label: 'Docs', kindId: 'issue', fields: {} }] };
+      } },
+    });
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  expect(reads).toBe(1);
+  await act(async () => { document.querySelector<HTMLElement>('[aria-label^="Where: "]')!.click(); });
+  const retry = document.querySelector<HTMLElement>('[role="menuitem"][aria-label^="Retry"]');
+  expect(retry).not.toBeNull();
+  await act(async () => { retry!.click(); });
+  expect(reads).toBe(2);
+  expect(document.body.textContent).toContain('Docs');
+  expect(document.querySelector('[role="menuitemradio"][aria-label^="Docs"]')).not.toBeNull();
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Title"]')?.value).toBe('Update the guide');
+});
+
 it('creates at the place the source names, narrowed by its own places, with the source’s operands and no typed ids', async () => {
   const source = createTriageSourceV1Fixture();
   const placeReads: (string | null)[] = [];
