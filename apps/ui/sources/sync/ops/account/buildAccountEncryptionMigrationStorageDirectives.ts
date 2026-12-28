@@ -19,6 +19,7 @@ import { projectSessionOwnerDisplayV1, sealSessionOwnerDisplayEnvelopeV1, SESSIO
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigratePrivateLabelsDirectiveV1, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+import type { AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { WorkspaceTabsV1StoredSchema } from '@happier-dev/protocol/workspace/workspaceTabsV1';
 import { classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
 import { buildItemSharesKvKeyV1, emptyItemSharesForKvKeyV1, HOME_READABLE_ITEM_RECIPIENTS_V1, nameShownItemRecipientsV1, type ItemShareAudienceV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -151,7 +152,7 @@ export type AccountEncryptionMigrationStorageDirectives = Readonly<{
     savedSecretResources?: AccountEncryptionMigrateSavedSecretResourcesDirectiveV1;
     privateLabels?: AccountEncryptionMigratePrivateLabelsDirectiveV1;
     managedMachinePresets?: AccountEncryptionMigrateManagedMachinePresetsDirectiveV1;
-}>;
+}> & Pick<AccountEncryptionMigrateRequest, 'pluginRecords' | 'collections'>;
 
 function requireEncryption(
     encryption: Encryption | null,

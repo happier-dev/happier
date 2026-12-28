@@ -13,6 +13,8 @@ import {
 import {
   AccountEncryptionMigrateSuccessResponseSchema,
   AccountEncryptionMigrateBlockersResponseSchema,
+  AccountEncryptionMigrateCollectionRowInventorySchema,
+  AccountEncryptionMigratePluginRecordsSchema,
   AccountEncryptionMigrateAnyErrorResponseSchema,
   type AccountEncryptionMigrateRequest,
 } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -30,6 +32,27 @@ export async function readAccountEncryptionMigrationBlockers(request: ServerFetc
   if (!response.ok) return null;
   const parsed = AccountEncryptionMigrateBlockersResponseSchema.safeParse(await response.json().catch(() => null));
   return parsed.success ? parsed.data : null;
+}
+
+/** Read both plugin inventories from the same captured Home used for the switch. */
+export async function readAccountEncryptionMigrationPluginDataInventory(request: ServerFetch, signal?: AbortSignal) {
+  const read = async (path: string): Promise<unknown> => {
+    const response = await request(path, { signal }, { retry: 'none' });
+    if (!response.ok) {
+      throw new HappyError('Plugin data migration inventory is unavailable', false, {
+        status: response.status, kind: 'server', code: 'plugin_data_migration_inventory_unavailable',
+      });
+    }
+    return await response.json();
+  };
+  const [records, rows] = await Promise.all([
+    read('/v1/account/encryption/migrate/plugin-records/inventory'),
+    read('/v1/account/encryption/migrate/collections/inventory'),
+  ]);
+  return {
+    pluginRecords: AccountEncryptionMigratePluginRecordsSchema.parse(records),
+    collections: AccountEncryptionMigrateCollectionRowInventorySchema.parse(rows).items,
+  };
 }
 
 export async function migrateAccountEncryptionMode(
@@ -113,7 +136,7 @@ export async function migrateAccountEncryptionMode(
       }
       const message = err.error === 'e2ee-required' ? t('settingsAccount.encryptionRequiredByHome')
         : err.error === 'plaintext-only' ? t('settingsAccount.encryptionPlainOnlyHome')
-        : err.error === 'plugin_collections_not_empty' ? t('settingsAccount.encryptionPluginDataBlocks')
+        : err.error === 'plugin_webhooks_pending' ? t('settingsAccount.encryptionPluginWebhooksPending')
         : err.error === 'migration_too_large' && response.status === 413 ? t('settingsAccount.encryptionRequestTooLarge')
         : err.error === 'pets_not_empty' ? t('settingsAccount.encryptionPetBlocks')
         : err.error === 'artifacts_not_empty' ? t('settingsAccount.encryptionInventoryChanged')

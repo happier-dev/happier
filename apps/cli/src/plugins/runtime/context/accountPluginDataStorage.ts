@@ -3270,14 +3270,15 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         const credentials = await currentCredentials(options?.signal);
                         // This local tag has no later server admission point.
                         const encryption = await currentEncryption(credentials, options?.signal);
-                        await assertCurrentAccount(credentials, options?.signal);
-                        const resolved = resolvePluginCollectionIdentityTagV1({
+                        const resolved = await resolvePluginCollectionIdentityTagV1({
                             contract: collection.contract,
                             accountEncryptionMode: encryption.mode,
-                            material: encryption.material?.type === 'contentRoot' ? null : encryption.material,
+                            material: encryption.material,
+                            readPredecessorHistory: readStoredCollectionHistory(encryption, credentials, options?.signal),
                             field: request.field,
                             components: request.components,
                         });
+                        await assertCurrentAccount(credentials, options?.signal);
                         if (resolved.status === 'failed') {
                             throw resolved.reason === 'field-not-declared'
                                 ? dataError(

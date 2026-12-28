@@ -1,5 +1,5 @@
-import { PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX } from '../../../../../server/sources/app/kv/accountScopedKv';
 import 'fake-indexeddb/auto';
+import { AccountEncryptionMigrateBlockersResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { readAccountEncryptionOffAtMsV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import React from 'react';
 import { act } from 'react-test-renderer';
@@ -55,6 +55,12 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { getAccountSettingsRouteRouterMockRef, installAccountSettingsRouteModuleMocks } from '@/__tests__/routes/(app)/settings/accountSettingsRouteTestHelpers';
+import { normalizePluginAccountCollectionContractV1,
+    type PluginAccountCollectionContributionV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
+import { createAccountPluginDataStorageHost } from '../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage';
+import { decodeStoredCredentials } from '../../../../../cli/src/persistence';
+import { pluginDataRoutes } from '../../../../../server/sources/app/api/routes/plugins/data/pluginDataRoutes';
+import { materializePluginCollectionContractsFromManifestTx } from '../../../../../server/sources/app/plugins/data/collections/contracts';
 import { createResourceDataKey } from '../../../../../cli/src/api/encryption/resourceDataKey';
 import { createClientActionReverseDispatcher } from '../../../../../cli/src/session/actions/clientActionReverseDispatch';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -74,6 +80,7 @@ import { createAuthenticatedTestApp } from '../../../../../server/sources/app/ap
 import { auth as serverAuth } from '../../../../../server/sources/app/auth/auth';
 import { upsertVerifiedMailboxEvidenceInTx } from '../../../../../server/sources/app/auth/verifiedMailboxEvidence';
 import { inTx } from '../../../../../server/sources/storage/inTx';
+import { mutatePluginAccountStorage } from '../../../../../server/sources/app/kv/pluginAccountStorage';
 import { admitAutomationRunTx } from '../../../../../server/sources/app/automations/automationRunAdmissionService';
 import { createAutomationWorkflowRecipeFixture } from '../../../../../server/sources/testkit/automationWorkflowRecipe';
 import { materializeWorkflowAcceptedSnapshotFixture } from '../../../../../server/sources/testkit/workflowAcceptedSnapshot';
@@ -91,6 +98,10 @@ import { SERVER_IDENTITY_CACHE_KEY } from '../../../../../server/sources/app/ser
 import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
 import { createRotatedE2eeAccount } from '../../../../../server/sources/testkit/rotatedAccount';
 import { setEligibleMachineAccessGrantInTx } from '../../../../../server/sources/testkit/machineAccessGrant.testkit';
+import { scopedPluginSettingsStorageAdapterForTests } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
+import { CLAUDE_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../packages/plugins/claude/src/agentSettings/definition';
+import { CODEX_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../packages/plugins/codex/src/agentSettings/definition';
+import { OPENCODE_AGENT_SETTINGS_CONTRIBUTION } from '../../../../../../packages/plugins/opencode/src/agentSettings/definition';
 
 installTokenStorageWebPlatformMocks();
 installAccountSettingsRouteModuleMocks();
@@ -137,6 +148,7 @@ const { convertAccountEncryptionMode } = await import('@/sync/ops/account/conver
 const { fetchAccountEncryptionMigrationSessionInventory } = await import('@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory');
 const { enrollAccountPassword, prepareE2eeAccountPasswordEnroll, preparePlainAccountPasswordEnroll } = await import('@/sync/api/auth/accountSecurity');
 const { resolveHomeKeyChallengeExpectedAudience } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
+const { createActivePluginCollectionClient } = await import('@/sync/api/plugins/data/activePluginCollectionClient');
 const { loginEmailPassword } = await import('@/auth/password/loginEmailPassword');
 const { createAutomationDefinition, getAutomationDefinition } = await import('@/sync/api/automations/apiAutomations');
 const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
@@ -171,6 +183,7 @@ const measureOnPostgres = measure && process.env.HAPPIER_DB_PROVIDER === 'postgr
 let observeHome: ((event: { method: string; path: string; requestBytes: number; responseBytes: number; ms: number; status: number }) => void) | undefined;
 
 let app: ReturnType<typeof createAuthenticatedTestApp>;
+let terminalHomeUrl: string | undefined;
 let restoreExecutor: (() => void) | undefined;
 const migrations: number[] = [];
 const homeRequests: string[] = [];
@@ -199,6 +212,7 @@ beforeAll(async () => {
     artifactsRoutes(app);
     changesRoutes(app);
     kvRoutes(app);
+    pluginDataRoutes(app);
     machinesRoutes(app);
     sessionRoutes(app);
     await app.ready();
@@ -298,6 +312,7 @@ async function withCurrentAccount(run: (fixture: Readonly<{
                 }, unlocked => prepare(formatRecoveryKey(unlocked.secret, unlocked.locator), unlocked))
                 : await prepare(formatRecoveryKey(secret), null);
             expect(await prepared.commit()).toBe(true);
+            recoveryBackup = prepared.backup;
             const recovery = parseRecoveryKey(prepared.backup);
             if (!recovery.ok || !recovery.locator) throw new Error('Expected tagged recovery key');
             const { bytes, locator } = recovery;
@@ -310,7 +325,6 @@ async function withCurrentAccount(run: (fixture: Readonly<{
                         credentials = { token: bearer.token, rotatedContent: {
                             contentRoot: encodeBase64(contentRoot), recoveryLocator: encodeBase64(locator),
                         } };
-                        recoveryBackup = prepared.backup;
                     } finally { contentRoot.fill(0); }
                 } else {
                     const legacyContentKey = await readOriginalRecoveryContentKey({ request: requestFor(bearer), homeId, accountId,
@@ -1005,6 +1019,63 @@ it('preserves all six current catalogs and Settings secrets through a Settings r
             expect(migrations, JSON.stringify({ alerts: alert.mock.calls, requests: homeRequests.slice(-20) })).toEqual([200, 200]);
             await rows.expectEncrypted('moved');
             expect(migrationRootExposure).toEqual([false, false]);
+        });
+    });
+});
+
+it('preserves editable Claude, Codex and OpenCode Settings in both directions', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const adapter = scopedPluginSettingsStorageAdapterForTests;
+            const cases = [
+                { agent: 'claude', declaration: CLAUDE_AGENT_SETTINGS_CONTRIBUTION, fieldId: 'claudeDynamicModelProbeEnabled', first: false, next: true },
+                { agent: 'codex', declaration: CODEX_AGENT_SETTINGS_CONTRIBUTION, fieldId: 'codexBackendMode', first: 'acp', next: 'mcp' },
+                { agent: 'opencode', declaration: OPENCODE_AGENT_SETTINGS_CONTRIBUTION, fieldId: 'opencodeCliGeneration', first: 'stable', next: 'v2' },
+            ] as const;
+            const inputs = cases.map(({ agent, declaration, fieldId, first, next }) => {
+                const field = declaration.fields.find(candidate => candidate.id === fieldId);
+                expect(field).toBeDefined();
+                expect(field?.default).not.toEqual(first);
+                return {
+                    fieldId, first, next,
+                    record: {
+                        pluginId: `happier.agent.${agent}`,
+                        target: { kind: 'account', serverIdentityId: homeId } as const,
+                        scope: { kind: 'account' } as const,
+                        fields: [{ key: fieldId, redacted: false }],
+                    },
+                };
+            });
+            async function read(record: typeof inputs[number]['record'], fieldId: string, value: unknown) {
+                const result = await adapter.read(record);
+                expect(result).toMatchObject({ status: 'ready', snapshot: { values: { [fieldId]: value } } });
+                if (result.status !== 'ready') throw new Error('Expected the Settings row');
+                return result.snapshot.revision;
+            }
+            const before = [];
+            for (const { record, fieldId, first } of inputs) {
+                const written = await adapter.write({ ...record, fieldId, mutation: { kind: 'set', value: first },
+                    expectedRevision: { kind: 'account', value: 'absent' } });
+                expect(written.status).toBe('ready');
+                before.push(await read(record, fieldId, first));
+            }
+            await toggle(false);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+            for (const [index, { record, fieldId, first, next }] of inputs.entries()) {
+                const revision = await read(record, fieldId, first);
+                expect(revision).not.toEqual(before[index]);
+                const edit = { ...record, fieldId, mutation: { kind: 'set', value: next } as const };
+                expect((await adapter.write({ ...edit, expectedRevision: before[index]! })).status).toBe('conflict');
+                expect((await adapter.write({ ...edit, expectedRevision: revision })).status).toBe('ready');
+            }
+            await toggle(true);
+            expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+            for (const { record, fieldId, first, next } of inputs) {
+                const revision = await read(record, fieldId, next);
+                expect((await adapter.write({ ...record, fieldId, mutation: { kind: 'set', value: first },
+                    expectedRevision: revision })).status).toBe('ready');
+                await read(record, fieldId, first);
+            }
         });
     });
 });
@@ -2340,6 +2411,138 @@ it.each([true, false])('reopens a Session from before recovery key replacement a
     } finally { prompt.mockRestore(); }
 });
 
+it.each(['rotated', 'rotated-linked-device'] as const)(
+    'finds Collection rows written before Recovery Key replacement through an off/on switch (%s)',
+    async signIn => {
+        terminalHomeUrl ??= await app.listen({ host: '127.0.0.1', port: 0 });
+        const pluginId = 'example.replaced-recovery-collection';
+        const contribution = {
+            id: 'notes', schemaVersion: 1, rowIdField: 'id',
+            schema: {
+                type: 'object',
+                properties: {
+                    id: { type: 'string', maxLength: 43 }, note: { type: 'string', maxLength: 256 },
+                    reference: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
+                },
+                required: ['id', 'note'], additionalProperties: false,
+            },
+            serverReadable: ['id'], identityFields: ['id'], indexes: [], uiQueries: [], relations: [], migrations: [],
+        } satisfies PluginAccountCollectionContributionV1;
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution });
+        const appCollection = createActivePluginCollectionClient({ contract });
+        const notes = ['original first note', 'original second note'];
+        const tagInput = (note: string, parent?: string) => ({ field: 'id', components: parent ? [note, parent] : [note] });
+        const appTag = async (note: string, parent?: string) => {
+            const result = await appCollection.identityTag(tagInput(note, parent));
+            expect(result).toMatchObject({ status: 'ready' });
+            if (result.status !== 'ready') throw new Error('App could not derive the Collection row id');
+            return result.tag;
+        };
+        const terminal = (credentials: AuthCredentials) => {
+            const stored = decodeStoredCredentials(isLegacyAuthCredentials(credentials) ? {
+                ...credentials, secret: encodeBase64(decodeBase64(credentials.secret, 'base64url')),
+                ...(credentials.recoveryLocator ? { recoveryLocator: encodeBase64(decodeBase64(credentials.recoveryLocator, 'base64url')) } : {}),
+                ...(credentials.legacyContentKey ? { legacyContentKey: encodeBase64(decodeBase64(credentials.legacyContentKey, 'base64url')) } : {}),
+            } : credentials);
+            if (!stored) throw new Error('Expected credentials usable by the terminal');
+            const host = createAccountPluginDataStorageHost({
+                contracts: [contract], resolveBaseUrl: () => terminalHomeUrl!,
+                readCredentials: async () => stored, isCurrentAccount: current => current === stored,
+                resolveAccountScopeKey: () => pluginId,
+            });
+            const bound = host.bind({ pluginId, occurrenceId: 'read-collection', signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true });
+            if (!bound) throw new Error('Expected the terminal Collection host');
+            return bound.collection(contribution);
+        };
+        let originalIds: string[] = [];
+        let email: string | undefined;
+        const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
+        try {
+            await withCurrentAccount(async (fixture, backup) => {
+                const { scope } = fixture;
+                const currentKey = backup && parseRecoveryKey(backup);
+                if (!currentKey || !currentKey.ok || !currentKey.locator) throw new Error('Expected the replacement Recovery Key');
+                const { bytes, locator } = currentKey;
+                const checkEncryptedRows = async (credentials: AuthCredentials) => {
+                    const cliCollection = terminal(credentials);
+                    for (const [index, note] of notes.entries()) {
+                        const parent = index === 1 ? originalIds[0] : undefined;
+                        const request = tagInput(note, parent);
+                        const id = originalIds[index]!;
+                        await expect.soft(appCollection.identityTag(request)).resolves.toEqual({ status: 'ready', tag: id });
+                        await expect.soft(cliCollection.identityTag(request)).resolves.toBe(id);
+                        await expect(appCollection.get(id, undefined, true)).resolves.toMatchObject({
+                            status: 'ready', row: { rowId: id, value: { id, note, ...(parent ? { reference: { id: parent } } : {}) } },
+                        });
+                    }
+                };
+                try {
+                    await checkEncryptedRows(fixture.credentials);
+                    await withEncryptionSettings(fixture, async (toggle, alert) => {
+                        const enterRecovery = { enterRecovery: bytes, recoveryLocator: locator };
+                        await toggle(false, enterRecovery);
+                        expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200]);
+                        const plainParent = await appTag(notes[0]!);
+                        for (const [index, note] of notes.entries()) {
+                            const parent = index === 1 ? plainParent : undefined;
+                            const id = await appTag(note, parent);
+                            expect(id).not.toBe(originalIds[index]);
+                            await expect(appCollection.get(id, undefined, true)).resolves.toMatchObject({
+                                status: 'ready', row: { rowId: id, value: { id, note, ...(parent ? { reference: { id: parent } } : {}) } },
+                            });
+                        }
+                        await toggle(true, enterRecovery);
+                        expect(migrations, JSON.stringify(alert.mock.calls)).toEqual([200, 200]);
+                        expect(alert).not.toHaveBeenCalled();
+                        const stored = await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId: scope.serverId });
+                        if (!stored) throw new Error('Expected credentials after turning encryption back on');
+                        await checkEncryptedRows(stored);
+                    });
+
+                    const secondDevice = email
+                        ? await loginEmailPassword({ email, password: accountPassword, target: { endpointUrl: homeUrl,
+                            canonicalServerUrl: homeUrl, addressAnchorUrl: homeUrl, serverId: scope.serverId, serverIdentityId: homeId } })
+                        : await (async () => {
+                            const bearer = await authGetTokenAtEndpoint({ endpointUrl: homeUrl, serverId: homeId, serverIdentityId: homeId,
+                                secret: bytes, locator, expectedAccountId: scope.accountId, requireExistingAccount: true });
+                            const request = createServerFetchAtEndpoint({ endpointUrl: homeUrl, serverId: scope.serverId, credentials: bearer });
+                            const legacyContentKey = await readOriginalRecoveryContentKey({
+                                request, homeId, accountId: scope.accountId, locator, secret: bytes, assertCurrent: () => {},
+                            });
+                            return withAccountE2eeCustody({ ...bearer, secret: encodeBase64(bytes, 'base64url'),
+                                recoveryLocator: encodeBase64(locator, 'base64url'), legacyContentKey }, 'active');
+                        })();
+                    expect(await serverAuth.verifyToken(secondDevice.token)).toMatchObject({ userId: scope.accountId });
+                    const restored = await restoreServerAccountForTest({ serverUrl: homeUrl, serverIdentityId: homeId, accountId: scope.accountId,
+                        credentials: secondDevice, request: homeFetch, configureSocket: configureConnectedServerSocketBoundaryWithoutInitialCurrentness });
+                    try { await checkEncryptedRows(secondDevice); } finally { await restored.dispose(); }
+                } finally { bytes.fill(0); }
+            }, signIn, async fixture => {
+                await inTx(async tx => {
+                    const refs = await materializePluginCollectionContractsFromManifestTx({ tx, manifest: {
+                        schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Recovery Collection fixture',
+                        engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { accountCollections: [contribution] },
+                    } });
+                    await tx.accountPluginIntent.create({ data: {
+                        accountId: fixture.scope.accountId, pluginId, desiredVersion: null, enabled: true,
+                        offlineUiHosting: 'disabled', writableCollections: refs.map(ref => ({ ...ref })),
+                    } });
+                });
+                const parent = await appTag(notes[0]!);
+                originalIds = [parent, await appTag(notes[1]!, parent)];
+                await expect(appCollection.mutate(notes.map((note, index) => ({
+                    kind: 'put', expectedRevision: 'absent', value: { id: originalIds[index]!, note, ...(index === 1 ? { reference: { id: parent } } : {}) },
+                })))).resolves.toMatchObject({ status: 'updated' });
+                if (signIn === 'rotated-linked-device') {
+                    email = await enrollPassword(fixture);
+                    return { email, password: accountPassword };
+                }
+            });
+        } finally { prompt.mockRestore(); }
+    },
+);
+
 it('leaves encryption off when the prepared recovery binding cannot be verified', async () => {
     await withCurrentAccount(async fixture => {
         await withEncryptionSettings(fixture, async (toggle, alert) => {
@@ -2388,7 +2591,7 @@ async function enrollPassword({ scope, credentials, request }: CurrentAccount): 
     return email.normalizedEmail;
 }
 
-it('names the pet, linked Doc and saved plugin data before requesting the password', async () => {
+it('names the pet and linked Doc, even with saved plugin data, before requesting the password', async () => {
     const prompt = vi.spyOn(Modal, 'prompt').mockResolvedValue(accountPassword);
     try {
         await withCurrentAccount(async fixture => {
@@ -2411,18 +2614,21 @@ it('names the pet, linked Doc and saved plugin data before requesting the passwo
                 id: `pet-${accountId}`, accountId, packageFormat: 'codexAtlasV1', contentMode: 'plain', manifest: { id: 'pet' },
                 digest: 'sha256:pet', sizeBytes: 1, origin: { kind: 'manualImport' },
             } });
-            await db.userKVStore.create({ data: {
-                accountId, key: `${PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX}example.preflight`, value: new TextEncoder().encode('plugin-data'),
-            } });
+            await expect(mutatePluginAccountStorage({ accountId, pluginId: 'example.preflight',
+                expectedRevision: 'absent', envelope: { t: 'plain', v: { v: 1, values: { sample: { version: 1, value: 'saved' } } } },
+            })).resolves.toMatchObject({ status: 'updated' });
+            const blockers = await fixture.request('/v1/account/encryption/migrate/blockers');
+            expect(blockers.status).toBe(200);
+            expect(AccountEncryptionMigrateBlockersResponseSchema.parse(await blockers.json())).toEqual({
+                pets: true, pluginWebhooks: false, linkedArtifactIds: [id],
+            });
             await withEncryptionSettings(fixture, async (toggle, alert) => {
                 await toggle(true);
                 expect(prompt).not.toHaveBeenCalled();
-                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionPluginDataBlocksTitle',
+                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionSwitchBlockedTitle',
                     expect.stringContaining('encryptionPetBlocks'));
-                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionPluginDataBlocksTitle',
+                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionSwitchBlockedTitle',
                     expect.stringContaining('encryptionNamedLinksBlock(names=Release checklist)'));
-                expect(alert).toHaveBeenCalledWith('settingsAccount.encryptionPluginDataBlocksTitle',
-                    expect.stringContaining('encryptionPluginDataBlocks'));
                 expect(migrations).toEqual([]);
             });
         }, 'plain-created');
@@ -2677,8 +2883,9 @@ it.runIf(measure).each([501, 2_000, 5_000])('measures a populated Home switching
             const { timeoutMs, maxWaitMs } = readDatabaseTransactionTimeoutsFromEnv(process.env, provider);
             const rolledBackAtDeadline = warnings.mock.calls.some(([record]) => typeof record === 'object'
                 && record !== null && record.module === 'storage-tx' && record.event === 'transaction-rollback'
-                && record.outcome === 'deadline-exceeded'
-                && record.callSite?.includes('registerAccountEncryptionMigrateRoutes.ts'));
+                && 'outcome' in record && record.outcome === 'deadline-exceeded'
+                && 'callSite' in record && typeof record.callSite === 'string'
+                && record.callSite.includes('registerAccountEncryptionMigrateRoutes.ts'));
             console.info(JSON.stringify({ db: provider, runCount, clientMs, events, timeoutMs, maxWaitMs, rolledBackAtDeadline,
                 mode: after.encryptionMode, committed: after.encryptionMode === 'e2ee' }));
             expect(events.find(event => event.method === 'GET')?.status).toBe(200);

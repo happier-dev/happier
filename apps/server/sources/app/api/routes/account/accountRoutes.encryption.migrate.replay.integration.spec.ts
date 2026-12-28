@@ -310,28 +310,40 @@ describe("Account encryption migration exact replay", () => {
             const beforeCatalogRefusal = await readSessionDraft({ accountId: account.id, address, epoch: "v2", authentication });
             const catalogRefusal = await invoke();
             expect(catalogRefusal.statusCode, catalogRefusal.body).toBe(400);
-            expect(catalogRefusal.json()).toEqual({ error: "plugin_collections_not_empty" });
+            expect(catalogRefusal.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
             expect(await db.userKVStore.findUniqueOrThrow({ where: { id: catalog.id } })).toEqual(catalog);
             expect(await readSessionDraft({ accountId: account.id, address, epoch: "v2", authentication })).toEqual(beforeCatalogRefusal);
             expect(await db.account.findUniqueOrThrow({ where: { id: account.id } })).toMatchObject({ encryptionMode: "e2ee", settingsVersion: 0 });
-            // The current generic producer cannot convert opaque plugin KV. Remove only
-            // this isolated fixture row to exercise the independent supported draft control.
-            await db.userKVStore.delete({ where: { id: catalog.id } });
-            const omittedInventory = await invoke({ ...request, workspace: { action: 'assert_empty' } });
+            const inventoryResponse = await app.inject({
+                method: "GET", url: "/v1/account/encryption/migrate/plugin-records/inventory",
+                headers: { "x-test-user-id": account.id },
+            });
+            expect(inventoryResponse.statusCode, inventoryResponse.body).toBe(200);
+            expect(inventoryResponse.json()).toMatchObject({
+                settings: [], storage: [{ pluginId: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.pluginId, revision: 3, envelope: { t: "encrypted" } }],
+            });
+            const converted = { ...request, pluginRecords: {
+                settings: [],
+                storage: [{
+                    pluginId: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1.pluginId, revision: 3,
+                    envelope: { t: "plain", v: catalogPayload },
+                }],
+            } } satisfies AccountEncryptionMigrateRequest;
+            const omittedInventory = await invoke({ ...converted, workspace: { action: 'assert_empty' } });
             expect(omittedInventory.statusCode, omittedInventory.body).toBe(400);
             expect(await db.account.findUnique({ where: { id: account.id } })).toMatchObject({ encryptionMode: 'e2ee', settingsVersion: 0 });
-            const { workspace: _workspace, ...olderRequest } = request;
-            for (const candidate of [olderRequest, { ...request, workspace: { action: 'migrate' as const, items: request.workspace.items.filter(item => item.key !== coachKey) } }]) {
+            const { workspace: _workspace, ...olderRequest } = converted;
+            for (const candidate of [olderRequest, { ...converted, workspace: { action: 'migrate' as const, items: request.workspace.items.filter(item => item.key !== coachKey) } }]) {
                 const refused = await invoke(candidate);
                 expect(refused.statusCode, refused.body).toBe(400);
                 expect(await db.userKVStore.findUnique({ where: { accountId_key: { accountId: account.id, key: coachKey } } })).toMatchObject({ version: 6 });
                 expect(await db.account.findUnique({ where: { id: account.id } })).toMatchObject({ encryptionMode: 'e2ee', settingsVersion: 0 });
             }
             expect(await db.userKVStore.findMany({ where: { accountId: account.id, key: { in: workspaceKeys } } })).toEqual(expect.arrayContaining(workspaceKeys.map(key => expect.objectContaining({ key, version: 4 }))));
-            const staleInventory = await invoke({ ...request, workspace: { action: 'migrate', items: request.workspace.items.map(item => ({ ...item, expectedVersion: item.expectedVersion - 1 })) } });
+            const staleInventory = await invoke({ ...converted, workspace: { action: 'migrate', items: request.workspace.items.map(item => ({ ...item, expectedVersion: item.expectedVersion - 1 })) } });
             expect(staleInventory.statusCode, staleInventory.body).toBe(400);
             expect(await db.account.findUnique({ where: { id: account.id } })).toMatchObject({ encryptionMode: 'e2ee', settingsVersion: 0 });
-            const response = await invoke();
+            const response = await invoke(converted);
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({
                 success: true, mode: "plain", sessionDrafts: { v: 2, records: [{ address, revision: 1, content }] },
@@ -346,16 +358,19 @@ describe("Account encryption migration exact replay", () => {
                 ownerMetadata: encodeSessionOwnerMetadataEnvelopeV1(createPlainSessionOwnerMetadataEnvelopeV1({ v: 1 })),
             });
             expect(await db.pluginCollectionRow.count({ where: { accountId: account.id } })).toBe(0);
+            expect(await db.userKVStore.findUniqueOrThrow({ where: { id: catalog.id } })).toMatchObject({
+                version: 4, value: new TextEncoder().encode(JSON.stringify({ t: "plain", v: catalogPayload })),
+            });
             const beforeReplay = await readSessionDraft({ accountId: account.id, address, epoch: "v2", authentication });
             expect(beforeReplay).toMatchObject({ status: "present", record: { content } });
             socketEmit.mockClear();
-            const replay = await invoke();
+            const replay = await invoke(converted);
             expect(replay.statusCode, replay.body).toBe(200);
             expect(replay.json()).toEqual(response.json());
             expect(await readSessionDraft({ accountId: account.id, address, epoch: "v2", authentication })).toEqual(beforeReplay);
             expect(socketEmit).not.toHaveBeenCalled();
             await db.userKVStore.update({ where: { accountId_key: { accountId: account.id, key: coachKey } }, data: { version: 8 } });
-            const driftedReplay = await invoke();
+            const driftedReplay = await invoke(converted);
             expect(driftedReplay.statusCode, driftedReplay.body).toBe(400);
         } finally {
             await app.close();

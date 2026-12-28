@@ -1311,13 +1311,17 @@ export function createActivePluginCollectionClient<
         const prepared = await prepare(options, params.contract.identityFields.length > 0 ? 'fresh-if-plain' : 'identity');
         if (prepared.status === 'unavailable') return prepared;
         try {
-            const resolved = resolvePluginCollectionIdentityTagV1({
+            const resolved = await resolvePluginCollectionIdentityTagV1({
                 contract: params.contract,
                 accountEncryptionMode: prepared.operation.encryptionMode,
-                material: prepared.operation.material?.type === 'contentRoot' ? null : prepared.operation.material,
+                material: prepared.operation.material,
+                readPredecessorHistory: prepared.operation.readPredecessorHistory,
                 field: request.field,
                 components: request.components,
             });
+            const retired = getPreparedCollectionOperationCurrentness(prepared.operation);
+            if (retired) return unavailable(retired);
+            params.assertAdmitted?.();
             if (resolved.status === 'failed') {
                 // The daemon host reports an undeclared identity field as an
                 // invalid value, and the same plugin code runs in both realms —

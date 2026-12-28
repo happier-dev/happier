@@ -2818,7 +2818,18 @@ before conversion commits. Client-side history restore continues through its
 existing classification and canonical Settings writer. Exact lost-response replay
 verifies the complete converted history without writes. History uses the existing
 migration paging and the Home’s HTTP request body limit, with no extra snapshot
-count limit. Declarative plugin Settings remain a separate unmigrated participant.
+count limit.
+
+Plugin declarative Settings, Account KV and Collections participate in the same
+mode change. The client uses their existing content envelopes and writers. The
+Home checks every live Settings and KV revision and every replaced Collection
+row revision, including relocated tombstones, in the same transaction. The
+client relocates marked row IDs and projections from the switching Account’s
+inventory. A whole string in a private Collection payload follows only if it
+matches a marked ID or projection in that inventory. Inbound shared references
+keep their source Account’s address. Settings keep Saved Secret references. Plain Accounts hold Saved Secret payloads separately in Home-sealed
+storage. A pending plugin webhook delivery with a retained payload blocks the
+switch until the queue drains.
 
 Account mode changes go through `POST /v1/account/encryption/migrate`.
 The Account encryption PATCH accepts only key enrollment operations.

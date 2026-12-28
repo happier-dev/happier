@@ -225,9 +225,15 @@ describe('Account-scoped ciphertext dispatch', () => {
   });
 });
 
-it('keeps all five pre-PQC identity and commitment outputs keyed to L', () => {
+it('keeps identity and commitment derivations keyed to the predecessor content key', () => {
   const account = { accountId: 'account', mode: 'e2ee' as const, components: ['file', 'é'] };
-  for (const custody of [legacy, material, { ...material, contentRoot: new Uint8Array(32).fill(0x43) }]) {
+  const rotated = {
+    type: 'legacy' as const,
+    secret: new Uint8Array(32).fill(0x43),
+    contentRoot: new Uint8Array(32).fill(0x44),
+    legacyContentKey: resolveAccountContentSecretKey(legacy),
+  };
+  for (const custody of [legacy, material, rotated]) {
     expect(deriveReviewCommentPublicationIdentityV1({ ...account, material: custody, purpose: 'target' }))
       .toBe('jpGxDivym29IN3FvdgE9u26ixrBjiyHD6Vu3_qPT-8c');
     expect(deriveReviewCommentMutationCommitmentV1({ ...account, material: custody, purpose: 'effect' }))
@@ -239,6 +245,6 @@ it('keeps all five pre-PQC identity and commitment outputs keyed to L', () => {
     expect(derivePluginCollectionIdentityTagV1({
       accountEncryptionMode: 'e2ee', material: custody,
       pluginId: 'plugin', collectionId: 'collection', field: 'field', components: account.components,
-    })).toBe('LVXYva5k_P-rFPsdSWmXhJZvdbiLmUnuJBIXQ_0sHgo');
+    })).toBe('4w7yleTs2nx7tkoVa7o8UU_BJiW9ajQyi6sY76i13S2');
   }
 });

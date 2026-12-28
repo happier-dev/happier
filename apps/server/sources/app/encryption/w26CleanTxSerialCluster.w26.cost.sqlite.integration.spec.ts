@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { inspectAccountSettingsForEncryptionTransitionInTx } from "@/app/accountSettings/accountEncryptionTransitionCensus";
 import { matchConnectedServicesAccountEncryptionMigrationPostStateInTx } from "@/app/api/routes/connect/credentials/accountEncryptionMigration";
 import { buildLinkedIdentityManagementProjectionInTx } from "@/app/auth/providers/accountLinkedIdentityManagement";
 import { readAccountPrivateLabelMigrationInventoryInTx } from "@/app/encryption/accountPrivateLabelContent";
@@ -11,7 +10,6 @@ import {
     resolveSavedSecretAudienceAccountIdsInTx,
 } from "@/app/encryption/savedSecretRecipientEnvelopeCensus";
 import { resolveManagedGitHubIdentityProviderRuntimeMetadataInTx } from "@/app/integrations/github/githubManagedIdentityProvider";
-import { PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX } from "@/app/kv/accountScopedKv";
 import { readMembershipSessionDataKeyEnvelopePage } from "@/app/session/encryption/membershipSessionDataKeyEnvelopeService";
 import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
 import { db } from "@/storage/db";
@@ -372,40 +370,6 @@ describe("Wave-26 clean interactive-tx serialization cluster (SQLite)", () => {
             }
         }
         expect(envelopePage.maxConcurrentTxOps).toBe(1);
-
-        // 6. accountEncryptionTransitionCensus.ts (2-way Promise.all -> 1)
-        const settingsEmpty = await measureMaxConcurrentTxOps(() => inTx((tx) =>
-            inspectAccountSettingsForEncryptionTransitionInTx(tx, owner.id),
-        ));
-        expect(settingsEmpty.result).toEqual({ status: "empty" });
-        expect(settingsEmpty.maxConcurrentTxOps).toBe(1);
-
-        await db.userKVStore.create({
-            data: {
-                accountId: owner.id,
-                key: `${PLUGIN_DECLARATIVE_SETTINGS_KEY_PREFIX}w26.demo`,
-                value: Uint8Array.from([1, 2, 3]),
-                version: 1,
-            },
-        });
-        await db.accountSettingsSnapshot.create({
-            data: {
-                accountId: owner.id,
-                version: 1,
-                settingsDbValue: "{}",
-                encryptionMode: "plain",
-                contentKind: "plain",
-            },
-        });
-        const settingsNonEmpty = await measureMaxConcurrentTxOps(() => inTx((tx) =>
-            inspectAccountSettingsForEncryptionTransitionInTx(tx, owner.id),
-        ));
-        expect(settingsNonEmpty.result).toEqual({
-            status: "nonempty",
-            declarativeSettings: true,
-            history: true,
-        });
-        expect(settingsNonEmpty.maxConcurrentTxOps).toBe(1);
 
         // 7. accountEncryptionMigration.ts (both interactive-tx Promise.all sites -> 1)
         const migrationMatched = await measureMaxConcurrentTxOps(() => inTx((tx) =>

@@ -306,6 +306,7 @@ export interface PluginAccountCollection<
      *
      * `field` must be this collection's row-id field or a field of one declared
      * index; anything else is rejected rather than derived.
+     * Treat the returned tag as opaque and store or pass it through unchanged.
      */
     identityTag(
         request: Readonly<{

@@ -4349,120 +4349,6 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         }
     });
 
-    it("refuses a mode-bound plugin Account-KV row on plain -> e2ee before changing Account mode", async () => {
-        harness.resetEnv({
-            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
-            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
-        });
-        const signingKey = tweetnacl.sign.keyPair();
-        const publicKey = new Uint8Array(signingKey.publicKey);
-        const secretKey = new Uint8Array(signingKey.secretKey);
-        const account = await db.account.create({
-            data: {
-                publicKey: privacyKit.encodeHex(publicKey),
-                encryptionMode: "plain",
-                settings: null,
-                settingsVersion: 0,
-            },
-            select: { id: true, seq: true },
-        });
-        const pluginStorageKey =
-            `${PLUGIN_ACCOUNT_STORAGE_KEY_PREFIX}acme.plain-transition-blocker`;
-        await db.userKVStore.create({
-            data: {
-                accountId: account.id,
-                key: pluginStorageKey,
-                value: Buffer.from(JSON.stringify({
-                    t: "plain",
-                    v: { v: 1, values: {} },
-                }), "utf8"),
-            },
-        });
-
-        const contentBinding = createSignedContentKeyBinding(secretKey);
-        const request = signPlainToE2eeMigrationRequest({
-            accountId: account.id,
-            signingSecretKey: secretKey,
-            request: {
-                toMode: "e2ee",
-                expectedAccountVersion: account.seq,
-                expectedSigningKeyFingerprint:
-                    computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
-                expectedContentKeyFingerprint: null,
-                expectedSettingsVersion: 0,
-                settingsContent: null,
-                connectedServices: { action: "assert_empty" },
-                automations: { action: "assert_empty" },
-                machines: { action: "assert_empty" },
-                todos: { action: "assert_empty" },
-                artifacts: { action: "assert_empty" },
-                sessions: { action: "assert_empty" },
-                reviewComments: { action: "assert_empty" },
-                sessionOrganization: { action: "assert_empty" },
-                pets: { action: "assert_empty" },
-                keyProof: {
-                    v: 1,
-                    publicKey: privacyKit.encodeBase64(publicKey),
-                    contentPublicKey: contentBinding.contentPublicKey,
-                    contentPublicKeySig: contentBinding.contentPublicKeySig,
-                },
-            },
-        });
-        const app = createTestApp();
-        registerAccountEncryptionMigrateRoutes(app as any);
-        await app.ready();
-        try {
-            const response = await app.inject({
-                method: "POST",
-                url: "/v1/account/encryption/migrate",
-                headers: {
-                    "content-type": "application/json",
-                    "x-test-user-id": account.id,
-                },
-                payload: request,
-            });
-
-            expect(response.statusCode, response.body).toBe(400);
-            expect(response.json()).toEqual({ error: "plugin_collections_not_empty" });
-            await expect(db.account.findUniqueOrThrow({
-                where: { id: account.id },
-                select: {
-                    encryptionMode: true,
-                    contentPublicKey: true,
-                    contentPublicKeySig: true,
-                    settingsVersion: true,
-                    seq: true,
-                },
-            })).resolves.toEqual({
-                encryptionMode: "plain",
-                contentPublicKey: null,
-                contentPublicKeySig: null,
-                settingsVersion: 0,
-                seq: account.seq,
-            });
-            const retainedPluginStorage = await db.userKVStore.findUniqueOrThrow({
-                where: {
-                    accountId_key: {
-                        accountId: account.id,
-                        key: pluginStorageKey,
-                    },
-                },
-                select: { value: true },
-            });
-            expect(Buffer.from(retainedPluginStorage.value ?? []).toString("utf8")).toBe(
-                JSON.stringify({
-                    t: "plain",
-                    v: { v: 1, values: {} },
-                }),
-            );
-            await expect(db.accountChange.count({
-                where: { accountId: account.id },
-            })).resolves.toBe(0);
-        } finally {
-            await app.close();
-        }
-    });
-
     it("rejects proposed-key self-signing for a genuinely keyless plain Account", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
@@ -4662,7 +4548,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
         }
     });
 
-    it("lists the Account's pet, linked Doc and plugin blockers before migration", async () => {
+    it("lists the Account's pet, linked Doc and queued webhook blockers before migration", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -4695,7 +4581,7 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
                 headers: { "x-test-user-id": account.id },
             });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ pets: true, pluginData: true, linkedArtifactIds: [`doc-${account.id}`] });
+            expect(response.json()).toEqual({ pets: true, pluginWebhooks: false, linkedArtifactIds: [`doc-${account.id}`] });
         } finally {
             await app.close();
         }
@@ -6172,8 +6058,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
 
     it.each([
         {
-            name: "Plugin Account KV",
-            expectedError: "plugin_collections_not_empty",
+            name: "malformed Plugin Account KV",
+            expectedError: "invalid-params",
             populate: async (accountId: string) => {
                 await db.userKVStore.create({
                     data: {
@@ -6185,8 +6071,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
         },
         {
-            name: "Plugin Declarative Settings",
-            expectedError: "plugin_collections_not_empty",
+            name: "malformed Plugin Declarative Settings",
+            expectedError: "invalid-params",
             populate: async (accountId: string) => {
                 await db.userKVStore.create({
                     data: {
@@ -6297,8 +6183,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             },
         },
         {
-            name: "Plugin Webhooks",
-            expectedError: "migration_too_large",
+            name: "queued Plugin Webhook payloads",
+            expectedError: "plugin_webhooks_pending",
             populate: async (accountId: string) => {
                 const route = await db.pluginWebhookRoute.create({
                     data: {

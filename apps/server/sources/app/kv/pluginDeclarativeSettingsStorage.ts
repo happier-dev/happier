@@ -37,7 +37,7 @@ export type PluginDeclarativeSettingsMutationResult = ReservedAccountScopedKvRow
  * stay with the Settings owner; the Account-row protocol underneath belongs to
  * the reserved Account-scoped row owner.
  */
-const pluginDeclarativeSettingsDomain: ReservedAccountScopedKvRowDomain<PluginDeclarativeSettingsEnvelope> =
+export const pluginDeclarativeSettingsDomain: ReservedAccountScopedKvRowDomain<PluginDeclarativeSettingsEnvelope> =
     Object.freeze({
         label: "Plugin declarative Settings",
         // The CLI exposes absent Settings as defaults at revision 0.
@@ -86,6 +86,21 @@ export async function readPluginDeclarativeSettings(
     );
 }
 
+export function markPluginDeclarativeSettingsChanged(tx: Tx, accountId: string, pluginId: string, revision: number) {
+    const hint = {
+        pluginDomain: "settings" as const,
+        pluginId,
+        scope: "account" as const,
+        revision,
+    };
+    return markAccountChanged(tx, {
+        accountId,
+        kind: "pluginDomain",
+        entityId: buildPluginDomainAccountChangeEntityId(hint),
+        hint,
+    });
+}
+
 export async function mutatePluginDeclarativeSettingsInTx(
     tx: Tx,
     input: PluginDeclarativeSettingsMutation,
@@ -96,20 +111,7 @@ export async function mutatePluginDeclarativeSettingsInTx(
         expectedRevision: input.expectedRevision,
         envelope: input.envelope,
         domain: pluginDeclarativeSettingsDomain,
-        markChanged: async ({ tx: changeTx, revision }) => {
-            const hint = {
-                pluginDomain: "settings" as const,
-                pluginId: input.pluginId,
-                scope: "account" as const,
-                revision,
-            };
-            return await markAccountChanged(changeTx, {
-                accountId: input.accountId,
-                kind: "pluginDomain",
-                entityId: buildPluginDomainAccountChangeEntityId(hint),
-                hint,
-            });
-        },
+        markChanged: ({ tx: changeTx, revision }) => markPluginDeclarativeSettingsChanged(changeTx, input.accountId, input.pluginId, revision),
     });
 }
 

@@ -1,5 +1,5 @@
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, derivePluginCollectionIdentityTagV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify from "fastify";
 import {
     afterAll,
@@ -63,6 +63,7 @@ const COLLECTION_BLOCKER_MANIFEST = {
                 properties: {
                     id: { type: "string", maxLength: 256 },
                     status: { type: "string", enum: ["open", "closed"] },
+                    privateNote: { type: "string", maxLength: 256 },
                 },
                 required: ["id", "status"],
                 additionalProperties: false,
@@ -138,9 +139,6 @@ const IDENTITY_BLOCKER_MANIFEST = {
     contributes: {
         accountCollections: [{
             ...COLLECTION_BLOCKER_MANIFEST.contributes.accountCollections[0],
-            // A mode-derived row address the platform cannot recompute. It
-            // reaches the terminal identity refusal instead of the zero-limit
-            // one, so it proves both arms name the same blocking domain.
             identityFields: ["id"],
         }],
     },
@@ -163,12 +161,17 @@ async function createLiveIdentityCollectionBlocker(accountId: string) {
         },
         select: { id: true, contractDigest: true },
     });
-    return await db.pluginCollectionRow.create({
+    const material = { type: "legacy" as const, secret: new Uint8Array(32).fill(37) };
+    const identity = { pluginId: IDENTITY_BLOCKER_PLUGIN_ID, collectionId: COLLECTION_BLOCKER_COLLECTION_ID,
+        field: 'id', components: ['identity-row'] };
+    const plainRowId = derivePluginCollectionIdentityTagV1({ ...identity, accountEncryptionMode: 'plain', material: null });
+    const rowId = derivePluginCollectionIdentityTagV1({ ...identity, accountEncryptionMode: 'e2ee', material });
+    const row = await db.pluginCollectionRow.create({
         data: {
             accountId,
             pluginId: IDENTITY_BLOCKER_PLUGIN_ID,
             collectionId: COLLECTION_BLOCKER_COLLECTION_ID,
-            rowId: "identity-row",
+            rowId,
             schemaVersion: 1,
             revision: 3,
             contractId: contract.id,
@@ -177,10 +180,7 @@ async function createLiveIdentityCollectionBlocker(accountId: string) {
                 t: "encrypted",
                 c: sealPluginCollectionPrivatePayloadV1({
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                    material: {
-                        type: "legacy",
-                        secret: new Uint8Array(32).fill(37),
-                    },
+                    material,
                     payload: { privateNote: "identity collection" },
                     randomBytes: (length) =>
                         new Uint8Array(length).fill(41),
@@ -188,6 +188,11 @@ async function createLiveIdentityCollectionBlocker(accountId: string) {
             },
         },
     });
+    await db.pluginCollectionProjection.create({ data: {
+        rowDbId: row.id, accountId, pluginId: row.pluginId, collectionId: row.collectionId, rowId,
+        fieldId: 'status', typedEncodedValue: JSON.stringify('open'), rowRevision: row.revision,
+    } });
+    return { row, plainRowId };
 }
 
 function createTestApp() {
@@ -331,7 +336,7 @@ describe("Account encryption migration current wire and retained data", () => {
         }
     });
 
-    it("names the blocking plugin Collections for a current request with a live Collection", async () => {
+    it("rejects a request omitting a live Collection row without a mutation", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY:
                 "optional",
@@ -404,7 +409,8 @@ describe("Account encryption migration current wire and retained data", () => {
             expect(response.statusCode, response.body)
                 .toBe(400);
             expect(response.json()).toEqual({
-                error: "plugin_collections_not_empty",
+                error: "invalid-params",
+                reason: "migration_inventory_changed",
             });
             await expect(db.account.findUniqueOrThrow({
                 where: { id: account.id },
@@ -423,7 +429,7 @@ describe("Account encryption migration current wire and retained data", () => {
         }
     });
 
-    it("names the blocking plugin Collections for a live identity-bearing Collection", async () => {
+    it("converts a tagged Collection row through the ordinary route and replays its exact request", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY:
                 "optional",
@@ -444,18 +450,7 @@ describe("Account encryption migration current wire and retained data", () => {
                 contentPublicKey: true,
             },
         });
-        await createLiveIdentityCollectionBlocker(account.id);
-        const before = {
-            account: await db.account.findUniqueOrThrow({
-                where: { id: account.id },
-            }),
-            collection: await db.pluginCollectionRow.findFirstOrThrow({
-                where: {
-                    accountId: account.id,
-                    pluginId: IDENTITY_BLOCKER_PLUGIN_ID,
-                },
-            }),
-        };
+        const { row, plainRowId } = await createLiveIdentityCollectionBlocker(account.id);
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(
             account,
         );
@@ -463,53 +458,51 @@ describe("Account encryption migration current wire and retained data", () => {
         await app.ready();
 
         try {
-            const response = await app.inject({
-                method: "POST",
-                url: "/v1/account/encryption/migrate",
-                headers: {
-                    [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]:
-                        String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
-                    "content-type": "application/json",
-                    "x-test-user-id": account.id,
-                },
-                payload: {
-                    toMode: "plain",
-                    expectedAccountVersion: account.seq,
-                    expectedSigningKeyFingerprint:
-                        fingerprints.signingKeyFingerprint,
-                    expectedContentKeyFingerprint:
-                        fingerprints.contentKeyFingerprint,
-                    expectedSettingsVersion: 0,
-                    settingsContent: null,
-                    connectedServices: { action: "assert_empty" },
-                    automations: { action: "assert_empty" },
-                    machines: { action: "assert_empty" },
-                    todos: { action: "assert_empty" },
-                    artifacts: { action: "assert_empty" },
-                    sessions: { action: "assert_empty" },
-                    reviewComments: { action: "assert_empty" },
-                    sessionOrganization: { action: "assert_empty" },
-                    pets: { action: "assert_empty" },
-                },
+            const headers = {
+                [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]: String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION),
+                "content-type": "application/json",
+                "x-test-user-id": account.id,
+            };
+            const inventory = await app.inject({
+                method: "GET", url: "/v1/account/encryption/migrate/collections/inventory",
+                headers: { "x-test-user-id": account.id },
             });
-
-            expect(response.statusCode, response.body)
-                .toBe(400);
-            expect(response.json()).toEqual({
-                error: "plugin_collections_not_empty",
+            expect(inventory.statusCode, inventory.body).toBe(200);
+            expect(inventory.json()).toMatchObject({ items: [{
+                rowId: row.rowId, revision: row.revision,
+                sourceEnvelope: row.contentEnvelope, projection: { status: "open" },
+            }] });
+            const payload = {
+                ...PREDECESSOR_REQUEST,
+                expectedAccountVersion: account.seq,
+                expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                machines: { action: "assert_empty" },
+                todos: { action: "assert_empty" },
+                artifacts: { action: "assert_empty" },
+                sessions: { action: "assert_empty" },
+                reviewComments: { action: "assert_empty" },
+                sessionOrganization: { action: "assert_empty" },
+                pets: { action: "assert_empty" },
+                collections: [{
+                    pluginId: row.pluginId, collectionId: row.collectionId, rowId: row.rowId,
+                    schemaVersion: row.schemaVersion, contractDigest: row.contractDigest, expectedRevision: row.revision,
+                    targetRowId: plainRowId, targetEnvelope: { t: "plain", v: { privateNote: "identity collection" } },
+                }],
+            };
+            const invoke = () => app.inject({ method: "POST", url: "/v1/account/encryption/migrate", headers, payload });
+            const response = await invoke();
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ success: true, mode: "plain" });
+            const settled = await db.pluginCollectionRow.findUniqueOrThrow({ where: { id: row.id } });
+            expect(settled).toMatchObject({
+                rowId: plainRowId, revision: row.revision + 1,
+                contentEnvelope: { t: "plain", v: { privateNote: "identity collection" } },
             });
-            await expect(db.account.findUniqueOrThrow({
-                where: { id: account.id },
-            })).resolves.toEqual(before.account);
-            await expect(db.pluginCollectionRow.findFirstOrThrow({
-                where: {
-                    accountId: account.id,
-                    pluginId: IDENTITY_BLOCKER_PLUGIN_ID,
-                },
-            })).resolves.toEqual(before.collection);
-            await expect(db.accountChange.count({
-                where: { accountId: account.id },
-            })).resolves.toBe(0);
+            const replay = await invoke();
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(response.json());
+            await expect(db.pluginCollectionRow.findUniqueOrThrow({ where: { id: row.id } })).resolves.toEqual(settled);
         } finally {
             await app.close();
         }

@@ -71,10 +71,13 @@ import {
 } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
+import { PluginAccountStorageEnvelopeV1Schema } from '../plugins/data/accountKvV1.js';
+import { PluginAccountSettingsContentV1Schema } from '../plugins/settings/accountSettingsV1.js';
 import {
   PluginCollectionContentEnvelopeV1Schema,
   PluginCollectionContractDigestV1Schema,
   PluginCollectionOpaqueCursorV1Schema,
+  PluginCollectionProjectionV1Schema,
   PluginCollectionRevisionV1Schema,
   PluginCollectionRowIdV1Schema,
   PluginCollectionSchemaVersionV1Schema,
@@ -1169,6 +1172,48 @@ export type AccountEncryptionMigrateCollectionStageItem = z.infer<
   typeof AccountEncryptionMigrateCollectionStageItemSchema
 >;
 
+const AccountEncryptionMigratePluginRecordShape = {
+  pluginId: asProtocolZod(PluginIdSchema),
+  revision: NonNegativeSafeIntegerSchema,
+} as const;
+
+/** Live plugin Settings and KV use the same envelopes for inventory and replacement. */
+export const AccountEncryptionMigratePluginRecordsSchema = lazyZodSchema(() => z.strictObject({
+  settings: z.array(z.strictObject({
+    ...AccountEncryptionMigratePluginRecordShape,
+    envelope: PluginAccountSettingsContentV1Schema,
+  })),
+  storage: z.array(z.strictObject({
+    ...AccountEncryptionMigratePluginRecordShape,
+    envelope: PluginAccountStorageEnvelopeV1Schema,
+  })),
+}));
+export type AccountEncryptionMigratePluginRecords = z.infer<typeof AccountEncryptionMigratePluginRecordsSchema>;
+
+export const AccountEncryptionMigrateCollectionRowInventoryItemSchema = lazyZodSchema(() => z.strictObject({
+  ...AccountEncryptionMigrateCollectionSourceShape,
+  sourceEnvelope: z.nullable(PluginCollectionContentEnvelopeV1Schema),
+  projection: PluginCollectionProjectionV1Schema,
+}));
+export type AccountEncryptionMigrateCollectionRowInventoryItem = z.infer<typeof AccountEncryptionMigrateCollectionRowInventoryItemSchema>;
+
+export const AccountEncryptionMigrateCollectionRowInventorySchema = lazyZodSchema(() => z.strictObject({
+  items: z.array(AccountEncryptionMigrateCollectionRowInventoryItemSchema),
+}));
+
+export const AccountEncryptionMigrateCollectionRowReplacementSchema = lazyZodSchema(() => z.strictObject({
+  ...AccountEncryptionMigrateCollectionIdentityShape,
+  schemaVersion: PluginCollectionSchemaVersionV1Schema,
+  contractDigest: PluginCollectionContractDigestV1Schema,
+  expectedRevision: PluginCollectionRevisionV1Schema,
+  targetEnvelope: z.nullable(PluginCollectionContentEnvelopeV1Schema),
+  targetRowId: z.optional(PluginCollectionRowIdV1Schema),
+  targetProjection: z.optional(PluginCollectionProjectionV1Schema),
+  recipientKeyEnvelopes: z.optional(ResourceRecipientKeyEnvelopesV1Schema),
+}));
+export type AccountEncryptionMigrateCollectionRowReplacement = z.infer<typeof AccountEncryptionMigrateCollectionRowReplacementSchema>;
+const AccountEncryptionMigrateCollectionRowReplacementsSchema = lazyZodSchema(() => z.array(AccountEncryptionMigrateCollectionRowReplacementSchema));
+
 export const AccountEncryptionMigrateTransitionPrepareRequestSchema = lazyZodSchema(() => z.strictObject({
     toMode: AccountEncryptionMigrateToModeSchema,
     expectedAccountVersion: NonNegativeSafeIntegerSchema,
@@ -1845,6 +1890,8 @@ const AccountEncryptionMigrateCurrentRequestShape: {
   readonly reviewComments: typeof AccountEncryptionMigrateReviewCommentsDirectiveSchema;
   readonly sessionOrganization: typeof AccountEncryptionMigrateSessionOrganizationDirectiveSchema;
   readonly pets: typeof AccountEncryptionMigratePetsDirectiveSchema;
+  readonly pluginRecords: z.ZodMiniOptional<typeof AccountEncryptionMigratePluginRecordsSchema>;
+  readonly collections: z.ZodMiniOptional<typeof AccountEncryptionMigrateCollectionRowReplacementsSchema>;
   readonly sessionDrafts: z.ZodMiniOptional<typeof AccountEncryptionMigrateSessionDraftsDirectiveSchema>;
   readonly authoringMemory: z.ZodMiniOptional<typeof AccountEncryptionMigrateAuthoringMemoryDirectiveSchema>;
   readonly promptLibrary: zMini.ZodMiniOptional<typeof AccountEncryptionMigratePromptLibraryDirectiveV1Schema>;
@@ -1894,6 +1941,8 @@ const AccountEncryptionMigrateCurrentRequestShape: {
   sessionOrganization:
     AccountEncryptionMigrateSessionOrganizationDirectiveSchema,
   pets: AccountEncryptionMigratePetsDirectiveSchema,
+  pluginRecords: z.optional(AccountEncryptionMigratePluginRecordsSchema),
+  collections: z.optional(AccountEncryptionMigrateCollectionRowReplacementsSchema),
   sessionDrafts: z.optional(AccountEncryptionMigrateSessionDraftsDirectiveSchema),
   authoringMemory: z.optional(AccountEncryptionMigrateAuthoringMemoryDirectiveSchema),
   promptLibrary: zMini.optional(AccountEncryptionMigratePromptLibraryDirectiveV1Schema),
@@ -2357,7 +2406,7 @@ export type AccountEncryptionMigrateInvalidParamsReason = z.infer<
 export const AccountEncryptionMigrateBlockersResponseSchema =
   lazyZodSchema(() => z.strictObject({
     pets: z.boolean(),
-    pluginData: z.boolean(),
+    pluginWebhooks: z.boolean(),
     linkedArtifactIds: z.array(z.string()),
   }));
 
@@ -2378,7 +2427,7 @@ export const AccountEncryptionMigrateBadRequestResponseSchema =
     z.strictObject({ error: z.literal('review_comments_not_empty') }),
     z.strictObject({ error: z.literal('session_organization_not_empty') }),
     z.strictObject({ error: z.literal('pets_not_empty') }),
-    z.strictObject({ error: z.literal('plugin_collections_not_empty') }),
+    z.strictObject({ error: z.literal('plugin_webhooks_pending') }),
     AccountEncryptionMigrateTooLargeResponseSchema,
     z.strictObject({
       error: z.literal('metadata_privacy_upgrade_required'),

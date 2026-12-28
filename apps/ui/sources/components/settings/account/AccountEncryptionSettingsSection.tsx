@@ -55,9 +55,9 @@ type AccountEncryptionModePresentation = Readonly<{
 
 /** A refused switch changed nothing, so it is named as a refusal rather than an error. */
 function encryptionRefusalTitle(error: unknown): string {
-    return error instanceof HappyError && (error.code === 'plugin_collections_not_empty'
+    return error instanceof HappyError && (error.code === 'plugin_webhooks_pending'
         || error.code === 'pets_not_empty' || error.code === 'artifacts_not_empty')
-        ? t('settingsAccount.encryptionPluginDataBlocksTitle') : t('common.error');
+        ? t('settingsAccount.encryptionSwitchBlockedTitle') : t('common.error');
 }
 function presentConversionNoticeForFocusedAccount(scope: AccountSettingsScope | null, notice: Parameters<typeof presentEncryptionOnNotice>[0]): boolean {
     // Committing credentials temporarily retires the sync scope. The focused

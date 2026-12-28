@@ -667,12 +667,17 @@ owners. It never replaces them:
   and canonical migration digest. The finalizer replaces the credential and flips
   `Account.encryptionMode` in the same transaction; passwordless transitions keep their
   existing request. The independently gated staged V5 routes remain disabled.
-- In 0.3 development, conversion refuses Accounts with live plugin data: Collections,
-  Account storage (a saved HTTP Check keeps its status there) or plugin settings
-  (`plugin_collections_not_empty`). Collection row ids can be derived from the
-  encryption mode and Account key material; conversion cannot yet relocate them.
-  The refusal leaves the current mode and data unchanged, with nothing lost. Keep
-  using the current mode until plugin data conversion is supported.
+- In 0.3 development, Account conversion moves plugin Settings, Account KV and
+  Collection rows in the same transaction. The conversion device opens and
+  reseals the existing envelopes. It converts marked 43-character Collection
+  identity tags in row IDs, projections and exact string values in private row
+  content. Ordinary canonical digests and HMACs remain stable. Tags that use
+  other tags as components derive from the Plain form of those components.
+  Collection tags use the original Account content key across Recovery Key
+  replacements. A device with only the current content root obtains that key
+  from the authenticated predecessor history.
+  A queued plugin webhook payload must finish processing before conversion
+  (`plugin_webhooks_pending`).
 - In 0.3 development, whole-Account conversion enters `settings.invoke` at
   `account.encryptionMode` with `account_encryption_mode_convert` and the target
   mode. Settings and Agent calls share

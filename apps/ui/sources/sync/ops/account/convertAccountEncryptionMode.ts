@@ -28,7 +28,7 @@ import { derivePasswordAuthenticationKey } from '@/auth/password/preparePassword
 import { holdsAccountE2eeMaterial, isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { sealAccountEncryptionOffStatementV1 } from '@happier-dev/protocol/account/encryptionOffStatementV1';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
-import { migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers } from '@/sync/api/account/apiAccountEncryptionMigrate';
+import { migrateAccountEncryptionMode, readAccountEncryptionMigrationBlockers, readAccountEncryptionMigrationPluginDataInventory } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import { buildAccountEncryptionMigrateToPlainRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToPlainRequest';
 import { getConnectedServiceCredentialSealed } from '@/sync/api/account/apiConnectedServicesV2';
 import { buildAccountEncryptionMigrateToE2eeRequest } from '@/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest';
@@ -47,6 +47,7 @@ import { MACHINE_POOL_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/p
 import { createMachinePoolActionClient, MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { buildAccountEncryptionPluginDataDirectives } from '@/sync/ops/account/buildAccountEncryptionPluginDataDirectives';
 import { readTaskSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionTodosDirective';
 import { AccountEncryptionMachineKeyUnavailableError, buildAccountEncryptionMigrationStorageDirectives } from '@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
 import { fetchAccountEncryptionMigrationSessionInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory';
@@ -296,7 +297,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         if (blockers) {
             const messages: string[] = [];
             if (blockers.pets) messages.push(t('settingsAccount.encryptionPetBlocks'));
-            if (blockers.pluginData) messages.push(t('settingsAccount.encryptionPluginDataBlocks'));
+            if (blockers.pluginWebhooks) messages.push(t('settingsAccount.encryptionPluginWebhooksPending'));
             if (blockers.linkedArtifactIds.length > 0) {
                 const rows = await fetchArtifactReadBatch(credentials, blockers.linkedArtifactIds,
                     { request: homeRequest, projection: 'headers', signal: params.signal }).catch(() => []);
@@ -313,7 +314,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             }
             if (messages.length) {
                 throw new HappyError(messages.join('\n\n'), false, {
-                    code: blockers.pluginData ? 'plugin_collections_not_empty' : blockers.pets ? 'pets_not_empty' : 'artifacts_not_empty',
+                    code: blockers.pluginWebhooks ? 'plugin_webhooks_pending' : blockers.pets ? 'pets_not_empty' : 'artifacts_not_empty',
                 });
             }
         }
@@ -562,6 +563,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             discussionsInventory,
             privateLabelsInventory,
             managedMachinePresetsInventory,
+            pluginDataInventory,
         ] = await Promise.all([
             fetchLiveOwnedMachineRows({
                 credentials,
@@ -586,6 +588,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             fetchAccountEncryptionMigrationDiscussionInventory({ request: homeRequest, token: credentials.token, scope: capturedRequest }),
             fetchAccountEncryptionMigrationPrivateLabelInventory({ request: homeRequest, scope: capturedRequest }),
             fetchAccountEncryptionMigrationManagedMachinePresetsInventory({ request: homeRequest, scope: capturedRequest }),
+            readAccountEncryptionMigrationPluginDataInventory(homeRequest, params.signal),
         ]);
         requireCurrentScope();
         const machinePresetShares = nextMode === 'e2ee' && expectedAudience ? await readMachinePresetShares({
@@ -615,6 +618,27 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             mode: nextMode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null,
         });
         let sharedReadersAwaitingEncryption = false;
+        const reportSharedRecipients: NonNullable<Parameters<typeof buildAccountEncryptionMigrationStorageDirectives>[0]['reportSharedRecipients']> =
+            recipients => {
+                sharedReadersAwaitingEncryption ||= Object.values(
+                    summarizeResourceRecipientReadinessV1('e2ee', recipients).unavailableCounts,
+                ).some(count => count > 0);
+            };
+        const targetRecipient = recipientProof ? {
+            targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(recipientProof.targetAccountRecipient.binding),
+            targetRecipientHomeId: recipientProof.targetAccountRecipient.binding.homeId,
+        } : {};
+        const pluginDataDirectives = await buildAccountEncryptionPluginDataDirectives({
+            ...pluginDataInventory,
+            source: sourceStorage,
+            target: nextMode === 'plain'
+                ? { mode: 'plain', material: null, writePolicy: targetWritePolicy }
+                : { mode: 'e2ee', material: targetMaterial!, writePolicy: targetWritePolicy },
+            accountId, assertCurrent: requireCurrentScope, randomBytes: getRandomBytes, ...targetRecipient, reportSharedRecipients,
+            ...(sourceEncryption ? { openResourceKeys: envelopes => sourceEncryption.decryptEncryptionKeys(envelopes, {
+                serverId: target.serverId, accountId, dataKeyPurpose: 'collection', workClass: 'interactive', signal: params.signal,
+            }) } : {}),
+        });
         const storageDirectives =
             await buildAccountEncryptionMigrationStorageDirectives({
                 sourceAccountCurrentness: currentness,
@@ -628,10 +652,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                         : null,
                 targetEncryption,
                 targetWritePolicy,
-                ...(recipientProof ? {
-                    targetAccountRecipient: projectVerifiedOtherResourceRecipientV1(recipientProof.targetAccountRecipient.binding),
-                    targetRecipientHomeId: recipientProof.targetAccountRecipient.binding.homeId,
-                } : {}),
+                ...targetRecipient,
                 machines: machineRows,
                 todos: todoRows,
                 workspace: workspaceRows,
@@ -639,11 +660,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 artifactShares,
                 machinePresetShares,
                 discussionsInventory,
-                reportSharedRecipients: recipients => {
-                    sharedReadersAwaitingEncryption ||= Object.values(
-                        summarizeResourceRecipientReadinessV1('e2ee', recipients).unavailableCounts,
-                    ).some(count => count > 0);
-                },
+                reportSharedRecipients,
                 readDiscussionAttachment: (discussionId, messageId, blobId) => readDiscussionAttachmentStoredContent({
                     request: homeRequest, discussionId, messageId, blobId,
                 }, params.signal),
@@ -766,6 +783,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         // fingerprints stay bound to the material used to open the inventory.
         const { version: expectedAccountVersion } = await fetchAccountEncryptionCurrentness(credentials, { request: homeRequest });
         requireCurrentScope();
+        const migrationStorageDirectives = { ...storageDirectives, ...pluginDataDirectives };
         let request: AccountEncryptionMigrateRequest = sourceStorage.mode === 'e2ee'
             ? await buildAccountEncryptionMigrateToPlainRequest({
                 sourceStorage,
@@ -776,7 +794,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 expectedContentKeyFingerprint:
                     currentness
                         .contentKeyFingerprint,
-                storageDirectives,
+                storageDirectives: migrationStorageDirectives,
                 expectedSettingsVersion,
                 settings,
                 rawSettings,
@@ -819,7 +837,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 expectedContentKeyFingerprint:
                     currentness
                         .contentKeyFingerprint,
-                storageDirectives,
+                storageDirectives: migrationStorageDirectives,
                 recipientProof,
                 expectedSettingsVersion,
                 settings,

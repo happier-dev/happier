@@ -5356,6 +5356,9 @@ importers:
 
   packages/protocol:
     dependencies:
+      '@noble/ciphers':
+        specifier: 2.4.0
+        version: 2.4.0
       '@noble/curves':
         specifier: ^1.9.0
         version: 1.9.7(patch_hash=3e9678fdca0a3dae2e9dbeb569fd5543390ade094c719a85a56736acedd70c63)

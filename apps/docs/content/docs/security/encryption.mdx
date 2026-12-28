@@ -147,10 +147,9 @@ Safe next actions are:
 Server at-rest sealing cannot recover client-E2EE ciphertext, and a new plaintext login
 does not manufacture the missing key.
 
-In 0.3 development builds, Accounts with plugin data cannot change encryption modes
-yet. If conversion is refused for this reason, the current mode and data remain
-unchanged. Keep using the current encryption mode until plugin data conversion is
-supported.
+In 0.3 development builds, plugin settings, stored values, and Collections move
+with the Account when you switch encryption modes. If the app lists queued plugin
+webhooks, wait for their processing to finish and try again.
 
 The app lists saved pets and Docs with sharing links before requesting your
 password. Revoke the links in each Doc’s sharing settings to proceed. Accounts

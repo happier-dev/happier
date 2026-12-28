@@ -1,3 +1,4 @@
+import { ecb } from '@noble/ciphers/aes.js';
 import tweetnacl from 'tweetnacl';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha512 } from '@noble/hashes/sha2.js';
@@ -284,14 +285,23 @@ function deriveAccountScopedSecretboxKey(params: { machineKey: Uint8Array; kind:
   return hmacSha512(params.machineKey, info).slice(0, 32);
 }
 
-/** Review identity keeps the stable predecessor binding across Account content-root rotations. */
+/** Stored identities keep the original Account content key across recovery-key replacements. */
+function resolveStableAccountContentIdentityKey(
+  material: AccountScopedContentCryptoMaterial,
+  predecessorHistory?: RecoverySelectedResealHistory | null,
+): Uint8Array | undefined {
+  return material.type === 'contentRoot'
+    ? predecessorHistory?.legacyContentKey
+    : resolveSharedAccountContentSecretKey(material);
+}
+
 function resolveReviewCommentIdentityKey(
   material: AccountScopedContentCryptoMaterial,
   predecessorHistory?: RecoverySelectedResealHistory | null,
 ): Uint8Array {
-  if (material.type !== 'contentRoot') return resolveSharedAccountContentSecretKey(material);
-  if (!predecessorHistory) throw new Error('review_comment_encryption_material_unavailable');
-  return predecessorHistory.legacyContentKey;
+  const identityKey = resolveStableAccountContentIdentityKey(material, predecessorHistory);
+  if (!identityKey) throw new Error('review_comment_encryption_material_unavailable');
+  return identityKey;
 }
 
 /** Closed host-owned Reviews identity operation, separate from ciphertext keys. */
@@ -392,8 +402,62 @@ export function deriveAutomationTriggerEvidenceEqualityKeyV1(params: Readonly<
  * ordinary schema bump and detach a corpus from its own rows.
  */
 const PLUGIN_COLLECTION_IDENTITY_VERSION_V1 = 'v1';
-const PLUGIN_COLLECTION_IDENTITY_KEYED_USAGE_V1 = 'Happier Plugin Collection Identity';
+const PLUGIN_COLLECTION_IDENTITY_KEYED_USAGE_V1 = 'Happier Plugin Collection Identity Permutation';
 const PLUGIN_COLLECTION_IDENTITY_PLAIN_DOMAIN_V1 = 'happier:plugin-collection-identity:v1:plain';
+
+const PLUGIN_COLLECTION_IDENTITY_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const PLUGIN_COLLECTION_IDENTITY_MARK = { plain: 0b01, e2ee: 0b10 } as const;
+
+type PluginCollectionIdentityMode = keyof typeof PLUGIN_COLLECTION_IDENTITY_MARK;
+
+function readPluginCollectionIdentityTagMode(tag: string): PluginCollectionIdentityMode | null {
+  if (tag.length !== 43 || !/^[A-Za-z0-9_-]{43}$/.test(tag)) return null;
+  // A 32-byte digest leaves two unused bits in the last base64url character.
+  // Reserve 01 for Plain and 10 for E2EE; regular encodings keep 00 and 11 is unassigned.
+  const mark = PLUGIN_COLLECTION_IDENTITY_ALPHABET.indexOf(tag[42]!) & 0b11;
+  if (mark === PLUGIN_COLLECTION_IDENTITY_MARK.plain) return 'plain';
+  if (mark === PLUGIN_COLLECTION_IDENTITY_MARK.e2ee) return 'e2ee';
+  return null;
+}
+
+function writePluginCollectionIdentityTagMark(encoded: string, mark: number): string {
+  const last = PLUGIN_COLLECTION_IDENTITY_ALPHABET.indexOf(encoded[42]!);
+  return encoded.slice(0, 42) + PLUGIN_COLLECTION_IDENTITY_ALPHABET[(last & ~0b11) | mark];
+}
+
+export function isPluginCollectionIdentityTagV1(tag: string, mode?: PluginCollectionIdentityMode): boolean {
+  const actual = readPluginCollectionIdentityTagMode(tag);
+  return actual !== null && (mode === undefined || actual === mode);
+}
+
+export function convertPluginCollectionIdentityTagV1(params: Readonly<{
+  tag: string;
+  targetAccountEncryptionMode: 'plain' | 'e2ee';
+  material: AccountScopedContentCryptoMaterial;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
+}>): string {
+  const { tag, targetAccountEncryptionMode, material } = params;
+  const sourceMode = readPluginCollectionIdentityTagMode(tag);
+  if (!sourceMode) {
+    throw new Error('Invalid plugin Collection identity tag');
+  }
+  if (sourceMode === targetAccountEncryptionMode) return tag;
+  const identityKey = resolveStableAccountContentIdentityKey(material, params.predecessorHistory);
+  if (!identityKey) throw new AccountScopedContentRootRequiredError();
+  const key = deriveKey(
+    identityKey,
+    PLUGIN_COLLECTION_IDENTITY_KEYED_USAGE_V1,
+    [PLUGIN_COLLECTION_IDENTITY_VERSION_V1],
+  );
+  // A fixed-length permutation keeps the tag a valid 43-character row id and lets
+  // the switch reverse it. It only hides the digest; tag equality remains visible.
+  const permutation = ecb(key, { disablePadding: true });
+  const digest = decodeBase64(writePluginCollectionIdentityTagMark(tag, 0), 'base64url');
+  const permuted = targetAccountEncryptionMode === 'e2ee' ? permutation.encrypt(digest) : permutation.decrypt(digest);
+  return writePluginCollectionIdentityTagMark(
+    encodeBase64(permuted, 'base64url'), PLUGIN_COLLECTION_IDENTITY_MARK[targetAccountEncryptionMode],
+  );
+}
 
 /**
  * The closed identity-tag operation behind `PluginAccountCollection.identityTag`.
@@ -404,16 +468,14 @@ const PLUGIN_COLLECTION_IDENTITY_PLAIN_DOMAIN_V1 = 'happier:plugin-collection-id
  * plugins, two collections, or two fields therefore live in disjoint derivation
  * domains by construction rather than by convention.
  *
- * Both arms return 43 characters over `[A-Za-z0-9_-]`, so the result is always a
- * valid Collection row id and indexed string whatever the natural key contained.
- * The keyed arm consumes each component in its own HMAC step and the plaintext
- * arm length-delimits each one, so component boundaries survive any byte a
- * contract-valid identity may contain — including a delimiter.
+ * The domain-separated digest length-delimits each component. The encrypted
+ * mode then permutes the same digest with the Account's identity key.
  */
 export function derivePluginCollectionIdentityTagV1(params: Readonly<{
   accountEncryptionMode: 'plain' | 'e2ee';
   /** `null` on `plain`, required on `e2ee`. Either mismatch fails closed. */
-  material: AccountScopedCryptoMaterial | null;
+  material: AccountScopedContentCryptoMaterial | null;
+  predecessorHistory?: RecoverySelectedResealHistory | null;
   /** Host-stamped from the bound plugin lifecycle. Never caller-supplied. */
   pluginId: string;
   /** Host-stamped from the admitted collection contract. Never caller-supplied. */
@@ -424,33 +486,30 @@ export function derivePluginCollectionIdentityTagV1(params: Readonly<{
   components: readonly string[];
 }>): string {
   const { accountEncryptionMode, material, pluginId, collectionId, field, components } = params;
-  if (accountEncryptionMode === 'e2ee') {
-    if (!material) {
-      throw new Error('An E2EE Account requires Account-scoped identity material for a plugin Collection identity tag');
-    }
-    return encodeBase64(
-      deriveKey(
-        resolveSharedAccountContentSecretKey(material),
-        PLUGIN_COLLECTION_IDENTITY_KEYED_USAGE_V1,
-        [
-          PLUGIN_COLLECTION_IDENTITY_VERSION_V1,
-          accountEncryptionMode,
-          pluginId,
-          collectionId,
-          field,
-          ...components,
-        ],
-      ),
-      'base64url',
-    );
+  if (accountEncryptionMode === 'e2ee' && !material) {
+    throw new Error('An E2EE Account requires Account-scoped identity material for a plugin Collection identity tag');
   }
-  if (material) {
+  if (accountEncryptionMode === 'plain' && material) {
     throw new Error('A plaintext Account has no Account-scoped identity material for a plugin Collection identity tag');
   }
-  return computeCanonicalDomainSeparatedDigest(
-    PLUGIN_COLLECTION_IDENTITY_PLAIN_DOMAIN_V1,
-    [pluginId, collectionId, field, ...components],
+  const normalizedComponents = components.map(component => {
+    if (!isPluginCollectionIdentityTagV1(component, 'e2ee')) return component;
+    if (!material) throw new AccountScopedContentRootRequiredError();
+    return convertPluginCollectionIdentityTagV1({
+      tag: component, targetAccountEncryptionMode: 'plain', material, predecessorHistory: params.predecessorHistory,
+    });
+  });
+  const digest = writePluginCollectionIdentityTagMark(
+    computeCanonicalDomainSeparatedDigest(PLUGIN_COLLECTION_IDENTITY_PLAIN_DOMAIN_V1, [
+      pluginId, collectionId, field, ...normalizedComponents,
+    ]),
+    PLUGIN_COLLECTION_IDENTITY_MARK.plain,
   );
+  return material
+    ? convertPluginCollectionIdentityTagV1({
+        tag: digest, targetAccountEncryptionMode: 'e2ee', material, predecessorHistory: params.predecessorHistory,
+      })
+    : digest;
 }
 
 function tryParseJson(value: Uint8Array): Readonly<{ value: unknown }> | null {

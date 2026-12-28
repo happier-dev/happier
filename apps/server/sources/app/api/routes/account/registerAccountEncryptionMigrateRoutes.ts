@@ -3,7 +3,7 @@ import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipi
 import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { InactiveAccountError } from "@/app/auth/accountStatus";
-import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema, AccountEncryptionMigrateBlockersResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema, AccountEncryptionMigrateBlockersResponseSchema, AccountEncryptionMigrateCollectionRowInventorySchema, AccountEncryptionMigratePluginRecordsSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AccountReleasedContentConversionRequestV1Schema, AccountReleasedContentConversionResponseV1Schema, AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { readTaskAccountEncryptionInventoryInTx } from '@/app/todos/accountEncryptionMigration';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
@@ -116,6 +116,7 @@ import {
 } from "@/app/auth/accountEncryptionFirstKeyExternalAuthProof";
 import {
     isTrulyKeylessPlainAccountRow,
+    resolveEffectiveAccountEncryptionModeFromAccountRow,
 } from "@/app/encryption/accountEncryptionMode";
 import {
     classifyReviewCommentAccountEncryptionMigrationError,
@@ -140,11 +141,14 @@ import {
     assertPluginWebhookPayloadsEmptyForAccountEncryptionTransitionInTx,
 } from "@/app/plugins/webhooks/accountEncryptionTransition";
 import {
-    inspectPluginAccountDataForEncryptionTransitionInTx,
-} from "@/app/plugins/data/accountEncryptionTransitionCensus";
+    matchPluginAccountRecordsAccountMigrationPostStateInTx,
+    migratePluginAccountRecordsForAccountModeInTx,
+    readPluginAccountEncryptionMigrationInventoryInTx,
+} from "@/app/kv/pluginAccountEncryptionMigration";
 import {
-    inspectAccountSettingsForEncryptionTransitionInTx,
-} from "@/app/accountSettings/accountEncryptionTransitionCensus";
+    matchPluginCollectionAccountEncryptionMigrationPostStateInTx,
+    readPluginCollectionAccountEncryptionMigrationInventoryInTx,
+} from "@/app/plugins/data/collections/accountEncryptionTransition";
 import {
     matchNewSessionDraftsAccountMigrationPostStateInTx,
     migrateNewSessionDraftsForAccountModeInTx,
@@ -342,8 +346,8 @@ class AccountEncryptionMigrationDomainRejectedError extends Error {
             | "session_organization"
             | "pets"
             | "plugin_webhooks"
-            | "plugin_data"
-            | "plugin_settings"
+            | "plugin_records"
+            | "collections"
             | "authoring_memory"
             | "prompt_library"
             | "session_follow_rules"
@@ -603,43 +607,58 @@ async function authorizeAccountEncryptionTransitionFromHttpRequestInTx(
     });
 }
 
-async function readUnsupportedPluginRecordsInTx(tx: Tx, accountId: string) {
-    const data = await inspectPluginAccountDataForEncryptionTransitionInTx(tx, accountId);
-    if (data.status === "account_not_found") return null;
-    const settings = await inspectAccountSettingsForEncryptionTransitionInTx(tx, accountId);
-    if (settings.status === "account_not_found") return null;
-    return {
-        data: data.status === "nonempty" && (data.accountStorage || data.collections === "invalid_tombstone"),
-        collections: data.status === "nonempty" && data.hasLiveCollection,
-        settings: settings.status === "nonempty" && settings.declarativeSettings,
-    };
-}
-
 export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     app.get('/v1/account/encryption/migrate/blockers', {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
         schema: { response: {
             200: AccountEncryptionMigrateBlockersResponseSchema,
             403: PresentUserRequiredResponseSchema,
-            500: AccountEncryptionMigrateInternalResponseSchema,
         } },
     }, async (request, reply) => {
         const blockers = await inReadSnapshot(async tx => {
             const accountId = request.userId;
-            const plugins = await readUnsupportedPluginRecordsInTx(tx, accountId);
-            if (!plugins) return null;
             const pets = await assertAccountPetLibraryEmptyForEncryptionTransitionInTx(tx, accountId);
             const webhooks = await assertPluginWebhookPayloadsEmptyForAccountEncryptionTransitionInTx(tx, accountId);
             return {
                 pets: pets.status !== "empty",
-                pluginData: plugins.data || plugins.settings || plugins.collections || webhooks.status !== "empty",
+                pluginWebhooks: webhooks.status !== "empty",
                 linkedArtifactIds: await listLinkedArtifactAccountEncryptionBlockersInTx(tx, accountId),
             };
         });
-        if (!blockers) return reply.code(500).send({ error: "internal" });
         return reply.send(blockers);
     });
     registerAccountEncryptionPrivateLabelInventoryRoute(app);
+    app.get('/v1/account/encryption/migrate/plugin-records/inventory', {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { response: {
+            200: AccountEncryptionMigratePluginRecordsSchema,
+            400: AccountEncryptionMigrateBadRequestResponseSchema,
+            403: PresentUserRequiredResponseSchema,
+        } },
+    }, async (request, reply) => {
+        const records = await inReadSnapshot(tx => readPluginAccountEncryptionMigrationInventoryInTx(tx, request.userId));
+        if (!records) return reply.code(400).send({ error: 'invalid-params' });
+        return reply.send(records);
+    });
+    app.get('/v1/account/encryption/migrate/collections/inventory', {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { response: {
+            200: AccountEncryptionMigrateCollectionRowInventorySchema,
+            400: AccountEncryptionMigrateBadRequestResponseSchema,
+            403: PresentUserRequiredResponseSchema,
+        } },
+    }, async (request, reply) => {
+        const inventory = await inReadSnapshot(async tx => {
+            const accountId = request.userId;
+            const account = await tx.account.findUnique({ where: { id: accountId }, select: { encryptionMode: true } });
+            if (!account) return null;
+            const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(account);
+            if (mode.status !== 'ready') return null;
+            return readPluginCollectionAccountEncryptionMigrationInventoryInTx({ tx, accountId, sourceMode: mode.mode });
+        });
+        if (inventory?.status !== 'complete') return reply.code(400).send({ error: 'invalid-params' });
+        return reply.send({ items: inventory.items });
+    });
     app.get('/v1/account/encryption/migrate/todos/inventory', {
         preHandler: [app.authenticate, requirePresentUser],
         schema: { response: { 200: AccountEncryptionMigrateTodosInventoryResponseSchema, 403: PresentUserRequiredResponseSchema } },
@@ -1445,6 +1464,12 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             directive:
                                 replayRequest.sessionOrganization,
                         });
+                    const pluginRecordsMatch = await matchPluginAccountRecordsAccountMigrationPostStateInTx(tx, {
+                        accountId: userId, toMode, records: replayRequest.pluginRecords,
+                    });
+                    const collectionsMatch = await matchPluginCollectionAccountEncryptionMigrationPostStateInTx({
+                        tx, accountId: userId, toMode, items: replayRequest.collections ?? [],
+                    });
                     const petsPostState =
                         await assertAccountPetLibraryEmptyForEncryptionTransitionInTx(
                             tx,
@@ -1452,6 +1477,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         );
                     if (
                         settingsPostState.status !== "matched"
+                        || !pluginRecordsMatch
+                        || !collectionsMatch
                         || connectedServicesPostState.status
                             !== "matched"
                         || automationsPostState.status !== "matched"
@@ -1514,25 +1541,6 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         projectRows: replayRequest.projectRows ? projectRowsPostState.rows : undefined,
                         projectTrustRows: replayRequest.projectTrust ? projectTrustPostState.rows : undefined,
                     };
-                }
-
-                const pluginRecords = await readUnsupportedPluginRecordsInTx(tx, userId);
-                if (!pluginRecords) return { type: "internal-error" as const };
-                // History is transitionable Settings work, verified and rewritten
-                // by the same Settings owner below.
-                // A plugin-owned payload that this coordinator cannot rewrite
-                // blocks the complete Account transition before domain writers.
-                if (pluginRecords.data) {
-                    throw new AccountEncryptionMigrationDomainRejectedError(
-                        "plugin_data",
-                        "not_empty",
-                    );
-                }
-                if (pluginRecords.settings) {
-                    throw new AccountEncryptionMigrationDomainRejectedError(
-                        "plugin_settings",
-                        "not_empty",
-                    );
                 }
 
                 if (
@@ -1781,8 +1789,26 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     targetRecipient = projectVerifiedOtherResourceRecipientV1(firstKeyEnrollment.binding);
                 }
 
+                const pluginWebhookInventory =
+                    await assertPluginWebhookPayloadsEmptyForAccountEncryptionTransitionInTx(
+                        tx,
+                        userId,
+                    );
+                if (pluginWebhookInventory.status !== "empty") {
+                    throw new AccountEncryptionMigrationDomainRejectedError(
+                        "plugin_webhooks",
+                        "not_empty",
+                    );
+                }
+
                 if (migrationProof && !await migrationProof.consumeInTx(tx)) throw new MigrationAccountProofRejected();
 
+                const pluginRecordsStatus = await migratePluginAccountRecordsForAccountModeInTx(tx, {
+                    accountId: userId, toMode, records: migrationRequest.pluginRecords,
+                });
+                if (pluginRecordsStatus !== 'applied') {
+                    throw new AccountEncryptionMigrationDomainRejectedError('plugin_records', pluginRecordsStatus);
+                }
                 const authoringMemoryMigration = await migrateAuthoringMemoryForAccountModeInTx(tx, {
                     accountId: userId, toMode, directive: authoringMemory,
                 });
@@ -2158,18 +2184,6 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     );
                 }
 
-                const pluginWebhookInventory =
-                    await assertPluginWebhookPayloadsEmptyForAccountEncryptionTransitionInTx(
-                        tx,
-                        userId,
-                    );
-                if (pluginWebhookInventory.status !== "empty") {
-                    throw new AccountEncryptionMigrationDomainRejectedError(
-                        "plugin_webhooks",
-                        "migration_too_large",
-                    );
-                }
-
                 const accountChangeHint = {
                     settingsVersion: nextSettingsVersion,
                     sourceAccountVersion: migrationRequest.expectedAccountVersion,
@@ -2183,6 +2197,11 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         fromMode: currentMode,
                         toMode,
                         retainedPlainItemCommentIds: discussionMigration.retainedPlainItemCommentIds,
+                        ordinaryCollectionMigration: { fromMode: currentMode, items: migrationRequest.collections ?? [] },
+                        ownerContentPublicKeyFingerprint: contentKeyBinding
+                            ? computeAccountEncryptionMigrateKeyFingerprintV1(contentKeyBinding.contentPublicKey)
+                            : account.contentKeyFingerprint,
+                        targetRecipient,
                         ...(publicKeyHexUpdate
                             ? { accountPublicKeyHex: publicKeyHexUpdate }
                             : {}),
@@ -2202,41 +2221,11 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         encryptionOffStatement: migrationRequest.encryptionOffStatement,
                         accountChangeHint,
                     });
-                if (
-                    finalized.status === "collections_migration_incomplete"
-                    || finalized.status
-                        === "collections_identity_relocation_unsupported"
-                ) {
-                    // This transition carries the zero-sized assert-empty
-                    // Collection directive, so `migration_incomplete` here can
-                    // only mean a live row exists — never a capacity or
-                    // currentness failure a client could retry past. A
-                    // declared mode-derived identity is terminal for the same
-                    // live row: the platform holds neither the Account key
-                    // material nor the plugin's private components needed to
-                    // recompute its address. Both are the same actionable
-                    // fact, so they share the named Collection refusal instead
-                    // of misreporting a size or an invalid request.
-                    throw new AccountEncryptionMigrationDomainRejectedError(
-                        "plugin_data",
-                        "not_empty",
-                    );
+                if (finalized.status === 'collections_invalid_content') {
+                    throw new AccountEncryptionMigrationDomainRejectedError('collections', 'invalid_content');
                 }
-                if (finalized.status === "collections_invalid_content") {
-                    // Distinct from the refusals above: the row's persisted
-                    // envelope or projection is inconsistent with its own
-                    // contract, which is a content-integrity fact rather than
-                    // a "remove your data and retry" one.
-                    throw new AccountEncryptionMigrationDomainRejectedError(
-                        "plugin_data",
-                        "invalid_content",
-                    );
-                }
-                if (finalized.status !== "applied") {
-                    throw new AccountEncryptionMigrationDomainRejectedError(
-                        "plugin_data",
-                        "migration_incomplete",
-                    );
+                if (finalized.status !== 'applied') {
+                    throw new AccountEncryptionMigrationDomainRejectedError('collections', 'migration_incomplete');
                 }
 
                 if (firstKeyEnrollment) {
@@ -2445,10 +2434,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 if (error.domain === "pets") {
                     return reply.code(400).send({ error: "pets_not_empty" });
                 }
-                if (error.domain === "plugin_data" || error.domain === "plugin_settings") {
-                    return reply.code(400).send({
-                        error: "plugin_collections_not_empty",
-                    });
+                if (error.domain === 'plugin_webhooks') {
+                    return reply.code(400).send({ error: 'plugin_webhooks_pending' });
                 }
                 // An assert-empty partition can become populated before the conversion acquires the Account fence.
                 return reply.code(400).send({

@@ -40,7 +40,7 @@ function parsePluginAccountStorageEnvelope(value: unknown): PluginAccountStorage
     return parsed.success ? parsed.data : null;
 }
 
-const pluginAccountStorageDomain: ReservedAccountScopedKvRowDomain<PluginAccountStorageEnvelopeV1> =
+export const pluginAccountStorageDomain: ReservedAccountScopedKvRowDomain<PluginAccountStorageEnvelopeV1> =
     Object.freeze({
         label: "Plugin Account KV",
         // Account KV publishes one envelope grammar: its ciphertext bound is
@@ -78,6 +78,20 @@ export async function readPluginAccountStorage(
     return await inReadSnapshot(tx => readPluginAccountStorageInTx(tx, input), { singleStatementRead: true });
 }
 
+export function markPluginAccountStorageChanged(tx: Tx, accountId: string, pluginId: string) {
+    const hint = {
+        pluginDomain: "dataKv" as const,
+        pluginId,
+        full: true as const,
+    };
+    return markAccountChanged(tx, {
+        accountId,
+        kind: "pluginDomain",
+        entityId: buildPluginDomainAccountChangeEntityId(hint),
+        hint,
+    });
+}
+
 export async function mutatePluginAccountStorageInTx(
     tx: Tx,
     input: PluginAccountStorageMutation,
@@ -88,19 +102,7 @@ export async function mutatePluginAccountStorageInTx(
         expectedRevision: input.expectedRevision,
         envelope: input.envelope,
         domain: pluginAccountStorageDomain,
-        markChanged: async ({ tx: changeTx }) => {
-            const hint = {
-                pluginDomain: "dataKv" as const,
-                pluginId: input.pluginId,
-                full: true as const,
-            };
-            return await markAccountChanged(changeTx, {
-                accountId: input.accountId,
-                kind: "pluginDomain",
-                entityId: buildPluginDomainAccountChangeEntityId(hint),
-                hint,
-            });
-        },
+        markChanged: ({ tx: changeTx }) => markPluginAccountStorageChanged(changeTx, input.accountId, input.pluginId),
     });
 }
 

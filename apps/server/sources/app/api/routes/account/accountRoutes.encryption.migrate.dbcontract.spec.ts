@@ -36,6 +36,7 @@ import {
 } from "@happier-dev/protocol";
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { createEmptyPluginAccountKvRowV1, sealPluginAccountStoragePrivatePayloadV1, setPluginAccountKvEntryV1 } from '@happier-dev/protocol/plugins/data/accountKvV1';
 
 import {
     db,
@@ -46,6 +47,7 @@ import { initEncrypt } from "@/modules/encrypt";
 import { auth } from "@/app/auth/auth";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { inTx } from "@/storage/inTx";
+import { buildPluginAccountStoragePhysicalKey } from "@/app/kv/accountScopedKv";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
 import {
@@ -1414,10 +1416,25 @@ describe(
             async () => {
                 const fixture =
                     await createMigrationFixture();
+                const pluginId = "happier.triage";
+                const payload = createEmptyPluginAccountKvRowV1();
+                setPluginAccountKvEntryV1(payload, "views", { v: 1, views: [] }, undefined);
+                const key = buildPluginAccountStoragePhysicalKey(pluginId);
+                const sourceEnvelope = { t: "encrypted", c: sealPluginAccountStoragePrivatePayloadV1({
+                    writePolicy: admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: null }),
+                    material: SESSION_OWNER_MATERIAL, payload, randomBytes: length => new Uint8Array(length).fill(29),
+                }) };
+                const retainedPluginRow = await db.userKVStore.create({ data: {
+                    accountId: fixture.account.id, key, version: 3,
+                    value: new TextEncoder().encode(JSON.stringify(sourceEnvelope)),
+                } });
+                const envelope = { t: "plain" as const, v: payload };
                 const response = await injectMigration(
                     app,
                     fixture.account.id,
-                    buildMigrationRequest(fixture),
+                    { ...buildMigrationRequest(fixture), pluginRecords: {
+                        settings: [], storage: [{ pluginId, revision: retainedPluginRow.version, envelope }],
+                    } },
                 );
 
                 expect(
@@ -1433,6 +1450,9 @@ describe(
                     mode: "plain",
                     settingsVersion: 1,
                 });
+                const migratedPluginRow = await db.userKVStore.findUniqueOrThrow({ where: { id: retainedPluginRow.id } });
+                expect(migratedPluginRow.version).toBe(4);
+                expect(JSON.parse(new TextDecoder().decode(migratedPluginRow.value!))).toEqual(envelope);
 
                 const state =
                     await readFixtureState(fixture);

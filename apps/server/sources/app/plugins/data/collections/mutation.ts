@@ -1431,6 +1431,7 @@ function readStoredProjection(input: Readonly<{
  */
 export function assertPluginCollectionStoredContentForAccountTransition(input: Readonly<{
     contract: NormalizedPluginAccountCollectionContractV1;
+    validators?: PluginCollectionContractValidators;
     encryptionMode: "plain" | "e2ee";
     rowId: string;
     contentEnvelope: unknown;
@@ -1442,7 +1443,7 @@ export function assertPluginCollectionStoredContentForAccountTransition(input: R
     content: ReturnType<typeof PluginCollectionContentEnvelopeV1Schema.parse>;
     projection: PluginCollectionProjectionV1;
 }> {
-    const validators = createPluginCollectionContractValidators(input.contract);
+    const validators = input.validators ?? createPluginCollectionContractValidators(input.contract);
     const projection = readStoredProjection({
         contract: input.contract,
         validators,

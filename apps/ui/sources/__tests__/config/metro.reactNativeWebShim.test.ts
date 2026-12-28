@@ -139,6 +139,15 @@ describe('metro.config.js (web)', () => {
                 );
             }
             const repoRoot = resolve(uiDir, '..', '..');
+            const protocolDir = join(repoRoot, 'packages/protocol');
+            const accountCipherOrigin = join(protocolDir, 'src/crypto/accountScopedCipher.ts');
+            const protocolCiphersRoot = getInstalledPackageDir('@noble/ciphers', protocolDir);
+            const protocolCiphers = JSON.parse(readFileSync(join(protocolCiphersRoot, 'package.json'), 'utf8'));
+            const accountAesEntry = join(protocolCiphersRoot, 'aes.js');
+            const accountAesRequest = '@noble/ciphers/aes.js';
+            expect(protocolCiphers.version).toBe('2.4.0');
+            expect(config.resolver.resolveRequest({ ...context, originModulePath: accountCipherOrigin, isESMImport: true }, accountAesRequest, platform))
+                .toEqual({ type: 'sourceFile', filePath: accountAesEntry });
             const publicAuthoringUi = join(repoRoot, 'packages/plugin-sdk/examples/public-authoring/ui');
             const authoringContext = {
                 ...context,
@@ -158,7 +167,6 @@ describe('metro.config.js (web)', () => {
                 const privateThemingRoot = join(pierreRoot, 'node_modules/@pierre/theming');
                 const theming = JSON.parse(readFileSync(join(themingRoot, 'package.json'), 'utf8'));
                 const expected = resolve(themingRoot, theming.exports['./themes'].import);
-                const protocolDir = join(repoRoot, 'packages/protocol');
                 const protocolRequire = createRequire(join(protocolDir, 'package.json'));
                 const hybridPath = protocolRequire.resolve('@noble/post-quantum/hybrid.js');
                 const hybridRequire = createRequire(hybridPath);
@@ -207,6 +215,7 @@ describe('metro.config.js (web)', () => {
                         [hybridPath, curvesRequest, privateCurves],
                         [privateCurves, hashesRequest, privateHashes],
                         [join(protocolDir, 'src/crypto/boxBundle.ts'), protocolCurvesRequest, protocolCurvesEntry],
+                        [accountCipherOrigin, accountAesRequest, accountAesEntry],
                     ]) {
                         expect(modeConfig.resolver.resolveRequest({ ...installedPackageContext, originModulePath }, specifier, platform))
                             .toEqual({ type: 'sourceFile', filePath });

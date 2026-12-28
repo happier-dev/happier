@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { Prisma } from "@prisma/client";
-import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionInventoryItem, type AccountEncryptionMigrateCollectionStageItem, type AccountEncryptionMigrateTransitionPrepareRequest, type AccountEncryptionMigrateTransitionPrepareResponse } from '@happier-dev/protocol/account/encryptionMigrate';
+import { ACCOUNT_ENCRYPTION_MIGRATE_TRANSITION_COLLECTION_PAGE_MAX_ITEMS, type AccountEncryptionMigrateCollectionInventoryItem, type AccountEncryptionMigrateCollectionRowReplacement, type AccountEncryptionMigrateCollectionStageItem, type AccountEncryptionMigrateTransitionPrepareRequest, type AccountEncryptionMigrateTransitionPrepareResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { AccountPqCurrentBindingProofSchema, type AccountPqCurrentBindingProof } from "@happier-dev/protocol/crypto/accountPqCurrentBinding";
 import { projectVerifiedOtherResourceRecipientV1, type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
@@ -34,6 +34,7 @@ import {
 } from "@/app/encryption/accountEncryptionTransition";
 import {
     applyPluginCollectionAccountEncryptionTransitionInTx,
+    applyPluginCollectionAccountEncryptionMigrationInTx,
     inspectPluginCollectionAccountEncryptionTransitionInTx,
     measurePluginCollectionAccountEncryptionTransitionContentBytes,
     validatePluginCollectionAccountEncryptionTransitionStageInTx,
@@ -73,18 +74,6 @@ import {
 } from "./accountEncryptionTransitionMeasuredCapacity";
 import { inTx, transactionResult, TransactionReplayRequiredError, type TransactionResult, type Tx } from "@/storage/inTx";
 import { acquireAccountSessionOwnerMetadataFencesInTx } from "./accountSessionOwnerMetadataFence";
-
-/**
- * V4 has no Collection transition directive. A zero-sized, assert-empty
- * inventory is therefore a compatibility refusal, not a Collection capacity
- * decision. The V5 path below has its own persisted staged directive and is
- * kept behind the canonical stored-content operation declaration until the
- * source and three-provider serving gates have closed.
- */
-const V4_EMPTY_COLLECTION_TRANSITION_LIMITS = {
-    participantLimit: 0,
-    encodedByteLimit: 0n,
-} as const;
 
 /**
  * Lifecycle work is deliberately separate from the V5 wire page/batch limits:
@@ -205,8 +194,7 @@ export type AccountEncryptionTransitionAuthorizeCoordinatorResult =
             | "source_mismatch"
             | "invalid_authorization"
             | "migration_too_large"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>;
 
 /**
@@ -243,8 +231,7 @@ export type AccountEncryptionTransitionInventoryCoordinatorResult =
             | "source_mismatch"
             | "migration_incomplete"
             | "invalid_cursor"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>;
 
 export type AccountEncryptionTransitionStageCoordinatorResult =
@@ -264,8 +251,7 @@ export type AccountEncryptionTransitionStageCoordinatorResult =
             | "migration_too_large"
             | "stage_conflict"
             | "recipient_key_unavailable"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>;
 
 export type AccountEncryptionTransitionAutomationInventoryCoordinatorResult =
@@ -282,8 +268,7 @@ export type AccountEncryptionTransitionAutomationInventoryCoordinatorResult =
             | "source_mismatch"
             | "migration_incomplete"
             | "invalid_cursor"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>;
 
 export type AccountEncryptionTransitionAutomationStageCoordinatorResult =
@@ -302,8 +287,7 @@ export type AccountEncryptionTransitionAutomationStageCoordinatorResult =
             | "migration_incomplete"
             | "migration_too_large"
             | "stage_conflict"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>;
 
 export type AccountEncryptionTransitionActivateCoordinatorResult =
@@ -324,8 +308,7 @@ export type AccountEncryptionTransitionActivateCoordinatorResult =
             | "migration_too_large"
             | "recipient_key_unavailable"
             | "workflow_admission_approval_pending"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>;
 
 export type AccountEncryptionTransitionCoordinatorResult =
@@ -340,8 +323,7 @@ export type AccountEncryptionTransitionCoordinatorResult =
     | Readonly<{ status: "account_inconsistent" }>
     | Readonly<{ status: "source_mode_mismatch" }>
     | Readonly<{ status: "collections_migration_incomplete" }>
-    | Readonly<{ status: "collections_invalid_content" }>
-    | Readonly<{ status: "collections_identity_relocation_unsupported" }>;
+    | Readonly<{ status: "collections_invalid_content" }>;
 
 type AppliedAccountEncryptionTransitionResult = Extract<AccountEncryptionTransitionCoordinatorResult, { status: "applied" }>;
 export type AccountEncryptionTransitionCoordinatorInTxResult =
@@ -433,7 +415,7 @@ export async function acquireAccountEncryptionTransitionCoordinatorFenceInTx(
 /**
  * Final Account-owned transition boundary. Domain-specific migrations happen
  * before this call under the same transaction; this owner rechecks Account
- * currentness, has Collection enforce its closed V4 participant contract,
+ * currentness, applies the complete Collection replacements,
  * publishes the sole Account cursor, and flips the persisted mode atomically.
  */
 export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
@@ -442,6 +424,12 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
         accountId: string;
         fromMode: "plain" | "e2ee";
         toMode: "plain" | "e2ee";
+        ordinaryCollectionMigration: Readonly<{
+            fromMode: "plain" | "e2ee";
+            items: readonly AccountEncryptionMigrateCollectionRowReplacement[];
+        }>;
+        ownerContentPublicKeyFingerprint?: string | null;
+        targetRecipient?: VerifiedOtherResourceRecipientV1;
         accountPublicKeyHex?: string;
         contentKey:
             | Readonly<{ kind: "preserve" }>
@@ -470,24 +458,22 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
         return { status: "source_mode_mismatch" };
     }
 
-    const collections =
-        await applyPluginCollectionAccountEncryptionTransitionInTx({
-            tx: params.tx,
-            accountId: params.accountId,
-            fromMode: params.fromMode,
-            toMode: params.toMode,
-            limits: V4_EMPTY_COLLECTION_TRANSITION_LIMITS,
-            directive: { action: "assert_empty" },
-        });
+    const collections = await applyPluginCollectionAccountEncryptionMigrationInTx({
+        tx: params.tx,
+        accountId: params.accountId,
+        fromMode: params.ordinaryCollectionMigration.fromMode,
+        toMode: params.toMode,
+        items: params.ordinaryCollectionMigration.items,
+        ownerContentPublicKeyFingerprint: params.ownerContentPublicKeyFingerprint,
+        targetRecipient: params.targetRecipient,
+    });
     if (collections.status === "migration_incomplete") {
         return { status: "collections_migration_incomplete" };
     }
     if (collections.status === "invalid_content") {
         return { status: "collections_invalid_content" };
     }
-    if (collections.status === "identity_relocation_unsupported") {
-        return { status: "collections_identity_relocation_unsupported" };
-    }
+    await retirePluginCollectionCandidatePreparationStagesTx({ tx: params.tx, accountId: params.accountId });
 
     const publication = await markAccountChanged(params.tx, {
         accountId: params.accountId,
@@ -1016,8 +1002,7 @@ type AccountEncryptionTransitionCollectionCensus =
     | Readonly<{
         status:
             | "migration_incomplete"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>;
 
 type AccountEncryptionTransitionSourceCensus =
@@ -1026,7 +1011,7 @@ type AccountEncryptionTransitionSourceCensus =
         participantCount: number;
         sourceEncodedBytes: bigint;
     }>
-    | Readonly<{ status: "invalid_content" | "identity_relocation_unsupported" }>;
+    | Readonly<{ status: "invalid_content" }>;
 
 /**
  * Reads the complete Collection source census without retaining payloads.
@@ -1049,9 +1034,6 @@ async function inspectPluginCollectionSourceCensusInTx(params: Readonly<{
             ...(cursor ? { cursor } : {}),
         });
         if (page.status === "invalid_content") return { status: "invalid_content" };
-        if (page.status === "identity_relocation_unsupported") {
-            return { status: "identity_relocation_unsupported" };
-        }
         if (!Number.isSafeInteger(participantCount + page.items.length)) {
             return { status: "invalid_content" };
         }
@@ -1087,9 +1069,6 @@ async function stagePluginCollectionSourceCensusInTx(params: Readonly<{
             ...(cursor ? { cursor } : {}),
         });
         if (page.status === "invalid_content") return { status: "invalid_content" };
-        if (page.status === "identity_relocation_unsupported") {
-            return { status: "identity_relocation_unsupported" };
-        }
         if (!Number.isSafeInteger(participantCount + page.items.length)) {
             return { status: "invalid_content" };
         }
@@ -1768,8 +1747,7 @@ async function stageAuthorizedParticipantSourceCensusInTx(params: Readonly<{
     | Readonly<{
         status:
             | "migration_too_large"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>
 > {
     if (!isTransitionMode(params.transition.fromEncryptionMode)) {
@@ -2181,9 +2159,6 @@ async function validateCurrentTransitionCensusInTx(
         if (sourcePage.status === "invalid_content") {
             return { status: "invalid_content" };
         }
-        if (sourcePage.status === "identity_relocation_unsupported") {
-            return { status: "identity_relocation_unsupported" };
-        }
         const stagedPage = await readAccountEncryptionTransitionInventoryPageInTx({
             tx,
             transitionId: transition.id,
@@ -2240,8 +2215,7 @@ async function resolveCurrentTransitionCensusInTx(
         status:
             | "source_mismatch"
             | "migration_incomplete"
-            | "invalid_content"
-            | "identity_relocation_unsupported";
+            | "invalid_content";
     }>
 > {
     const census = await validateCurrentTransitionCensusInTx(tx, accountId, transition);
@@ -2540,9 +2514,6 @@ export async function stageAccountEncryptionTransitionCollectionsCoordinatorInTx
         return { status: "migration_incomplete" };
     }
     if (validated.status === "invalid_content") return { status: "invalid_content" };
-    if (validated.status === "identity_relocation_unsupported") {
-        return { status: "identity_relocation_unsupported" };
-    }
     const validatedByIdentity = new Map(
         validated.items.map((candidate) => [
             stageIdentityKey(candidate.item),
