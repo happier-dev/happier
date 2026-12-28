@@ -464,6 +464,15 @@ function reconcileEntry(
   });
 }
 
+function rejectPublicationRead(
+  observation: Awaited<ReturnType<typeof observeAzureMutation>>['observation'],
+): AzureReviewPublicationResultV1 {
+  return Object.freeze({
+    kind: 'rejected', reason: 'admission-failed',
+    ...(observation.kind === 'unresolved' ? { failure: observation.failure } : {}),
+  });
+}
+
 function revisionsMatch(
   plan: ReviewCommentPublicationPlanV1,
   current: Awaited<ReturnType<typeof observeAzureMutation>>,
@@ -499,12 +508,7 @@ async function executePublication(input: Readonly<{
   context: PluginAccountActionContext;
 }>): Promise<AzureReviewPublicationResultV1> {
   const current = await observeAzureMutation(input.mutation);
-  if (current.row === null) {
-    return Object.freeze({
-      kind: 'rejected', reason: 'admission-failed',
-      ...(current.observation.kind === 'unresolved' ? { failure: current.observation.failure } : {}),
-    });
-  }
+  if (current.row === null) return rejectPublicationRead(current.observation);
   if (current.row.status !== 'active') {
     return Object.freeze({ kind: 'rejected', reason: 'state-changed', observation: current.observation });
   }
@@ -594,8 +598,9 @@ async function executePublication(input: Readonly<{
   // Anchor/inventory reads may span several native pages. Recheck the exact target after those
   // reads and before consuming the durable claim.
   const preclaim = ranMultiPageReads ? await observeAzureMutation(input.mutation) : current;
-  if (!revisionsMatch(input.plan, preclaim) || preclaim.row?.status !== 'active') {
-    const reason = preclaim.row === null || preclaim.row.status !== 'active'
+  if (preclaim.row === null) return rejectPublicationRead(preclaim.observation);
+  if (!revisionsMatch(input.plan, preclaim) || preclaim.row.status !== 'active') {
+    const reason = preclaim.row.status !== 'active'
       ? 'state-changed'
       : preclaim.row.lastMergeTargetCommitId !== input.plan.baseRevision
         ? 'base-advanced'

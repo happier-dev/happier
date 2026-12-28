@@ -5,6 +5,7 @@ import {
   MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1,
   MAX_TRIAGE_ROW_FACT_VALUE_UTF8_BYTES_V1,
   MAX_TRIAGE_TEXT_UTF8_BYTES_V1,
+  TRIAGE_SINGLE_LINE_STRING_PATTERN_V1,
   normalizeTriageSingleLineV1,
   projectTriageDisplayTextV1,
   type TriageEntryLocatorV1,
@@ -23,6 +24,8 @@ import type {
   AzureRowFact,
 } from './types.js';
 
+const SINGLE_LINE = new RegExp(TRIAGE_SINGLE_LINE_STRING_PATTERN_V1, 'u');
+
 type PresentObservation = Extract<TriageSourceScanObservationV1, Readonly<{ kind: 'present' }>>;
 
 const MERGE_STATUS_TONE: Readonly<Record<AzurePullRequestMergeStatus, TriageRowFactStatusToneV1>> = {
@@ -36,7 +39,7 @@ const MERGE_STATUS_TONE: Readonly<Record<AzurePullRequestMergeStatus, TriageRowF
 
 /** Preserve the repository key whole because a shortened token addresses a different route. */
 export function projectAzureTriageRoutingToken(repositoryKey: string): string | null {
-  return fittingWithin(normalizeTriageSingleLineV1(repositoryKey), MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1);
+  return fittingWithin(repositoryKey, MAX_TRIAGE_ROUTING_TOKEN_UTF8_BYTES_V1);
 }
 
 /**
@@ -126,11 +129,11 @@ export function projectAzurePresentObservation(input: Readonly<{
   // entry that proves none resolves to no checkout rather than to every
   // checkout on the deployment.
   const repositoryDeployment = fittingWithin(
-    normalizeTriageSingleLineV1(entry.locator.deploymentBaseUrl),
+    entry.locator.deploymentBaseUrl,
     MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1,
   );
   const repositoryNameWithOwner = fittingWithin(
-    normalizeTriageSingleLineV1(entry.locator.repositoryKey),
+    entry.locator.repositoryKey,
     MAX_TRIAGE_REPOSITORY_PATH_UTF8_BYTES_V1,
   );
   const repository = repositoryDeployment === null || repositoryNameWithOwner === null
@@ -176,7 +179,7 @@ function readReviewRevision(
 
 /** A machine-meaningful string is emitted whole or not at all; a shortened one is wrong. */
 function fittingWithin(value: string, maximumBytes: number): string | null {
-  if (value.length === 0) return null;
+  if (!SINGLE_LINE.test(value)) return null;
   return new TextEncoder().encode(value).length > maximumBytes ? null : value;
 }
 
