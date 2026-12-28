@@ -115,8 +115,8 @@ type SlashControlSpec = Readonly<{
   commandText: string;
   /** Resolve any follow-up dialog (e.g. `Switch model?`) and return the post-dialog screen state. */
   resolveFinalState: (state: ClaudeScreenState) => Promise<ClaudeScreenState>;
-  /** Return the effective value when the command is verified, or null when unverified. */
-  verify: (state: ClaudeScreenState) => string | null;
+  readEffective: (state: ClaudeScreenState) => string | null;
+  readConfirmationCount: (state: ClaudeScreenState) => number;
   /**
    * True when the state shows this control's OWN follow-up dialog. A leftover one at the initial
    * capture (a queued command executing at turn end, incident cmq8y3nlx L6) is answered
@@ -225,6 +225,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     // Resolve a leftover own-dialog first: a confirmed dialog goes straight to verification (the
     // command already ran); a dismissed one (stale target) falls through to typing the command.
     let preVerifyState: ClaudeScreenState | null = null;
+    let beforeSubmit = state0;
     if (leftoverDialog && spec.resolveLeftoverDialog) {
       const resolution = await spec.resolveLeftoverDialog(state0);
       if (resolution.action === 'confirmed') {
@@ -292,6 +293,7 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
         return { kind: 'failed', reason: COMPOSER_CONTENT_MISMATCH_REASON };
       }
 
+      beforeSubmit = afterType.state;
       const sendEnter = sendResultToFailure(await port.sendSpecialKey('Enter'));
       if (sendEnter) return sendEnter;
       ctx.onCommandSubmitted?.(spec.commandText);
@@ -303,7 +305,10 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
     // queued-by-provider evidence, or a bounded ceiling.
     const verifyPollIntervalMs = Math.max(1, timings.verifyPollIntervalMs);
     const maxVerifyPolls = Math.max(1, Math.ceil(timings.verifyPollTimeoutMs / verifyPollIntervalMs));
-    const previousEffective = startedWhileGenerating ? spec.verify(state0) : null;
+    // Typing can clip scrollback that becomes visible again when the picker closes.
+    const beforeTypingEffective = spec.readEffective(state0);
+    const beforeSubmitEffective = spec.readEffective(beforeSubmit);
+    const previousConfirmations = Math.max(spec.readConfirmationCount(state0), spec.readConfirmationCount(beforeSubmit));
 
     type PollEvaluation = Readonly<{
       declinedReason: string | null;
@@ -320,8 +325,12 @@ async function runSlashControl(ctx: SlashControlContext, spec: SlashControlSpec)
       }
       const declined = spec.detectDeclined?.(state) ?? null;
       if (declined !== null) return { declinedReason: declined, effective: null, queuedByProvider: false, unrecognizedDialog: false, settled: true };
-      const verified = spec.verify(state);
-      if (verified !== null && verified !== previousEffective) {
+      const verified = spec.readEffective(state);
+      const confirmationCount = spec.readConfirmationCount(state);
+      // Claude keeps old confirmations in the pane. A repeated value needs a new row.
+      if (verified !== null && !spec.ownsDialog?.(state)
+        && (confirmationCount > previousConfirmations
+          || (confirmationCount === previousConfirmations && verified !== beforeTypingEffective && verified !== beforeSubmitEffective))) {
         return { declinedReason: null, effective: verified, queuedByProvider: false, unrecognizedDialog: false, settled: true };
       }
       if ((!startedWhileGenerating && state.generating) || state.queuedMessageBannerVisible) {
@@ -457,7 +466,8 @@ export async function applyModelControl(ctx: SlashControlContext, model: string)
       const after = await captureScreenState(port);
       return after.kind === 'state' ? after.state : state;
     },
-    verify: (state) => state.visibleModel,
+    readEffective: (state) => state.visibleModel,
+    readConfirmationCount: (state) => state.modelConfirmationCount,
   });
 }
 
@@ -517,7 +527,8 @@ export async function applyEffortControl(ctx: SlashControlContext, effort: strin
       // is stale and dismissed so the queued command behind it can run.
       return answerDialog(state, targetMatches(state) ? 'confirm' : 'cancel');
     },
-    verify: (state) => (state.effortChangeDialogVisible ? null : state.visibleEffort),
+    readEffective: (state) => state.visibleEffort,
+    readConfirmationCount: (state) => state.effortConfirmationCount,
     detectAlreadyEffective: (state) => {
       // Ultracode is a session-only setting, not a level: plain xhigh/ultracode scrollback evidence
       // never proves it, so an ultracode request is always typed.

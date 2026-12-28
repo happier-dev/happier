@@ -117,6 +117,8 @@ export type ClaudeScreenState = Readonly<{
   modeMarker: ClaudeTuiModeMarker | null;
   visibleModel: string | null;
   visibleEffort: string | null;
+  modelConfirmationCount: number;
+  effortConfirmationCount: number;
 }>;
 
 export type ClaudeScreenParseContext = Readonly<{
@@ -261,10 +263,14 @@ function tailLines(text: string, count: number): string {
   return text.split('\n').slice(-count).join('\n');
 }
 
-function lastMatch(pattern: RegExp, text: string): RegExpExecArray | null {
+function readConfirmationRows(pattern: RegExp, text: string): Readonly<{ last: RegExpExecArray | null; count: number }> {
   let last: RegExpExecArray | null = null;
-  for (const match of text.matchAll(pattern)) last = match as RegExpExecArray;
-  return last;
+  let count = 0;
+  for (const match of text.matchAll(pattern)) {
+    last = match as RegExpExecArray;
+    count += 1;
+  }
+  return { last, count };
 }
 
 // Blank or vertical-only rows can be intentional paragraphs.
@@ -588,8 +594,7 @@ function resolveModeMarker(footer: string): ClaudeTuiModeMarker | null {
   return null;
 }
 
-function resolveVisibleModel(text: string): string | null {
-  const confirmation = lastMatch(MODEL_CONFIRMATION, text);
+function resolveVisibleModel(text: string, confirmation: RegExpExecArray | null): string | null {
   if (confirmation?.[1]) return confirmation[1].trim();
   const status = MODEL_STATUS_LINE.exec(text);
   return status?.[1] ? status[1].trim() : null;
@@ -601,9 +606,10 @@ type EffortConfirmationSignal = Readonly<{ kind: 'set' | 'kept'; level: string; 
  * The screen keeps OLDER effort confirmations in scrollback (live capture 2026-06-11), so the
  * authoritative signal is the one lowest on screen: the match with the largest index wins.
  */
-function resolveLatestEffortConfirmation(text: string): EffortConfirmationSignal | null {
-  const set = lastMatch(EFFORT_CONFIRMATION, text);
-  const kept = lastMatch(EFFORT_KEPT_NOTICE, text);
+function resolveLatestEffortConfirmation(
+  set: RegExpExecArray | null,
+  kept: RegExpExecArray | null,
+): EffortConfirmationSignal | null {
   const setSignal: EffortConfirmationSignal | null = set?.[1]
     ? { kind: 'set', level: set[1].trim().toLowerCase(), index: set.index }
     : null;
@@ -614,8 +620,7 @@ function resolveLatestEffortConfirmation(text: string): EffortConfirmationSignal
   return setSignal ?? keptSignal;
 }
 
-function resolveVisibleEffort(text: string): string | null {
-  const confirmation = lastMatch(EFFORT_CONFIRMATION, text);
+function resolveVisibleEffort(text: string, confirmation: RegExpExecArray | null): string | null {
   if (confirmation?.[1]) return confirmation[1].trim().toLowerCase();
   const status = EFFORT_STATUS_LINE.exec(text);
   return status?.[1] ? status[1].trim().toLowerCase() : null;
@@ -979,7 +984,10 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     || (SELECTION_LIST_HINT.test(text) && !hasComposer);
 
   const modeMarker = resolveModeMarker(currentFooter);
-  const latestEffort = resolveLatestEffortConfirmation(text);
+  const modelConfirmations = readConfirmationRows(MODEL_CONFIRMATION, text);
+  const effortConfirmations = readConfirmationRows(EFFORT_CONFIRMATION, text);
+  const keptEffortNotices = readConfirmationRows(EFFORT_KEPT_NOTICE, text);
+  const latestEffort = resolveLatestEffortConfirmation(effortConfirmations.last, keptEffortNotices.last);
 
   const inputBoxInteractive =
     !generating
@@ -1011,7 +1019,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     unrecognizedConfirmationDialog,
     effortChangeDialogTarget,
     latestEffortConfirmation: latestEffort === null ? null : { kind: latestEffort.kind, level: latestEffort.level },
-    keptEffortNoticeCount: Array.from(text.matchAll(EFFORT_KEPT_NOTICE)).length,
+    keptEffortNoticeCount: keptEffortNotices.count,
     queuedMessageBannerVisible,
     userDraftPresent: userDraftPresent && !hasNonInputComposerState,
     selectionListVisible,
@@ -1019,8 +1027,10 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     shellComposerContent: anyDialog ? null : composerState.shellContent,
     composerCursorRelation: composerState.cursorRelation,
     modeMarker,
-    visibleModel: resolveVisibleModel(text),
-    visibleEffort: resolveVisibleEffort(text),
+    visibleModel: resolveVisibleModel(text, modelConfirmations.last),
+    visibleEffort: resolveVisibleEffort(text, effortConfirmations.last),
+    modelConfirmationCount: modelConfirmations.count,
+    effortConfirmationCount: effortConfirmations.count,
   };
 }
 

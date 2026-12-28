@@ -287,6 +287,29 @@ describe('createClaudeUnifiedTuiControlController — prompt gating', () => {
     expect(port.sentLiteral).toHaveLength(0);
   });
 
+  it.each([
+    { desired: { model: 'sonnet' }, key: 'model', old: 'Set model to Sonnet 4.6', fresh: 'Set model to Sonnet 4.6', effective: 'Sonnet 4.6' },
+    { desired: { model: 'sonnet' }, key: 'model', old: 'Set model to Sonnet 4.6', fresh: 'Set model to Haiku 5.5', effective: 'Haiku 5.5' },
+    { desired: { reasoningEffort: 'high' }, key: 'reasoningEffort', old: 'Set effort level to low', fresh: 'Set effort level to medium', effective: 'medium' },
+    { desired: { ultracode: true }, key: 'launchOption', old: 'Set effort level to xhigh', fresh: 'Set effort level to xhigh', effective: 'xhigh' },
+  ])('waits for new idle confirmation evidence for $key ($effective)', async (sample) => {
+    const stale = sample.old + '\n' + IDLE;
+    const updated = sample.old + '\n' + sample.fresh + '\n' + IDLE;
+    // The picker can temporarily clip scrollback and then restore it after Enter.
+    const captures = [stale, IDLE, stale];
+    const port = createFakeControlPort({ captures: [...captures, updated] });
+    const controller = await controllerFor(port);
+    const result = await controller.applyDesiredRuntimeConfig({ desired: sample.desired, reason: 'out_of_band' });
+    expect(port.captureCount()).toBe(4);
+    expect(result.changes).toMatchObject([{ key: sample.key, status: 'applied', timing: 'current_window', effective: sample.effective }]);
+
+    const stalePort = createFakeControlPort({ captures });
+    const staleController = await controllerFor(stalePort);
+    const pending = await staleController.applyDesiredRuntimeConfig({ desired: sample.desired, reason: 'out_of_band' });
+    expect(pending).toMatchObject({ timing: 'queued_until_safe_window', promptMayProceed: false });
+    expect(pending.changes).toMatchObject([{ key: sample.key, reason: 'delivered_unverified' }]);
+  });
+
   it('re-applies a scheduled control on the next apply when the window is safe', async () => {
     const port = createFakeControlPort({ captures: [GENERATING, IDLE, IDLE, MODEL_OK] });
     const controller = await controllerFor(port);
