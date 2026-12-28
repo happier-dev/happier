@@ -1251,9 +1251,13 @@ function RunsInRows(props: Readonly<{
                 onSelect={(id) => {
                     const kind = RUNS_IN_KINDS.find((candidate) => candidate === id);
                     if (kind === undefined) return;
+                    if (kind === 'session' && choice === 'failed') {
+                        retrySessionOptions();
+                        return;
+                    }
+                    if (kind === props.runsIn.kind) return;
                     if (kind === 'session') {
-                        if (choice === 'failed') retrySessionOptions();
-                        else if (first !== undefined) props.onChange({ kind: 'session', sessionId: first.sessionId, machineId: first.machineId });
+                        if (first !== undefined) props.onChange({ kind: 'session', sessionId: first.sessionId, machineId: first.machineId });
                         return;
                     }
                     props.onChange({ kind });

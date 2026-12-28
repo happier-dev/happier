@@ -1910,6 +1910,62 @@ describe('a workflow trigger in its popover (07 S4)', () => {
         expect(sessionChoice()?.disabled).not.toBe(true);
         await screen.unmount();
     });
+    it('keeps the saved Session on mode reselection and honors an explicit Session change', async () => {
+        const { createDefaultWhen } = await import('./sessionTriggerForm');
+        const { TriggerTargetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/triggerTargetV1');
+        const { resolveWorkflowStepSelectionV1 } = await import('@happier-dev/protocol/workflows/workflowStepSelectionV1');
+        const records = ['first-destination', 'saved-destination'].map(id =>
+            createPlainSessionCurrentProjectionRecordFixture({ id, active: true, metadata: {
+                flavor: 'claude', claudeSessionId: id, claudeTranscriptPath: '/tmp/destination.jsonl',
+                machineId: 'machine-1', path: '/repo', host: 'host', name: id,
+            } }));
+        const batch = createSessionReadBatchHttpBoundary(request => {
+            const session = records.find(record => request.path === `/v2/sessions/${record.id}`);
+            return session === undefined ? undefined : Response.json({ session });
+        });
+        const served = await serveAccountHomes({ homes: [{ key: 'destinations', serverUrl: 'https://trigger-destinations.test',
+            accountId: 'destination-account', currentAccount: true }],
+            route: request => {
+                if (request.path === '/v2/sessions') return Response.json({ sessions: records, nextCursor: null, hasNext: false });
+                if (request.path === '/v2/sessions/archived' || request.path === '/v2/sessions/active') {
+                    return Response.json({ sessions: [], nextCursor: null, hasNext: false });
+                }
+                return batch.handle(request);
+            } });
+        onTestFinished(() => served.dispose());
+        const destinationServerId = served.homes.destinations!.id;
+        getStorage().setState({ isDataReady: true, sessions: {}, sessionListRowsByServerId: {} });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const screen = await renderScreen(<TriggerPopover testID="keep-destination" anchorRef={React.createRef()}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} serverId={destinationServerId} machineId="machine-1"
+            initial={{ when: createDefaultWhen('schedule'), enabled: true, then: { kind: 'sendPrompt', prompt: 'Summarize the night',
+                runsIn: { kind: 'session', sessionId: 'saved-destination', machineId: 'machine-1' } } }}
+            workflowOptions={[]} onSubmit={submit} />);
+        const menu = (suffix: string) => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.testID === `keep-destination-runs-in${suffix}`)!;
+        await act(async () => { menu('').props.onOpenChange(true); });
+        await waitForHomeGovernance(() => expect((menu('-session').props.items as MenuItems).slice(0, 2).map(item => item.id))
+            .toEqual(['first-destination', 'saved-destination']));
+        await screen.pressByTestIdAsync('keep-destination-runs-in:session');
+        await screen.pressByTestIdAsync('keep-destination-submit');
+
+        const submittedConversation = () => {
+            const target = TriggerTargetV1Schema.parse(submit.mock.lastCall?.[1].target);
+            if (target.kind !== 'inline') throw new Error('Expected an inline prompt');
+            const step = target.definition.blocks[0];
+            return resolveWorkflowStepSelectionV1({ defaults: target.definition.defaults,
+                step: step?.kind === 'step' ? step.execution : undefined, purpose: 'authoring' }).selection.conversation;
+        };
+        expect(submittedConversation()).toEqual({ kind: 'existing_session', sessionId: 'saved-destination', machineId: 'machine-1' });
+
+        await act(async () => { menu('-session').props.onOpenChange(true); });
+        await waitForHomeGovernance(() => expect(menu('-session').props.items)
+            .toContainEqual(expect.objectContaining({ id: 'first-destination' })));
+        await act(async () => { menu('-session').props.onSelect('first-destination'); });
+        await screen.pressByTestIdAsync('keep-destination-submit');
+        expect(submittedConversation()).toEqual({ kind: 'existing_session', sessionId: 'first-destination', machineId: 'machine-1' });
+    });
+
     it('calls a stored Session unavailable only once a settled read no longer offers it', async () => {
         const { createDefaultWhen } = await import('./sessionTriggerForm');
         const session = createPlainSessionCurrentProjectionRecordFixture({ id: 'offered-destination', active: true, metadata: {
