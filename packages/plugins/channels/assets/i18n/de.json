@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} ist noch nicht verbunden",
   "plugins.channels.surface.homeAppCancelled": "Der Vorgang wurde in {provider} abgebrochen. Es hat sich nichts geändert.",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "Die App dieses Home benötigt Always-On. Du kannst {provider} weiterhin mit deiner eigenen App verbinden.",
-  "plugins.channels.surface.homeAppConflict": "Die Freigabe ist abgelaufen, oder jemand anderes auf diesem Home hat diesen Workspace bereits verbunden. Versuche es erneut oder nutze deine eigene App.",
+  "plugins.channels.surface.homeAppConflict": "Die Freigabe ist abgelaufen oder wurde schon verwendet, oder jemand anderes auf diesem Home hat diesen Workspace bereits verbunden. Versuche es erneut oder nutze deine eigene App.",
   "plugins.channels.surface.homeAppFailed": "Versuche es erneut oder verbinde {provider} mit deiner eigenen App.",
   "plugins.channels.surface.homeAppPlaceDescription": "Nutze den Bot dieses Home in einem Kanal oder in Direktnachrichten. Er kann einen schlafenden Cloud-Computer aufwecken, deine eigene App nicht.",
   "plugins.channels.surface.homeAppPlaceConflict": "Die Freigabe ist abgelaufen, du bist kein Administrator dieses Servers, oder jemand anderes auf diesem Home hat ihn bereits verbunden. Versuche es erneut oder nutze deine eigene App.",

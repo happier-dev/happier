@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} aún no está conectado",
   "plugins.channels.surface.homeAppCancelled": "Se canceló en {provider}. No ha cambiado nada.",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "La app de este Home necesita Always-On. Aún puedes conectar {provider} con tu propia app.",
-  "plugins.channels.surface.homeAppConflict": "La aprobación caducó, u otra persona de este Home ya conectó ese espacio de trabajo. Inténtalo de nuevo o usa tu propia app.",
+  "plugins.channels.surface.homeAppConflict": "La aprobación caducó o ya se usó, u otra persona de este Home ya conectó ese espacio de trabajo. Inténtalo de nuevo o usa tu propia app.",
   "plugins.channels.surface.homeAppFailed": "Inténtalo de nuevo o conecta {provider} con tu propia app.",
   "plugins.channels.surface.homeAppPlaceDescription": "Usa el bot de este Home en un canal o en mensajes directos. Puede activar un ordenador en la nube en reposo; tu propia app no.",
   "plugins.channels.surface.homeAppPlaceConflict": "La aprobación caducó, no eres administrador de ese servidor, u otra persona de este Home ya lo conectó. Inténtalo de nuevo o usa tu propia app.",

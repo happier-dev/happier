@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} пока не подключён",
   "plugins.channels.surface.homeAppCancelled": "Действие отменено в {provider}. Ничего не изменилось.",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "Приложению этого Home нужен Always-On. Вы по-прежнему можете подключить {provider} через своё приложение.",
-  "plugins.channels.surface.homeAppConflict": "Срок одобрения истёк, или кто-то другой в этом Home уже подключил это рабочее пространство. Попробуйте ещё раз или используйте своё приложение.",
+  "plugins.channels.surface.homeAppConflict": "Срок одобрения истёк, или оно уже использовано, или кто-то другой в этом Home уже подключил это рабочее пространство. Попробуйте ещё раз или используйте своё приложение.",
   "plugins.channels.surface.homeAppFailed": "Попробуйте ещё раз или подключите {provider} через своё приложение.",
   "plugins.channels.surface.homeAppPlaceDescription": "Используйте бота этого Home в одном канале или в личных сообщениях. Он может разбудить спящий облачный компьютер, а своё приложение — нет.",
   "plugins.channels.surface.homeAppPlaceConflict": "Срок одобрения истёк, вы не администратор этого сервера, или кто-то другой в этом Home уже подключил его. Попробуйте ещё раз или используйте своё приложение.",

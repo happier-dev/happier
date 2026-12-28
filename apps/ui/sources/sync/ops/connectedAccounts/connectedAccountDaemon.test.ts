@@ -579,4 +579,36 @@ describe('connected-account daemon machine RPC', () => {
             await hook.unmount();
         }
     });
+    it('says that a Slack approval was already used when the page is replaced for another computer', async () => {
+        const [{ useHomeChannelApps }, { readHomeChannelAppReturn, recordHomeChannelAppReturn }, { captureActiveServerAccountScopeLifetime }, { SLACK_HOME_APP_INSTALLATION_V1 }] = await Promise.all([
+            import('@/components/plugins/homeChannelApps/useHomeChannelApps'),
+            import('@/components/plugins/homeChannelApps/homeChannelAppReturn'),
+            import('@/sync/domains/scope/activeServerAccountScope'),
+            import('@happier-dev/protocol/plugins/contributions/webhooks'),
+        ]);
+        const pluginId = 'happier.channel.slack';
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('missing_account_lifetime');
+        const open = (machineId: string) => renderHook(() => useHomeChannelApps(lifetime, machineId));
+        homes.answer(serverId, SLACK_HOME_APP_INSTALLATION_V1.completePath, {
+            body: { botToken: 'bot-token', installationAuthorizationRef: 'approved-once' } });
+        answers.push({ status: 'rejected', attemptId: 'attempt-1', code: 'connected_account_unavailable' });
+        const first = await open('machine-1');
+        await act(async () => { recordHomeChannelAppReturn({ pluginId, installation: 'pending-approval',
+            requestedBy: { serverId, accountId: 'account-a' } }); });
+        await vi.waitFor(() => expect(first.getCurrent().progress).toMatchObject({ kind: 'failed', code: 'connected_account_unavailable' }));
+        await first.unmount();
+        // The Home gives an approval's result once.
+        homes.answer(serverId, SLACK_HOME_APP_INSTALLATION_V1.completePath, { status: 403, body: { error: 'installation_conflict' } });
+        const second = await open('machine-2');
+        try {
+            await vi.waitFor(() => expect(second.getCurrent().progress).toMatchObject({
+                kind: 'failed', pluginId, code: 'installation_conflict', retry: expect.any(Function) }));
+            // Closing the message ends it: the next page starts fresh.
+            await act(async () => { second.getCurrent().reset(); });
+        } finally {
+            await second.unmount();
+        }
+        expect(readHomeChannelAppReturn()).toBeNull();
+    });
 });

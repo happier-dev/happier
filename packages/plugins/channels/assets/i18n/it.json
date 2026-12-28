@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} non è ancora connesso",
   "plugins.channels.surface.homeAppCancelled": "L’operazione è stata annullata in {provider}. Non è cambiato nulla.",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "L’app di questo Home richiede Always-On. Puoi comunque connettere {provider} con la tua app.",
-  "plugins.channels.surface.homeAppConflict": "L’approvazione è scaduta, oppure qualcun altro su questo Home ha già connesso quello spazio di lavoro. Riprova o usa la tua app.",
+  "plugins.channels.surface.homeAppConflict": "L’approvazione è scaduta o è già stata usata, oppure qualcun altro su questo Home ha già connesso quello spazio di lavoro. Riprova o usa la tua app.",
   "plugins.channels.surface.homeAppFailed": "Riprova o connetti {provider} con la tua app.",
   "plugins.channels.surface.homeAppPlaceDescription": "Usa il bot di questo Home in un canale o nei messaggi diretti. Può riattivare un computer cloud in sospensione; la tua app no.",
   "plugins.channels.surface.homeAppPlaceConflict": "L’approvazione è scaduta, non sei amministratore di quel server, oppure qualcun altro su questo Home lo ha già connesso. Riprova o usa la tua app.",

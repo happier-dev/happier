@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} isn’t connected yet",
   "plugins.channels.surface.homeAppCancelled": "It was cancelled in {provider}. Nothing changed.",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "This Home’s app needs Always-On. You can still connect {provider} with your own app.",
-  "plugins.channels.surface.homeAppConflict": "The approval expired, or someone else on this Home already connected that workspace. Try again, or use your own app.",
+  "plugins.channels.surface.homeAppConflict": "The approval expired or was already used, or someone else on this Home already connected that workspace. Try again, or use your own app.",
   "plugins.channels.surface.homeAppFailed": "Try again, or connect {provider} with your own app.",
   "plugins.channels.surface.homeAppPlaceDescription": "Use this Home’s bot in one channel or in direct messages. It can wake a sleeping cloud computer; your own app can’t.",
   "plugins.channels.surface.homeAppPlaceConflict": "The approval expired, you’re not an administrator of that server, or someone else on this Home already connected it. Try again, or use your own app.",

@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} はまだ接続されていません",
   "plugins.channels.surface.homeAppCancelled": "{provider} でキャンセルされました。変更はありません。",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "この Home のアプリには Always-On が必要です。自分のアプリでも {provider} を接続できます。",
-  "plugins.channels.surface.homeAppConflict": "承認の期限が切れたか、この Home の別のユーザーがそのワークスペースをすでに接続しています。もう一度試すか、自分のアプリを使ってください。",
+  "plugins.channels.surface.homeAppConflict": "承認の期限が切れたか、すでに使用されたか、この Home の別のユーザーがそのワークスペースをすでに接続しています。もう一度試すか、自分のアプリを使ってください。",
   "plugins.channels.surface.homeAppFailed": "もう一度試すか、自分のアプリで {provider} を接続してください。",
   "plugins.channels.surface.homeAppPlaceDescription": "この Home のボットを 1 つのチャンネルまたはダイレクトメッセージで使います。スリープ中のクラウドコンピューターを起動できます（自分のアプリではできません）。",
   "plugins.channels.surface.homeAppPlaceConflict": "承認の期限が切れたか、そのサーバーの管理者でないか、この Home の別のユーザーがすでに接続しています。もう一度試すか、自分のアプリを使ってください。",

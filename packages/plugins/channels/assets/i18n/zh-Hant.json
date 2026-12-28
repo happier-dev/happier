@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} 尚未連接",
   "plugins.channels.surface.homeAppCancelled": "已在 {provider} 中取消。沒有任何變更。",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "此 Home 的應用程式需要 Always-On。你仍可以用自己的應用程式連接 {provider}。",
-  "plugins.channels.surface.homeAppConflict": "核准已過期，或此 Home 上的其他人已連接該工作區。請重試，或使用你自己的應用程式。",
+  "plugins.channels.surface.homeAppConflict": "核准已過期或已被使用，或此 Home 上的其他人已連接該工作區。請重試，或使用你自己的應用程式。",
   "plugins.channels.surface.homeAppFailed": "請重試，或用你自己的應用程式連接 {provider}。",
   "plugins.channels.surface.homeAppPlaceDescription": "在一個頻道或私訊中使用此 Home 的機器人。它可以喚醒休眠的雲端電腦；你自己的應用程式不能。",
   "plugins.channels.surface.homeAppPlaceConflict": "核准已過期，你不是該伺服器的管理員，或此 Home 上的其他人已連接它。請重試，或使用你自己的應用程式。",

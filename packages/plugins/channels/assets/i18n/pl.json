@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} nie jest jeszcze połączony",
   "plugins.channels.surface.homeAppCancelled": "Anulowano w {provider}. Nic się nie zmieniło.",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "Aplikacja tego Home wymaga Always-On. Nadal możesz połączyć {provider} za pomocą własnej aplikacji.",
-  "plugins.channels.surface.homeAppConflict": "Zatwierdzenie wygasło lub ktoś inny w tym Home połączył już ten obszar roboczy. Spróbuj ponownie lub użyj własnej aplikacji.",
+  "plugins.channels.surface.homeAppConflict": "Zatwierdzenie wygasło lub zostało już użyte albo ktoś inny w tym Home połączył już ten obszar roboczy. Spróbuj ponownie lub użyj własnej aplikacji.",
   "plugins.channels.surface.homeAppFailed": "Spróbuj ponownie lub połącz {provider} za pomocą własnej aplikacji.",
   "plugins.channels.surface.homeAppPlaceDescription": "Użyj bota tego Home na jednym kanale lub w wiadomościach prywatnych. Może wybudzić uśpiony komputer w chmurze; własna aplikacja nie.",
   "plugins.channels.surface.homeAppPlaceConflict": "Zatwierdzenie wygasło, nie jesteś administratorem tego serwera lub ktoś inny w tym Home już go połączył. Spróbuj ponownie lub użyj własnej aplikacji.",

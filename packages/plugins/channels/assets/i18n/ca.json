@@ -868,7 +868,7 @@
   "plugins.channels.surface.homeAppFailedTitle": "{provider} encara no està connectat",
   "plugins.channels.surface.homeAppCancelled": "S’ha cancel·lat a {provider}. No ha canviat res.",
   "plugins.channels.surface.homeAppNeedsAlwaysOn": "L’app d’aquest Home necessita Always-On. Encara pots connectar {provider} amb la teva app.",
-  "plugins.channels.surface.homeAppConflict": "L’aprovació ha caducat, o algú altre d’aquest Home ja ha connectat aquest espai de treball. Torna-ho a provar o fes servir la teva app.",
+  "plugins.channels.surface.homeAppConflict": "L’aprovació ha caducat o ja s’ha fet servir, o algú altre d’aquest Home ja ha connectat aquest espai de treball. Torna-ho a provar o fes servir la teva app.",
   "plugins.channels.surface.homeAppFailed": "Torna-ho a provar o connecta {provider} amb la teva app.",
   "plugins.channels.surface.homeAppPlaceDescription": "Fes servir el bot d’aquest Home en un canal o en missatges directes. Pot activar un ordinador al núvol en repòs; la teva app no.",
   "plugins.channels.surface.homeAppPlaceConflict": "L’aprovació ha caducat, no ets administrador d’aquest servidor, o algú altre d’aquest Home ja l’ha connectat. Torna-ho a provar o fes servir la teva app.",

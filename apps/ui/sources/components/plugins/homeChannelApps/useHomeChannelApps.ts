@@ -20,6 +20,7 @@ import { t } from '@/text';
 import { homeAppRefusal, openHomeAppApproval, postToHome, readHomeAppRefusalCode } from './homeAppApproval';
 import {
     isHomeChannelAppReturnFor,
+    type HomeChannelAppReturn,
     readHomeChannelAppReturn,
     recordHomeChannelAppReturn,
     subscribeHomeChannelAppReturn,
@@ -100,11 +101,19 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
             });
         });
     }, []);
-    React.useEffect(() => () => { attempt.current += 1; }, []);
+    // Choosing another computer can replace this page: the next one finishes the approval, or says that it was already used.
+    const unfinished = React.useRef<HomeChannelAppReturn | null>(null);
+    React.useEffect(() => () => {
+        attempt.current += 1;
+        const waiting = unfinished.current;
+        unfinished.current = null;
+        if (waiting && !readHomeChannelAppReturn()) recordHomeChannelAppReturn(waiting);
+    }, []);
 
     const add = React.useCallback<PluginUiHomeChannelApps['add']>((pluginId, place) => {
         const provider = pluginId === SLACK ? 'slack' : pluginId === DISCORD && place ? 'discord' : null;
         if (!lifetime || !provider) return;
+        unfinished.current = null;
         const start = () => {
             if (!lifetime.isCurrent()) return;
             run(pluginId, async (show) => {
@@ -125,6 +134,7 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
         if (!returned || (pluginId !== SLACK && pluginId !== DISCORD) || !lifetime?.isCurrent() || !machineId
             || !isHomeChannelAppReturnFor(returned, lifetime.scope)) return;
         recordHomeChannelAppReturn(null);
+        unfinished.current = pluginId === SLACK && !('error' in returned) ? returned : null;
         let installation: SlackInstallation | undefined;
         const finish = () => {
             const targetMachineId = selectedMachineId.current;
@@ -139,7 +149,9 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
                 // The Home issues this result once. A failed computer step resumes with these bytes.
                 installation ??= SlackHomeAppInstallationCompletedV1Schema.parse(
                     await postToHome(lifetime, SLACK_HOME_APP_INSTALLATION_V1.completePath, { pending: returned.installation }));
-                show({ kind: 'added', pluginId, ...await finishSlackInstallation(lifetime, targetMachineId, installation) });
+                const added = await finishSlackInstallation(lifetime, targetMachineId, installation);
+                if (unfinished.current === returned) unfinished.current = null;
+                show({ kind: 'added', pluginId, ...added });
             }, pluginId === SLACK && !('error' in returned) ? code => {
                 if (!installation && code === 'installation_conflict') add(SLACK);
                 else finish();
@@ -148,7 +160,7 @@ export function useHomeChannelApps(lifetime: ServerAccountScopeLifetime | null, 
         finish();
     }, [add, lifetime, machineId, returned, run]);
 
-    const reset = React.useCallback(() => { attempt.current += 1; setProgress(IDLE); }, []);
+    const reset = React.useCallback(() => { attempt.current += 1; unfinished.current = null; setProgress(IDLE); }, []);
 
     return React.useMemo(() => ({
         // Without a computer or cloud computer there is nowhere to keep the account yet.
