@@ -849,4 +849,26 @@ describe('ActionExecutor API token grant admission', () => {
       .toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
     expect(agentsBackendsList).not.toHaveBeenCalled();
   });
+
+  it('offers the volumes of a computer to a connection that may read its vitals', async () => {
+    const machineVitalsAction = vi.fn(async () => ({ state: 'reporting', series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, sample: {
+      v: 1, sampledAt: 1, intervalMs: 2_000, cpu: { reported: false, reason: 'platform' }, memory: { reported: false, reason: 'platform' },
+      network: { reported: false, reason: 'platform' }, disk: { reported: true, volumes: [
+        { id: 'root', label: 'System', mount: '/', totalBytes: 100, availableBytes: 30 }] },
+    } }));
+    const executor = createActionExecutor({ machineVitalsAction } as unknown as ActionExecutorDeps);
+    const resolve = (ids: string[], machineId = 'm1') => {
+      const base = context(ids);
+      const credential = base.externalActionCredential!;
+      return executor.execute('action.options.resolve', { optionsSourceId: 'machines.volumes.available',
+        draftInput: { machine: { serverId: 'home', machineId } } }, { surface: 'mcp', authority: 'account_automation', serverId: 'home',
+        externalActionTarget: { kind: 'machine', machineId }, externalActionCredential: { ...credential, grant: { ...credential.grant!,
+          targets: { sessions: [], machines: ['m1'] } } } });
+    };
+    expect(await resolve(['machines.vitals.get'])).toMatchObject({ ok: true, result: { options: [{ value: 'root', label: 'System' }] } });
+    expect(machineVitalsAction).toHaveBeenCalledTimes(1);
+    expect(await resolve(['session.title.set'])).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(await resolve(['machines.vitals.get'], 'm2')).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(machineVitalsAction).toHaveBeenCalledTimes(1);
+  });
 });

@@ -224,7 +224,7 @@ import * as z from '../zodRuntimePolicy.js';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 import { ActionOptionsResolveInputSchema, ActionOptionsResolveResultSchema } from './specs/catalog.js';
 import { SessionModelSelectionV1Schema, SessionModelSelectionV2Schema } from '../providers/selection/schemas.js';
-import { matchSpokenSpawnModelOptions, readLimitedTokenOptionsRefusal, resolveInputOptions, resolveTypedInputFieldOptions, normalizeResolvedOptions, tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions, buildAgentInventorySelectionArgs } from '../inputs/inputOptions.js';
+import { MACHINE_VOLUMES_OPTIONS_SOURCE_ID, matchSpokenSpawnModelOptions, readLimitedTokenOptionsRefusal, resolveInputOptions, resolveTypedInputFieldOptions, normalizeResolvedOptions, tryNormalizeExecutionBackendOptionValue, readReviewNarratorOptions, buildAgentInventorySelectionArgs } from '../inputs/inputOptions.js';
 import { ProjectPagesListInputV1Schema } from './projectActionFamily.js';
 import { PluginExecutionOriginActionIdSchema, PluginExecutionOriginActionInputSchemas } from './pluginExecutionOriginActionFamily.js';
 import { NpmRegistryProfileActionIdV1Schema, NpmRegistryProfileActionInputSchemasV1 } from './npmRegistryProfileActionFamily.js';
@@ -8846,6 +8846,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
           const discoveryGrant = ctx.externalActionCredential?.grant;
           if (discoveryGrant && discoveryGrant.actions !== null && directOptionsSourceId
+            && directOptionsSourceId !== MACHINE_VOLUMES_OPTIONS_SOURCE_ID
             && (!directInputTypeSource || 'hostType' in directInputTypeSource)) {
             const visibleOwner = listActionSpecs().some((candidate) => (
               (!actionIdRaw || candidate.id === actionIdRaw)

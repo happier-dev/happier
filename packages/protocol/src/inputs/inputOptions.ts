@@ -400,6 +400,9 @@ export async function resolveTypedInputFieldOptions(params: Omit<Parameters<type
     ...(field.options !== undefined || !field.optionsSourceId && !type.definition.options ? { optionsSourceId: null } : {}) };
 }
 
+/** Reads the vitals Action with the caller's own access, which decides about it; no Action has a field for it. */
+export const MACHINE_VOLUMES_OPTIONS_SOURCE_ID = 'machines.volumes.available';
+
 /** Choices that name what Happier or this Session offers. Every other source names the Account's own things, such as its accounts, Machines, Sessions or people. */
 const anyonesOptionSources: ReadonlySet<string> = new Set([EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, 'agents.backends.enabled',
   'agents.session_modes.available', 'agents.config_options.available', 'session.modes.available', 'review.engines.available',
@@ -410,7 +413,7 @@ const anyonesOptionSources: ReadonlySet<string> = new Set([EXECUTION_BACKENDS_EN
 
 /** What a token limited to some Sessions or computers may also choose from: the computer or Session it named. Its Sessions and computers it lists with their own Actions. */
 const limitedTokenOptionSources: ReadonlySet<string> = new Set([...anyonesOptionSources,
-  'machines.volumes.available', 'agents.models.available', 'sessions.spawn.paths.recent',
+  MACHINE_VOLUMES_OPTIONS_SOURCE_ID, 'agents.models.available', 'sessions.spawn.paths.recent',
   'sessions.spawn.capabilities.preview', 'sessions.spawn.mcp_servers.preview',
   // Deployment reads keep their own Environment admission.
   DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1]);
@@ -728,7 +731,7 @@ export async function resolveInputOptions(params: Readonly<{
         : !savedHealthSource && input.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 ? { filter: { scope: input.scope } } : {}) });
   }
 
-  if (optionsSourceId === 'machines.volumes.available') {
+  if (optionsSourceId === MACHINE_VOLUMES_OPTIONS_SOURCE_ID) {
     const machine = MachineTargetV1Schema.safeParse(input.machine);
     if (!machine.success) return { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency',
       details: { requiredDraftPath: 'machine' } };
