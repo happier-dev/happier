@@ -183,7 +183,9 @@ disconnecting it ends its events. Whether an assistant uses events depends on th
 app. Home follows the MCP Events proposal (SEP-3415) and offers both its ways, an
 open stream (`events/stream`) and signed calls to an `https` address
 (`events/subscribe`). Each open stream delivers events in order. Signed calls
-can arrive out of order. A signed-call subscription lasts up to 30 minutes.
+can arrive out of order. When content exceeds the 256 KiB signed delivery
+limit, the event carries `contentTruncated: true` and a link to open the full
+content. A signed-call subscription lasts up to 30 minutes.
 Renewing before it expires keeps pending retries active. Expiration stops
 retries, and subscribing again starts a fresh subscription. When a Home
 restarts, events until the next renewal are lost.

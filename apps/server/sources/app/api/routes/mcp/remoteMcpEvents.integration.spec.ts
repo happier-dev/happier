@@ -43,6 +43,7 @@ let deliveries: Delivery[];
 let answers: number[];
 let echo: boolean;
 let verifications: number;
+let runResult: string;
 const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, principal }) => {
     // The real dispatcher signs exactly these facts and refuses any other field.
     ExternalActionServerPrincipalV1Schema.parse(principal);
@@ -52,7 +53,7 @@ const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, pr
     }
     const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests: [{ id: "ask", arguments: { question: "Ship it?" } }] }
         : actionId === "session.transcript.get" ? { items: [{ id: "m1", text: "All tests pass.", truncated: false }] }
-            : { run: { state: "cancelled" }, result: "Stopped early" };
+            : { run: { state: "cancelled" }, result: runResult };
     return { kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
         v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result },
     }) };
@@ -83,6 +84,7 @@ let app: ReturnType<typeof createApp>;
 let owner: Awaited<ReturnType<typeof connect>>;
 beforeEach(async () => {
     computerOnline = true;
+    runResult = "Stopped early";
     beforeMachineRead = undefined;
     deliveries = [];
     answers = [];
@@ -221,6 +223,53 @@ describe("events a connected assistant subscribes to", () => {
                 expect(new Set(events.map(({ eventId }) => eventId)).size).toBe(3);
                 expect(events.some(({ data }) => "askedAt" in data)).toBe(false);
             }
+        } finally {
+            await stream.close();
+        }
+    });
+
+    it("keeps a large Run result on an open stream and preserves the Run summary in a signed call", async () => {
+        await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.accountId, installationId: randomUUID(), metadata: "opaque", active: true,
+            lastActiveAt: new Date(), operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        } });
+        const createRun = () => db.automationRun.create({ data: {
+            accountId: owner.accountId, originKind: "direct", causeKind: null, state: "queued",
+            scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: "pending", workflowAcceptedSnapshotEnvelope: "{}",
+        } });
+        const run = await createRun();
+        await owner.subscribe("run.finished");
+        const stream = await openStream(await app.listen({ port: 0, host: "127.0.0.1" }), undefined, "run.finished");
+        try {
+            runResult = "x".repeat(262_144);
+            await cancelWorkflowRun({ accountId: owner.accountId, runId: run.id, expectedRevision: 0 });
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(1);
+                expect(stream.messages.find(message => message.params?.data?.runId === run.id)).toBeDefined();
+            });
+            const streamed = stream.messages.find(message => message.params?.data?.runId === run.id);
+            expect.soft(streamed?.params?.data).toMatchObject({ runId: run.id, run: { state: "cancelled" }, result: runResult });
+            expect.soft(deliveries[0]!.json.data).toMatchObject({
+                runId: run.id, run: { state: "cancelled" }, contentTruncated: true, url: expect.stringContaining(run.id),
+            });
+            const { body, headers, json } = deliveries[0]!;
+            expect(json.data).not.toHaveProperty("result");
+            expect(Buffer.byteLength(body)).toBeLessThanOrEqual(262_144);
+            const verifier = createStandardWebhooksHmacVerifierV1({ secret, request: { headers, now: new Date() },
+                idHeader: "webhook-id", timestampHeader: "webhook-timestamp" });
+            verifier.update(Buffer.from(body));
+            expect(verifier.verify(headers["webhook-signature"])).toBe(true);
+
+            runResult = "Stopped early";
+            const smallRun = await createRun();
+            await cancelWorkflowRun({ accountId: owner.accountId, runId: smallRun.id, expectedRevision: 0 });
+            await vi.waitFor(() => {
+                expect(deliveries).toHaveLength(2);
+                expect(stream.messages.find(message => message.params?.data?.runId === smallRun.id)?.params?.data)
+                    .toMatchObject({ result: runResult });
+            });
+            expect(deliveries[1]!.json.data).toMatchObject({ runId: smallRun.id, result: runResult });
+            expect(deliveries[1]!.json.data).not.toHaveProperty("contentTruncated");
         } finally {
             await stream.close();
         }
