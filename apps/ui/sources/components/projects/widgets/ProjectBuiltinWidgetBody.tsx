@@ -66,7 +66,7 @@ type Props = Readonly<{ id: Exclude<BuiltinWidgetIdV1, ProjectSurfaceBuiltinWidg
 /** Native Project bodies consume only the generic binder's admitted exact checkout, or the Project surface itself. */
 export function ProjectBuiltinWidgetBody(props: Props | Readonly<{ id: ProjectSurfaceBuiltinWidgetIdV1; target: ProjectSurfaceTargetV1; serverId: string; testID: string }>): React.ReactElement {
     if ('target' in props) return props.id === 'project_readiness'
-        ? <ProjectReadinessWidgetBody target={props.target} testID={props.testID} />
+        ? <ProjectReadinessWidgetBody target={props.target} serverId={props.serverId} testID={props.testID} />
         : <ProjectAutomationsWidgetBody target={props.target} serverId={props.serverId} />;
     if (props.id === 'project_about') return <AboutBody {...props} />;
     if (props.id === 'project_code') return <CodeBody {...props} />;
