@@ -334,6 +334,7 @@ function createHostFixture(input: Readonly<{
   currentUiContext?: NonNullable<Parameters<typeof createVoiceToolHandlers>[0]['currentUiContext']>;
   selectedProviderId?: string;
   assistantLanguage?: string;
+  shareSessionSummary?: boolean;
   welcome?: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn'; templateId: string | null }>;
   voiceHooks?: BundledRealtimeProviderRuntimeHost['voiceHooks'];
   readProviderConfig?: () => unknown;
@@ -365,6 +366,7 @@ function createHostFixture(input: Readonly<{
       providerId: selectedProviderId,
       ...(input.assistantLanguage ? { assistantLanguage: input.assistantLanguage } : {}),
       ...(input.welcome ? { welcome: input.welcome } : {}),
+      ...(input.shareSessionSummary === undefined ? {} : { privacy: { shareSessionSummary: input.shareSessionSummary } }),
       providers: { [selectedProviderId]: {
         schemaVersion: 1,
         config: input.readProviderConfig?.() ?? { mode: 'default' },
@@ -886,7 +888,7 @@ describe('external Voice provider host composition', () => {
     expect(request.mock.calls).toHaveLength(3);
   });
 
-  it('applies the exact bound owner voice once to the real preflight and preparation snapshot', async () => {
+  it.each([true, false])('applies the bound voice and general greeting (share summary: %s)', async shareSessionSummary => {
     const entry = BUNDLED_FIRST_PARTY_VOICE_CONTRIBUTIONS.find(entry => entry.pluginId === 'happier.voice.openai' && entry.declaration.kind === 'conversation');
     if (!entry || entry.declaration.kind !== 'conversation') throw new Error('Missing OpenAI declaration');
     const settings = createExternalVoiceProviderSettingsDescriptor(entry.declaration.settings);
@@ -907,7 +909,7 @@ describe('external Voice provider host composition', () => {
     let attemptPolicy: unknown;
     const protocol = createExternalProtocol(createHostFixture({ transcriptEvents: [], lifecycleEvents: [],
       selectedProviderId: entry.providerId, readProviderConfig: () => settings.defaultConfig,
-      assistantLanguage: 'en', welcome: { enabled: true, mode: 'immediate', templateId: null },
+      assistantLanguage: 'en', shareSessionSummary, welcome: { enabled: true, mode: 'immediate', templateId: null },
     }), entry.providerId, 'web', entry.declaration, {
       preflight: async input => { configs.push(input.providerConfig); return { kind: 'ready' }; },
       prepare: async input => { configs.push(input.providerConfig); attemptPolicy = input.attemptPolicy; return { kind: 'prepared', session: { config: {}, safeMetadata: null } }; },
@@ -921,7 +923,10 @@ describe('external Voice provider host composition', () => {
     expect(configs[1]).toBe(configs[0]);
     expect(prepared).toMatchObject({ kind: 'prepared', inUseVoice: { ...preference, displayName: expect.any(String) } });
     expect(prepared).toHaveProperty('preparedInstructionsFor', { serverId: preparationHome.home.id, sessionId: 'bound' });
-    expect(attemptPolicy).toMatchObject({ welcome: { text: expect.stringContaining('Bound Session') } });
+    const { resolveVoiceWelcomeText } = await import('../agent/voiceWelcomeText');
+    const generalGreeting = resolveVoiceWelcomeText('en');
+    expect(generalGreeting).toBeTruthy();
+    expect(attemptPolicy).toMatchObject({ welcome: { text: generalGreeting } });
   });
 
   it.each(['owner', 'Account'] as const)('does not disclose a captured private preference after the exact %s is revoked during catalog admission', async revoked => {

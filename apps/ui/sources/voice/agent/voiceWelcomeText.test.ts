@@ -11,14 +11,6 @@ afterEach(() => {
 });
 
 describe('Voice welcome literal', () => {
-    it('names only the explicitly admitted bound target while the global default stays unchanged', async () => {
-        await Promise.all(['en', 'fr'].map(preloadVoiceWelcomeText));
-        expect(resolveVoiceWelcomeText('en', { targetDisplayName: 'Atlas' })).toContain('Atlas');
-        expect(resolveVoiceWelcomeText('en')).not.toContain('Atlas');
-        expect(resolveVoiceWelcomeText('fr', { targetDisplayName: 'Atlas' })).toContain('Atlas');
-        expect(resolveVoiceWelcomeText('ar', { targetDisplayName: 'Atlas' })).toBeUndefined();
-    });
-
     it('resolves every app locale when the native runtime has no Intl.Locale constructor', async () => {
         const nativeIntl = Object.create(Intl);
         Object.defineProperty(nativeIntl, 'Locale', { value: undefined });
@@ -62,7 +54,7 @@ describe('selected Voice welcome Doc', () => {
                 body: JSON.stringify({ v: 1, markdown: text, createdAtMs: 1, updatedAtMs: 1 }) });
             const { resolveSelectedVoiceWelcomeText } = await import('./voiceWelcomeText');
             const input = { assistantLanguage: 'en', welcome: { enabled: true, templateId: 'welcome-doc' },
-                targetDisplayName: 'Atlas', serverId: fixture.home.id, accountContext: account };
+                serverId: fixture.home.id, accountContext: account };
             expect(await resolveSelectedVoiceWelcomeText(input)).toBe(text);
             const artifact = await account.workflowArtifacts.read('welcome-doc');
             expect(artifact).not.toBeNull();

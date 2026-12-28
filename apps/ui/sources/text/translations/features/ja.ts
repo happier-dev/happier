@@ -22040,7 +22040,6 @@ type VoicePresenceTranslation = Shared_voicePresenceTranslations.VoicePresenceTr
 const voicePresenceTranslations = { ja: {
         welcomeText: "こんにちは、お話を聞いています。何をしたいですか？",
         customVoice: 'カスタム音声',
-        boundWelcomeText: ({ name }: Readonly<{ name: string }>) => `こんにちは、${name}と話しています。何をしたいですか？`,
         greetingLiteralUnavailable: "この応答言語では、話し始めるまでサービスは待機します。",
         title: '音声',
         howYouTalk: "話し方",

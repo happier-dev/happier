@@ -22001,7 +22001,6 @@ type VoicePresenceTranslation = Shared_voicePresenceTranslations.VoicePresenceTr
 const voicePresenceTranslations = { 'zh-Hant': {
         welcomeText: "你好，我在聽。你想做什麼？",
         customVoice: '自訂聲音',
-        boundWelcomeText: ({ name }: Readonly<{ name: string }>) => `你好，你正在與${name}交談。你想做什麼？`,
         greetingLiteralUnavailable: "使用此回覆語言時，服務會等待你先開口。",
         title: '語音',
         howYouTalk: "說話方式",

@@ -1122,12 +1122,13 @@ describe('initializeVoiceAgentHandle', () => {
         }
     });
 
-    it('admits the exact Session default greeting into the run policy before the daemon starts', async () => {
+    it.each([true, false])('admits the general greeting for a Session call (share summary: %s)', async shareSessionSummary => {
         omitIncidentalProfile();
         const previousSettings = state.settings;
         state.settings = {
             ...previousSettings,
             voice: { ...previousSettings.voice, assistantLanguage: 'en',
+                privacy: { ...previousSettings.voice.privacy, shareSessionSummary },
                 welcome: { enabled: true, mode: 'immediate', templateId: null } },
         };
         storage.setState({ settings: state.settings });
@@ -1141,8 +1142,11 @@ describe('initializeVoiceAgentHandle', () => {
                 getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
                 setDeferredTargetSessionContext: vi.fn(),
             });
-            expect(handle.voicePolicy?.welcome?.text).toContain(targetName);
-            expect(admittedPolicy()?.welcome?.text).toContain(targetName);
+            const { resolveVoiceWelcomeText } = await import('./voiceWelcomeText');
+            const generalGreeting = resolveVoiceWelcomeText('en');
+            expect(generalGreeting).toBeTruthy();
+            expect(handle.voicePolicy?.welcome?.text).toBe(generalGreeting);
+            expect(admittedPolicy()?.welcome?.text).toBe(generalGreeting);
         } finally {
             storage.setState({ settings: previousSettings });
             state = storage.getState();
@@ -1462,7 +1466,7 @@ describe('initializeVoiceAgentHandle', () => {
             expect(admittedStart().profileId).toBeUndefined();
             expect(admittedStart().profileSourceCustody).toBeUndefined();
             const { resolveVoiceWelcomeText } = await import('./voiceWelcomeText');
-            if (!bound) expect(admittedPolicy()?.welcome?.text).toBe(resolveVoiceWelcomeText('en'));
+            expect(admittedPolicy()?.welcome?.text).toBe(resolveVoiceWelcomeText('en'));
         } finally {
             voiceSessionBindingStore.getState().unbind(history);
             const sessions = { ...storage.getState().sessions };

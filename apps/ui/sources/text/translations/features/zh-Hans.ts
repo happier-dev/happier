@@ -21980,7 +21980,6 @@ type VoicePresenceTranslation = Shared_voicePresenceTranslations.VoicePresenceTr
 const voicePresenceTranslations = { 'zh-Hans': {
         welcomeText: "你好，我在听。你想做什么？",
         customVoice: '自定义声音',
-        boundWelcomeText: ({ name }: Readonly<{ name: string }>) => `你好，你正在与${name}交谈。你想做什么？`,
         greetingLiteralUnavailable: "使用此回复语言时，服务会等待你先开口。",
         title: '语音',
         howYouTalk: "说话方式",

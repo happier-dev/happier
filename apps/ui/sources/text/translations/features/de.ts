@@ -21779,7 +21779,6 @@ type VoicePresenceTranslation = Shared_voicePresenceTranslations.VoicePresenceTr
 const voicePresenceTranslations = { de: {
         welcomeText: "Hallo, ich höre zu — was möchtest du tun?",
         customVoice: 'Eigene Stimme',
-        boundWelcomeText: ({ name }: Readonly<{ name: string }>) => `Hallo, du sprichst mit ${name} — was möchtest du tun?`,
         greetingLiteralUnavailable: "Bei dieser Antwortsprache wartet der Dienst, bis du sprichst.",
         title: 'Voice',
         howYouTalk: "So sprichst du",

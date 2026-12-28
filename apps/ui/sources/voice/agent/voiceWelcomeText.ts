@@ -19,12 +19,10 @@ export async function preloadVoiceWelcomeText(assistantLanguage: string | null |
 /** A literal follows Reply in only; automatic and unsupported languages stay model-generated. */
 export function resolveVoiceWelcomeText(
     assistantLanguage: string | null | undefined,
-    bound?: Readonly<{ targetDisplayName: string }>,
 ): string | undefined {
     const supported = resolveWelcomeLanguage(assistantLanguage);
     if (!supported) return undefined;
-    const template = getTranslationValue(bound ? 'voicePresence.boundWelcomeText' : 'voicePresence.welcomeText', supported);
-    const text = typeof template === 'function' && bound ? template({ name: bound.targetDisplayName }) : template;
+    const text = getTranslationValue('voicePresence.welcomeText', supported);
     return typeof text === 'string' && text.trim() ? text : undefined;
 }
 
@@ -32,7 +30,6 @@ export function resolveVoiceWelcomeText(
 export async function resolveSelectedVoiceWelcomeText(args: Readonly<{
     assistantLanguage: string | null | undefined;
     welcome: Pick<VoiceWelcomeSettings, 'enabled' | 'templateId'>;
-    targetDisplayName?: string | null;
     serverId?: string | null;
     accountContext?: LazyActionAccountContext;
     signal?: AbortSignal;
@@ -68,6 +65,5 @@ export async function resolveSelectedVoiceWelcomeText(args: Readonly<{
     await preloadVoiceWelcomeText(args.assistantLanguage);
     args.signal?.throwIfAborted();
     args.accountContext?.assertCurrent();
-    return resolveVoiceWelcomeText(args.assistantLanguage,
-        args.targetDisplayName ? { targetDisplayName: args.targetDisplayName } : undefined);
+    return resolveVoiceWelcomeText(args.assistantLanguage);
 }

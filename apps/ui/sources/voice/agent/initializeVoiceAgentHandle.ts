@@ -67,7 +67,6 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveSelectedVoiceWelcomeText } from '@/voice/agent/voiceWelcomeText';
-import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { resolveVoiceSessionModelSelection } from '@/voice/agent/resolveVoiceSessionModelSelection';
 import { projectSessionModelRefToExecutionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { resolveSessionActionDefaultBackend, resolveSessionActionDefaultTarget } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
@@ -670,7 +669,6 @@ async function initializeVoiceAgentHandleWithAccount(
         const options = {
             assistantLanguage: admittedVoice.assistantLanguage,
             welcome: admittedVoice.welcome,
-            targetDisplayName: personaTarget ? readSessionDisplayTitle(personaTarget) : null,
             serverId: accountLifetime.scope.serverId,
         };
         let welcomeText: string | undefined;

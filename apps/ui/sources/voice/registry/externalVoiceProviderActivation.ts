@@ -81,7 +81,6 @@ import { readSessionVoicePreferenceV1, readSessionVoiceSettingFieldV1 } from '@h
 import { resolveSessionVoicePreference } from '@/voice/settings/resolveSessionVoicePreference';
 import { createVoiceSettingsCatalogClient } from '@/voice/credentials/bundledConversationClient';
 import { fetchVoiceSettingsCatalog, type VoiceCatalogRow } from '@/voice/settings/panels/realtime/voiceCatalog';
-import { readSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { VoiceConversationInUseVoice } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import {
   projectExternalConversationVoiceDescriptor,
@@ -565,7 +564,6 @@ export function createExternalProtocol(
   const providerConfigByAttemptId = new Map<number, Readonly<{
     providerConfig: VoiceRealtimeJsonValue;
     inUseVoice: VoiceConversationInUseVoice | null;
-    targetDisplayName: string | null;
     targetSessionAddress: SessionAddress | null;
     sessionMetadata: ReturnType<typeof readVoiceTargetOwnerPart>['metadata'];
     voiceHomeServerId: string | null;
@@ -586,7 +584,6 @@ export function createExternalProtocol(
     const target = readRequestedTargetSessionAddress(request);
     const { metadata, missing } = readVoiceTargetOwnerPart(target);
     if (missing) return { kind: 'declined' as const, code: 'session_metadata_unavailable' };
-    const targetDisplayName = target ? readSessionDisplayTitle(target) : null;
     const work = metadata?.work;
     const preference = readSessionVoicePreferenceV1(work && typeof work === 'object' && 'voicePreference' in work
       ? work.voicePreference : undefined);
@@ -608,7 +605,7 @@ export function createExternalProtocol(
       providerConfig: config, preference, catalog });
     if (resolved.kind === 'unavailable') return { kind: 'declined' as const, code: resolved.reason };
     return { kind: 'ready' as const, snapshot: Object.freeze({ providerConfig: deepFreeze(resolved.providerConfig), inUseVoice: resolved.inUseVoice,
-      targetDisplayName, targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId, voiceHomeScope,
+      targetSessionAddress: target, sessionMetadata: metadata, voiceHomeServerId, voiceHomeScope,
       isCurrent: () => accountLifetime.isCurrent()
         && !readVoiceTargetOwnerPart(target).missing }) };
   };
@@ -699,7 +696,7 @@ export function createExternalProtocol(
                 serverId, targetSessionAddress: snapshot.targetSessionAddress, accountContext, signal,
               });
               const welcomeText = await resolveSelectedVoiceWelcomeText({ assistantLanguage: voice.assistantLanguage,
-                welcome: voice.welcome, targetDisplayName: snapshot.targetDisplayName, serverId: snapshot.voiceHomeServerId,
+                welcome: voice.welcome, serverId: snapshot.voiceHomeServerId,
                 ...(areServerProfileIdentifiersEquivalent(serverId, snapshot.voiceHomeServerId) ? { accountContext } : {}), signal });
               signal.throwIfAborted();
               accountContext.assertCurrent();

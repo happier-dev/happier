@@ -22132,7 +22132,6 @@ type VoicePresenceTranslation = Shared_voicePresenceTranslations.VoicePresenceTr
 const voicePresenceTranslations = { pl: {
         welcomeText: "Cześć, słucham — co chcesz zrobić?",
         customVoice: 'Własny głos',
-        boundWelcomeText: ({ name }: Readonly<{ name: string }>) => `Cześć, rozmawiasz z ${name} — co chcesz zrobić?`,
         greetingLiteralUnavailable: "W tym języku odpowiedzi usługa czeka, aż zaczniesz mówić.",
         title: 'Głos',
         howYouTalk: "Jak rozmawiasz",

@@ -22143,7 +22143,6 @@ type VoicePresenceTranslation = Shared_voicePresenceTranslations.VoicePresenceTr
 const voicePresenceTranslations = { ru: {
         welcomeText: "Привет, я слушаю — что вы хотите сделать?",
         customVoice: 'Пользовательский голос',
-        boundWelcomeText: ({ name }: Readonly<{ name: string }>) => `Привет, вы говорите с ${name} — что вы хотите сделать?`,
         greetingLiteralUnavailable: "При этом языке ответа сервис ждёт, пока вы заговорите.",
         title: 'Голос',
         howYouTalk: "Как вы говорите",

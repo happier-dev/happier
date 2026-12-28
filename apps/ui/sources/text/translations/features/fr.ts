@@ -22177,7 +22177,6 @@ type VoicePresenceTranslation = Shared_voicePresenceTranslations.VoicePresenceTr
 const voicePresenceTranslations = { fr: {
         welcomeText: "Bonjour, je t’écoute — que souhaites-tu faire ?",
         customVoice: 'Voix personnalisée',
-        boundWelcomeText: ({ name }: Readonly<{ name: string }>) => `Bonjour, tu parles à ${name} — que souhaites-tu faire ?`,
         greetingLiteralUnavailable: "Dans cette langue de réponse, le service attend que tu parles.",
         title: 'Voix',
         howYouTalk: "Comment tu parles",
