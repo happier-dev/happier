@@ -36,6 +36,7 @@ export const parseVercelModels: ProviderCatalogParser = (body) => {
     if (!id.trim()) throw new TypeError('Gateway language model requires an id');
     const name = providerCatalogFields.optionalString(row, 'name');
     const context = providerCatalogFields.contextWindowTokens(row, 'context_window', 'reject');
+    const maxOutputTokens = providerCatalogFields.maxOutputTokens(row, 'max_tokens');
     const tags = row.tags === undefined ? [] : strings(row.tags);
     const advertisedEfforts = new Set<string>();
     let hasReasoningControl = false;
@@ -62,6 +63,7 @@ export const parseVercelModels: ProviderCatalogParser = (body) => {
       ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
       ...(name === undefined ? {} : { name }),
       ...(context === undefined ? {} : { contextWindowTokens: context }),
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       capabilities: {
         toolRoundTrips: tags.includes('tool-use') ? 'supported' : 'unknown',
         reasoningControls: hasReasoningControl ? 'supported' : 'unknown',

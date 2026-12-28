@@ -241,7 +241,7 @@ export const museConnectedAccountRuntime: ConnectedAccountRuntime = {
     }
     signal.throwIfAborted();
     if (response.status >= 200 && response.status < 300) return { status: 'ok' };
-    return { status: response.status === 401 ? 'needsReauth' : response.status === 403 ? 'unsupported' : 'networkUnavailable',
+    return { status: response.status === 401 ? 'needsReauth' : 'networkUnavailable',
       code: `muse_test_http_${response.status}`, reason: `Muse returned HTTP ${response.status} for the connection check.` };
   },
   async quota() { return readMuseQuotaObservation(); },

@@ -32,6 +32,18 @@ describe('parseProviderResetAt', () => {
   });
 
   it.each([
+    ['retry in 4 minutes and 30 seconds', 270_000],
+    ['retry in 0s', 0],
+    ['retry in 5m.', 300_000],
+    ['retry in 1h 3m', 3_780_000],
+    ['try again in 20s, or upgrade', 20_000],
+    ['try again in 20s or upgrade', 20_000],
+  ])('reads the shared reset text "%s"', (message, retryAfterMs) => {
+    expect(parseProviderResetAt({ nowMs: NOW_MS, body: { message } }))
+      .toEqual({ retryAfterMs, resetAtMs: NOW_MS + retryAfterMs });
+  });
+
+  it.each([
     // Recorded 2026-12-05T20:04:01Z; the trailing request id carries the server's own UTC+8 clock.
     ['5 hours', '[1308][Usage limit reached for 5 hour. Your limit will reset at 2026-12-06 07:54:52][2026120604040026a71c6a7dc7455d]',
       Date.UTC(2026, 11, 5, 23, 54, 52)],
@@ -50,6 +62,40 @@ describe('parseProviderResetAt', () => {
       .toEqual({ retryAfterMs: resetAtMs - 1_000, resetAtMs });
   });
 
+  const retryInfo = (retryDelay: string) => ({ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay });
+  const errorInfo = (reason: string, metadata: Record<string, string>) => ({
+    '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason, metadata,
+  });
+  const reset = '2026-11-28T13:00:00Z';
+
+  it.each([
+    { details: [retryInfo('90.5s')], retryAfterMs: 90_500 },
+    { details: [errorInfo('QUOTA_EXHAUSTED', { quotaResetDelay: '1m30.5s' })], retryAfterMs: 90_500 },
+    { details: [
+      { retryDelay: '0s' },
+      retryInfo('90s'),
+      errorInfo('RATE_LIMIT_EXCEEDED', { quotaResetTimeStamp: '2026-11-28T12:15:00Z' }),
+      errorInfo('QUOTA_EXHAUSTED', { quotaResetDelay: '5m', quotaResetTimeStamp: reset }),
+    ], retryAfterMs: 3_600_000 },
+    { details: [
+      { retryDelay: '5s' },
+      { reason: 'QUOTA_EXHAUSTED', metadata: { quotaResetTimeStamp: reset } },
+      errorInfo('RATE_LIMIT_EXCEEDED', { quotaResetTimeStamp: reset }),
+    ], retryAfterMs: null },
+    { details: [retryInfo('1m30fortnights'), errorInfo('QUOTA_EXHAUSTED', { quotaResetDelay: '1m30fortnights' })], retryAfterMs: null },
+    { details: [retryInfo('0s'), errorInfo('QUOTA_EXHAUSTED', { quotaResetDelay: '0s' })], retryAfterMs: null },
+  ])('uses the same quota evidence in decoded and serialized Google errors (%j)', ({ details, retryAfterMs }) => {
+    const body = { error: { code: 429, message: 'Quota exhausted', details } };
+    const expected = { retryAfterMs, resetAtMs: retryAfterMs === null ? null : NOW_MS + retryAfterMs };
+    const serialized = JSON.stringify(body);
+    for (const payload of [body, serialized, { message: serialized }, { message: `RESOURCE_EXHAUSTED (code 429): Quota exhausted.\n${serialized}` }]) {
+      expect(parseProviderResetAt({ nowMs: NOW_MS, body: payload })).toEqual(expected);
+    }
+    expect(parseProviderResetAt({ nowMs: NOW_MS, body, headers: { 'Retry-After': '11' } }).retryAfterMs).toBe(11_000);
+    expect(parseProviderResetAt({ nowMs: NOW_MS, body, headers: { 'X-RateLimit-Reset': String(NOW_MS + 5_000) } }))
+      .toEqual({ retryAfterMs: 5_000, resetAtMs: NOW_MS + 5_000 });
+  });
+
   it('reads Go duration syntax and Google reset fields embedded in provider error text', async () => {
     const { parseCompactDurationMs } = await import('./quotaTiming.js');
     expect(parseCompactDurationMs('4m42.5s')).toBe(282_500);
@@ -59,11 +105,11 @@ describe('parseProviderResetAt', () => {
       .toEqual({ retryAfterMs: 282_500, resetAtMs: NOW_MS + 282_500 });
     // Go-map rendering of google.rpc.ErrorInfo / RetryInfo details.
     expect(parseProviderResetAt({ nowMs: NOW_MS, body: {
-      message: 'Error 429, Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetDelay:1m30.5s] reason:QUOTA_EXHAUSTED]]' } }))
+      message: 'Error 429, Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo metadata:map[quotaResetDelay:1m30.5s] reason:QUOTA_EXHAUSTED]]' } }))
       .toEqual({ retryAfterMs: 90_500, resetAtMs: NOW_MS + 90_500 });
     // Pretty-printed HTTP JSON body.
     expect(parseProviderResetAt({ nowMs: NOW_MS, body: {
-      message: '{\n "error": { "details": [{ "metadata": { "quotaResetTimeStamp": "2026-11-28T13:00:00Z" }, "reason": "QUOTA_EXHAUSTED" }] } }' } }))
+      message: '{\n "error": { "details": [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "metadata": { "quotaResetTimeStamp": "2026-11-28T13:00:00Z" }, "reason": "QUOTA_EXHAUSTED" }] } }' } }))
       .toEqual({ retryAfterMs: 3_600_000, resetAtMs: NOW_MS + 3_600_000 });
   });
 });

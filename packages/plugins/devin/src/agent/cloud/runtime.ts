@@ -38,7 +38,7 @@ type ActiveTurn = {
     /** Devin has said something since this prompt, so its wait for the person ends the turn. */
     replied: boolean;
     /**
-     * Devin's receipt for a follow-up. A finished or paused state that agrees with it may still be the previous turn's.
+     * Devin's receipt for a follow-up. A terminal state or input wait that agrees with it may still be the previous turn's.
      * Null for a Session's first prompt, and once Devin has shown anything of this turn.
      */
     endedBefore: Pick<RestSession, 'status' | 'statusDetail'> | null;
@@ -368,7 +368,9 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         if (observedTurn?.endedBefore) {
                             // Devin documents the detail only for reads, so without one in the receipt its status decides.
                             const { status, statusDetail } = observedTurn.endedBefore;
-                            if (observedTurn.replied || observed.kind !== 'terminal' || session.status !== status
+                            const sameInputWait = observed.kind === 'waiting'
+                                && (statusDetail === null || session.statusDetail === statusDetail);
+                            if (observedTurn.replied || (observed.kind !== 'terminal' && !sameInputWait) || session.status !== status
                                 || (statusDetail !== null && session.statusDetail !== statusDetail)) observedTurn.endedBefore = null;
                         }
                         const paused = observed.kind === 'terminal' && observed.outcome === 'paused' ? observed : null;

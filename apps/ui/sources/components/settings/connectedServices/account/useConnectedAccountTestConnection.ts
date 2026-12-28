@@ -11,7 +11,7 @@ function describeResult(result: ConnectedAccountConnectionTestResult): string {
     switch (result.status) {
         case 'ok': return t('connectedServicesSettings.testConnectionSucceeded');
         case 'needsReauth': return t('connectedServicesSettings.testConnectionNeedsReauth');
-        case 'networkUnavailable': return t('connectedServicesSettings.testConnectionNetworkUnavailable');
+        case 'networkUnavailable': return result.reason ?? t('connectedServicesSettings.testConnectionNetworkUnavailable');
         case 'unsupported': return result.reason ?? t('connectedServicesSettings.testConnectionUnsupported');
     }
 }

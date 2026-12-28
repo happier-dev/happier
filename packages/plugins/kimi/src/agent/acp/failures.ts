@@ -20,13 +20,20 @@ const KIMI_QUOTA_MESSAGES: readonly Readonly<{ fragment: string; quotaScope: 'ac
   { fragment: 'Extra Usage balance has run out', quotaScope: 'organization' },
 ];
 
+// ACP's provider.auth_error can mean a valid sign-in lacks membership, in both foreground replies and journal turns.
+const KIMI_PLAN_REFUSALS = ['unable to verify your membership benefits', 'Your current subscription does not have access to'];
+
 /**
- * Kimi's quota facts for a failure message. ACP sends JSON-RPC -32603 with the vendor message and
+ * Kimi's quota and plan facts for a failure message. ACP sends JSON-RPC -32603 with the vendor message and
  * `data: { code }` only: `provider.api_error` for a typed quota, `provider.rate_limit` for a 429 retried to exhaustion
  * (observed: upstream packages/acp-server/src/events-map.ts:56-73). A quota message counts whatever the code, since a
  * membership 429 without the quota type arrives as `provider.rate_limit`; other throttling keeps the host classification.
  */
 export function projectKimiProviderFailure(providerMessage: string): PluginDiagnosticData | null {
+  if (KIMI_PLAN_REFUSALS.some((fragment) => providerMessage.includes(fragment))) {
+    const message = redactBugReportSensitiveText(providerMessage).slice(0, 1_000).trim();
+    return buildAgentProviderLimitDiagnostic({ message, limitCategory: 'plan_invalid', quotaScope: 'account' });
+  }
   const quota = KIMI_QUOTA_MESSAGES.find(({ fragment }) => providerMessage.includes(fragment));
   if (!quota) return null;
   const message = redactBugReportSensitiveText(providerMessage).slice(0, 1_000).trim();
@@ -36,19 +43,6 @@ export function projectKimiProviderFailure(providerMessage: string): PluginDiagn
   return { ...diagnostic, details: { ...details, usageLimitEvidence: 'terminal_text' } };
 }
 
-/**
- * Kimi's 403 plan and membership refusals. Upstream maps every 403 to `provider.auth_error`, which ACP sends as
- * `-32000 Authentication required: <text>` without data (upstream packages/acp-server/src/events-map.ts answerForTurnEnd,
- * isAuthError), so a valid sign-in that lacks the membership would read as one to repeat. observed texts: the Kimi
- * Code error reference (403 rows) and upstream packages/oauth/test/managed-kimi-code.test.ts:730.
- */
-const KIMI_PLAN_REFUSALS = ['unable to verify your membership benefits', 'Your current subscription does not have access to'];
-
 export function projectKimiTerminalEvidence(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
-  if (evidence.kind !== 'request_error') return null;
-  if (KIMI_PLAN_REFUSALS.some((fragment) => evidence.message.includes(fragment))) {
-    const message = redactBugReportSensitiveText(evidence.message).slice(0, 1_000).trim();
-    return buildAgentProviderLimitDiagnostic({ message, limitCategory: 'plan_invalid', quotaScope: 'account' });
-  }
-  return projectKimiProviderFailure(evidence.message);
+  return evidence.kind === 'request_error' ? projectKimiProviderFailure(evidence.message) : null;
 }

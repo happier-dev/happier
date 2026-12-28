@@ -4646,6 +4646,36 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(controlCommands.filter((command) => command.operation === 'revokeAccount')).toEqual([]);
     });
 
+    it('shows the Muse probe refusal and retries from the same account detail', async () => {
+        const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
+            status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,
+            configurationReady: true, configurationRevision: null });
+        installDescription({ ...described, descriptor: { ...described.descriptor, capabilities: ['connectionTest'] }, accounts: [] });
+        storage.getState().applyProfile({ ...profileDefaults, id: 'account-a', connectedAccountsV4: [saved] });
+        const nativeControl = handleControl;
+        const reason = 'Muse returned HTTP 403 for the connection check.';
+        let refused = true;
+        handleControl = command => command.operation === 'testConnection'
+            ? { status: 'connectionTested', result: refused
+                ? { status: 'networkUnavailable', code: 'muse_test_http_403', reason }
+                : { status: 'ok' } }
+            : nativeControl(command);
+        const screen = await focusedScreen(true);
+        const testButton = 'qualified-account-detail:action:test-connection';
+        await vi.waitFor(() => expect(screen.findHostByTestId(testButton)).not.toBeNull());
+        await screen.pressByTestIdAsync(testButton);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(reason));
+        expect(screen.findHostByTestId(testButton)?.props.accessibilityState?.disabled).toBe(false);
+
+        refused = false;
+        await screen.pressByTestIdAsync(testButton);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('connectedServicesSettings.testConnectionSucceeded'));
+        expect(controlCommands.filter(command => command.operation === 'testConnection')).toEqual([
+            { operation: 'testConnection', account: saved.ref },
+            { operation: 'testConnection', account: saved.ref },
+        ]);
+    });
+
     it('tests the focused account through the shared Sign-in Action, then explains unsupported', async () => {
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId: 'account-1' },
             status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned', credentialRevision,

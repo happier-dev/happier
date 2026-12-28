@@ -552,7 +552,8 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
             const body = JSON.parse(new TextDecoder().decode(input.body));
             posts.push(body.prompt ?? body.message);
             say('user', posts.at(-1)!, 'api');
-            return json(input.url, state);
+            // POST receipts omit the detail returned by the session read.
+            return json(input.url, { ...state, status_detail: undefined });
         }
         if (!url.pathname.endsWith('/messages')) return json(input.url, state);
         // Seen live: a later read repeats the earlier messages of the Session.
@@ -596,7 +597,9 @@ it('lets the person answer in Happier once Devin has replied and waits for them'
         // The previous wait is still reported until Devin picks the next message up.
         await send('second', 'And the tag?');
         expect(posts).toEqual(['Which branch?', 'And the tag?']);
-        expect((await read()).ended).toBeNull();
+        const pending = await read();
+        expect(pending.ended).toBeNull();
+        expect(pending.text).not.toContain('Open Devin to respond');
         say('devin', 'v1');
         const next = await read();
         expect(next.ended).toBe('second');
