@@ -979,7 +979,7 @@ show a typed unavailable outcome if the host cannot access device storage.
 
 Use `update` to change individual fields of a stored object. The host reads
 the current object, uses `initial` if it is absent, applies any `set` fields,
-then adds any `append.items` to the array named by `append.field`. Pass
+removes the fields named in `unset`, then adds any `append.items` to the array named by `append.field`. Pass
 `scope: 'plugin'` to share an authored key across your mounted contributions.
 Use a matching 0.3 development SDK and host for `update`.
 

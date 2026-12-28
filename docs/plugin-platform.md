@@ -5031,8 +5031,8 @@ the host copies that draft to the shared key if the shared key is empty.
 
 An `update` uses the scoped value at the time of the host call, including an
 existing contribution draft when the shared key is empty. It uses `initial`
-when no draft exists. The host applies the top-level `set` fields and then
-appends any supplied `items` to the named array field in one device operation.
+when no draft exists. The host applies the top-level `set` fields, removes the
+fields named in `unset` and then appends any supplied `items` to the named array field in one device operation.
 The host can apply updates from two mounted contributions without either one
 writing back a snapshot it loaded earlier.
 

@@ -1,4 +1,4 @@
-import { isPluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { isPluginError, isRecord, type JsonValue } from '@happier-dev/plugin-sdk';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { z } from 'zod/v4';
 
@@ -15,7 +15,6 @@ const WaitingEditSchema = z.union([
 export type DesignWaitingEdit = z.infer<typeof WaitingEditSchema>;
 type NewWaitingEdit = Readonly<{ frameId: string; frameRevision: number; operations: readonly DesignLayerEditV1[]; inverse: readonly DesignLayerEditV1[] } | Omit<Extract<DesignWaitingEdit, { title: string }>, 'id'>>;
 
-const EMPTY = { edits: [] };
 /**
  * The Home read the change and said no; keeping it would only repeat the same refusal. One that met somebody else's
  * version stays: the next visit asks again, and the changes made after it wait for the same answer.
@@ -34,15 +33,12 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
   };
   async function read(at: DesignDraftDevice): Promise<DesignWaitingEdit[]> {
     const result = await at.request({ operation: 'read', scope: 'plugin', key: at.key });
-    const edits = result.status === 'ready' && typeof result.value === 'object' && result.value !== null && 'edits' in result.value
-      ? result.value.edits : [];
-    return Array.isArray(edits) ? edits.flatMap(edit => WaitingEditSchema.safeParse(edit).data ?? []) : [];
+    return result.status === 'ready' && isRecord(result.value)
+      ? Object.values(result.value).flatMap(edit => WaitingEditSchema.safeParse(edit).data ?? []) : [];
   }
+  /** Take out one change where the device keeps it: another open editor may have added its own meanwhile. */
   function forget(id: string) {
-    void next(async at => {
-      const kept = (await read(at)).filter(edit => edit.id !== id);
-      await at.request({ operation: 'write', scope: 'plugin', key: at.key, value: projectNativeJsonValueForTransport({ edits: kept }) });
-    });
+    void next(at => at.request({ operation: 'update', scope: 'plugin', key: at.key, initial: {}, unset: [id] }));
   }
   /** A receipt settles only its own edit. */
   const answered = (id: string) => {
@@ -62,8 +58,8 @@ export function createDesignWaitingEdits(device: DesignDraftDevice | undefined) 
       const kept = id ?? globalThis.crypto.randomUUID();
       if (id === undefined) {
         own.add(kept);
-        void next(at => at.request({ operation: 'update', scope: 'plugin', key: at.key, initial: EMPTY,
-          append: { field: 'edits', items: [projectNativeJsonValueForTransport({ id: kept, ...edit }) as JsonValue] } }));
+        void next(at => at.request({ operation: 'update', scope: 'plugin', key: at.key, initial: {},
+          set: { [kept]: projectNativeJsonValueForTransport({ id: kept, ...edit }) as JsonValue } }));
       }
       return async (send: () => Promise<void>, stopped: () => boolean) => {
         try {

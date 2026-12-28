@@ -4216,13 +4216,16 @@ describe('Studio editing commands', () => {
         const reopen = vi.fn(async () => head);
         // This device's drafts outlive the page, as the App's store does.
         const stored = new Map<string, JsonValue>();
+        const deviceReads = vi.fn(async () => true);
         const deviceState = async (request: PluginUiDeviceStateRequestV1) => {
             const value = structuredClone(stored.get(request.key) ?? null);
+            if (request.operation === 'read' && !await deviceReads()) return { status: 'unavailable' as const, reason: 'storage_unavailable' as const };
             if (request.operation === 'read') return { status: 'ready' as const, value };
             if (request.operation === 'remove') stored.delete(request.key);
             if (request.operation === 'write') stored.set(request.key, structuredClone(request.value));
             if (request.operation === 'update') {
                 const next: Record<string, JsonValue> = { ...(value ?? request.initial) as Record<string, JsonValue>, ...request.set };
+                for (const field of request.unset ?? []) delete next[field];
                 if (request.append) next[request.append.field] = [...(next[request.append.field] ?? []) as JsonValue[], ...request.append.items];
                 stored.set(request.key, structuredClone(next));
             }
@@ -4268,7 +4271,7 @@ describe('Studio editing commands', () => {
             target.dispatchEvent(event);
             return event.defaultPrevented;
         };
-        return { host, reload, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen,
+        return { host, reload, deviceReads, executeAction, frameId, layerId, key, clipboard, status, confirm, persist, reopen,
             /** What the host pushes when the App loses the Home, and when it is connected again. */
             connection: (state: 'lost' | 'back') => presenceListener?.(state === 'lost' ? null : { v: 1, artifactId: 'work', state: 'active', viewers: [] }), nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             editFromAnotherStudio: async (operations: unknown, targetFrameId = frameId) => designActions[DESIGN_ACTION_IDS.edit].run({
@@ -4834,6 +4837,36 @@ describe('Studio editing commands', () => {
         await f.reload();
         expect(f.status).not.toHaveBeenCalledWith(...offered);
         expect(f.persist).toHaveBeenCalledOnce();
+    });
+
+    it('keeps the next change when the device cannot be read while the one before is confirmed', async () => {
+        const first = Promise.withResolvers<void>();
+        const f = await studio({ device: true, beforeEdit: () => first.promise });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const layer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const type = (text: string) => act(async () => {
+            layer().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer().textContent = text;
+            layer().dispatchEvent(new FocusEvent('blur'));
+        });
+        try {
+            await type('First');
+            await type('Second');
+            f.persist.mockImplementationOnce(() => f.conflict(offline()));
+            f.deviceReads.mockResolvedValue(false);
+        } finally {
+            await act(async () => first.resolve());
+        }
+        expect(f.nodes()[textId]).toMatchObject({ text: 'First' });
+        expect(f.persist).toHaveBeenCalledOnce();
+        f.deviceReads.mockResolvedValue(true);
+        f.recover();
+        await f.reload();
+        expect(f.nodes()[textId]).toMatchObject({ text: 'Second' });
+        expect(f.persist).toHaveBeenCalledTimes(2);
+        await f.reload();
+        expect(f.persist).toHaveBeenCalledTimes(2);
     });
 
     it('still asks after a refused edit and the one behind it were left without Retry', async () => {

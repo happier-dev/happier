@@ -37,6 +37,7 @@ export function createPluginDeviceState(storage: PluginDeviceStorage, namespace:
         const base = saved === undefined ? request.initial : value;
         if (!isJsonObject(base)) throw new TypeError('Device state update requires a stored object');
         let next = { ...base, ...request.set };
+        for (const field of request.unset ?? []) delete next[field];
         if (request.append) {
             const { field, items } = request.append;
             const previous = Object.hasOwn(next, field) ? next[field] : undefined;
