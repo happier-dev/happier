@@ -12560,8 +12560,11 @@ Automation's latest caller-admitted started Run status (including retained
 one-shot Runs), or an answered null, with byte-bounded `remainingAutomationIds`.
 Last-run order is `startedAt DESC, id DESC`, independent of outcome: a Run that
 never started cannot advance it. Recent history and Needs-you facts still
-include unstarted Runs. The definition API's `lastRunAt` consumes this same
-summary; admission and settlement do not write a separate Automation timestamp.
+include unstarted Runs. For a saved Workflow, `needsYouCount` counts Runs with
+invocations that need an answer, and `needsYouRunId` points to the newest such
+Run by creation time. Each recent or last-started Run carries its own
+`failureUnseen` fact. The definition API's `lastRunAt` consumes this same
+summary. Admission and settlement do not write a separate Automation timestamp.
 Inline sources and different Automations sharing a
 saved source retain distinct Automation identity. Requested ids filter access;
 they do not grant it. The Automation result contains public state, custody,

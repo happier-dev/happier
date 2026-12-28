@@ -6,6 +6,7 @@ import { PluginUiScrollActivityProvider, type PluginUiScrollActivityTracker } fr
 import { createNearViewportTracker, isSpanNearViewport } from '@/components/widgets/nearViewport';
 import { t } from '@/text';
 import { activityItemInstanceKey } from '@/activity/source/activityItemInstanceKey';
+import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
@@ -142,24 +143,28 @@ const runWindowKey = (id: Parameters<typeof workflowRunListWindowStoreKey>[0]) =
     return workflowRunListWindowStoreKey(id, scope);
 };
 
-it.each(['latest failure', 'earlier failure', 'hold'] as const)('projects the pinned Workflow decision for a %s', async (scenario) => {
+it.each([
+    { scenario: 'latest failure already seen', failureUnseen: false, newer: null },
+    { scenario: 'earlier unseen failure under a running Run', failureUnseen: true, newer: 'running' },
+    { scenario: 'earlier hold under a failed Run', failureUnseen: false, newer: 'failed' },
+] as const)('projects the pinned Workflow decision for $scenario', async ({ failureUnseen, newer }) => {
     await saved();
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the active Library Home');
-    const failed = scenario !== 'hold';
-    const attention = createWorkflowRunRecentSummaryFixture({
-        runId: 'attention-run', state: failed ? 'failed' : 'waiting_for_review',
-        attentionRequired: true, failureUnseen: failed, invocationAttentionRequired: !failed,
+    const hold = newer === 'failed';
+    const target = createWorkflowRunRecentSummaryFixture({
+        runId: 'decision-run', state: hold ? 'running' : 'failed',
+        attentionRequired: hold || failureUnseen, failureUnseen, invocationAttentionRequired: hold,
     });
-    const latest = scenario === 'earlier failure'
-        ? createWorkflowRunRecentSummaryFixture({ runId: 'newer-run', state: 'running' })
-        : attention;
+    const latest = newer ? createWorkflowRunRecentSummaryFixture({
+        runId: 'newer-run', state: newer, failureUnseen: newer === 'failed', attentionRequired: newer === 'failed',
+    }) : target;
     const timestamp = '2026-09-08T10:00:00.000Z';
     home.answer(serverId, route, { body: { summaries: [{
         sourceArtifactId: definitionId,
         lastRun: { ...latest, createdAt: timestamp, startedAt: timestamp, finishedAt: latest.state === 'failed' ? timestamp : null },
-        recent: scenario === 'earlier failure' ? [latest, attention] : [latest],
-        needsYouCount: 1, needsYouRunId: attention.runId,
+        recent: newer ? [latest, target] : [latest],
+        needsYouCount: hold ? 1 : 0, needsYouRunId: hold ? target.runId : null,
     }], remainingSourceArtifactIds: [] } });
     const { useHomeWidgetWorkflowSubjects } = await import('@/activity/adapters/ios/widgets/useHomeWidgetWorkflowSubjects');
     const id = activityItemInstanceKey(lifetime.scope, JSON.stringify(['workflow', 'definition', definitionId]));
@@ -167,10 +172,11 @@ it.each(['latest failure', 'earlier failure', 'hold'] as const)('projects the pi
     const hook = await renderHook(() => useHomeWidgetWorkflowSubjects(lifetime, 'include_preview', pinned));
     await waitForHomeGovernance(() => expect(hook.getCurrent()[0]?.state).toBe('ok'));
     expect(hook.getCurrent()[0]).toMatchObject({
-        needsYou: { since: 0 },
-        data: { status: failed ? 'failed' : 'waiting' },
-        workflowDecision: { kind: failed ? 'failure' : 'hold', runId: attention.runId },
+        data: { status: hold ? 'waiting' : failureUnseen ? 'failed' : 'ok' },
+        openRoute: createWorkflowRunRoute(target.runId, serverId),
+        workflowDecision: { kind: hold ? 'hold' : 'failure', runId: target.runId },
     });
+    expect(hook.getCurrent()[0].needsYou).toEqual(hold ? { since: 0 } : undefined);
 });
 
 it('shows and clears pushed observation backoff in trigger History without rereading its Runs', async () => {

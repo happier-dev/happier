@@ -1,6 +1,7 @@
 import { isValidElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkflowDefinitionListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { createWorkflowAutomationLastRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -78,6 +79,21 @@ it('keeps the standalone trigger clause when its Library row is Off', () => {
   expect(state).toMatchObject({ state: 'off', triggerLine: row!.triggerSummary });
   expect(state.triggerLine).toContain('workflows.triggers.link.beforeAction');
   expect(state.triggerLine).not.toContain('workflows.triggers.row.off');
+});
+
+it.each([
+  { what: 'an unseen failure', run: { state: 'failed', failureUnseen: true, attentionRequired: true }, cell: 'failed', needsYou: false },
+  { what: 'a waiting question', run: { state: 'waiting_for_review', invocationAttentionRequired: true, attentionRequired: true },
+    cell: 'needsYou', needsYou: true },
+] as const)('shows $what of a standalone trigger in its strip', ({ run, cell, needsYou }) => {
+  const accountTrigger = WorkflowTriggerSetV1Schema.parse({ automationId: 'standalone', revision: 1, enabled: true, health: 'available',
+    triggers: [{ ...schedule, id: 'hourly', revision: 1, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null, nextRunAt: null }] });
+  const lastRun = createWorkflowAutomationLastRunSummaryFixture({ id: 'last-run', ...run });
+  const [row] = projectWorkflowLibraryRecords({ definitions: { library: [], sharedWithYou: [] }, accountTriggers: [accountTrigger],
+    summaries: null, automationSummaries: new Map([['standalone', { automationId: accountTrigger.automationId, lastRun }]]) });
+  const facts = readWorkflowLibraryRowFacts(row!);
+  expect(facts.strip?.cells.at(-1)).toEqual({ kind: cell, runId: 'last-run' });
+  expect(facts).toMatchObject({ state: needsYou ? 'needsYou' : null, needsYouRunId: needsYou ? 'last-run' : null });
 });
 
 it('keeps the complete missed trigger text and hides trigger copy while queued', () => {

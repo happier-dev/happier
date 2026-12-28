@@ -287,7 +287,7 @@ describe("workflow Run live state", () => {
         expect.soft(deniedPage.heldProgressByRunId).toEqual({});
     });
 
-    it("keeps Needs-you membership actionable and consistent across list, detail, wait and definition summaries", async () => {
+    it("keeps per-Run attention and ranks only actionable holds in definition summaries", async () => {
         const seeded = await seed();
         const sourceArtifactId = randomUUID();
         const cases = [
@@ -303,6 +303,8 @@ describe("workflow Run live state", () => {
             { state: "succeeded", lifecycle: "completed", attention: false },
         ] as const;
         const expectedAttentionIds = new Set<string>();
+        const expectedHoldIds: string[] = [];
+        let failedRunId: string | undefined;
         for (const [position, scenario] of cases.entries()) {
             const { input } = await admit(seeded, sourceArtifactId);
             await db.automationRun.update({ where: { id: input.runId }, data: {
@@ -313,6 +315,8 @@ describe("workflow Run live state", () => {
                 lifecycle: scenario.lifecycle, contentEnvelope: "unopened-private-progress",
             } });
             if (scenario.attention) expectedAttentionIds.add(input.runId);
+            if (scenario.attention && scenario.state !== "failed") expectedHoldIds.push(input.runId);
+            if (scenario.state === "failed") failedRunId = input.runId;
             const direct = await service.getWorkflowRun({ accountId: seeded.accountId, runId: input.runId });
             expect(direct.run.attentionRequired, JSON.stringify(scenario)).toBe(scenario.attention);
             expect(direct.run.heldCount).toBe(scenario.state !== "cancelled" && scenario.lifecycle === "waiting_for_review" ? 1 : 0);
@@ -325,9 +329,13 @@ describe("workflow Run live state", () => {
             attention: "required", pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
         expect(new Set(attention.runs.map(run => run.id))).toEqual(expectedAttentionIds);
         const summaries = await service.summarizeWorkflowRuns({ accountId: seeded.accountId, sourceArtifactIds: [sourceArtifactId],
-            recent: 1, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
-        expect(summaries.summaries[0]).toMatchObject({ needsYouCount: expectedAttentionIds.size,
-            needsYouRunId: attention.runs[0].id });
+            recent: 2, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES });
+        expect(summaries.summaries[0]).toMatchObject({
+            needsYouCount: expectedHoldIds.length,
+            needsYouRunId: expectedHoldIds.at(-1),
+            recent: [expect.objectContaining({ state: "succeeded" }),
+                expect.objectContaining({ runId: failedRunId, failureUnseen: true, invocationAttentionRequired: false })],
+        });
     });
 
     it("excludes unacknowledged origin delivery from attention and wait", async () => {

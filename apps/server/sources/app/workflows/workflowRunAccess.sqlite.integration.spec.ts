@@ -651,7 +651,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             .toMatchObject({ state: 'failed', failureUnseen: false, attentionRequired: false, attentionSeenFailureAt: null });
         const sourceSummary = (accountId: string) => summarizeWorkflowRuns({ accountId,
             sourceArtifactIds: [f.artifact.id], recent: 3, pageByteLimit: 1_000_000 });
-        expect((await sourceSummary(f.owner.id)).summaries[0]).toMatchObject({ needsYouCount: 1, needsYouRunId: f.runId,
+        expect((await sourceSummary(f.owner.id)).summaries[0]).toMatchObject({ needsYouCount: 0, needsYouRunId: null,
             recent: [{ runId: f.runId, state: 'failed', failureUnseen: true, invocationAttentionRequired: false, attentionRequired: true }] });
         expect((await sourceSummary(f.viewer.id)).summaries[0]).toMatchObject({ needsYouCount: 0,
             recent: [{ runId: f.runId, state: 'failed', failureUnseen: false, invocationAttentionRequired: false, attentionRequired: false }] });

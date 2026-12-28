@@ -77,6 +77,7 @@ describe('projectWorkflowRunStrip', () => {
             needsYouCount: invocationAttentionRequired ? 1 : 0, needsYouRunId: invocationAttentionRequired ? 'run-1' : null,
         });
         expect(project(true, false).cells.at(-1)?.kind).toBe('failed');
+        expect(project(true, false).accessibilityLabel).toBe('Last 1 runs: 1 failed');
         expect(project(false, false).cells.at(-1)?.kind).toBe('ok');
         expect(project(false, false).accessibilityLabel).toBe('Last 1 runs: 1 failed');
         expect(project(false, true).cells.at(-1)?.kind).toBe('needsYou');

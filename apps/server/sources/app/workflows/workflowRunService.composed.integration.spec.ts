@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
 import Fastify from "fastify";
+import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import type { Socket } from 'socket.io';
 import type { ClientConnection, UpdatePayload } from '@/app/events/eventRouter';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
@@ -287,7 +288,7 @@ describe("workflowRunService (integration)", () => {
             onSqliteStatementAttempt: sql => captureSqliteStatement?.(sql),
             // Shared-DB QA installs the real query extension, which must preserve
             // provider-native SQL objects through its argument cloning.
-            env: { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: "workflow-storage-integration" } });
+            env: { HAPPIER_STACK_SHARED_DB_SOURCE_STACK: "workflow-storage-integration", HAPPIER_SQL_TELEMETRY: "1" } });
         await getOrCreateServerIdentityId();
     }, 120_000);
     afterAll(async () => { await harness.close(); });
@@ -1872,6 +1873,44 @@ describe("workflowRunService (integration)", () => {
         }
     });
 
+    it("reads two and twenty populated Workflow summaries with the same SQLite statement count", async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const sourceIds = Array.from({ length: 20 }, () => randomUUID());
+        const now = new Date();
+        const runs = sourceIds.map(sourceArtifactId => ({ id: randomUUID(), accountId, linkedAccountId: accountId, sourceArtifactId,
+            originKind: "direct", causeKind: null, state: "failed", workflowCustodyState: "pending",
+            workflowAcceptedSnapshotEnvelope: "unopened private content", scheduledAt: now, dueAt: now }));
+        const { app, headers } = await createReviewStorageApp(accountId);
+        const readSummaries = (size: number) => app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage", headers,
+            payload: { operation: "summaries", request: { sourceArtifactIds: sourceIds.slice(0, size), recent: 1 },
+                pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } });
+        const counts: number[] = [];
+        try {
+            await db.artifact.createMany({ data: sourceIds.map(id => ({ id, accountId,
+                header: new Uint8Array(), body: new Uint8Array(), dataEncryptionKey: new Uint8Array() })) });
+            await db.automationRun.createMany({ data: runs });
+            // Initialize the SQLite read connection before comparing request cost.
+            const warmup = await readSummaries(2);
+            expect(warmup.statusCode, warmup.body).toBe(200);
+            for (const size of [2, 20]) {
+                const { result: response, summary } = await captureSqlTelemetry(() => readSummaries(size));
+                counts.push(summary?.sqlCount ?? 0);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(WorkflowRunSummariesResultV1Schema.parse(response.json())).toMatchObject({
+                    summaries: runs.slice(0, size).map(run => ({ sourceArtifactId: run.sourceArtifactId,
+                        needsYouCount: 0, needsYouRunId: null, recent: [{ runId: run.id, failureUnseen: true }] })),
+                    remainingSourceArtifactIds: [],
+                });
+            }
+            console.info("Workflow source summaries SQLite statements", { twoSources: counts[0], twentySources: counts[1] });
+            expect(counts[0]).toBeGreaterThan(0);
+            expect(counts[1]).toBe(counts[0]);
+        } finally {
+            await db.artifact.deleteMany({ where: { accountId } });
+            await app.close();
+        }
+    });
+
     it("serves byte-paged latest Automation statuses without opening private Workflow content", async () => {
         const seeded = await seedPendingAdmission();
         const automations = await Promise.all(["First", "Second", "Empty"].map(name => db.automation.create({
@@ -1953,9 +1992,12 @@ describe("workflowRunService (integration)", () => {
             expect(parsedCombined.automationSummaries).toEqual(result.automationSummaries);
             expect(parsedCombined.summaries).toMatchObject([{
                 sourceArtifactId: artifact.id,
-                needsYouCount: 1,
-                needsYouRunId: latestId,
-                recent: expect.arrayContaining([expect.objectContaining({ runId: latestId }), expect.objectContaining({ runId: succeededId })]),
+                needsYouCount: 0,
+                needsYouRunId: null,
+                recent: expect.arrayContaining([
+                    expect.objectContaining({ runId: latestId, failureUnseen: true, invocationAttentionRequired: false }),
+                    expect.objectContaining({ runId: succeededId }),
+                ]),
             }]);
             const combinedHalfLimit = measureExternalActionResultResponseEnvelopeUtf8BytesV1({
                 summaries: parsedCombined.summaries,

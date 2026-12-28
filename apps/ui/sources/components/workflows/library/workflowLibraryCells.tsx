@@ -84,7 +84,7 @@ export type WorkflowLibraryRowFacts = Readonly<{
   /** The authored step labels for the static Sentence view. */
   steps: readonly string[];
   lastRunAt: number | null;
-  /** Null where no run history is read for the row (Account workflows report only their last run). */
+  /** Null where no Run is known for the row. Account workflows report only their last Run. */
   strip: WorkflowRunStrip | null;
   state: WorkflowLibraryRowState;
   needsYouRunId: string | null;
@@ -115,9 +115,7 @@ export function readWorkflowLibraryRowFacts(
     const inline = row.accountTrigger.context?.inlineDefinition;
     const lastRun = row.lastRunSummary?.lastRun ?? null;
     const reviewRequired = isAccountWorkflowReviewRequired(row);
-    const lastRunNeedsYou =
-      lastRun?.attentionRequired === true ||
-      lastRun?.invocationAttentionRequired === true;
+    const lastRunNeedsYou = lastRun?.invocationAttentionRequired === true;
     const needsYou =
       reviewRequired || lastRunNeedsYou || startsOlderWorkflowVersion(row.accountTrigger);
     return {
@@ -129,7 +127,11 @@ export function readWorkflowLibraryRowFacts(
         ? workflowDefinitionPreviewStepsV1(inline.blocks)
         : EMPTY_STEPS,
       lastRunAt: readStartedAt(lastRun?.startedAt),
-      strip: null,
+      strip: lastRun === null ? null : projectWorkflowRunStrip({
+        recent: [{ ...lastRun, runId: lastRun.id }],
+        needsYouCount: lastRunNeedsYou ? 1 : 0,
+        needsYouRunId: lastRunNeedsYou ? lastRun.id : null,
+      }),
       state: isWorkflowTriggerSourceGone(row.accountTrigger)
         ? 'unavailable'
         : needsYou

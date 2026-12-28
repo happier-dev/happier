@@ -29,19 +29,16 @@ export function useHomeWidgetWorkflowSubjects(
     return React.useMemo(() => entries.map(({ definition, id }): HomeWidgetSubject => {
         const summary = summaries?.get(definition.definitionId);
         const lastRun = summary?.lastRun;
-        const needsYou = Boolean(summary?.needsYouCount);
         const attentionRunId = summary?.needsYouCount === 1 ? summary.needsYouRunId : null;
-        const attentionRun = lastRun?.runId === attentionRunId ? lastRun
-            : summary?.recent.find(run => run.runId === attentionRunId);
-        const attentionFailure = attentionRun?.state === 'failed' && !attentionRun.invocationAttentionRequired
-            ? attentionRun : undefined;
-        const statusRun = attentionFailure ?? lastRun;
+        const needsYou = Boolean(summary?.needsYouCount);
+        const failedRun = needsYou ? undefined : summary?.recent.find(run => run.failureUnseen)
+            ?? (lastRun?.state === 'failed' ? lastRun : undefined);
+        const statusRun = failedRun ?? lastRun;
         const facts = statusRun && resolveWorkStatusTone({ kind: 'workflow_run', facts: readWorkflowRunWorkStatusFacts(statusRun) });
         const nowFact = lastRun ? Date.parse(lastRun.finishedAt ?? lastRun.startedAt) : undefined;
         const recency = Math.max(definition.updatedAt ?? 0, nowFact ?? 0);
-        const heldRun = attentionFailure ? null : attentionRunId;
-        const failedRun = attentionFailure?.runId ?? (!needsYou && lastRun?.state === 'failed' ? lastRun.runId : null);
-        const exactRun = heldRun ?? failedRun;
+        const heldRun = needsYou ? attentionRunId : null;
+        const exactRun = heldRun ?? failedRun?.runId;
         return {
             kind: 'workflow', id, glyph: 'arrow.triangle.branch', recency, privacy, source: '',
             title: projectHomeWidgetWorkflowTitle(privacy, definition.metadata?.title, t('workflows.title')),
@@ -56,7 +53,7 @@ export function useHomeWidgetWorkflowSubjects(
             }),
             ...(needsYou && { needsYou: { since: 0 } }),
             data: {
-                template: 'status', status: needsYou && !attentionFailure ? 'waiting' : facts ? projectHomeWidgetRowState(facts) : 'unknown',
+                template: 'status', status: needsYou ? 'waiting' : facts ? projectHomeWidgetRowState(facts) : 'unknown',
                 detail: facts?.word ?? '', since: nowFact ?? 0,
             },
         };
