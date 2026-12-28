@@ -122,6 +122,11 @@ const REJECTION_NOTICE_V1: Readonly<Record<
     'plugins.triage.surface.session.rejected.orchestration',
     'Orchestrate this needs a new session, your prompt and the attached issue.',
   ),
+  orchestrationRequiresComputer: notice(
+    'warning',
+    'plugins.triage.surface.session.rejected.orchestrationRequiresComputer',
+    'Choose a computer to orchestrate or start a session without the panel.',
+  ),
 });
 
 function settledNotice(

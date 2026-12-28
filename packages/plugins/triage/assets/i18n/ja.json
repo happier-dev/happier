@@ -192,6 +192,7 @@
   "plugins.triage.surface.orchestrate.start": "オーケストレーションを開始",
   "plugins.triage.surface.orchestrate.resume": "オーケストレーションを再開",
   "plugins.triage.surface.session.rejected.orchestration": "オーケストレーションには新しいセッション、指示、添付されたIssueが必要です。",
+  "plugins.triage.surface.session.rejected.orchestrationRequiresComputer": "オーケストレーションにはコンピューターを選ぶか、パネルなしでセッションを開始してください。",
   "plugins.triage.surface.detail.agent.needsYou": "{agent} が対応を待っています",
   "plugins.triage.surface.detail.fixPr.from": "リンクされた修正から: {title}",
   "plugins.triage.surface.detail.finding.severity.blocker": "ブロッカー",

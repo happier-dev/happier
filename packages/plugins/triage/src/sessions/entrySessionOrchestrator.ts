@@ -49,6 +49,10 @@ export type {
 } from './entrySessionDelivery.js';
 
 type SessionSpawnInput = PluginActionInputById['session.spawn_new'];
+type HomeSessionSpawnRequestV1 = Omit<
+    Extract<SessionSpawnInput, { sessionPlacement: { kind: 'home' } }>,
+    'creationKey' | 'initialInput' | 'title'
+>;
 
 /**
  * The generic spawn members a Triage start may choose, and no others.
@@ -77,7 +81,11 @@ const PROHIBITED_SPAWN_MEMBERS = [
 
 export type TriageSessionSpawnRequestV1 = Extract<
     TriageStartEntrySessionInputV1['destination'], { kind: 'new' }
->['spawn'];
+>['spawn'] | HomeSessionSpawnRequestV1;
+
+function isHomeSpawn(spawn: TriageSessionSpawnRequestV1): spawn is HomeSessionSpawnRequestV1 {
+    return 'sessionPlacement' in spawn && spawn.sessionPlacement?.kind === 'home';
+}
 
 /**
  * Strips the prohibited members even when a caller carried them in an
@@ -85,10 +93,10 @@ export type TriageSessionSpawnRequestV1 = Extract<
  * input planner or seed a second workspace; this makes the running code say it
  * too.
  */
-function withoutProhibitedSpawnMembers(
-    spawn: TriageSessionSpawnRequestV1,
-): Record<string, unknown> {
-    const candidate: Record<string, unknown> = { ...spawn };
+function withoutProhibitedSpawnMembers<T extends TriageSessionSpawnRequestV1>(
+    spawn: T,
+): Omit<T, (typeof PROHIBITED_SPAWN_MEMBERS)[number]> {
+    const candidate: T & Partial<Record<(typeof PROHIBITED_SPAWN_MEMBERS)[number], unknown>> = { ...spawn };
     for (const member of PROHIBITED_SPAWN_MEMBERS) delete candidate[member];
     return candidate;
 }
@@ -474,8 +482,9 @@ export async function resumeEntrySessionStart(
     const pending = input.pending;
     const delivery = input.delivery;
     if (pending.type === 'creationPending') {
-        if (input.orchestrate === true && !hasOrchestrationEntryInput(input.entryRef, delivery)) {
-            return { type: 'rejected', reason: 'orchestrationRequiresNewSessionWithEntryInput' };
+        if (input.orchestrate === true) {
+            const reason = orchestrationRejection(pending.spawn, input.entryRef, delivery);
+            if (reason !== null) return { type: 'rejected', reason };
         }
         return completeEntrySessionDestination(deps, {
             entryRef: input.entryRef,
@@ -541,9 +550,11 @@ function rejectionFor(
     request: TriageSessionStartRequestV1,
 ): TriageEntrySessionRejectionReasonV1 | null {
     const destination = request.destination;
-    if (request.orchestrate === true && (destination.kind !== 'new'
-        || !hasOrchestrationEntryInput(request.entryRef, request.delivery))) {
-        return 'orchestrationRequiresNewSessionWithEntryInput';
+    if (request.orchestrate === true) {
+        const reason = orchestrationRejection(
+            destination.kind === 'new' ? destination.spawn : undefined, request.entryRef, request.delivery,
+        );
+        if (reason !== null) return reason;
     }
     if (destination.kind === 'existing') {
         if (request.workspaceMode === 'reference_only') return null;
@@ -566,12 +577,15 @@ function rejectionFor(
     return null;
 }
 
-function hasOrchestrationEntryInput(
+function orchestrationRejection(
+    spawn: TriageSessionSpawnRequestV1 | undefined,
     entryRef: TriageEntryRefV1 | undefined,
     delivery: TriageEntrySessionDeliveryRequestV1 | undefined,
-): boolean {
-    return entryRef !== undefined && delivery !== undefined && Boolean(delivery.text?.trim())
-        && delivery.attachments.some((attachment) => sameTriageEntryReference(entryRef, attachment.entryRef));
+): TriageEntrySessionRejectionReasonV1 | null {
+    if (spawn !== undefined && isHomeSpawn(spawn)) return 'orchestrationRequiresComputer';
+    return spawn !== undefined && entryRef !== undefined && delivery !== undefined && Boolean(delivery.text?.trim())
+        && delivery.attachments.some((attachment) => sameTriageEntryReference(entryRef, attachment.entryRef))
+        ? null : 'orchestrationRequiresNewSessionWithEntryInput';
 }
 
 /** The single spawn selection for initial creation and same-key creation retries. */
@@ -584,14 +598,16 @@ function entrySpawnSelection(
 ): SessionSpawnInput {
     const title = triageEntrySessionTitle(delivery !== undefined && delivery.attachments.length > 1
         ? delivery.attachments.map(attachment => attachment.display) : [display]);
+    const titleChoice = title === undefined ? {} : { title };
+    if (isHomeSpawn(spawn)) return { ...withoutProhibitedSpawnMembers(spawn), ...titleChoice };
     // The retained carrier is a New Session recipe, not an Action operand.
     // Materialization supplies the real path before canonical admission and
     // the Session owner's Section projection run for both create and rejoin.
     const selection = projectSessionSpawnNewActionInputV2(SessionServerStartSpawnDraftV1Schema.parse({
         ...withoutProhibitedSpawnMembers(spawn), directory: typeof directory === 'string' ? { kind: 'path', path: directory } : directory,
-        ...(title === undefined ? {} : { title }),
+        ...titleChoice,
     }));
-    if (orchestrate !== true) return selection;
+    if (orchestrate !== true || !('executionTarget' in selection)) return selection;
     return {
         ...selection,
         roleId: 'orchestrator',

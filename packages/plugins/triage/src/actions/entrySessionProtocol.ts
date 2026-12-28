@@ -758,6 +758,7 @@ const startEntrySessionResult = defineProtocolUnion([
             defineProtocolLiteral('pullRequestWorkspaceEntryMismatch'),
             defineProtocolLiteral('repositoryModeRequiresSelectedProject'),
             defineProtocolLiteral('orchestrationRequiresNewSessionWithEntryInput'),
+            defineProtocolLiteral('orchestrationRequiresComputer'),
         ]),
     }, { policy: 'closed' }),
 ]);

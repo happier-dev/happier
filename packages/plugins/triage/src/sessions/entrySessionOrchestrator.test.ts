@@ -280,6 +280,35 @@ describe('startEntrySession', () => {
         expect((await fixture.collections.sessionLinks.get(linkTag))?.value.entryRef).toEqual(entryRef);
     });
 
+    it('refuses Home orchestration before preparing the pull request workspace', async () => {
+        const fixture = createTestkitCorpusCollections();
+        const invoker = createTestkitActionInvoker();
+        const source = createTestkitPrepareReviewWorkspace({ results: [PREPARED_RESULT] });
+        const entryRef = REVIEW_WORKSPACE.request.entryRef;
+        const result = await startEntrySession(deps(fixture, invoker, source), {
+            entryRef, display: TESTKIT_LINK_DISPLAY, workspaceMode: 'pull_request', orchestrate: true,
+            delivery: TESTKIT_DELIVERY_REQUEST,
+            destination: {
+                kind: 'new', creationKey: 'home-orchestration', materialization: REVIEW_WORKSPACE,
+                spawn: {
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.cursor', localId: 'cursor' } },
+                    sessionPlacement: { kind: 'home' },
+                    directory: { kind: 'managed' },
+                    configuration: {
+                        mode: { value: null, updatedAtMs: 0 },
+                        model: { value: null, updatedAtMs: 0 },
+                        permissionIntent: { value: null, updatedAtMs: 0 },
+                        options: {},
+                        providerEnvironment: { selection: { savedEnvironmentId: 'review-environment' } },
+                    },
+                },
+            },
+        });
+        expect(result).toEqual({ type: 'rejected', reason: 'orchestrationRequiresComputer' });
+        expect(source.calls).toEqual([]);
+        expect(invoker.calls).toEqual([]);
+    });
+
     it('rejoins pending orchestration with the same birth planning recipe before attaching the issue', async () => {
         const fixture = createTestkitCorpusCollections();
         const invoker = createTestkitActionInvoker({ spawn: [
