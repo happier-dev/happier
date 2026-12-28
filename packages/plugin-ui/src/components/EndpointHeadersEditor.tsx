@@ -49,13 +49,14 @@ export type EndpointHeadersEditorProps = Readonly<{
   showDivider?: boolean;
 }>;
 
-/** The header names one layer shows: the required ones, then what it inherits, then its own. */
+/** The header names one layer shows, including optional declarations with only a hint. */
 export function readEndpointHeaderNames(input: Readonly<{
   required?: readonly string[];
   inherited: EndpointHeaderMap;
   layer: EndpointHeaderMap | null;
+  hints?: EndpointHeaderMap;
 }>): string[] {
-  return [...new Set([...(input.required ?? []), ...Object.keys(input.inherited), ...Object.keys(input.layer ?? {})])];
+  return [...new Set([...(input.required ?? []), ...Object.keys(input.inherited), ...Object.keys(input.layer ?? {}), ...Object.keys(input.hints ?? {})])];
 }
 
 /**
@@ -65,9 +66,10 @@ export function readEndpointHeaderNames(input: Readonly<{
  * Values are never secrets: credentials belong in Saved Secrets, not in these maps.
  */
 export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactElement | null {
-  const { values, inherited, required, copy } = props;
-  const names = readEndpointHeaderNames({ required, inherited, layer: values });
-  const missing = names.filter((name) => (values?.[name] ?? inherited[name] ?? '') === '');
+  const { values, inherited, required, hints, copy } = props;
+  const names = readEndpointHeaderNames({ required, inherited, layer: values, hints });
+  const requiredNames = new Set(required);
+  const missing = [...requiredNames].filter((name) => (values?.[name] ?? inherited[name] ?? '') === '');
   const changedCount = Object.keys(values ?? {}).length;
   const [expanded, setExpanded] = useState(() => changedCount > 0 || missing.length > 0);
   const [invalidHeader, setInvalidHeader] = useState<string | null>(null);
@@ -111,14 +113,16 @@ export function EndpointHeadersEditor(props: EndpointHeadersEditorProps): ReactE
     >
       {names.map((name) => {
         const own = values?.[name];
-        const source = own !== undefined ? copy.set : inherited[name] !== undefined ? copy.inherited : copy.required;
-        const hint = props.hints?.[name];
+        const source = own !== undefined ? copy.set
+          : inherited[name] !== undefined ? copy.inherited
+            : requiredNames.has(name) ? copy.required : undefined;
+        const hint = hints?.[name];
         return (
           <Item
             key={name}
             testID={`${props.testID}.header.${name}.row`}
             title={name}
-            subtitle={hint ? `${source} · ${hint}` : source}
+            subtitle={source && hint ? `${source} · ${hint}` : source ?? hint}
             accessoryWraps
             accessoryOutsidePressable
             accessory={(

@@ -310,7 +310,7 @@ describe('BuiltInProviderAuthoringView', () => {
                     additionalCredentials: [{ slotId: 'upstreamKey', label: 'Upstream API key', required: true }] }}
                 endpointTemplates={[
                     { id: 'messages', protocol: 'anthropic', requiresEndpointOverride: true,
-                        publicHeaders: { 'x-collect-log': 'false' }, publicHeaderHints: { 'x-collect-log': 'False keeps logs off.' } },
+                        publicHeaders: { 'x-collect-log': 'false' }, publicHeaderHints: { 'x-collect-log': 'False keeps logs off.', 'x-cache': 'Enable response caching.' } },
                     { id: 'responses', protocol: 'openai-responses', requiresEndpointOverride: true },
                 ]}
                 endpointValues={{}}
@@ -332,6 +332,15 @@ describe('BuiltInProviderAuthoringView', () => {
             .toBe('The token can use every gateway in the account.');
         expect(items.find((item) => item.props.testID === 'settings-provider-authoring-additional-key:upstreamKey')?.props)
             .toMatchObject({ title: 'Upstream API key', subtitle: 'settingsProvidersCollection.companionKeyAfterConnect' });
+        const cache = screen.findAllByType(PublicTextField)
+            .find((row) => row.props.testID === 'settings-provider-authoring-endpoint-messages.header.x-cache');
+        expect(cache?.props.value).toBe('');
+        expect(screen.findAllByType(PublicItem)
+            .find((row) => row.props.testID === 'settings-provider-authoring-endpoint-messages.header.x-cache.row')?.props.subtitle)
+            .toBe('Enable response caching.');
+        expect(screen.findByTestId('settings-provider-authoring-endpoint-responses.headers.header')).toBeNull();
+        await act(async () => { cache?.props.onCommit('true'); });
+        expect(onHeaders).toHaveBeenLastCalledWith('messages', { 'x-collect-log': 'true', 'x-cache': 'true' });
         // The draft's own header shows as changed; typing the provider's value back drops the draft.
         const log = screen.findAllByType(PublicTextField)
             .find((row) => row.props.testID === 'settings-provider-authoring-endpoint-messages.header.x-collect-log');
