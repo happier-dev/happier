@@ -29,6 +29,12 @@ import { confirmServiceTerminalClosures, type ServiceTerminalClosure } from './t
 
 export type SessionRunningProgramStatus = 'running' | 'stopping' | 'exited_error' | 'stale';
 
+export type SessionRunningProgramPreview = Readonly<{
+    id: string;
+    label: string;
+    target: LocalServiceBrowserOpenTarget;
+}>;
+
 export type SessionRunningProgramItem = Readonly<{
     id: string;
     name: string;
@@ -46,8 +52,7 @@ export type SessionRunningProgramItem = Readonly<{
     ports?: readonly number[];
     /** HTTP/HTTPS preview URL; only present for HTTP listeners so Open preview is HTTP-only. */
     previewUrl?: string;
-    /** Optional canonical browser target for useServicesOpenInBrowser. */
-    browserOpenTarget?: LocalServiceBrowserOpenTarget;
+    previews?: readonly SessionRunningProgramPreview[];
     outputTerminal?: SessionTerminalViewTargetV1;
 }>;
 
@@ -71,7 +76,7 @@ export type SessionRunningProgramsPillProps = Readonly<{
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     /** Opens HTTP preview via the canonical useServicesOpenInBrowser owner. */
-    onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
+    onOpenPreview?: (program: SessionRunningProgramItem, target?: LocalServiceBrowserOpenTarget) => void | Promise<unknown>;
     onStop?: (program: SessionRunningProgramItem, terminalAlreadyWarned?: boolean) => void | Promise<unknown>;
     /** Restart is available for failed launches and running rows with a recorded command. */
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
@@ -226,9 +231,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     rowActions: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s4,
-        flexShrink: 0,
+        maxWidth: '100%',
     },
     actionDisabled: {
         opacity: 0.45,
@@ -314,7 +320,7 @@ type PopoverBodyProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     disconnected: boolean;
     lastSeenAt?: number | null;
-    onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
+    onOpenPreview?: SessionRunningProgramsPillProps['onOpenPreview'];
     onStop?: SessionRunningProgramsPillProps['onStop'];
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     onShowOutput?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
@@ -335,7 +341,9 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
     const runner = useLocalServiceActionRunner({ presentation: 'inline' });
     const isError = program.status === 'exited_error';
     const isStopping = program.status === 'stopping';
-    const hasHttpPreview = Boolean(program.previewUrl || program.browserOpenTarget);
+    const previews = program.previews ?? (program.previewUrl ? [null] : []);
+    const multiplePreviews = previews.length > 1;
+    const openPreviewLabel = t('localServices.runningPrograms.openPreview');
     const metaParts: string[] = [];
     const uptimeMs = program.uptimeStartedAt === undefined ? program.uptimeMs : Math.max(0, Date.now() - program.uptimeStartedAt);
     if (props.sessionTitle) metaParts.push(props.sessionTitle);
@@ -398,23 +406,27 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
                     </View>
 
                     <View style={styles.rowActions}>
-                        {!isError && hasHttpPreview && props.onOpenPreview ? (
+                        {!isError && props.onOpenPreview ? previews.map(preview => (
                             <RoundButton
-                                testID={`session-program-open-preview-${program.id}`}
+                                key={preview?.id ?? program.id}
+                                testID={`session-program-open-preview-${program.id}${multiplePreviews ? `-${preview?.id}` : ''}`}
                                 size="small"
                                 display="secondary"
-                                title={t('localServices.runningPrograms.openPreview')}
+                                title={multiplePreviews ? preview?.label : openPreviewLabel}
+                                accessibilityLabel={multiplePreviews ? `${openPreviewLabel} ${preview?.label}` : openPreviewLabel}
                                 disabled={actionsDisabled}
                                 leading={<Icon name="arrow-square-out" size={13} color={theme.colors.text.primary} />}
                                 onPress={() => {
                                     void runner.run({
                                         id: 'open',
                                         failureTitle: t('localServices.actions.failureTitle.open', { service: program.name }),
-                                        action: async () => props.onOpenPreview?.(program),
+                                        action: async () => preview
+                                            ? props.onOpenPreview?.(program, preview.target)
+                                            : props.onOpenPreview?.(program),
                                     });
                                 }}
                             />
-                        ) : null}
+                        )) : null}
 
                         {isError && program.outputTerminal && props.onShowOutput ? (
                             <RoundButton

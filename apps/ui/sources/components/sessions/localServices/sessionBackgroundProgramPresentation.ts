@@ -4,7 +4,7 @@ import type { LocalServiceBackgroundProgram } from '@/sync/domains/local/service
 import { inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
 
 import { isLocalServiceSupervisorControlled } from './localServiceEntryActions';
-import type { SessionRunningProgramItem } from './SessionRunningProgramsPill';
+import type { SessionRunningProgramItem, SessionRunningProgramPreview } from './SessionRunningProgramsPill';
 
 export function readBackgroundProgramRestartTarget(program: SessionBackgroundProgramV1) {
     const { sessionId, terminalId, restartTerminalKey } = program;
@@ -30,12 +30,22 @@ export function toBackgroundProgramItem(program: LocalServiceBackgroundProgram):
     };
 }
 
-/** `rows` folds each program into one; `byRowId` keeps every port's row, and only its `lead` carries Restart and Stop. */
+export function readProgramPreview(row: ServiceRow): SessionRunningProgramPreview | undefined {
+    if (row.primaryAction?.kind !== 'open') return undefined;
+    return { id: row.id, label: row.portLabel ?? row.title, target: row.primaryAction.openTarget };
+}
+
+/** `rows` folds each program into one. Every matched row shares its program's previews and lifecycle lead. */
 export function projectBackgroundProgramOccurrences(
     programs: readonly LocalServiceBackgroundProgram[],
     rows: readonly ServiceRow[],
 ) {
-    const byRowId = new Map<string, { program: LocalServiceBackgroundProgram; supervised: boolean; lead: boolean }>();
+    const byRowId = new Map<string, {
+        program: LocalServiceBackgroundProgram;
+        supervised: boolean;
+        lead: boolean;
+        previews: readonly SessionRunningProgramPreview[];
+    }>();
     if (programs.length === 0) return { rows, byRowId, unmatched: programs };
     const byInventoryId = new Map<string, LocalServiceBackgroundProgram>();
     for (const program of programs) {
@@ -45,7 +55,7 @@ export function projectBackgroundProgramOccurrences(
     }
 
     const programsByRowId = new Map<string, LocalServiceBackgroundProgram>();
-    const representatives = new Map<string, { row: ServiceRow; supervised: boolean }>();
+    const representatives = new Map<string, { row: ServiceRow; supervised: boolean; previews: SessionRunningProgramPreview[] }>();
     for (const row of rows) {
         if (row.internal) continue;
         const inventoryId = inventoryIdFromTarget(row.target);
@@ -54,15 +64,16 @@ export function projectBackgroundProgramOccurrences(
         programsByRowId.set(row.id, program);
         const existing = representatives.get(program.id);
         const supervised = isLocalServiceSupervisorControlled(row.target);
-        const selected = !existing || (supervised && !existing.supervised) ? { row, supervised } : existing;
-        const alternate = selected === existing ? row : existing?.row;
-        const open = selected.row.primaryAction?.kind === 'open' ? selected.row.primaryAction : alternate?.primaryAction;
-        representatives.set(program.id, open?.kind === 'open' && open !== selected.row.primaryAction
-            ? { ...selected, row: { ...selected.row, primaryAction: open } } : selected);
+        const previews = existing?.previews ?? [];
+        const preview = readProgramPreview(row);
+        if (preview) previews.push(preview);
+        if (!existing || (supervised && !existing.supervised)) {
+            representatives.set(program.id, { row, supervised, previews });
+        }
     }
     for (const [rowId, program] of programsByRowId) {
-        const { row, supervised } = representatives.get(program.id)!;
-        byRowId.set(rowId, { program, supervised, lead: row.id === rowId });
+        const { row, supervised, previews } = representatives.get(program.id)!;
+        byRowId.set(rowId, { program, supervised, lead: row.id === rowId, previews });
     }
     const unmatched = programs.filter(program => !representatives.has(program.id));
     const visibleRows = rows.flatMap(row => {

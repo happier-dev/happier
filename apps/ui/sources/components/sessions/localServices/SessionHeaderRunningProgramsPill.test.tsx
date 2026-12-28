@@ -608,7 +608,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         });
     });
 
-    it('opens the listening program before scheme detection and stops the exact Session program', async () => {
+    it('opens either port of one Program before scheme detection and stops the exact Session program', async () => {
         const inventoryId = 'listener-1';
         const backgroundId = 'bg:sess-1:term-1:7711';
         const target = launchTargetFixture({ id: `inventory:${inventoryId}`, title: 'HTTP worker', source: 'inventory_entry', actions: ['open'],
@@ -617,20 +617,16 @@ describe('SessionHeaderRunningProgramsPill', () => {
             sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener-2' } });
         const otherTarget = launchTargetFixture({ id: 'inventory:listener-3', title: 'Admin server', source: 'inventory_entry', actions: ['open'],
             sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'listener-3' } });
-        buildRowsMock.mockReturnValue([{
-            id: otherTarget.id, scope: 'thisSession', title: 'Admin server', status: 'running', scheme: null,
-            portLabel: ':7070', host: null, workspaceLabel: '/repo', processLabel: null, reasonCode: null,
-            sourceLabel: 'localServices.source.detected', primaryAction: { kind: 'open', openTarget: otherTarget }, target: otherTarget, internal: false,
-        }, {
-            id: target.id, scope: 'thisSession', title: 'HTTP worker', status: 'running', scheme: null,
-            portLabel: ':8080', host: null, workspaceLabel: '/repo', processLabel: null, reasonCode: null,
-            sourceLabel: 'localServices.source.detected', primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
-        }, {
-            id: secondaryTarget.id, scope: 'thisSession', title: 'HTTP worker auxiliary listener', status: 'running', scheme: null,
-            portLabel: ':9090', host: null, workspaceLabel: '/repo', processLabel: null, reasonCode: null,
-            sourceLabel: 'localServices.source.detected', primaryAction: null, target: secondaryTarget, internal: false,
-        }]);
-        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports: [8080, 9090] });
+        const { buildLocalServiceRows } = await vi.importActual<typeof import('@/sync/domains/local/services/serviceRow')>(
+            '@/sync/domains/local/services/serviceRow',
+        );
+        const launchTargets = ([[otherTarget, 7070], [target, 8080], [secondaryTarget, 9090]] as const).map(([entry, port]) => ({
+            ...entry, sessionId: 'sess-1', subtitle: `127.0.0.1:${port}`, actions: ['register_preview'] as const,
+        }));
+        buildRowsMock.mockReturnValue(buildLocalServiceRows({
+            inventoryRows: [], launchTargets, sessionId: 'sess-1', scope: 'workspace',
+        }));
+        sessionSummaryMock.mockReturnValue({ runningCount: 3, ports: [7070, 8080, 9090] });
         backgroundPrograms = [{ id: backgroundId, sessionId: 'sess-1', terminalId: 'term-1', restartTerminalKey: 'web',
             workspacePath: '/repo', pid: 7711, command: 'node server.js', label: 'node', status: 'running',
             ports: [{ port: 8080, inventoryId, address: '127.0.0.1', addressLabel: ':8080', protocol: 'tcp' },
@@ -645,22 +641,27 @@ describe('SessionHeaderRunningProgramsPill', () => {
         />);
 
         expect(screen.findByTestId('session-running-programs-pill')?.props.accessibilityLabel)
-            .toBe(t('localServices.runningPrograms.runningWithPortsA11y', { count: 2, ports: ':8080 :9090' }));
+            .toBe(t('localServices.runningPrograms.runningWithPortsA11y', { count: 3, ports: ':7070 :8080 :9090' }));
         await screen.pressByTestIdAsync('session-running-programs-pill');
         expect(screen.getTextContent()).toContain('HTTP worker');
         expect(screen.getTextContent()).toContain('Admin server');
         expect(screen.getTextContent()).toContain('Raw worker');
         expect(screen.getTextContent()).not.toContain('HTTP worker auxiliary listener');
+        openInBrowserMock.mockResolvedValue({ status: 'succeeded' });
         await screen.pressByTestIdAsync(`session-program-open-preview-${otherTarget.id}`);
-        expect(openInBrowserMock).toHaveBeenCalledWith(otherTarget);
-        await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}`);
-        expect(openInBrowserMock).toHaveBeenCalledWith(target);
+        expect(openInBrowserMock).toHaveBeenLastCalledWith(launchTargets[0]);
+        openInBrowserMock.mockResolvedValueOnce({ status: 'denied', reasonCode: 'preview_unavailable' });
+        await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}-${target.id}`);
+        expect(openInBrowserMock).toHaveBeenLastCalledWith(launchTargets[1]);
+        await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}-${secondaryTarget.id}`);
+        expect(openInBrowserMock).toHaveBeenLastCalledWith(launchTargets[2]);
+        expect(screen.findByTestId(`session-program-stop-${secondaryTarget.id}`)).toBeNull();
         await screen.pressByTestIdAsync(`session-program-restart-${target.id}`);
         expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'term-1', terminalKey: 'web', sessionId: 'sess-1' });
         expect(screen.findByTestId('session-program-restart-bg:raw')).toBeNull();
         expect(screen.findByTestId('session-program-stop-bg:raw')).not.toBeNull();
         await screen.pressByTestIdAsync(`session-program-stop-${target.id}`);
-        expect(onTerminateDetectedServiceMock).toHaveBeenCalledWith({ kind: 'background_program', id: backgroundId, sessionId: 'sess-1' });
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledExactlyOnceWith({ kind: 'background_program', id: backgroundId, sessionId: 'sess-1' });
     });
 
     it('renders non-listening Session-owned background child processes alongside listening services and stops them cleanly', async () => {

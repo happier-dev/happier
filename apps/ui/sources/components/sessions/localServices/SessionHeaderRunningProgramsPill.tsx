@@ -7,18 +7,20 @@ import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/compon
 import { selectLocalServiceInventoryPresentationRows } from '@/sync/domains/local/services/inventory/store';
 import { useLocalServiceSessionProgramSummary } from '@/sync/domains/local/services/inventory/useLocalServiceSessionProgramSummary';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch/store';
+import type { LocalServiceBrowserOpenTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 import { buildLocalServiceRows, inventoryIdFromTarget, type ServiceRow } from '@/sync/domains/local/services/serviceRow';
 import { t } from '@/text';
 
 import {
     SessionRunningProgramsPill,
     type SessionRunningProgramItem,
+    type SessionRunningProgramPreview,
     type SessionRunningProgramStatus,
 } from './SessionRunningProgramsPill';
 import { isLocalServiceSupervisorControlled, resolveLocalServiceEntryActions } from './localServiceEntryActions';
 import { useLocalServiceEntryActions } from './useLocalServiceEntryActions';
 import { useLocalServiceLiveFeeds } from './useLocalServiceLiveFeeds';
-import { backgroundProgramStopTarget, projectBackgroundProgramOccurrences, readBackgroundProgramRestartTarget, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
+import { backgroundProgramStopTarget, projectBackgroundProgramOccurrences, readBackgroundProgramRestartTarget, readProgramPreview, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
 import { useServicesOpenInBrowser } from './useServicesOpenInBrowser';
 import { serviceTerminalCloseConfirmation } from './terminalCloseConfirmation';
 
@@ -72,11 +74,11 @@ function isStartableLauncherTarget(row: ServiceRow): boolean {
     return Array.isArray(row.target.actions) && row.target.actions.includes('start');
 }
 
-function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
+function toProgramItem(row: ServiceRow, previews?: readonly SessionRunningProgramPreview[]): SessionRunningProgramItem | null {
     const status = mapRowStatus(row.status);
     if (!status) return null;
     const pid = readRowPid(row);
-    const openTarget = row.primaryAction?.kind === 'open' ? row.primaryAction.openTarget : undefined;
+    const preview = previews === undefined ? readProgramPreview(row) : undefined;
     return {
         id: row.id,
         name: row.title,
@@ -84,7 +86,7 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
         ...(pid !== undefined ? { pid } : {}),
         status,
         ...(row.port !== undefined ? { ports: [row.port] } : {}),
-        ...(openTarget ? { browserOpenTarget: openTarget } : {}),
+        previews: previews ?? (preview ? [preview] : []),
         ...(row.target.terminalView ? { outputTerminal: row.target.terminalView } : {}),
     };
 }
@@ -187,9 +189,9 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         const occurrences = projectBackgroundProgramOccurrences(effectiveBackgroundPrograms, rows.filter(row => mapRowStatus(row.status)));
         const programs: SessionRunningProgramItem[] = [];
         for (const row of occurrences.rows) {
-            const item = toProgramItem(row);
-            if (!item) continue;
             const occurrence = occurrences.byRowId.get(row.id);
+            const item = toProgramItem(row, occurrence?.previews);
+            if (!item) continue;
             programs.push(occurrence
                 ? { ...item, ...toBackgroundProgramItem(occurrence.program), id: item.id, name: item.name, status: item.status }
                 : item);
@@ -224,10 +226,8 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         testID: 'session-header-running-programs',
     });
 
-    const handleOpenPreview = React.useCallback((program: SessionRunningProgramItem) => {
-        if (program.browserOpenTarget) {
-            return openServiceInBrowser(program.browserOpenTarget);
-        }
+    const handleOpenPreview = React.useCallback((_program: SessionRunningProgramItem, target?: LocalServiceBrowserOpenTarget) => {
+        if (target) return openServiceInBrowser(target);
     }, [openServiceInBrowser]);
 
     const { programs, stopActions } = React.useMemo(() => {
