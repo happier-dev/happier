@@ -189,6 +189,43 @@ describe('Cloud environment fields', () => {
         }
     });
 
+    it('follows a later Factory selection and preserves edits when the draft echoes them', async () => {
+        const environment = resolveAgentUiBehavior('droid').cloud?.environment;
+        if (environment?.selection.kind !== 'savedId') throw new Error('Factory Cloud selection is missing');
+        const fieldId = 'new-session-factory-cloud-workspace-id';
+        const computer = environment.selection.choices?.find(choice => choice.id === 'computer');
+        const onSelection = vi.fn();
+        const render = (savedId: string) => <AgentCloudEnvironmentFields environment={environment}
+            savedId={savedId} onSelection={onSelection} translate={key => key} />;
+        const screen = await renderScreen(render('environment:old-workspace'));
+        try {
+            expect(screen.findByTestId(fieldId)?.props.value).toBe('old-workspace');
+            await screen.update(render('computer:new-computer'));
+            expect(screen.findByTestId(fieldId)?.props.value).toBe('new-computer');
+            expect(screen.findByTestId(fieldId)?.props.accessibilityLabel).toBe(computer?.fieldLabelKey);
+
+            await React.act(async () => screen.changeTextByTestId(fieldId, ' '));
+            expect(onSelection).toHaveBeenLastCalledWith(undefined);
+            await screen.update(render(''));
+            expect(screen.findByTestId(fieldId)?.props.value).toBe(' ');
+            expect(screen.findByTestId(fieldId)?.props.accessibilityLabel).toBe(computer?.fieldLabelKey);
+
+            await React.act(async () => screen.changeTextByTestId(fieldId, ' next-computer '));
+            expect(onSelection).toHaveBeenLastCalledWith({ savedEnvironmentId: 'computer:next-computer' });
+            await screen.update(render('computer:next-computer'));
+            expect(screen.findByTestId(fieldId)?.props.value).toBe(' next-computer ');
+
+            await screen.pressByTestIdAsync('new-session-factory-cloud-target:environment');
+            expect(onSelection).toHaveBeenLastCalledWith(undefined);
+            await screen.update(render(''));
+            await React.act(async () => screen.changeTextByTestId(fieldId, 'next-workspace'));
+            expect(onSelection).toHaveBeenLastCalledWith({ savedEnvironmentId: 'environment:next-workspace' });
+        } finally {
+            await screen.unmount();
+            await standardCleanup();
+        }
+    });
+
     it('says in place when a typed value is not one the Cloud can use, and keeps the selection cleared', async () => {
         const behavior = resolveAgentUiBehavior('devin');
         const cloud = behavior.cloud;

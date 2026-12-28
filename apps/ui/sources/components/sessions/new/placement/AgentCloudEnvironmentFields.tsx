@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierChoiceField, HappierField } from '@happier-dev/plugin-ui/presentation';
 
 import { readAgentCloudOriginRepository, type AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ScmRemoteInfo } from '@happier-dev/protocol/scm/workingSnapshot';
 import {
     buildCloudEnvironmentSelection,
@@ -198,18 +199,34 @@ function DeclaredEnvironmentFields({ environment, savedId, object, defaults, onS
     const fieldTheme = usePluginUiTheme(theme);
     const selection = environment.selection;
     const choices = selection.kind === 'savedId' ? selection.choices : undefined;
-    const [choiceId, setChoiceId] = React.useState(() =>
-        choices?.find(choice => savedId.startsWith(choice.id + ':'))?.id ?? choices?.[0]?.id,
-    );
-    const [values, setValues] = React.useState(() => readCloudEnvironmentFields(environment, savedId, object));
+    const readModelDraft = () => ({
+        savedId,
+        object,
+        choiceId: choices?.find(choice => savedId.startsWith(choice.id + ':'))?.id ?? choices?.[0]?.id,
+        values: readCloudEnvironmentFields(environment, savedId, object),
+    });
+    const [draft, setDraft] = React.useState(readModelDraft);
+    const { choiceId, values } = draft;
     const choice = choices?.find(option => option.id === choiceId);
+    const buildSelection = (fields: typeof values) => buildCloudEnvironmentSelection(environment, fields, {
+        choiceId: choice?.id,
+        allowIncompleteDraft: environment.fields.some(field => field.defaultFromProviderIdentity !== undefined),
+    });
+    const sameFields = (left: typeof object, right: typeof object) =>
+        left === right || (left !== undefined && right !== undefined && sameStrictJsonValue(left, right));
+    if (draft.savedId !== savedId || !sameFields(draft.object, object)) {
+        const authored = buildSelection(values);
+        const authoredObject = selection.kind === 'object' ? authored?.[selection.key] : undefined;
+        const echoed = selection.kind === 'savedId'
+            ? (authored?.savedEnvironmentId ?? '') === savedId
+            : sameFields(typeof authoredObject === 'object' ? authoredObject : undefined, object);
+        // Keep the person's raw text and choice when the model reflects this editor's normalized selection.
+        setDraft(echoed ? { ...draft, savedId, object } : readModelDraft());
+    }
     const changeField = (key: string, value: string) => {
         const next = { ...values, [key]: value };
-        setValues(next);
-        onSelection(buildCloudEnvironmentSelection(environment, next, {
-            choiceId: choice?.id,
-            allowIncompleteDraft: environment.fields.some(field => field.defaultFromProviderIdentity !== undefined),
-        }));
+        setDraft({ ...draft, values: next });
+        onSelection(buildSelection(next));
     };
     return (
         <View style={styles.section}>
@@ -220,8 +237,7 @@ function DeclaredEnvironmentFields({ environment, savedId, object, defaults, onS
                     testIDPrefix={selection.kind === 'savedId' ? selection.choiceTestIdPrefix : undefined}
                     onSelectTab={id => {
                         if (id === choiceId) return;
-                        setChoiceId(id);
-                        setValues({});
+                        setDraft({ ...draft, choiceId: id, values: {} });
                         onSelection(undefined);
                     }}
                 />
