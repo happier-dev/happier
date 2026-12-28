@@ -1239,7 +1239,7 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
     // A replacement between the actual daemon response and consumer admission
     // cannot publish an acquired snapshot. Exit cleanup reclaims its old lease.
     replaceAuthorityAfterAcquisition = true;
-    await expect(resolver()).rejects.toMatchObject({ code: 'native_agent_privileged_effect_authority_unavailable' });
+    await expect(resolver()).rejects.toMatchObject({ code: 'execution_run_contribution_snapshot_unavailable' });
     await daemon.onChildExited(launcherPid, { reason: 'process-exited', code: 0, signal: null });
     // The Session keeps its key; its living runner takes over from the launcher.
     expect(trackedSessions.get(legacyPidSessionTrackingKey(launcherPid))?.pid).toBe(process.pid);

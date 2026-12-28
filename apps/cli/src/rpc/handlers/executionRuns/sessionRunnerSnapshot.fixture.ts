@@ -166,9 +166,9 @@ export async function createSessionRunSnapshotFixture(happyHomeDir: string) {
                 const event = body => emit({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: Date.now(), ...body });
                 event({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                 event({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
-                event({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: approvalReviewer
-                  ? JSON.stringify({ decision: 'allow_once', reason: 'Read-only within the task.' }) : secondOpinion
-                  ? JSON.stringify({ verdict: 'agree', confidence: 1, risks: [], missingEvidence: [], nextStep: 'Continue.' }) : review
+                event({ kind: 'message-delta', turnId: input.delivery.turnId, channel: 'assistant', text: secondOpinion
+                  ? JSON.stringify({ verdict: 'agree', confidence: 1, risks: [], missingEvidence: [], nextStep: 'Continue.' }) : approvalReviewer
+                  ? JSON.stringify({ decision: 'allow_once', reason: 'Read-only within the task.' }) : review
                   ? JSON.stringify({ summary: 'Review fixture', findings: [], proposedComments: [{
                     findingId: 'snapshot-finding', body: 'Use the current daemon authority.',
                     anchor: { kind: 'file', filePath: 'native-opens.jsonl' },
