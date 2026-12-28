@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterEach, expect, it } from 'vitest';
 import { z } from 'zod';
 import { connectUiTriageActionClient } from '@happier-tests/ui-action-client';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, createPlainSessionOwnerMetadataEnvelopeV1,
@@ -27,12 +27,13 @@ import { TRIAGE_SET_ENTRY_PINNED_ACTION_LOCAL_ID_V1,
   TriageSetEntryPinnedResultV1Schema } from '../../../plugins/triage/src/actions/userMarksProtocol';
 import { createTestAuth, type TestAuth } from '../../src/testkit/auth';
 import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
+import { startFinJourneyFixture, type FinJourneyFixture } from '../../src/testkit/finJourney';
 import { startServerLight } from '../../src/testkit/process/serverLight';
 import { createServerLightDatabaseClient } from '../../src/testkit/process/serverLightDatabase';
 import { startHttpRequestRecordingProxy, type HttpRequestRecordingProxy,
   type RecordedHttpProxyRequest } from '../../src/testkit/httpRequestRecordingProxy';
-import { createSession } from '../../src/testkit/sessions';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { repoRootDir } from '../../src/testkit/paths';
@@ -62,17 +63,35 @@ const snapshotSchema = z.object({
 });
 let server: Awaited<ReturnType<typeof startServerLight>> | undefined;
 let database: Awaited<ReturnType<typeof createServerLightDatabaseClient>> | undefined;
+let encryptedHome: FinJourneyFixture | undefined;
 
-beforeAll(async () => {
-  server = await startServerLight({ testDir: run.testDir('server'), dbProvider: 'postgres', extraEnv: {
+// The Home decides the mode of a new Account, so each mode has its own Home.
+async function startHome(mode: 'plain' | 'e2ee') {
+  const testDir = run.testDir(`${mode}-server`);
+  const serverEnv = {
     NODE_OPTIONS: sourceRuntime,
     HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: '1',
     HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
-  } });
+    HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: mode,
+  };
+  if (mode === 'e2ee') {
+    encryptedHome = await startFinJourneyFixture({ testDir, dbProvider: 'postgres', serverEnv });
+    server = encryptedHome.server;
+  } else {
+    server = await startServerLight({ testDir, dbProvider: 'postgres', extraEnv: serverEnv });
+  }
   if (!server.databaseUrl) throw new Error('Identity fixture omitted its isolated PostgreSQL URL');
   database = await createServerLightDatabaseClient('postgres', server.databaseUrl);
+}
+afterEach(async () => {
+  try { await database?.$disconnect(); } finally {
+    if (encryptedHome) await encryptedHome.stop();
+    else await server?.stop();
+  }
+  database = undefined;
+  server = undefined;
+  encryptedHome = undefined;
 }, 0);
-afterAll(async () => { try { await database?.$disconnect(); } finally { await server?.stop(); } }, 0);
 
 async function snapshot(auth: TestAuth) {
   if (!database) throw new Error('Identity fixture PostgreSQL is unavailable');
@@ -104,25 +123,27 @@ async function withAccount<T>(mode: 'plain' | 'e2ee', body: (fixture: Readonly<{
   client: Awaited<ReturnType<typeof connectUiTriageActionClient>>;
   data: Awaited<ReturnType<Awaited<ReturnType<typeof connectUiTriageActionClient>>['collectionClients']>>;
   proxy: HttpRequestRecordingProxy;
+  createEncryptedLinkSession: () => Promise<string>;
 }>) => Promise<T>, onRequestStart?: (request: RecordedHttpProxyRequest) => Promise<void>): Promise<T> {
   if (!server) throw new Error('Identity fixture server is unavailable');
-  const auth = await createTestAuth(server.baseUrl);
-  if (mode === 'plain') {
-    const response = await fetch(`${server.baseUrl}/v1/account/encryption`, { method: 'PATCH', headers: {
-      Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json',
-    }, body: JSON.stringify({ mode: 'plain' }) });
-    expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ mode: 'plain' });
-  }
-  const testDir = run.testDir(`${mode}-${randomUUID()}`);
+  const name = `${mode}-${randomUUID()}`;
+  const home = encryptedHome;
+  const account = await home?.createAccount(name);
+  const auth = account?.auth ?? await createTestAuth(server.baseUrl);
+  const current = await fetch(`${server.baseUrl}/v1/account/encryption`, { headers: { Authorization: `Bearer ${auth.token}` } });
+  expect(current.status).toBe(200);
+  expect(await current.json()).toMatchObject({ mode });
+  const testDir = run.testDir(name);
   const homeDir = join(testDir, 'daemon-home');
-  await seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: server.baseUrl, auth,
-    mode: mode === 'plain' ? 'tokenOnly' : 'dataKey' });
-  const daemon = await startTestDaemon({ testDir, happyHomeDir: homeDir, requireMachineControlReady: true, env: {
-    ...process.env, NODE_OPTIONS: sourceRuntime, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_HOME_DIR: homeDir,
-    HAPPIER_SERVER_URL: server.baseUrl, HAPPIER_WEBAPP_URL: server.baseUrl, HAPPIER_DISABLE_CAFFEINATE: '1',
-    HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-  } });
+  const machine = home && account ? await home.enrollDaemon(account, { recoverMachineContentRoot: true }) : undefined;
+  const daemon = machine ? undefined : await (async () => {
+    await seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: server!.baseUrl, auth, mode: 'tokenOnly' });
+    return startTestDaemon({ testDir, happyHomeDir: homeDir, requireMachineControlReady: true, env: {
+      ...process.env, NODE_OPTIONS: sourceRuntime, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_HOME_DIR: homeDir,
+      HAPPIER_SERVER_URL: server!.baseUrl, HAPPIER_WEBAPP_URL: server!.baseUrl, HAPPIER_DISABLE_CAFFEINATE: '1',
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
+    } });
+  })();
   let client: Awaited<ReturnType<typeof connectUiTriageActionClient>> | undefined;
   let proxy: HttpRequestRecordingProxy | undefined;
   try {
@@ -167,10 +188,21 @@ async function withAccount<T>(mode: 'plain' | 'e2ee', body: (fixture: Readonly<{
     }
     await waitFor(() => client!.isAccountReady(), { context: 'identity fixture Account readiness' });
     const data = await client.collectionClients(contracts);
-    return await body({ auth, client, data, proxy });
+    return await body({ auth, client, data, proxy, async createEncryptedLinkSession() {
+      if (!machine) throw new Error('Encrypted Session creation requires a paired Machine');
+      const { status, data: result } = await daemonControlPostJson<unknown>({
+        port: machine.daemon.state.httpPort,
+        controlToken: machine.daemon.state.controlToken,
+        path: '/spawn-session',
+        body: { directory: machine.workspaceDir, backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          terminal: { mode: 'plain' } },
+      });
+      expect(status, JSON.stringify(result)).toBe(200);
+      return z.object({ sessionId: z.string().min(1) }).parse(result).sessionId;
+    } });
   } finally {
     try { await client?.close(); } finally {
-      try { await proxy?.stop(); } finally { await daemon.stop(); }
+      try { await proxy?.stop(); } finally { await daemon?.stop(); }
     }
   }
 }
@@ -179,11 +211,12 @@ it.each(['plain', 'e2ee'] as const)('%s: keeps durable identity opaque and rejec
   expect(contracts.map(contract => contract.collectionId).sort()).toEqual(['session-links', 'source-instances', 'user-marks']);
   expect(contracts.flatMap(contract => contract.indexes.map(index => `${contract.collectionId}/${index.id}`)).sort())
     .toEqual(['session-links/by-entry', 'session-links/by-session', 'source-instances/by-lifecycle', 'user-marks/by-pinned']);
+  await startHome(mode);
   let holdPinWrites = false;
   let releaseWrites!: () => void;
   const writesHeld = new Promise<void>(resolve => { releaseWrites = resolve; });
   const heldWriteIds: number[] = [];
-  const firstTag = await withAccount(mode, async ({ auth, client, data, proxy }) => {
+  const firstTag = await withAccount(mode, async ({ auth, client, data, proxy, createEncryptedLinkSession }) => {
     const indexOf = (id: string) => {
       const index = contracts.findIndex(contract => contract.collectionId === id);
       if (index < 0) throw new Error(`Missing declared Collection ${id}`);
@@ -290,7 +323,7 @@ it.each(['plain', 'e2ee'] as const)('%s: keeps durable identity opaque and rejec
       expect(response.status).toBe(200);
       sessionId = z.object({ session: z.object({ id: z.string().min(1) }) }).parse(await response.json()).session.id;
     } else {
-      ({ sessionId } = await createSession(server!.baseUrl, auth.token));
+      sessionId = await createEncryptedLinkSession();
     }
     const entryTag = await tag(linkIndex, 'entryTag', components);
     const linkTag = await tag(linkIndex, 'linkTag', [...components, sessionId]);

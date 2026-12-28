@@ -79,7 +79,8 @@ describe('Triage runtime: repair a failed repository checkout', () => {
       // Redirect only this constructed public URL to an actual isolated bare Git repository.
       GIT_CONFIG_GLOBAL: gitConfig,
     };
-    fixture = await startProjectDaemonFixture({ testDir, daemonEnv: env });
+    // This journey opens Projects on an enrolled Machine without starting a Session.
+    fixture = await startProjectDaemonFixture({ testDir, daemonEnv: env, daemonAuthentication: 'unconfirmed-terminal' });
     const account = await fixture.createAccount('clone-owner');
     const machine = await fixture.enrollDaemon(account, { env });
     homeDir = machine.homeDir;
