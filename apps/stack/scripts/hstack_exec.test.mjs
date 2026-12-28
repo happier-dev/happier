@@ -1005,11 +1005,38 @@ exec ${realSleep} "$@"
   assert.deepEqual(await behind.ended, [0, null]);
 });
 
+// On 28 December 2026 two hundred waiting runs all looked again each time one left, and started 2,000 processes a second.
+test('when the first of many waiting runs leaves, those further behind sleep on', { skip, timeout: 90_000 }, async t => {
+  const { base, repo, env, worker, launcher: command } = checkout(t);
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/large-1'), 'sleep', '80'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  const flock = execFileSync('bash', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/flock'), `#!/bin/bash
+[ "$1 $2" != "-s -w60" ] || echo "$MARK" >>${join(base, 'waits')}
+exec ${flock} "$@"
+`, { mode: 0o755 });
+  const waits = () => (existsSync(join(base, 'waits')) ? readFileSync(join(base, 'waits'), 'utf8') : '').split('\n').filter(Boolean);
+  const runs = [];
+  for (let i = 0; i < 6; i++) {
+    const child = spawn(command, ['--worker', '--', 'echo', 'done'], { cwd: repo, env: { ...env, MARK: String(i) }, detached: true, stdio: 'ignore' });
+    t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+    runs.push(child);
+    // The next one comes when this one has its place in the line.
+    while (i ? !waits().includes(String(i)) : !existsSync(join(base, 'asked'))) await sleep(50, null, { signal: t.signal });
+  }
+  const before = waits().length;
+  process.kill(-runs[0].pid, 'SIGKILL');
+  await sleep(5000);
+  assert.ok(waits().length - before <= 1, `looked again: ${waits().slice(before)}`);
+});
+
 test('a run goes on although one that already has its place keeps its lock', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, launcher: command } = checkout(t);
   const marks = join(repo, '.git/direct-tests/answers/turn.large.-.0');
   mkdirSync(marks, { recursive: true });
-  const mark = join(marks, '1000000000000000000.1');
+  // The mark carries the number of the run it belongs to.
+  const mark = join(marks, `1000000000000000000.${process.pid}`);
   const holder = spawn('flock', ['-F', mark, 'sleep', '50'], { stdio: 'ignore' });
   t.after(() => holder.kill());
   // A minute of waiting is two seconds here.

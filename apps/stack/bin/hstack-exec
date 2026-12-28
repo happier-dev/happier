@@ -742,6 +742,8 @@ run_there() {
     exec 7>"$turn"; lock 7
     kind=${turn%/*}; kind=${kind##*/turn.}
   fi
+  # The sort of some Linux systems starts a thread for each processor, also for two lines.
+  one_thread=; case "$OSTYPE" in linux*) one_thread=--parallel=1 ;; esac
   while :; do
     # Only those at the front ask the workers: with 200 runs waiting, their questions alone filled this computer.
     [ -z "$turn" ] || [ ! -s "$own/workers" ] || ! ahead $(($(grep -c 'true$' "$own/workers") + $(free_places "$answers"/*."${kind-}".*))) || continue
@@ -762,7 +764,7 @@ run_there() {
         ask_worker & asked="$asked $!"
       done <"$own/workers"
       wait $asked
-      free=$(cd "$own" && grep -Ex '[0-9]+ [0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
+      free=$(cd "$own" && grep -Ex '[0-9]+ [0-9]+' probe.* /dev/null | sort $one_thread -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
       # As many free places are left to those who have waited longer.
       ! ahead "$(free_places "$own"/answer.*)" || continue
       while IFS= read -r one; do
@@ -799,22 +801,23 @@ why_none() { # answers
   echo "no worker fits this run now, it needs $(needed_memory "$size") GB of memory and $(needed_disk "$size") GB of disk$([ "$needs" = - ] || echo ", and ${needs//,/ }"); waiting"
 }
 
-# Waits if at least so many others have waited longer for the same thing, until the first of them takes a place or ends:
-# it lets go of its mark then. Hundreds of runs that looked again every ten seconds kept this computer busy.
+# Waits if at least so many others have waited longer for the same thing, until the one that many places before takes a place
+# or ends: it lets go of its mark then. When all waited for the first, each run that left woke hundreds. Its number is in the
+# mark, so looking at the others starts no process.
 ahead() { # places
-  local one older=0 oldest=
+  local one older=()
   for one in "${turn%/*}"/*; do
-    [ "$older" -lt "${1:-0}" ] && [[ "$one" < "$turn" ]] || break
-    if (lock -n 5) 5<"$one"; then rm -f "$one"; else older=$((older + 1)) oldest=${oldest:-$one}; fi
+    [[ "$one" < "$turn" ]] || break
+    if kill -0 "${one##*.}"; then older+=("$one"); elif [ -e "$one" ]; then rm -f "$one"; fi
   done 2>/dev/null
-  [ "$older" -gt 0 ] && [ "$older" -ge "$1" ] || return 1
+  [ "$1" -gt 0 ] && [ ${#older[@]} -ge "$1" ] || return 1
   # The answers that those at the front share.
   one=$(ls "$answers"/*."$kind".* 2>/dev/null | grep -v '\.lock$') && one=$(why_none $one) || one=every
   case "$one" in every*) one=waiting ;; esac
   one="$one; the next place is for a run that came earlier"
   [ "$one" = "${told-}" ] || say "$one"; told=$one
   # A launcher from before it let go of its mark keeps the lock as long as its run: look again after a minute.
-  said=turn; (lock -s -w60 5) 2>/dev/null 5<"$oldest" || sleep 10
+  said=turn; (lock -s -w60 5) 2>/dev/null 5<"${older[${#older[@]} - $1]}" || sleep 10
 }
 
 # Asks the worker $one whether it can take this run. All launchers here that wait for the same thing share its answer
@@ -884,7 +887,7 @@ connect() {
     # Deleted since the last try.
     while IFS= read -r file; do [ -e "$file" ] || echo "$file" >>"$own/gone"; done <"$own/plain"
     export GIT_OBJECT_DIRECTORY="$own/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
-    [ -n "$base" ] || { git -c core.quotePath=false diff-files --name-only; git -c core.quotePath=false ls-files -o --exclude-standard | grep -v '/$'; } | sort -u >"$own/edited"
+    [ -n "$base" ] || { git -c core.quotePath=false diff-files --name-only; git -c core.quotePath=false ls-files -o --exclude-standard | grep -v '/$'; } | sort $one_thread -u >"$own/edited"
     : >"$own/plain"; : >"$own/files"
     [ -n "$base" ] || while IFS= read -r file; do
       if [ -L "$file" ]; then echo "120000 $(readlink -n "$file" | git hash-object -w --stdin) $file" >>"$own/files"
