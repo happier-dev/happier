@@ -623,6 +623,30 @@ describe('Plugin install/update originating approval state', () => {
         });
     });
 
+    it('installs on the Machine named by the listing page without changing the saved preference', async () => {
+        const { catalog, actionRequests, scope } = await renderRemovalOwner('disable', [], {
+            catalog: true, secondMachine: true,
+        });
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { PluginListingScreen } = await import('../listing/PluginListingScreen');
+        const { buildPluginListingRoute } = await import('./pluginsSurfaceRoutes');
+        const listing = { sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3' };
+        const machine = { serverId: scope.serverId, machineId: 'controller-2' };
+        const route = buildPluginListingRoute('app', listing);
+        const screen = await renderSettingsView(React.createElement(DestinationInstanceHost, {
+            tabId: 'store', ref: { kind: 'plugins', params: { ...route.params, machine: JSON.stringify(machine) } },
+            pathname: '/plugins/listing', focused: true, visible: true,
+            navigation: { push: boundary.push, pushRetainingCurrent: boundary.push, replace: boundary.push,
+                back: () => {}, setParams: () => {} },
+            children: React.createElement(AppPaneProvider, null, React.createElement(PluginListingScreen, listing)),
+        }));
+        await waitForControl(screen, 'settings.plugins.listing.install');
+        await vi.waitFor(() => expect(screen.findByTestId('settings.plugins.listing.install')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('settings.plugins.listing.install');
+        await vi.waitFor(() => expect(actionRequests[0]?.envelope.target).toEqual({ kind: 'machine', machineId: 'controller-2' }));
+        expect(readMachineAdministrationTargetPreferencesFixture(scope)['plugins.home']?.machineId).toBe('controller-1');
+    });
+
     it('projects Browse install progress only for the selected source while retaining the plugin guard', async () => {
         let releaseResponse!: () => void;
         const response = new Promise<void>(resolve => { releaseResponse = resolve; });

@@ -33,6 +33,7 @@ import { catalogReviewStatusLabel, formatCatalogEntryVersion, indexInstalledPlug
 import { usePluginSettingsScreenState, type PluginListingPaneState, type PluginSettingsScreenState } from '../model/usePluginSettingsScreenState';
 import { buildPluginDetailRoute, buildPluginsHomeRoute, readStoreProjectRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
+import { usePluginsRouteMachine } from '../model/usePluginsAdministrationTarget';
 import type { PluginListingRouteParams, PluginsSurfaceHost } from '../model/pluginsSurfaceRoutes';
 import { PluginMark } from '../PluginMark';
 import { PluginRoutineOperationSettlementRow } from '../PluginMarketplaceSections';
@@ -58,7 +59,8 @@ import { settledInstalledPluginSetupKinds, type InstalledPluginSettledSetupKind 
  */
 export const PluginListingScreen = React.memo(function PluginListingScreen(props: PluginListingRouteParams) {
     const isFocused = useIsFocused();
-    const state = usePluginSettingsScreenState({ focused: isFocused, listing: props });
+    const routeMachine = usePluginsRouteMachine();
+    const state = usePluginSettingsScreenState({ focused: isFocused, listing: props, routeMachine });
     return <PluginListingView {...props} state={state} presentation="page" listingRequested />;
 });
 

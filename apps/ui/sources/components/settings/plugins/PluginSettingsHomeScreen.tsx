@@ -278,14 +278,14 @@ export const PluginSettingsHomeScreen = React.memo(function PluginSettingsHomeSc
             setOpenItem({ kind: 'listing', ...listing });
             return;
         }
-        router.push(buildPluginListingRoute(host, listing, readStoreProjectRoute(routeParams)));
-    }, [besidePage, host, router, setOpenItem, routeParams.project]);
+        router.push(buildPluginListingRoute(host, listing, readStoreProjectRoute(routeParams), routedMachine));
+    }, [besidePage, host, router, setOpenItem, routeParams.project, routedMachine]);
     const openPluginSources = React.useCallback(() => router.push(SETTINGS_ROUTES.pluginSources), [router]);
     const openSelectionAsPage = React.useCallback(() => {
         if (!openItem) return;
         router.push(openItem.kind === 'installed'
             ? buildPluginDetailRoute(host, openItem.pluginId, readStoreProjectRoute(routeParams), undefined, routedMachine)
-            : buildPluginListingRoute(host, openItem, readStoreProjectRoute(routeParams)));
+            : buildPluginListingRoute(host, openItem, readStoreProjectRoute(routeParams), routedMachine));
     }, [host, router, openItem, routeParams.project, routedMachine]);
     // A listing belongs to Browse: switching to Installed closes it. An installed plugin stays open
     // in either view (Browse marks it too).
