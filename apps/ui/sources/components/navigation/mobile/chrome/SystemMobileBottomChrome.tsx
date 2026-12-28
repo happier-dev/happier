@@ -18,6 +18,7 @@ import { WorkflowCockpitTabBar, useWorkflowCockpitBarPresentation } from '@/comp
 import { EnvironmentCockpitTabBar, useEnvironmentCockpitBarPresentation } from '@/components/projects/deployments/EnvironmentNavigationViews';
 import { PluginDetailCockpitTabBar, usePluginDetailCockpitBarPresentation } from '@/components/plugins/pages/PluginDetailNavigationViews';
 import { SystemTabBar, type SystemTabItem, type SystemTabBarSessionNavigationEvent } from './SystemTabBar';
+import { usePageCreateAction } from './pageCreateAction';
 import { useSessionSwitcher } from './lateralSwipe/useSessionSwitcher';
 import { useSessionSwitcherInputEnabled } from './lateralSwipe/useSessionSwitcherInputEnabled';
 import { resolveSessionSwitcherRelease } from './lateralSwipe/sessionSwitcherGesture';
@@ -61,6 +62,7 @@ function nativeBadge(badge: CockpitTabBadge | Readonly<{ kind: 'dot' }> | undefi
 const MainPresentation = React.memo(function MainPresentation(props: React.ComponentProps<typeof MainAppTabBar> & Publication) {
     const tabs = useMainAppTabDefinitions();
     const newSessionPress = useTabBarNewSessionPress();
+    const pageCreate = usePageCreateAction();
     // The bar's own tabs are placements too: More lists them, and only the placed ones (or the open one) ride UIKit.
     const activeId = props.selectedDestinationId ?? props.activeTab;
     const main = React.useMemo(() => ({ activeId, onTabPress: props.onTabPress }), [activeId, props.onTabPress]);
@@ -79,14 +81,16 @@ const MainPresentation = React.memo(function MainPresentation(props: React.Compo
         const destinationId = props.selectedDestinationId ?? props.activeTab;
         const selectedId = items.some(item => item.id === destinationId) ? destinationId : 'more';
         if (selectedId === 'sessions') items.push({ id: 'newSession', title: t('newSession.title'), sfSymbol: 'square.and.pencil', action: true });
+        else if (pageCreate) items.push({ id: 'pageCreate', title: pageCreate.label, sfSymbol: 'plus', action: true });
         props.onPresentation({ items, selectedId, onPress: id => {
             if (id === 'newSession' && selectedId === 'sessions') { newSessionPress(); return; }
+            if (id === 'pageCreate' && pageCreate) { pageCreate.onPress(); return; }
             if (id === 'more') { more.open(); return; }
             const tab = tabs.find(tab => tab.key === id);
             if (tab) props.onTabPress(tab.key);
             else more.bar.onPress(id);
         } });
-    }, [tabs, placedTabs, visitorTab, newSessionPress, more.available, more.open, more.bar.tabs, more.bar.onPress, props.activeTab, props.selectedDestinationId, props.onTabPress, props.onPresentation]);
+    }, [tabs, placedTabs, visitorTab, newSessionPress, pageCreate, more.available, more.open, more.bar.tabs, more.bar.onPress, props.activeTab, props.selectedDestinationId, props.onTabPress, props.onPresentation]);
     return more.menu;
 });
 
