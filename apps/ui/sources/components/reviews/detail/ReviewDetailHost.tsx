@@ -1130,8 +1130,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} />;
   const commentReadControls = <>
     {comments.status === 'failed' ? <SurfaceStateCard kind="error" size="line" title={t('common.error')}
-      action={{ label: t('common.retry'), testID: 'review-detail:comments-retry', onPress: () => void comments.refresh().catch(() => undefined) }} /> : null}
-    {comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
+      action={{ label: t('common.retry'), testID: 'review-detail:comments-retry', onPress: () => void comments.loadMore().catch(() => undefined) }} /> : null}
+    {comments.status !== 'failed' && comments.cursor ? <TextLinkButton testID="review-findings-load-more-comments" disabled={comments.loadingMore}
       label={t(comments.loadingMore ? 'common.loading' : comments.loadMoreFailed ? 'common.retry' : 'files.reviewComments.durable.showMore')}
       onPress={() => void comments.loadMore().catch(() => undefined)} /> : null}
   </>;

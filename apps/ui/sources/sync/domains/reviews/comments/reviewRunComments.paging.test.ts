@@ -28,7 +28,6 @@ describe('demanded run comment continuation', () => {
         expect(JSON.stringify(stored)).not.toContain('PRIVATE-');
         const requests: { cursor: string | null; signal?: AbortSignal | null }[] = [];
         let continuationFails = true;
-        let refreshFails = false;
         let finishRetired!: (response: Response) => void;
         let startedRetired!: () => void;
         const retiredStarted = new Promise<void>(resolve => { startedRetired = resolve; });
@@ -42,8 +41,7 @@ describe('demanded run comment continuation', () => {
             request: async (path, init) => {
                 const cursor = new URL(path, 'https://reviews.example').searchParams.get('cursor');
                 requests.push({ cursor, signal: init?.signal });
-                if (!cursor) return refreshFails ? json({ error: 'offline' }, 503)
-                    : json({ items: [stored[0]], cursor: 'next' });
+                if (!cursor) return json({ items: [stored[0]], cursor: 'next' });
                 if (cursor === 'next') {
                     if (continuationFails) { continuationFails = false; return json({ error: 'offline' }, 503); }
                     return json({ items: [stored[1]], cursor: 'retiring' });
@@ -80,11 +78,6 @@ describe('demanded run comment continuation', () => {
             await comments.loadMoreReviewRunComments({ ...target, execute });
             expect(loadedMatches()).toEqual([match]);
             expect(requests.map(request => request.cursor)).toEqual([null, 'next', 'next']);
-            const retainedCursor = comments.readReviewRunComments(target).cursor;
-            refreshFails = true;
-            await expect(comments.loadReviewRunComments({ ...target, execute })).rejects.toMatchObject({ code: 'offline' });
-            expect(loadedMatches()).toEqual([match]);
-            expect(comments.readReviewRunComments(target)).toMatchObject({ status: 'failed', cursor: retainedCursor });
             const pending = comments.loadMoreReviewRunComments({ ...target, execute });
             await retiredStarted;
             release();
@@ -93,7 +86,7 @@ describe('demanded run comment continuation', () => {
             await pending;
             // The last consumer retired: no closed window retains decrypted rows.
             expect(comments.readReviewRunComments(target)).toBe(comments.EMPTY_REVIEW_RUN_COMMENTS_SNAPSHOT);
-            expect(requests.map(request => request.cursor)).toEqual([null, 'next', 'next', null, 'retiring']);
+            expect(requests.map(request => request.cursor)).toEqual([null, 'next', 'next', 'retiring']);
         } finally { release(); }
     });
     it('retains the last good rows with a failed refresh state until explicit recovery', async () => {

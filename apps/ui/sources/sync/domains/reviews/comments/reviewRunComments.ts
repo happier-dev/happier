@@ -306,10 +306,11 @@ export function loadReviewRunComments(params: LoadParams): Promise<void> {
     return loadReviewRunCommentsPage(params);
 }
 
-/** Explicit continuation reads one candidate page, retaining its cursor on failure. */
+/** Continue the window, or replace it when its first-page data needs recovery. */
 export function loadMoreReviewRunComments(params: LoadParams): Promise<void> {
     const entry = entryFor(params);
     if (entry.inFlight) return entry.inFlight;
+    if (entry.snapshot.status === 'failed') return loadReviewRunCommentsPage(params);
     return entry.snapshot.cursor ? loadReviewRunCommentsPage(params, entry.snapshot.cursor) : Promise.resolve();
 }
 

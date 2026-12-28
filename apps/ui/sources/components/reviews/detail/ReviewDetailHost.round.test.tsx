@@ -148,6 +148,59 @@ it('recovers Activity reads while keeping loaded events and adding each later de
   } finally { await screen.unmount(); }
 });
 
+it('replaces the first page when retrying stale Findings', async () => {
+  const reviewId = 'refresh-review-findings';
+  const { buildReviewCommentFixture, storePlainReviewCommentFixture } = await import('@/dev/testkit/fixtures/reviewComments');
+  const first = buildReviewCommentFixture({ id: 'first-comment', reviewId, roundOrdinal: 1,
+    findingIdentity: 'a'.repeat(64), finding: { id: 'finding', title: 'Validate unchecked input', summary: 'Check the input.',
+      category: 'correctness', severity: 'high' } });
+  const corrected = { ...first, finding: { ...first.finding!, title: 'Validate unchecked response' } };
+  const cursors: (string | null)[] = [];
+  let page = first;
+  let unavailable = false;
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname !== '/v1/reviews/comments') return Response.json({}, { status: 404 });
+    const cursor = searchParams.get('cursor');
+    cursors.push(cursor);
+    return unavailable || cursor !== null ? Response.json({ error: 'unavailable' }, { status: 409 })
+      : Response.json({ items: [storePlainReviewCommentFixture(page)], cursor: page === first ? 'next' : null });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Review findings', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Review findings' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 3, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const { ReviewDetailHost } = await import('./ReviewDetailHost');
+  const { ReviewDetailView } = await import('./ReviewDetailView');
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  const { t } = await import('@/text');
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} />);
+  const more = 'review-findings-load-more-comments';
+  try {
+    await act(async () => screen.findByType(ReviewDetailView).props.onSelectTab('findings'));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(first.finding!.title));
+    await vi.waitFor(() => expect(screen.findHostByTestId(more)?.props.accessibilityLabel).toBe(t('common.retry')));
+
+    page = corrected;
+    unavailable = true;
+    await act(async () => publishHomeAccountChange(artifact.sourceServerId!, [reviewId], {
+      changeKinds: ['artifact'], artifactKinds: ['review.v1'],
+    }));
+    const retry = 'review-detail:comments-retry';
+    await vi.waitFor(() => expect(screen.findHostByTestId(retry)).not.toBeNull());
+    expect(screen.findHostByTestId(more)).toBeNull();
+
+    unavailable = false;
+    const beforeRetry = cursors.length;
+    await screen.pressByTestIdAsync(retry);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(corrected.finding.title));
+    expect(screen.getTextContent()).not.toContain(first.finding!.title);
+    expect(screen.findHostByTestId(retry)).toBeNull();
+    expect(cursors.slice(beforeRetry)).toEqual([null]);
+  } finally { await screen.unmount(); }
+});
+
 it('uses the same persisted reviewer results on the round, Runs, notice and Activity despite running execution markers, and opens each reviewer\'s own Run', async () => {
   // Stored output captured from the real P02 round start/settlement producer; no internal reader is mocked.
   const reviewId = 'sealed-review';
