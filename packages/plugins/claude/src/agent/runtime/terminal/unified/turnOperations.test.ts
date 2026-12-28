@@ -8205,11 +8205,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         }));
         expect(capabilities().terminalComposerDraftPresent).toBe(true);
         expect(capabilities().inFlightSteerUnavailableReason).toBe('turn_settling');
-        expect(rejected).toEqual([{
-          localIds: ['local-terminal-composer-draft'],
-          userMessageSeq: null,
-          deliveryBlockedReason: 'terminal_composer_draft',
-        }]);
+        expect(rejected).toEqual([]);
 
         // Single escalation per episode: more starved polls never re-notify.
         await vi.advanceTimersByTimeAsync(20_000);
@@ -8265,11 +8261,7 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         expect(publishSessionEvent.mock.calls.filter(
           ([event]) => (event as { type?: string }).type === 'terminal-composer-draft-blocked',
         )).toHaveLength(2);
-        expect(rejected).toEqual([{
-          localIds: ['local-terminal-composer-draft-retry'],
-          userMessageSeq: null,
-          deliveryBlockedReason: 'terminal_composer_draft',
-        }]);
+        expect(rejected).toEqual([]);
       } finally {
         await runtime.resetOrDisposeRuntime().catch(() => undefined);
       }

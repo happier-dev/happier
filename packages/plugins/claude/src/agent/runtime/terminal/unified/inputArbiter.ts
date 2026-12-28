@@ -39,7 +39,6 @@ export type ClaudeUnifiedPromptInjectionFailure = Readonly<{
 export type ClaudeUnifiedPromptDeliveryBlockedReason =
   | 'provider_rejected_before_acceptance'
   | 'provider_unavailable_before_acceptance'
-  | 'terminal_composer_draft'
   | 'capture_style_unavailable'
   | 'runtime_config_blocked'
   | 'resume_identity_mismatch'
@@ -49,8 +48,7 @@ export type ClaudeUnifiedPromptDeliveryBlockedReason =
 export function isClaudeUnifiedPromptDeliveryBlockReversible(
   reason: ClaudeUnifiedPromptDeliveryBlockedReason,
 ): boolean {
-  return reason === 'terminal_composer_draft'
-    || reason === 'runtime_config_blocked'
+  return reason === 'runtime_config_blocked'
     || reason === 'provider_unavailable_before_acceptance';
 }
 
@@ -59,7 +57,7 @@ export type ClaudeUnifiedPromptTerminalRejection = Readonly<{
 }>;
 
 export type ClaudeUnifiedHeadDeliveryBlocker = Readonly<{
-  reason: ClaudeUnifiedPromptDeliveryBlockedReason;
+  reason: ClaudeUnifiedPromptDeliveryBlockedReason | 'terminal_composer_draft';
 }>;
 
 export type ClaudeUnifiedInputArbiterSnapshot = Readonly<{
@@ -1119,7 +1117,6 @@ export function createClaudeUnifiedInputArbiter(
     notifyTerminalComposerCleared(readinessAfterClear) {
       if (disposed) return;
       readiness = readinessAfterClear;
-      clearHeadBeforeProviderBlock('terminal_composer_draft');
       if (headInputState === 'waiting_for_readiness') {
         lastDeferredReason = null;
       }

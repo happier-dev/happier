@@ -7,9 +7,11 @@ import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import {
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol';
+import { readSessionWorkStateV1FromMetadata, SessionStoredMessageContentSchema } from '@happier-dev/protocol';
+import { normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
+import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createAgentNativeHomeReadService } from '@/agent/runtime/nativeHomeFileService';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 
@@ -30,11 +32,29 @@ import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExt
 import { mapPluginExternalTerminalSourceItem } from '@/session/external/pluginExternalSessionsAdapter';
 import type { ExternalSessionHostOperationPort } from '@/session/external/hostOperationOwner';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { getPendingMessageVisualState } from '../../../../ui/sources/components/sessions/pending/pendingMessageVisualState';
+import { presentSessionRuntimeIssue } from '../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isTerminalComposerDraftBlockedEvent } from '../../../../ui/sources/components/sessions/terminalComposer/terminalComposerDraftBlockedEvent';
+import { readRuntimeIssueMessageMeta } from '../../../../ui/sources/components/sessions/transcript/events/runtimeIssueMessage';
 import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTranscript } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import { openSession, type EngineConversation } from './host';
 import { describeEngine } from './engineContract';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
+
+// The engine replay uses App presentation in Node, without the device SDKs.
+vi.mock('expo-updates', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')
+).createExpoUpdatesMock());
+vi.mock('react-native-unistyles', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/unistyles')
+).createUnistylesMock());
+vi.mock('@shopify/react-native-skia', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')
+).createReactNativeSkiaMock());
+vi.mock('react-native-typography', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/reactNativeTypography')
+).createReactNativeTypographyMock());
 
 type TerminalVendor = SimulatedVendor & {
   stopFailure(error: string, lastAssistantMessage: string): Promise<void>;
@@ -131,6 +151,7 @@ const withTerminal = (
   vi.mocked(terminal.service.captureInputState).mockImplementation(async () => ({
     stable: true,
     currentInput: permissionScreen ?? captureComposer(),
+    ...(draft && !permissionScreen ? { cursor: { x: 4 + draft.length, y: 1 } } : {}),
     observedAt: ++draftCaptures,
   }));
   let startup = Promise.resolve();
@@ -739,6 +760,91 @@ it.each([
       expect(vendor.prompts).toHaveLength(1);
     } finally { await session.dispose(); }
   }, true));
+
+it('waits with one draft notice and removes the App pending row when Claude accepts the input', () =>
+  withTerminal(async engine => {
+    const { createProtectedFirstInputHomeHarness } = await import('../backends/protectedFirstInputHome.composed.testkit');
+    const home = await createProtectedFirstInputHomeHarness();
+    try {
+      const fixture = await home.createSession('Start the session', { enqueueViaAccountHttp: true, metadata: { path: engine.cwd } });
+      try {
+        const { vendor } = engine;
+        const session = await openSession(engine, null, undefined, undefined, fixture);
+        const readRows = async () => (await fixture.readTranscript()).flatMap(row => {
+          const content = SessionStoredMessageContentSchema.parse(row.content);
+          if (content.t !== 'plain') throw new Error('Expected a plain Session');
+          const message = normalizeRawMessage(row.id, row.localId, row.createdAt.getTime(), content.v, { seq: row.seq });
+          return message ? [message] : [];
+        });
+        const draftNotices = (rows: Awaited<ReturnType<typeof readRows>>) => rows.filter(row =>
+          row.role === 'event' && isTerminalComposerDraftBlockedEvent(row.content));
+        try {
+          await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+          await vendor.finishTurn();
+          await vi.waitFor(async () => {
+            expect((await fixture.client.readSessionTurnsProjection())?.turns)
+              .toEqual([expect.objectContaining({ status: 'completed' })]);
+          }, { timeout: 5_000 });
+
+          const draft = 'i was thinking';
+          const text = 'Continue from the App';
+          vendor.writeDraft(draft);
+          const capturesBeforeSend = vendor.readDraftCaptures();
+          const localId = await fixture.enqueueOwnerInput(text);
+          const readPendingRow = async () => (await fixture.readPending()).find(row => row.localId === localId);
+
+          // Let the real prolonged-draft notice and post-notice readiness wake fire.
+          await vi.waitFor(async () => {
+            expect(vendor.readDraftCaptures() - capturesBeforeSend).toBeGreaterThan(3);
+            expect(draftNotices(await readRows())).toHaveLength(1);
+          }, { timeout: 25_000 });
+          expect(vendor.readDraft()).toBe(draft);
+          expect(vendor.prompts).toHaveLength(1);
+          const waiting = await readPendingRow();
+          expect(waiting).toBeDefined();
+
+          vendor.writeDraft('');
+          await vi.waitFor(() => expect(vendor.prompts.map(prompt => prompt.text)).toEqual(['Start the session', text]), { timeout: 35_000 });
+          await vendor.say('The queued message reached Claude.');
+          await vendor.finishTurn();
+          await vi.waitFor(async () => {
+            const rows = await readRows();
+            expect(rows.some(row => row.role === 'agent' && row.content.some(item =>
+              item.type === 'text' && item.text === 'The queued message reached Claude.'))).toBe(true);
+          }, { timeout: 5_000 });
+
+          const rows = await readRows();
+          expect.soft(draftNotices(rows)).toHaveLength(1);
+          const rejectionNotices = rows.flatMap(row => {
+            const issue = readRuntimeIssueMessageMeta(row.meta);
+            if (!issue?.inputRejected) return [];
+            return [{ code: issue.code, message: presentSessionRuntimeIssue(issue).message }];
+          });
+          expect.soft(rejectionNotices, 'The App must not tell the person to edit a message that Claude accepted').toEqual([]);
+
+          const remaining = await readPendingRow();
+          const blocked = [waiting, remaining].find(row => row?.deliveryState === 'blocked');
+          const blockedPresentation = blocked && getPendingMessageVisualState({
+            id: blocked.id, localId: blocked.localId, createdAt: blocked.createdAt.getTime(),
+            updatedAt: blocked.updatedAt.getTime(), source: 'server_pending', text, rawRecord: null,
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: normalizePendingDeliveryBlockedReason(blocked.deliveryBlockedReason) ?? 'unknown',
+          });
+          expect.soft(blockedPresentation, 'The App must not show a blocked row for a draft wait').toBeUndefined();
+          expect.soft(remaining && { localId: remaining.localId, state: remaining.deliveryState, reason: remaining.deliveryBlockedReason },
+            'Claude answered, so Home must retire the original pending row').toBeUndefined();
+          expect(vendor.prompts).toHaveLength(2);
+        } finally {
+          fixture.client.prepareForClose();
+          await session.dispose();
+        }
+      } finally {
+        await fixture.close();
+      }
+    } finally {
+      await home.close();
+    }
+  }, true), 75_000);
 
 it('clears the command left in the composer by a failed App setting submit', () =>
   withTerminal(async engine => {

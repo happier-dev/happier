@@ -1440,7 +1440,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     reason: ClaudeUnifiedPromptDeliveryBlockedReason,
   ): boolean {
     if (reason === 'capture_style_unavailable') return false;
-    if ((reason === 'terminal_composer_draft' || reason === 'runtime_config_blocked') && isCanonicalTurnActive()) {
+    if (reason === 'runtime_config_blocked' && isCanonicalTurnActive()) {
       return false;
     }
     return true;
@@ -3166,13 +3166,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
 
 
   function resetUserDraftStarvation(): void {
-    const hadEscalatedDraftBlocker = userDraftEscalated;
     consecutiveUserDraftDeferrals = 0;
     userDraftEpisodeStartedAtMs = null;
     userDraftEscalated = false;
-    if (hadEscalatedDraftBlocker) {
-      notifyPromptDeliveryBlockerCleared('terminal_composer_draft');
-    }
   }
 
   function hasPromptDeliveryDemand(): boolean {
@@ -3257,7 +3253,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       failureWarnMessage: '[ClaudeUnifiedTerminal] terminal-composer-draft-blocked publish failed',
     });
     userDraftEscalated = true;
-    if (!rejectCurrentQueuedPromptBeforeProvider('terminal_composer_draft') && isCanonicalTurnActive()) {
+    if (isCanonicalTurnActive()) {
       ensureStaleTurnWake();
     }
   }

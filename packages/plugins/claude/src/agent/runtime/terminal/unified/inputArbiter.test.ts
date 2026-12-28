@@ -592,7 +592,6 @@ describe('createClaudeUnifiedInputArbiter', () => {
   });
 
   it.each([
-    'terminal_composer_draft',
     'runtime_config_blocked',
     'provider_unavailable_before_acceptance',
   ] as const)('retains a canonical head through reversible %s blocking and clears it once', async (reason) => {
