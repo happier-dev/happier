@@ -131,7 +131,7 @@ import { buildApprovalOriginFailure } from '@happier-dev/protocol/approvals/appr
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindSessionStateFieldBasisToApprovalInputV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { readCurrentOwnActionMachine, readOriginalAccountActionMachine, executeOriginalAccountRequesterOperation, type CopiedSessionStart, type MovedSessionStart } from '@/sync/api/externalActionAccountTransport';
-import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionModelSelectionFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
 import { sessionGoalGet, sessionGoalSet, sessionGoalClear } from '@/sync/ops/sessionGoals';
@@ -3976,11 +3976,20 @@ function deferActionPort<T>(create: () => T): () => T {
         return await executeActionOperationActionV1({
           actionId, input, ...(signal ? { signal } : {}),
           context: { surface: context.surface, expectedAccountId: accountContext?.accountId },
-          transport: async request => await actionMachineRpc({
-            ...request,
-            ...(actionId === 'action.operations.get' && 'waitForTerminal' in input && input.waitForTerminal
-              ? { operationTimeoutMs: null } : {}),
-          }),
+          transport: async request => {
+            try {
+              return await actionMachineRpc({
+                ...request,
+                ...(actionId === 'action.operations.get' && 'waitForTerminal' in input && input.waitForTerminal
+                  ? { operationTimeoutMs: null } : {}),
+              });
+            } catch (error) {
+              if (actionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1 && readRpcRequestDisposition(error) === 'outcomeUnknown') {
+                throw createActionExecuteFailureError({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+              }
+              throw error;
+            }
+          },
           openOutput: async address => {
             throwIfAborted(signal);
             accountContext?.assertCurrent();
