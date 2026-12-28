@@ -552,13 +552,16 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
                 for (const handler of machineServerEvents.rawListeners(event)) await handler.call(machineServerEvents, payload);
             };
             const daemonHandlers = new Map<string, (payload?: unknown) => void | Promise<void>>();
+            const deliverToDaemon = (event: string, payload: unknown) => {
+                scheduleDelivery(daemonHandlers.get(event)?.(payload));
+            };
             const machineServerSocket = Object.assign(machineServerEvents, {
                 id: 'machine_socket_1',
                 connected: true,
                 data: { userId: 'user_1', clientType: 'machine-scoped', machineId: 'machine_1',
                     verifiedMachineInstallationId: 'relay-installation' },
                 rooms: new Set(['machine:machine_1:user_1']),
-                emit: vi.fn(),
+                emit: deliverToDaemon,
             });
             const daemonSocket = {
                 on: (event: string, handler: (payload?: unknown) => void | Promise<void>) => {
@@ -572,7 +575,7 @@ describe('registerPeerTcpTunnelRelayTerminator', () => {
             const emitToRoom = (room: string) => ({
                 emit: (event: string, payload: unknown) => {
                     if (room === 'machine:machine_1:user_1' || room === machineServerSocket.id) {
-                        scheduleDelivery(daemonHandlers.get(event)?.(payload));
+                        deliverToDaemon(event, payload);
                     } else {
                         userDeliveries.push(payload);
                     }
