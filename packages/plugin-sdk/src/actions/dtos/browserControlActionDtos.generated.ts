@@ -272,7 +272,7 @@ export type BrowserControlActionResultById = {
             skippedTabs?: undefined | {
                 tabId: number;
                 title: string;
-                reason: 'browser_page' | 'policy';
+                reason: 'browser_page' | 'daemon_unavailable' | 'policy';
             }[];
             lastStep?: undefined | {
                 kind: 'click' | 'open' | 'scroll' | 'type';

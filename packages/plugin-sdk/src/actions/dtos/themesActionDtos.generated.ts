@@ -95,6 +95,7 @@ export type ThemesActionResultById = {
     readonly "appearance.themes.get": {
         entry: ActionDtoShape_f5e5d64c2be50499;
         document?: Readonly<ActionDtoShape_4b0609142ca3e155> | undefined;
+        revision?: ActionDtoShape_fd53b42ff78cf321;
         guide?: string | undefined;
         coverage?: undefined | {
             total: number;
