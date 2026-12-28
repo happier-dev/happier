@@ -202,7 +202,7 @@ export function startHomeMonitorWorker(options: Readonly<{
                     data: { definitionEnvelope: JSON.stringify(retained) } });
                 if (updated.count === 0) return null;
                 if (fence.status !== 'ready') return state.pending ? null : retained;
-                const result = await admitHomeMonitorFailureInTx({ tx, accountId, trigger, presetPoolSelections, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
+                const result = await admitHomeMonitorFailureInTx({ tx, accountId, accountFence: fence, trigger, presetPoolSelections, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
                     due: new Date(pending.dueMs), now: new Date(checkedAt) });
                 // A check that starts nothing keeps its result and has nothing to wait for.
                 const observed = result?.kind === 'ineligible' && result.reason === 'observationOnly';

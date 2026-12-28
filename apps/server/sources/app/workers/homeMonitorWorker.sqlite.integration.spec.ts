@@ -19,7 +19,7 @@ import { createAutomation, listAutomationDefinitionsPage, updateAutomationTrigge
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import { observePrismaRequests, selectsField } from '@/testkit/observeSqliteRequests';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
 import { decodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
 import { revokePluginWebhookEndpointV1 } from '@/app/plugins/webhooks/endpointStore';
@@ -738,7 +738,14 @@ it.each(['daemon_offline', 'http'] as const)('settles %s through Home admission'
             expect(await runs()).toEqual([]);
             expect(JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).definitionEnvelope!))
                 .toMatchObject({ previousStatus: 'up', consecutiveFailures: 1 });
-            await advance();
+            let accountCurrentnessReads = 0;
+            const stopObserving = observePrismaRequests(db, { before: request => {
+                if (request.model === 'Account' && selectsField(request, 'accountScopedWriteV2At')) accountCurrentnessReads += 1;
+            } });
+            try {
+                await advance();
+            } finally { stopObserving(); }
+            expect(accountCurrentnessReads).toBe(1);
             const failed = await runs();
             expect(failed.map(value => value.causeEventLocalId)).toEqual([HOME_MONITOR_EVENT_REFS_V1.daemonOffline.localId]);
             const recipe = AutomationRunExecutionRecipeV1ReadSchema.parse(JSON.parse(failed[0]!.executionInputEnvelope!));

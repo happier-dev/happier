@@ -19,7 +19,7 @@ import { HOME_MONITOR_EVENT_REFS_V1, isHomeMonitorTransitionEventV1 } from '@hap
 import { buildHomeMonitorIncidentPayloadV1, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { Prisma } from "@prisma/client";
 
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { resolveWorkflowOverlapAdmissionV1, type WorkflowOverlapAdmissionResultV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
@@ -112,7 +112,7 @@ export async function admitCloudSeoDeployInTx(params: {
 /** Enter the same durable Event admission owner with Home-authored status metadata. Only a failure starts a Run.
  * The worker calls this after its conditional write on the due trigger has won. */
 export async function admitHomeMonitorFailureInTx(params: {
-    tx: Tx; accountId: string; trigger: {
+    tx: Tx; accountId: string; accountFence: ReadyAccountEncryptionTransitionFence; trigger: {
         id: string; automationId: string; kind: string; eventPluginId: string | null;
         eventLocalId: string | null; revision: number; sourceSelectorId: string | null;
     }; scopeSessionId: string | null; definition: HomeMonitorDefinitionV1; due: Date; now: Date;
@@ -129,7 +129,7 @@ export async function admitHomeMonitorFailureInTx(params: {
         occurredAt: due.getTime(), payload: buildHomeMonitorIncidentPayloadV1(definition, 'failed'),
     });
     const [result] = await admitAutomationRunsTx({
-        tx, accountId, presetPoolSelections: params.presetPoolSelections, admissions: [{ automationId: trigger.automationId, now,
+        tx, accountId, accountFence: params.accountFence, presetPoolSelections: params.presetPoolSelections, admissions: [{ automationId: trigger.automationId, now,
             queuedRunDisposition: resolveWorkflowOverlapAdmissionV1({
                 triggerKind: 'pluginEvent', scopeSessionId: params.scopeSessionId, activeRuns: [],
             }).queuedRunDisposition,
