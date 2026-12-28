@@ -3689,7 +3689,7 @@ async function executeActionBlock(
       ...(selected.admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1: selected.admittedPresetSecretBindingsV1 } : {}),
       ...(actionSessionId === undefined ? {} : { defaultSessionId: actionSessionId }),
       ...(target ? readWorkflowStepSecretsFact({ source: context.source, authoredDefinition: context.authoredDefinition,
-        path: { blockId: leaf.id, scope }, actionId: formatQualifiedPluginActionId(target), input }) : {}),
+        path: { blockId: leaf.id, scope }, actionId: formatQualifiedPluginActionId(target), input, readInputSchema: () => schema }) : {}),
       ...readWorkflowStepComputerFact({ ...frame.resultContext, input }),
       ...(target ? { workflowActionApprovalHold: {
         actionRequestId,

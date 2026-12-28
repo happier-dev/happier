@@ -260,7 +260,9 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       }
       carryApprovedAutomation(approved);
       onWorkflowStepSecrets?.(readWorkflowStepSecretsFact({ source: accepted.source, authoredDefinition: accepted.authoredDefinition,
-        path: approved.path, ...approved.effect }));
+        path: approved.path, ...approved.effect,
+        readInputSchema: () => accepted.materializedLeaves.find(leaf => leaf.kind === 'action'
+          && leaf.sourceKey === '$root' && leaf.blockId === approved.path.blockId)?.actionContract?.inputSchema }));
       if (runCaller && origin.accountId && origin.machineId && origin.serverIdentityId
         && approved.admission.run.machineId === origin.machineId) {
         onWorkflowRequesterAdmitted?.({ serverId: origin.serverId, homeServerIdentityId: origin.serverIdentityId,

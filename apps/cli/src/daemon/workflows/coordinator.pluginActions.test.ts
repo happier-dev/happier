@@ -308,14 +308,17 @@ describe('workflow contributed Action leaves', () => {
     const secretActionId = `${machineServices.id}/actions/http/request`;
     const ref = 'happier:shared-secret:v1:key';
     const headers = [{ name: 'Authorization', secret: { ref, resourceRevision: 1 } }];
-    const literal = (value: JsonValue): WorkflowActionFieldBindingV1 => ({ kind: 'literal', value });
-    const fromRun = (name: string): WorkflowActionFieldBindingV1 => ({ kind: 'input', name });
-    const text = (before: string, after = ''): WorkflowActionFieldBindingV1 => {
-      const mention = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
-      const token = formatInlineReferenceTokenV1({ label: 'value', ref: mention });
-      return { kind: 'text', document: { text: `${before}${token}${after}`,
-        references: [{ kind: MENTION_KIND_V1.workflowInput, ref: mention, label: 'value', token }] }, input: [{ kind: 'input', name: 'value' }] };
+    const literal = (value: JsonValue) => ({ kind: 'literal' as const, value });
+    const fromRun = (name: string) => ({ kind: 'input' as const, name });
+    const template = (input: WorkflowActionFieldBindingV1[], render: (tokens: string[]) => string): WorkflowActionFieldBindingV1 => {
+      const references = input.map((_, index) => {
+        const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
+        const label = `value ${index + 1}`;
+        return { kind: MENTION_KIND_V1.workflowInput, ref, label, token: formatInlineReferenceTokenV1({ label, ref }) };
+      });
+      return { kind: 'text', document: { text: render(references.map(reference => reference.token)), references }, input };
     };
+    const text = (before: string, after = '') => template([fromRun('value')], ([token]) => `${before}${token}${after}`);
     const saved = (accountId: string) => ({ kind: 'saved' as const, definitionId: 'definition',
       revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'agent' as const, accountId } });
     const own = { source: saved('owner'), destination: literal('https://api.example.test/items'), value: 'unused' };
@@ -381,18 +384,24 @@ describe('workflow contributed Action leaves', () => {
 
     /** Unless the owner left it at Ask, this Action doesn't ask, so only the rule about their Saved Secret stands between the Run and the send. */
     async function runStep(step: Readonly<{ source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'];
-      destination: WorkflowActionFieldBindingV1; value: string; body?: WorkflowActionFieldBindingV1; headers?: WorkflowActionFieldBindingV1 }>,
+      destination: WorkflowActionFieldBindingV1; value: string; body?: WorkflowActionFieldBindingV1;
+      headers?: WorkflowActionFieldBindingV1; suppliedHeaders?: JsonValue }>,
     ask?: 'approve') {
-      const sent: Array<Readonly<{ url: string; authorization?: string }>> = [];
+      const sent: Array<Readonly<{ url: string; authorization?: string; body?: string }>> = [];
       const refusals: unknown[] = [];
+      const savedSecretReads: string[] = [];
       const runtimeRegistry = createExternalActionRuntime('global', machineServices.id, undefined, undefined,
         () => ({ serverId: 'home', machineId: workspace.machineId }), undefined, {
         resolveHostBinding: createTargetActionHostBindingResolver(),
         createServices: () => {
           const services = createUnavailablePluginServices();
-          return { ...services, secrets: { ...services.secrets, readSavedSecret: async () => 'owner-key' },
+          return { ...services, secrets: { ...services.secrets, readSavedSecret: async ref => {
+            savedSecretReads.push(ref);
+            return 'owner-key';
+          } },
             http: { ...services.http, request: async request => {
-              sent.push({ url: String(request.url), authorization: new Headers(request.headers).get('authorization') ?? undefined });
+              sent.push({ url: String(request.url), authorization: new Headers(request.headers).get('authorization') ?? undefined,
+                ...(request.body ? { body: new TextDecoder().decode(request.body) } : {}) });
               return { status: 200, finalUrl: String(request.url), headers: {}, body: new Uint8Array() };
             } } };
         },
@@ -403,7 +412,7 @@ describe('workflow contributed Action leaves', () => {
         { name: 'headers', valueType: 'json', required: true }],
         blocks: [{ kind: 'action', id: 'send', actionId: secretActionId, input: { method: literal('POST'),
           destination: step.destination, headers: step.headers ?? literal(headers), ...(step.body ? { body: step.body } : {}) } }] },
-      { value: step.value, headers }), source: step.source });
+      { value: step.value, headers: step.suppliedHeaders ?? headers }), source: step.source });
       const listDefinitions = () => [ActionDefinitionV1Schema.parse({ kindVersion: 1, id: secretActionId, title: 'Send', description: null,
         safety: 'danger', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
         inputSchema: httpAction.inputSchema, outputSchema: httpAction.resultSchema })];
@@ -436,7 +445,7 @@ describe('workflow contributed Action leaves', () => {
       const asked = stored;
       const answer = asked && ask ? await answerAsGuest() : undefined;
       await runtimeRegistry.dispose();
-      return { state, sent, refusals, ...(ask ? { asked: asked?.requesterConfirmation?.requesterAccountId, answer } : {}) };
+      return { state, sent, refusals, savedSecretReads, ...(ask ? { asked: asked?.requesterConfirmation?.requesterAccountId, answer } : {}) };
 
       /** The guest's yes, replayed against the Run as Home stored it. */
       async function answerAsGuest() {
@@ -491,9 +500,43 @@ describe('workflow contributed Action leaves', () => {
       ['a Project file, which the start only accepts from another person once the owner approved it',
         { ...own, source: { kind: 'repo' as const, workflow: 'repo:.happier/workflows/notify.yaml', digest: 'a'.repeat(64) } }, 'https://api.example.test/items'],
       ['a step that takes the path from the Run', { ...own, destination: text('https://api.example.test/items/'), value: '42' }, 'https://api.example.test/items/42'],
-      ['a step that takes the body from the Run', { ...own, body: fromRun('value'), value: '{"note":"see https://elsewhere.test"}' }, 'https://api.example.test/items'],
+      ['a step with an authored URL prefix token and a path from the Run', { ...own,
+        destination: template([literal('https://api.example.test/items/'), fromRun('value')], tokens => tokens.join('')), value: '42' },
+        'https://api.example.test/items/42'],
     ])('works in %s', async (_name, step, url) => {
-      expect(await runStep(step)).toEqual({ state: 'succeeded', sent: [{ url, authorization: 'owner-key' }], refusals: [] });
+      expect(await runStep(step)).toEqual({ state: 'succeeded', sent: [{ url, authorization: 'owner-key' }], refusals: [], savedSecretReads: [ref] });
+    });
+
+    it('sends an authored JSON template header after the guest approves the step', async () => {
+      const run = await runStep({ ...own, value: 'Authorization', headers: template([fromRun('value')], ([name]) =>
+        `[{"name":${name},"secret":${JSON.stringify(headers[0]!.secret)}}]`) }, 'approve');
+      expect(run, JSON.stringify(run)).toMatchObject({ state: 'paused', asked: 'guest', refusals: [],
+        answer: { ok: true, result: { status: 'executed' } },
+        sent: [{ url: 'https://api.example.test/items', authorization: 'owner-key' }], savedSecretReads: [ref] });
+    });
+
+    it('refuses a JSON template that takes its secret selection from the Run', async () => {
+      const run = await runStep({ ...own, value: ref, headers: template([fromRun('value')], ([selection]) =>
+        `[{"name":"Authorization","secret":{"ref":${selection},"resourceRevision":1}}]`) });
+      expect(run).toMatchObject({ sent: [], refusals: ['permission_denied'], savedSecretReads: [] });
+    });
+
+    it.each(['Ready', 'https://elsewhere.test/items'])('sends the guest body %s unchanged to the authored address', async (value) => {
+      expect(await runStep({ ...own, body: fromRun('value'), value })).toEqual({
+        state: 'succeeded', sent: [{ url: 'https://api.example.test/items', authorization: 'owner-key', body: value }],
+        refusals: [], savedSecretReads: [ref],
+      });
+    });
+
+    it('does not treat an authored header name as an authored secret reference', async () => {
+      const guestRef = 'happier:shared-secret:v1:guest-selected';
+      const run = await runStep({
+        ...own,
+        headers: { kind: 'list', items: [literal({ ...headers[0]!, name: guestRef }), fromRun('headers')] },
+        suppliedHeaders: { name: 'Authorization', secret: { ref: guestRef, resourceRevision: 1 } },
+      });
+      expect(run.savedSecretReads).toEqual([]);
+      expect(run).toMatchObject({ sent: [], refusals: ['permission_denied'] });
     });
 
     it.each([
