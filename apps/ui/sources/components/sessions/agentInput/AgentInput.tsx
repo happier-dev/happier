@@ -3680,7 +3680,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 return { ...reference, binding, label, accessibilityLabel: readableMarker,
                     ...(parsed ? props.referenceStates?.has(reference.ref) ? { state: props.referenceStates.get(reference.ref) } : {}
                         : { state: 'unavailable' }),
-                    ...(onOpen ? { onOpen } : {}),
+                    ...(onOpen ? { onOpen, activation: 'button' as const } : {}),
                     readableMarker };
             }
             const attachment = attachments.get(parsed.opaque);
