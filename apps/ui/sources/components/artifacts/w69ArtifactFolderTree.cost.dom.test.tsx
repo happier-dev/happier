@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installWebLockManagerMock, type WebLockManagerMockHandle } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -70,6 +71,71 @@ function RuntimeProbe(props: Readonly<{ onRuntime: (runtime: EntityDragDropRunti
 }
 
 describe('W69 ArtifactFolderTree cost contracts', () => {
+    it('accepts the first drag over Move to top level and keeps accepting movement there', async () => {
+        const boundary = createPromptLibraryCatalogBoundary({
+            records: [{ key: 'folders', value: { v: 1, folders: [
+                { id: 'parent', name: 'Parent', parentId: null },
+                { id: 'child', name: 'Child', parentId: 'parent' },
+            ] } }],
+            revision: 1,
+        });
+        fixture = await createPlainArtifactHomeFixture(`https://w69-folders-${++homeCount}.test`, {
+            handleRequest: async (path, init) => boundary.handle(path, init),
+        });
+        const scope = { serverId: fixture.home.id, accountId: 'artifact-account' };
+        let capturedRuntime: EntityDragDropRuntime | undefined;
+        let zoneMounted = false;
+        const sheet = document.createElement('div');
+        const zone = document.createElement('div');
+        sheet.getBoundingClientRect = () => new DOMRect(0, 0, 320, zoneMounted ? 140 : 100);
+        zone.getBoundingClientRect = () => new DOMRect(0, 100, 320, 40);
+        document.body.append(sheet);
+        try {
+            const screen = await renderScreen(
+                <ModalProvider>
+                    <CoreCollectionScope>
+                        <RuntimeProbe onRuntime={runtime => { capturedRuntime = runtime; }} />
+                        <ArtifactFolderTree
+                            testID="folders"
+                            accessibilityLabel="Folders"
+                            filter={{ query: '', kind: 'all', sort: 'title_asc' }}
+                            onOpenArtifact={() => undefined}
+                        />
+                    </CoreCollectionScope>
+                </ModalProvider>,
+                { createNodeMock: element => {
+                    if (element.props.testID === 'folders:sheet') return sheet;
+                    if (element.props.testID === 'folders:rootZone') {
+                        zoneMounted = true;
+                        return zone;
+                    }
+                    return null;
+                } },
+            );
+            await vi.waitFor(() => expect(screen.findByTestId('folders:row:folder:child')).toBeTruthy());
+            const runtime = capturedRuntime!;
+            const unregister = runtime.registerSource({
+                id: 'child-folder-source', scope, isCurrent: () => true,
+                getItem: () => ({ kind: 'artifact-folder', scope, folderId: 'child' }),
+            });
+            try {
+                await act(async () => {
+                    const carry = runtime.begin('child-folder-source', 'pointer');
+                    expect(carry).toBeTruthy();
+                    carry!.move({ x: 30, y: 80 });
+                    expect(zoneMounted).toBe(false);
+                });
+                expect(screen.findByTestId('folders:rootZone')).toBeTruthy();
+                for (const y of [115, 125]) {
+                    const hover = new MouseEvent('dragover', { clientX: 30, clientY: y, bubbles: true, cancelable: true });
+                    await act(async () => { sheet.dispatchEvent(hover); });
+                    expect(hover.defaultPrevented).toBe(true);
+                    expect(runtime.getSnapshot().admission?.status).toBe('allowed');
+                }
+            } finally { unregister(); }
+        } finally { sheet.remove(); }
+    });
+
     it('builds empty expanded folder placeholders in O(N) without Array.prototype.splice and registers passive capture scroll listener on carry', async () => {
         const folders = Array.from({ length: 80 }, (_, i) => ({
             id: `folder-${String(i).padStart(3, '0')}`,
