@@ -70,6 +70,10 @@ export async function openSessionHandoffPicker(params: Readonly<{
             if (!params.retainOnSubmit || value === null) close();
         };
 
+        const dismiss = () => {
+            if (awaitingAdmission || settled) close();
+            else resolveOnce(null);
+        };
         modalId = Modal.show({
             commandBridge: params.commandBridge,
             component: SessionHandoffPickerModal,
@@ -80,11 +84,8 @@ export async function openSessionHandoffPicker(params: Readonly<{
                 awaitingAdmission: false,
                 onResolve: resolveOnce,
             },
-            onRequestClose: () => {
-                if (awaitingAdmission) { close(); return; }
-                if (!settled) resolveOnce(null);
-                else close();
-            },
+            onRequestClose: dismiss,
+            onHostUnmount: dismiss,
             closeOnBackdrop: true,
         });
         const setAwaitingAdmission = (awaiting: boolean) => {

@@ -59,6 +59,17 @@ describe('openSessionHandoffPicker', () => {
         await expect(promise).resolves.toBeNull();
     });
 
+    it('settles an unsubmitted picker when its Home removes the modal host', async () => {
+        showMock.mockReturnValue('modal_1');
+        const { openSessionHandoffPicker } = await import('./openSessionHandoffPicker');
+        const pending = openSessionHandoffPicker({ sessionId: 'sess_1', serverId: 'server_a' });
+        const config = showMock.mock.calls[0]?.[0] as { onHostUnmount?: () => void };
+
+        expect(config.onHostUnmount).toBeTypeOf('function');
+        config.onHostUnmount?.();
+        await expect(pending).resolves.toBeNull();
+    });
+
     it('resolves the picker selection and hides the modal without letting a later close callback turn it into a cancel', async () => {
         let capturedConfig: any = null;
         showMock.mockImplementation((config: any) => {

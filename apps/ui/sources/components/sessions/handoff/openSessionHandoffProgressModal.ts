@@ -43,6 +43,11 @@ export function openObservedSessionHandoffProgressModal(params: Readonly<{
         attached = false;
         unsubscribe();
     };
+    const dismiss = (): void => {
+        if (!attached) return;
+        detach();
+        params.onDismiss?.(observedOperation);
+    };
     const modalId = Modal.show({
         commandBridge: params.commandBridge,
         component: SessionHandoffProgressModal,
@@ -58,7 +63,8 @@ export function openObservedSessionHandoffProgressModal(params: Readonly<{
             ...(params.onRetry ? { onRetry: params.onRetry } : {}),
             ...(params.route ? { route: params.route } : {}),
         },
-        onRequestClose: () => { detach(); params.onDismiss?.(observedOperation); },
+        onRequestClose: dismiss,
+        onHostUnmount: dismiss,
         closeOnBackdrop: false,
     });
     unsubscribe = subscribeActionOperationByRequestId({

@@ -383,7 +383,7 @@ describe('observed session handoff progress presentation', () => {
         });
     });
 
-    it('streams pushed operation revisions into the modal and detaches observation when collapsed', async () => {
+    it.each(['onRequestClose', 'onHostUnmount'] as const)('detaches observation on %s and reopens the running move', async (closeEvent) => {
         const { openObservedSessionHandoffProgressModal } = await import('./openSessionHandoffProgressModal');
         const store = createActionOperationStore();
         const presentation = openObservedSessionHandoffProgressModal({
@@ -415,8 +415,9 @@ describe('observed session handoff progress presentation', () => {
         });
         expect(presentation.isAttached()).toBe(true);
 
-        const config = modalShowMock.mock.calls[0]?.[0] as { onRequestClose?: () => void } | undefined;
-        config?.onRequestClose?.();
+        const config = modalShowMock.mock.calls[0]?.[0] as Partial<Record<typeof closeEvent, () => void>>;
+        expect(config[closeEvent]).toBeTypeOf('function');
+        config[closeEvent]?.();
         merge(store, [{
             ...store.getSnapshot().operationsByKey.get(actionOperationAddressKey({
                 serverId: SERVER_ID,
@@ -427,6 +428,16 @@ describe('observed session handoff progress presentation', () => {
 
         expect(presentation.isAttached()).toBe(false);
         expect(modalUpdateMock).toHaveBeenCalledTimes(1);
+
+        const reopened = openObservedSessionHandoffProgressModal({
+            requestId: 'handoff-request-1', sessionId: 'session-1', serverId: SERVER_ID,
+            accountId: 'account-1', store,
+        });
+        expect(reopened.isAttached()).toBe(true);
+        expect(modalUpdateMock).toHaveBeenLastCalledWith('handoff-progress-modal', {
+            operation: expect.objectContaining({ revision: 2, state: 'running' }),
+        });
+        reopened.close();
     });
 
     it('derives one terminal failure presentation from the live operation when no legacy status exists', async () => {
