@@ -204,7 +204,10 @@ export function createVercelNativeClient(inputScope: VercelScope, request: typeo
       ...(cap.nativeCause ? { nativeCause: cap.nativeCause } : {}) };
     if (launch.data.vcpus > cap.vcpus || launch.data.timeoutMs > cap.timeoutMs) return { kind: 'rejected', code: 'invalid_request' };
     // An existing name, even one carrying our tag, is never acquisition authority.
-    if (before.kind !== 'absent') return pending(operation.data);
+    if (before.kind === 'ok') return pending(operation.data);
+    if (before.kind !== 'absent') return { kind: 'rejected',
+      code: before.code === 'credential_unavailable' ? 'credential_unavailable' : 'provider_unavailable',
+      ...(before.nativeCause ? { nativeCause: before.nativeCause } : {}) };
     signal?.throwIfAborted();
     const created = await http('/v4/sandboxes', 'POST', { projectId: scope.projectId, name: operation.data.name,
       ...(launch.data.snapshotId ? { source: { type: 'snapshot', snapshotId: launch.data.snapshotId } } : { image: launch.data.image }),

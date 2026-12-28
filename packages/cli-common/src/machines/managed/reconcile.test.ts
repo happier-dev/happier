@@ -873,7 +873,49 @@ describe('portable managed reconciliation', () => {
                 nativeCause: { httpStatusClass: '5xx' } } })]);
     });
 
-    it.each(['absent', 'present', 'unavailable'] as const)('keeps a recovered identity bound with its exact %s inspection in one Home report', async availability => {
+    it('surfaces the Retry credential refusal and resumes the same retained acquisition after credentials recover', async () => {
+        const initial = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'may-exist', nativeOperationRef: resource });
+        const run = boundary(initial);
+        const nativeCause = { httpStatusClass: '4xx' as const };
+        const reports: unknown[] = [];
+        const calls: unknown[] = [];
+        let credentialsRestored = false;
+        const retry: ManagedMachineReconciliation = {
+            ...run.input, action: 'machines.managed.bootstrap.retry', acquisitionMode: 'resource-bound',
+            provisioner: { ...provisioner, reconciliation: { action: 'reconcile', nativeOperationSchema: provisioner.resourceSchema } },
+            home: { ...run.input.home, row: async (...args: Parameters<typeof run.input.home.row>) => {
+                reports.push(args[1]);
+                return run.input.home.row(...args);
+            } },
+            createNative: (...args: Parameters<ManagedMachineReconciliation['createNative']>) => {
+                const native = run.input.createNative(...args);
+                return { ...native, invoke: async (role, payload, io) => {
+                    calls.push([role, payload]);
+                    if (role !== 'reconcile') return native.invoke(role, payload, io);
+                    if (!credentialsRestored) throw ManagedMachineControllerError.fromActionFailure({
+                        ok: false, errorCode: 'credential_unavailable', error: 'credential_unavailable',
+                        details: { kind: 'managedNative', nativeCause },
+                    }, 'machines.managed.bootstrap.retry');
+                    return { kind: 'bound', resource };
+                } };
+            },
+        };
+        await expect(reconcileManagedMachine(retry)).rejects.toMatchObject({
+            code: 'credential_unavailable', details: { kind: 'managedNative', nativeCause },
+        });
+        expect(reports).toEqual([expect.objectContaining({ observation: {
+            observedAt: expect.any(Number), availability: 'unavailable', reason: 'credential_unavailable', nativeCause,
+        } })]);
+        expect(run.read()).toMatchObject({ allocation: 'may-exist', nativeOperationRef: resource });
+        credentialsRestored = true;
+        await expect(reconcileManagedMachine({ ...retry, machine: run.read() })).resolves.toMatchObject({ allocation: 'bound', resource });
+        expect(calls.filter(call => Array.isArray(call) && call[0] !== 'bootstrap')).toEqual([
+            ['reconcile', { nativeOperation: resource.value }],
+            ['reconcile', { nativeOperation: resource.value }],
+        ]);
+    });
+
+    it.each(['absent', 'present', 'unavailable'] as const)('settles a recovered identity from its exact %s inspection in one Home report', async availability => {
         const initial = ManagedMachineFullV1Schema.parse({ ...machine, allocation: 'may-exist' });
         const run = boundary(initial);
         const reports: unknown[] = [];
@@ -890,7 +932,7 @@ describe('portable managed reconciliation', () => {
                 ? { kind: 'bound', resource } : { observedAt: 20, availability,
                     ...(availability === 'unavailable' ? { reason: 'provider_unavailable' } : {}) } }),
         });
-        expect(result).toMatchObject({ allocation: 'bound', resource });
+        expect(result.allocation).toBe(availability === 'absent' ? 'confirmed-absent' : 'bound');
         expect(result.observation).toMatchObject({ availability,
             ...(availability === 'absent' ? { reason: 'managed_not_found' } : {}) });
         expect(reports).toHaveLength(1);

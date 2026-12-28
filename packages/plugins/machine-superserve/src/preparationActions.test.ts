@@ -13,18 +13,25 @@ const build = { operationId: 'build-one', input: {
     installScript: 'printf cli', files: [{ path: 'payload.tar.gz', contentsBase64: 'AAECAw==' }] }, setupScript: 'printf setup',
 } };
 
-it('builds, restores and retires a credential-free snapshot through public preparation Actions', async () => {
+it.each(['immediate', 'asynchronous', 'read refused'] as const)('handles the %s pause outcome through public preparation Actions', async mode => {
   const calls: { path: string; method: string; body?: unknown; credential: boolean }[] = [];
   let seedPresent = false, snapshotPresent = false;
+  let seedStatus = 'active';
+  let pauseReadRefused = false;
   // Substitute the connected credential store and actual vendor HTTP boundary only.
   const services = { connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { 'x-api-key': 'fixture-account-key' } }) },
+    machineProvisioners: { waitForNativeObservation: async () => {
+      expect(seedStatus).toBe('pausing');
+      if (mode === 'read refused') pauseReadRefused = true;
+      else seedStatus = 'paused';
+    } },
     http: { request: async (input: { url: string; method: string; headers?: Record<string, string>; body?: Uint8Array }) => {
       const response = (status: number, value?: unknown) => ({ status, finalUrl: input.url, headers: {},
         body: new TextEncoder().encode(value === undefined ? '' : JSON.stringify(value)) });
       const url = new URL(input.url), headers = new Headers(input.headers);
       const body: unknown = input.body?.length && headers.get('content-type') === 'application/json' ? JSON.parse(new TextDecoder().decode(input.body)) : undefined;
       calls.push({ path: url.pathname, method: input.method, body, credential: headers.has('x-api-key') });
-      const dto = { id: seed.sandboxId, name: seed.name, status: 'active', metadata: { 'happier-managed-id': seed.managedId }, access_token: 'fixture-guest-key' };
+      const dto = { id: seed.sandboxId, name: seed.name, status: seedStatus, metadata: { 'happier-managed-id': seed.managedId }, access_token: 'fixture-guest-key' };
       const snapshot = { id: 'snapshot-one', sandbox_id: seed.sandboxId, name: seed.name, status: 'ready' };
       if (url.origin === 'https://sandbox.superserve.ai') {
         expect(headers.has('x-api-key')).toBe(false);
@@ -41,19 +48,38 @@ it('builds, restores and retires a credential-free snapshot through public prepa
         && url.searchParams.get('metadata.happier-managed-id') === seed.managedId) {
         return response(200, seedPresent ? [dto] : []);
       }
-      if (url.pathname === '/sandboxes/seed-one/snapshot') { snapshotPresent = true; return response(201, snapshot); }
-      if (url.pathname === '/sandboxes/seed-one/pause') return response(204);
+      if (url.pathname === '/sandboxes/seed-one/snapshot') {
+        expect(seedStatus).toBe('paused');
+        snapshotPresent = true;
+        return response(201, snapshot);
+      }
+      if (url.pathname === '/sandboxes/seed-one/snapshots') return response(200, snapshotPresent ? [snapshot] : []);
+      if (url.pathname === '/sandboxes/seed-one/pause') {
+        seedStatus = mode === 'immediate' ? 'paused' : 'pausing';
+        return mode === 'immediate' ? response(204) : response(202, { status: seedStatus });
+      }
       if (url.pathname === '/snapshots/snapshot-one') {
         if (input.method === 'DELETE') { snapshotPresent = false; return response(204); }
         return snapshotPresent ? response(200, snapshot) : response(404, {});
       }
       if (url.pathname === '/sandboxes/seed-one' && input.method === 'DELETE') { seedPresent = false; return response(204); }
+      if (pauseReadRefused) return response(403, {});
       return seedPresent ? response(200, dto) : response(404, {});
     } },
   } as unknown as PluginTestServicesFixture;
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry.PLUGIN, services });
   try {
     const result = MachineProvisionerPreparationBuildResultV1Schema.parse(await kit.invokeAction('prepare-build', build, { surface: 'plugin' }));
+    if (mode === 'read refused') {
+      expect(result).toMatchObject({ kind: 'unknown', code: 'credential_unavailable', nativeOperationRef: { value: { seed } } });
+      if (result.kind !== 'unknown') throw new Error('Missing retained preparation');
+      expect(calls.some(call => call.path.endsWith('/snapshot'))).toBe(false);
+      pauseReadRefused = false;
+      expect(await kit.invokeAction('prepare-destroy', { nativeOperation: result.nativeOperationRef }, { surface: 'plugin' }))
+        .toEqual({ kind: 'confirmed' });
+      expect(seedPresent).toBe(false);
+      return;
+    }
     expect(result).toEqual({ kind: 'ready', artifact: ref(artifact) });
     expect(seedPresent).toBe(true);
     expect(calls.find(call => call.path === '/sandboxes' && call.method === 'POST')?.body).toEqual({

@@ -271,11 +271,13 @@ export async function reconcileManagedAcquisitionIdentity(input: Pick<ManagedMac
     const reportBound = input.action === 'machines.managed.acquire' || input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
         ? await input.home.preparePendingAcquireBoundReport(machine) : null;
     let result: AcquireResultV1;
+    let readRefusal: ManagedMachineControllerError | undefined;
     try {
         result = AcquireResultV1Schema.parse(await invoke('reconcile', retained ? { nativeOperation: retained.value }
             : { correlation: { managedId: machine.id, requestId: input.requestId, launch: machine.launch.choices } }));
     } catch (error) {
         if (input.signal?.aborted || error instanceof ManagedMachineNativeEffectGuardRefusal) throw error;
+        if (error instanceof ManagedMachineControllerError) readRefusal = error;
         const failure = managedNativeReadFailure(error);
         result = { kind: 'unknown', recovery: { reference: machine.recovery?.reference ?? machine.id, reason: failure.reason! },
             ...(failure.nativeCause ? { nativeCause: failure.nativeCause } : {}) };
@@ -290,8 +292,8 @@ export async function reconcileManagedAcquisitionIdentity(input: Pick<ManagedMac
             }
             const absent = observation.availability === 'absent';
             return await input.home.row('report', { ...input.home.correlation(machine),
-                // The recovered identity establishes custody. This later read only updates its observation.
-                result,
+                // The provider's exact read decides: a search can still list what Delete already removed.
+                result: absent ? { kind: 'rejected', code: 'managed_not_found' } : result,
                 observation: withManagedBootstrapObservation(machine,
                     absent ? { ...observation, reason: observation.reason ?? 'managed_not_found' } : observation, input.provisioner) }, null);
         }
@@ -309,7 +311,7 @@ export async function reconcileManagedAcquisitionIdentity(input: Pick<ManagedMac
     const reported = await input.home.row('report', { ...input.home.correlation(machine), result: fact,
         observation: { observedAt: Date.now(), availability: absent ? 'absent' : 'unavailable', reason,
             ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) } }, null);
-    if (input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) throw acquisitionFailure(fact);
+    if (input.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) throw readRefusal ?? acquisitionFailure(fact);
     return reported;
 }
 

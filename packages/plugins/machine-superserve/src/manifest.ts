@@ -118,7 +118,7 @@ export const PLUGIN = definePlugin({
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-build', fallback: 'Build Superserve prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: { key: 'plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion', fallback: 'Prepare this Superserve sandbox?' }, body: { key: 'plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage', fallback: 'Provider compute and retained sandbox/snapshot storage charges apply. See https://www.superserve.ai/pricing/ for current pricing.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
-      async run(input, context) { return preparationRuntime(context).build(input); } },
+      async run(input, context) { return preparationRuntime(context).build(input, () => context.services.machineProvisioners.waitForNativeObservation()); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-inspect', fallback: 'Inspect Superserve prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input

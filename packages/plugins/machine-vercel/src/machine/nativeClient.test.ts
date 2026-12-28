@@ -454,6 +454,19 @@ describe('Vercel power and the key rules it leaves behind', () => {
   });
 });
 describe('Vercel retained REST resource', () => {
+  it.each([
+    [503, 'provider_unavailable', '5xx'],
+    [403, 'credential_unavailable', '4xx'],
+  ] as const)('rejects a failed named sandbox lookup with HTTP %s before submitting create', async (status, code, httpStatusClass) => {
+    const { fetcher, calls } = fixture(url => url.pathname.startsWith('/v2/teams/')
+      ? json({ id: scope.teamId, billing: { plan: 'pro' } }) : json({}, status));
+    const kit = await createAcquisitionKit(fetcher);
+    try {
+      const result = await kit.invokeAction('acquire', { launch, managedId: resource.managedId }, { surface: 'plugin' });
+      expect(calls.map(call => call.init?.method)).toEqual(['GET', 'GET']);
+      expect(result).toEqual({ kind: 'rejected', code, nativeCause: { httpStatusClass } });
+    } finally { await kit.dispose(); }
+  });
   it.each(['stop', 'delete'] as const)('preserves definite %s refusals through the strict destroy result', async phase => {
     for (const status of [400, 403]) {
       const operation: VercelOperation = { kind: 'delete', resource, phase, snapshotIds: [] };

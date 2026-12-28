@@ -51,6 +51,43 @@ describe('Modal public machine provisioner roles', () => {
     expect(client.images.fromRegistry).not.toHaveBeenCalled();
     expect(client.sandboxes.create).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ imageId: 'im-prepared' }), expect.anything());
   });
+  it('refuses the missing prepared image without submitting create and can launch once from the registry base', async () => {
+    const { roles, client } = boundary();
+    const managedId = 'managed-prepared';
+    vi.mocked(client.images.fromId).mockRejectedValueOnce(Object.assign(new Error('private image detail'), { name: 'NotFoundError' }));
+    expect(MODAL_ROLE_SCHEMAS.acquireResult.parse(
+      await roles.acquire({ launch: { ...launch, preparedImageId: 'im-prepared' }, managedId }))).toEqual({
+      kind: 'rejected', code: 'prepared_input_unavailable', nativeCause: { sdkError: 'NotFoundError' },
+    });
+    expect(client.sandboxes.create).not.toHaveBeenCalled();
+    expect(await roles.acquire({ launch, managedId })).toMatchObject({ kind: 'bound' });
+    expect(client.sandboxes.create).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(), expect.objectContaining({ imageId: 'im-selected' }), expect.anything());
+  });
+  it('recovers the tagged sandbox even when its prepared image has disappeared', async () => {
+    const { roles, client, sandbox } = boundary();
+    vi.mocked(client.images.fromId).mockRejectedValueOnce(Object.assign(new Error('private image detail'), { name: 'NotFoundError' }));
+    vi.mocked(client.sandboxes.list).mockImplementation(async function* () { yield sandbox; });
+    expect(await roles.acquire({ launch: { ...launch, preparedImageId: 'im-prepared' }, managedId: 'managed-prepared' }))
+      .toMatchObject({ kind: 'bound', resource: { value: resource } });
+    expect(client.sandboxes.create).not.toHaveBeenCalled();
+  });
+  it('keeps lost create uncertainty after finding the prepared image', async () => {
+    const { roles, client } = boundary();
+    vi.mocked(client.sandboxes.create).mockRejectedValueOnce(new Error('response lost'));
+    expect(await roles.acquire({ launch: { ...launch, preparedImageId: 'im-prepared' }, managedId: 'managed-prepared' }))
+      .toMatchObject({ kind: 'pending', nativeOperationRef: { value: { managedId: 'managed-prepared' } } });
+    expect(client.images.fromRegistry).not.toHaveBeenCalled();
+    expect(client.sandboxes.create).toHaveBeenCalledOnce();
+  });
+  it('preserves a prepared lookup permission error without requesting cold fallback', async () => {
+    const { roles, client } = boundary();
+    vi.mocked(client.images.fromId).mockRejectedValueOnce(Object.assign(new Error('private credential'),
+      { '@@nice-grpc:ClientError': true, code: 7 }));
+    expect(await roles.acquire({ launch: { ...launch, preparedImageId: 'im-prepared' }, managedId: 'managed-prepared' }))
+      .toEqual({ kind: 'rejected', code: 'provider_unavailable', nativeCause: { grpcStatusCode: 7 } });
+    expect(client.sandboxes.create).not.toHaveBeenCalled();
+  });
   it.each([undefined, 600_000])('retains the requested native lifetime and idle limit %s in the durable reviewed facts', async idleTimeoutMs => {
     const { roles, client } = boundary();
     // modal@0.11.0 SandboxInfo schema fixture, not a captured paid-resource response.

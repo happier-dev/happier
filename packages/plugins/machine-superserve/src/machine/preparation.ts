@@ -93,7 +93,7 @@ export function createSuperservePreparationClient(request: typeof fetch, signal?
     if (found.status === 'creating' || found.status === 'deleting') return { kind: 'pending', nativeOperationRef: reference(retained) };
     return { kind: 'unknown', code: 'provider_unavailable', nativeOperationRef: reference(retained) };
   }
-  async function build(input: { operationId: string; input: BuildInput }): Promise<BuildResult> {
+  async function build(input: { operationId: string; input: BuildInput }, waitForNativeObservation?: () => Promise<void>): Promise<BuildResult> {
     const definition = SuperservePreparationInputSchema.parse(input.input);
     let operation = operationFor(input.operationId);
     // Forks inherit original secret bindings; the build accepts only a fresh
@@ -137,7 +137,7 @@ export function createSuperservePreparationClient(request: typeof fetch, signal?
           readableRoot: SUPERSERVE_PREPARATION_HOME, setupScript: definition.setupScript }), 'happier-prepare', directory], true);
       // A running snapshot source continues afterwards. Pause explicitly before
       // capture so retained source storage, rather than active CPU, is billed.
-      const paused = await native.power(operation.seed!, 'suspend');
+      const paused = await native.power(operation.seed!, 'suspend', waitForNativeObservation);
       if (paused.kind !== 'confirmed') throw new NativeError('code' in paused && paused.code ? paused.code : 'superserve_power_unconfirmed');
       const value = (await http(API_ORIGIN + '/sandboxes/' + encodeURIComponent(operation.seed!.sandboxId) + '/snapshot', 'POST',
         { name: operation.name, idempotency_key: operation.managedId })).value;

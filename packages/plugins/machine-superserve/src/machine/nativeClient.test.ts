@@ -143,6 +143,37 @@ describe('Superserve thin HTTP qualification', () => {
       expect(JSON.stringify(recovered)).not.toContain('private-');
     } finally { await kit.dispose(); v.cleanup(); }
   });
+  it.each([401, 403])('surfaces a %s credential refusal while preserving a lost create for Retry and Delete', async status => {
+    const v = vendor();
+    v.loseCreate();
+    let read: 'refused' | 'empty' | 'restored' = 'refused';
+    const request: typeof fetch = async (input, init) => {
+      if (init?.method === 'GET' && new URL(String(input)).pathname === '/sandboxes') {
+        if (read === 'refused') return Response.json({}, { status });
+        if (read === 'empty') return Response.json([]);
+      }
+      return v.request(input, init);
+    };
+    const kit = await createAcquisitionKit(request);
+    try {
+      const result = RECONCILIATION.result.parse(await kit.invokeAction('acquire', { launch, managedId: 'managed' }, { surface: 'plugin' }));
+      if (result.kind !== 'pending') throw new Error('Missing retained create');
+      const input = { nativeOperation: result.nativeOperationRef.value };
+      for (const action of ['reconcile', 'destroy'] as const) {
+        await expect(kit.invokeAction(action, input, { surface: 'plugin' }))
+          .rejects.toMatchObject({ code: 'credential_unavailable', details: { nativeCause: { httpStatusClass: '4xx' } } });
+      }
+      expect(v.calls.some(call => call.method === 'DELETE')).toBe(false);
+      read = 'empty';
+      expect(await kit.invokeAction('reconcile', input, { surface: 'plugin' })).toEqual(result);
+      read = 'restored';
+      expect(await kit.invokeAction('reconcile', input, { surface: 'plugin' }))
+        .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'ssb_owned' } } });
+      expect(await kit.invokeAction('destroy', input, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      expect(v.calls.filter(call => call.method === 'POST' && call.url.pathname === '/sandboxes')).toHaveLength(1);
+    } finally { await kit.dispose(); v.cleanup(); }
+  });
+
   it('preserves bytes, stdin, separate output and nonzero exits and starts the ordinary guest daemon', async () => {
     const v = vendor();
     try {
