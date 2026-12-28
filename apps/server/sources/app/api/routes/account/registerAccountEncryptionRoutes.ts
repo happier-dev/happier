@@ -35,7 +35,8 @@ import {
     readAccountResourceRecipientAdmissionsInTx,
 } from "@/app/encryption/accountContentKeyAdmission";
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow } from '@/app/encryption/accountEncryptionCurrentness';
+import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentnessFromRow, publishAccountEncryptionCurrentnessAfterTx } from '@/app/encryption/accountEncryptionCurrentness';
+import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import {
     isPresentUserAuthTokenKind,
     PresentUserRequiredResponseSchema,
@@ -187,7 +188,11 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                     where: { ...where, encryptionOffStatement: null },
                     data: { encryptionOffStatement: request.body.encryptionOffStatement },
                 });
-                if (saved.count === 1) return true;
+                if (saved.count === 1) {
+                    await markAccountChanged(tx, { accountId: request.userId, kind: 'account', entityId: 'self' });
+                    await publishAccountEncryptionCurrentnessAfterTx(tx, request.userId);
+                    return true;
+                }
                 return (await tx.account.findFirst({ where, select: { id: true } })) !== null;
             });
             return kept ? reply.code(204).send() : reply.code(409).send({ error: 'account_not_plain' });

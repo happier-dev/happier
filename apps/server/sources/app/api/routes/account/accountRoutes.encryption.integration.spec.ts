@@ -734,6 +734,48 @@ describe("accountRoutes (encryption mode integration)", () => {
         });
     });
 
+    it("wakes waiting devices when a Plain Account first saves its encryption-off confirmation", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" }, select: { id: true } });
+        const delivered: Array<{ room: string | string[]; payload: unknown }> = [];
+        eventRouter.setIo({ to: room => ({
+            emit: (_event, payload) => { delivered.push({ room, payload }); },
+            disconnectSockets: () => {},
+        }) });
+        await withAuthenticatedTestApp((app) => accountRoutes(app), async (app) => {
+            const url = "/v1/account/encryption/currentness";
+            const headers = { "x-test-user-id": account.id };
+            const initial = await app.inject({ method: "GET", url, headers });
+            expect(initial.statusCode, initial.body).toBe(200);
+            const { version } = AccountEncryptionCurrentnessResponseSchema.parse(initial.json());
+            const encryptionOffStatement = "retained-encryption-off-confirmation";
+            const save = await app.inject({ method: "PUT", url, headers, payload: { encryptionOffStatement } });
+            expect(save.statusCode, save.body).toBe(204);
+
+            const current = await app.inject({ method: "GET", url, headers });
+            expect(current.statusCode, current.body).toBe(200);
+            expect(current.json()).toMatchObject({ encryptionOffStatement });
+            const wakes = delivered.flatMap(({ room, payload }) => {
+                const { body } = UpdateContainerSchema.parse(payload);
+                return body.t === "update-account" && body.encryptionCurrentness
+                    ? [{ room, currentness: body.encryptionCurrentness }]
+                    : [];
+            });
+            expect(wakes.map(wake => wake.room)).toEqual([
+                `user-scoped:${account.id}`, `user-machines:${account.id}`,
+            ]);
+            for (const { currentness } of wakes) {
+                expect(currentness.mode).toBe("plain");
+                expect(currentness.version).toBeGreaterThan(version);
+                expect(currentness.version).toBe(current.json().version);
+            }
+
+            delivered.length = 0;
+            const repeat = await app.inject({ method: "PUT", url, headers, payload: { encryptionOffStatement } });
+            expect(repeat.statusCode, repeat.body).toBe(204);
+            expect(delivered).toEqual([]);
+        });
+    });
+
     it("publishes repaired signing-bound content currentness only after successful commit", async () => {
         const binding = createSignedAccountContentBinding();
         const account = await db.account.create({
