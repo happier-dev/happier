@@ -19,6 +19,7 @@ import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANA
 import { managedMachineSandboxController } from './hostMachineSandboxes';
 import { describeManagedProvisionerKind, readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
+import { managedControlRetentionIntents } from './managedRetentionPresentation';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
 
 export function canPresentManagedMachineControl(
@@ -223,6 +224,10 @@ export function isManagedMachineNotFound(machine: ManagedMachineReadSnapshotV1):
     return machine.allocation !== 'confirmed-absent' && isManagedMachineResourceAbsent(machine) && managedBilling(machine)?.location !== 'local';
 }
 
+export function isManagedMachineDefinitelyAbsent(machine: ManagedMachineReadSnapshotV1): boolean {
+    return isManagedMachineResourceAbsent(machine) && !isManagedMachineNotFound(machine);
+}
+
 /** A computer that runs in a cloud: the plan's included hours pay for it, or its provider bills an account. */
 export function isManagedCloudComputer(machine: ManagedMachineReadSnapshotV1): boolean {
     if (readManagedMachineIncludedHours(machine)) return true;
@@ -309,7 +314,12 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         const provider = context.provider ?? (machine.launch ? describeManagedProvisionerKind(machine.launch.provider)?.provider : undefined);
         return { kind: 'notFound', ...(provider ? { provider } : {}) };
     }
-    if (isManagedMachineResourceAbsent(machine)) return { kind: 'absent' };
+    if (isManagedMachineResourceAbsent(machine)) {
+        const capabilities = machine.reviewedFacts?.retentionCapabilities
+            ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.retention : undefined);
+        const canDelete = machine.desired !== 'delete' && managedControlRetentionIntents(machine, capabilities).includes('delete');
+        return canDelete ? { kind: 'absent', deletable: true } : { kind: 'absent' };
+    }
     if (machine.observation?.storage === 'lost') return { kind: 'volumeLost' };
     if (context.providerAvailable === false) return { kind: 'providerRemoved', provider: context.provider ?? t('common.machine') };
     if (credentialRefused) return { kind: 'credentialRefused' };

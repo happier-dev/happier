@@ -515,7 +515,9 @@ describe('managed creation presentation', () => {
     // On the person's own computer there is no other account it could run in.
     const local = { ...notFound, reviewedFacts: { launch: notFound.launch!, controller: machine.controller!, optionStatus: 'current' as const, billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const },
       prerequisites: [], retentionCapabilities: { supportedIntents: ['delete' as const] }, retention: machine.retention, wakeOnAcceptedMessage: false } };
-    expect(managedCreationState(local)).toEqual({ kind: 'absent' });
+    expect(managedCreationState(local)).toEqual({ kind: 'absent', deletable: true });
+    const stopOnly = { ...local, reviewedFacts: { ...local.reviewedFacts, retentionCapabilities: { supportedIntents: ['stop' as const] } } };
+    expect(managedCreationState(stopOnly)).toEqual({ kind: 'absent' });
   });
   it('says that a computer the Home made was deleted, and when, although its private identity is gone', () => {
     const deleted: ManagedMachineV1 = { ...machine, allocation: 'confirmed-absent', resource: undefined, enrolledMachineId: 'guest',

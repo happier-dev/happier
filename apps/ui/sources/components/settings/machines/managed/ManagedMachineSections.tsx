@@ -82,7 +82,7 @@ import { describeManagedLifecycleState, describeManagedNativePower, resolveManag
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
 import { useMachineRecovery } from '@/hooks/machine/useMachineRecovery';
 import { isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
-import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineNotFound, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, type ManagedCreationContext } from './managedCreationPresentation';
+import { canPresentManagedMachineControl, canStartManagedMachine, managedConfirmedAbsenceState, managedCreationState, currentManagedCreationOperation, isManagedMachineBeingDeleted, describeManagedComputerKeyUnavailable, describeManagedCreation, isManagedCreationCanceledBeforeMade, isManagedMachineDefinitelyAbsent, isManagedMachineResourceAbsent, managedReceiptPowerIntents, readManagedInstallationPrompt, isManagedGuestPayloadStale, buildManagedInstallationRetryInput, type ManagedCreationContext } from './managedCreationPresentation';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hooks/inbox/useInboxMachineSignInItems';
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
 import { describeMachineSignInRefusal, useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
@@ -721,8 +721,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             }
         }
     };
-    // Not found with the current connection is no end: it may run on in another account.
-    const resourceConfirmedAbsent = isManagedMachineResourceAbsent(machine) && !isManagedMachineNotFound(machine);
+    const resourceConfirmedAbsent = isManagedMachineDefinitelyAbsent(machine);
     const resourceGone = isManagedMachineResourceAbsent(machine) || machine.observation?.storage === 'lost';
     const canRebuild = canMutate && bound && machine.creationState === 'active' && !resourceGone
         && requiredController !== null && controllerPresence?.online === true && supportedIntents.includes('rebuild');
@@ -770,7 +769,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             tone: 'bordered' as const, disabled: !canRebuild,
             loading: pending === 'machines.provisioners.options' || pending === 'machines.managed.rebuild', onPress: reviewRebuild }] : []),
         // Reinstalled and not movable: nothing can delete it from here any more, and the page offers Remove instead.
-        ...((canManage || creatorScoped) && supportedIntents.includes('delete') && !(controllerReinstalled && !movable) ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
+        ...(!deletesEnded && (canManage || creatorScoped) && supportedIntents.includes('delete') && !(controllerReinstalled && !movable) ? [{ label: t('managedMachines.actions.delete'), testID: 'managed-machine.delete',
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: () => reviewDependencies() }] : []),
     ].map(action => controllerGone && canManage ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];

@@ -128,7 +128,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
         && !isManagedInstallNotedOnConnectedGuest(machine, props.enrolledMachine?.online)
         && (!operation || observation.observedAt > operationTime) ? observation : null;
     const error = !prompt && !heldAsk && !newerObservation ? operation?.snapshot.error : undefined;
-    const observationDiagnostic = !props.hasCheckFailure && newerObservation && (newerObservation.reason || newerObservation.nativeCause || newerObservation.carrierFailure) ? newerObservation : null;
+    const reportsAbsence = state.kind === 'absent' && newerObservation?.reason === 'native_resource_absent';
+    const observationDiagnostic = !props.hasCheckFailure && !reportsAbsence && newerObservation
+        && (newerObservation.reason || newerObservation.nativeCause || newerObservation.carrierFailure) ? newerObservation : null;
     const checkRefusal = machine.workspaceAttachment && observationDiagnostic?.reason
         ? resolveActionExecutionFailureMessage({ ok: false, errorCode: observationDiagnostic.reason },
             t('managedMachines.inspect.checkFailed'), { closedCodesOnly: true }) : null;

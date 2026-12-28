@@ -18,6 +18,7 @@ import { publishPresentationNotice } from '@/components/sessions/presentation/pr
 import { readManagedMachineSelectionName, type ManagedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { t } from '@/text';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
+import { isManagedMachineDefinitelyAbsent } from './managedCreationPresentation';
 
 export type ManagedMachineDeleteReview = Readonly<{ machine: ManagedMachineReadSnapshotV1; census: MachineReferenceCensusV1 }>;
 
@@ -25,7 +26,7 @@ export type ManagedMachineDeleteReview = Readonly<{ machine: ManagedMachineReadS
 export function describeManagedMachineDeleteEffect(
     serverId: string, machine: ManagedMachineReadSnapshotV1, name: string, retention: RetentionCapabilitiesV1 | undefined,
 ): string {
-    if (machine.allocation === 'confirmed-absent') return t('managedMachines.dependencies.helpEnded');
+    if (isManagedMachineDefinitelyAbsent(machine)) return t('managedMachines.dependencies.helpEnded');
     // A Session's folder is copied into its sandbox, not into the volume a provider keeps, so it goes with it.
     if (!retention?.deleteKeepsWorkspace || machine.allocation !== 'bound' || !machine.controller || managedMachineSandboxController(machine)) return t('managedMachines.dependencies.help', { name });
     return t('managedMachines.dependencies.helpKeepsWorkspace', { name, computer:
