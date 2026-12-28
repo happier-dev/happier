@@ -796,14 +796,14 @@ export function useCreateNewSession(params: Readonly<{
     const prewarmEligible = prewarmSelection != null && prewarmScope?.accountId === prewarmSelection.accountId
         && !params.managedMachineAcquisition
         && sameStrictJsonValue(managedMachineCreationIntent(prewarmSelection.draft), managedMachineCreationIntent(params.managedMachineSelection));
-    const requestPrewarmApproval = React.useRef(managedApproval.requestApproval);
-    requestPrewarmApproval.current = managedApproval.requestApproval;
+    const requestManagedApproval = React.useRef(managedApproval.requestApproval);
+    requestManagedApproval.current = managedApproval.requestApproval;
     React.useLayoutEffect(() => {
         if (!prewarmEligible || !prewarmSelection || !prewarmScope || startedPrewarmSelection.current === prewarmSelection) return;
         const prewarm = startManagedMachinePrewarm({
             enabled: true, draft: prewarmSelection.draft, scope: prewarmScope,
             teamCredentialPresentation: latestParamsRef.current.teamCredentialPresentation,
-            onApprovalPending: value => requestPrewarmApproval.current(value),
+            onApprovalPending: value => requestManagedApproval.current(value),
             onProgress: value => {
                 startedPrewarmSelection.current = prewarmSelection;
                 setManagedProgress({ signature: readLaunchIntent(latestParamsRef.current), value });
@@ -960,6 +960,7 @@ export function useCreateNewSession(params: Readonly<{
             ? current.getInstructionsDraft() : current.authoringDraft?.instructionsDraft;
         let submittedPromptStack = current.getInstructionsPromptStack
             ? current.getInstructionsPromptStack() : current.authoringDraft?.promptStack;
+        let submittedInstructionsPrepared = false;
         const submittedDraftScope = current.draftScope;
         const submittedDraftId = current.draftId;
         const runSeededPostCreateAction = async (input: Readonly<{
@@ -1018,7 +1019,7 @@ export function useCreateNewSession(params: Readonly<{
             input.alert(t('common.error'), message);
         };
         const prepareSubmittedInstructions = async (): Promise<void> => {
-            if (!submittedInstructionsDraft) return;
+            if (!submittedInstructionsDraft || submittedInstructionsPrepared) return;
             if (!submittedDraftScope || !submittedDraftId) throw new NewSessionInstructionsPreparationError('instructions_draft_unavailable');
             const created = await sessionInstructionsActions.create(submittedDraftScope.serverId, submittedInstructionsDraft,
                 undefined, submittedDraftScope.accountId);
@@ -1053,6 +1054,7 @@ export function useCreateNewSession(params: Readonly<{
                 || !areServerAccountScopesEqual(latest.draftScope, submittedDraftScope)) {
                 throw new Error('instructions_draft_retired');
             }
+            submittedInstructionsPrepared = true;
         };
         try {
             if (launchesSession && !current.poolLaunchSelection?.suppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
@@ -1072,7 +1074,6 @@ export function useCreateNewSession(params: Readonly<{
             const onManagedMachineEnrolled = submitted.onManagedMachineEnrolled;
             const managedDraft = current.managedMachineSelection;
             const admittedIntent = admitLaunchIntent();
-            const signature = admittedIntent.signature;
             const scope = current.targetAccountScope ?? current.draftScope;
             const cancellation = new AbortController();
             launchAbortRef.current?.abort();
@@ -1099,6 +1100,10 @@ export function useCreateNewSession(params: Readonly<{
                 && sameStrictJsonValue(managedMachineCreationIntent(latestParamsRef.current.managedMachineSelection), managedMachineCreationIntent(managedDraft))
                 && areServerAccountScopesEqual(latestParamsRef.current.targetAccountScope ?? latestParamsRef.current.draftScope, scope)
                 && (account === null || account.accountLifetime.isCurrent());
+            // Saving Instructions can advance this launch and change the approval scope while its work is active.
+            const onApprovalPending: typeof managedApproval.requestApproval = registration => {
+                if (isCurrent()) requestManagedApproval.current(registration);
+            };
             const progress = (value: ManagedMachineCreationProgress) => {
                 if (!mountedRef.current) {
                     // The card went with its composer, so a Delete that failed says so by itself.
@@ -1107,7 +1112,7 @@ export function useCreateNewSession(params: Readonly<{
                     if (run?.failure) Modal.alert(run.title, [run.failure.stoppedAtStep, run.failure.cause].filter(Boolean).join(' '));
                     return;
                 }
-                if (isCurrent()) setManagedProgress({ signature: cancelled.signal.aborted ? readLaunchIntent(latestParamsRef.current) : signature,
+                if (isCurrent()) setManagedProgress({ signature: cancelled.signal.aborted ? readLaunchIntent(latestParamsRef.current) : admittedIntent.signature,
                     value: keepsEditedDraft && (value.kind === 'acquiring' || value.kind === 'failed') ? { ...value, keepsEdits: true } : value });
             };
             if (!isDeferredManagedMachineAuthorPresetDraft(managedDraft) && managedDraft.archiveEffect !== 'keep'
@@ -1193,7 +1198,7 @@ export function useCreateNewSession(params: Readonly<{
                             acquisition: { ...retained, managedId: earlier.managedId, operation: undefined },
                             teamCredentialPresentation: current.teamCredentialPresentation, setupRecovery: 'delete',
                             // Asking for a new try is the answer, and the card keeps showing that one try.
-                            reviewDelete: async () => true, onAcquisitionChange: () => {}, onApprovalPending: managedApproval.requestApproval,
+                            reviewDelete: async () => true, onAcquisitionChange: () => {}, onApprovalPending,
                             onProgress: value => { if (value.kind === 'failed') progress(value); } });
                         if (!isCurrent()) return;
                         if (removed.kind !== 'delete_requested') {
@@ -1205,7 +1210,7 @@ export function useCreateNewSession(params: Readonly<{
                         retireAttempt(retained.requestId);
                         retained = null;
                     } else if (earlier.kind === 'none') {
-                        replacesSent = !createsMachineOnly && lastSent?.requestId === retained.requestId && lastSent.signature !== signature;
+                        replacesSent = !createsMachineOnly && lastSent?.requestId === retained.requestId && lastSent.signature !== admittedIntent.signature;
                     } else {
                         // Without its answer nobody knows whether the first request still works, so it is asked for again.
                         installsAgain = earlier.kind === 'installation'
@@ -1219,7 +1224,7 @@ export function useCreateNewSession(params: Readonly<{
                 const acquisition = retained && !replacesSent ? retained : {
                     requestId: launchUserAttemptIdForCurrentIntentRef.current ?? createNewSessionLaunchAttempt({
                         prompt: opts.inputTextOverride ?? '', displayText: opts.inputTextOverride ?? '',
-                        scopeKey: signature, configurationUpdatedAtMs: nowServerMs(),
+                        scopeKey: admittedIntent.signature, configurationUpdatedAtMs: nowServerMs(),
                     }).attemptId,
                     selection: managedDraft.selection,
                 };
@@ -1259,9 +1264,13 @@ export function useCreateNewSession(params: Readonly<{
                     scope, signal: cancellation.signal,
                 }) : submitted.authoringDraft?.organizationPlacement ?? { folderId: null, tagIds: [] };
                 if (!isCurrent()) return;
+                if (canPrepareStart && submittedInstructionsDraft && !cancelled.signal.aborted) {
+                    await prepareSubmittedInstructions();
+                    if (!isCurrent()) return;
+                }
                 const configurationUpdatedAtMs = submitted.authoringDraft?.permissionModeUpdatedAt ?? nowServerMs();
-                if (preparesStart && submitted.authoringDraft) {
-                    keepSentAgentStart({ requestId: acquisition.requestId, signature, sentRequest: {},
+                if (preparesStart && !cancelled.signal.aborted && submitted.authoringDraft) {
+                    keepSentAgentStart({ requestId: acquisition.requestId, signature: admittedIntent.signature, sentRequest: {},
                         agentStart: buildManagedAcquireAgentStartV1FromAuthoringDraft({
                             draft: { ...submitted.authoringDraft, organizationPlacement: preparedOrganizationPlacement,
                                 // The new computer has no memory of the Agent shown here, so the Start names it.
@@ -1298,7 +1307,11 @@ export function useCreateNewSession(params: Readonly<{
                 // Once its computer exists, the request that made it is never sent again.
                 const agentStart = !acquisition.managedId && sentAgentStart?.requestId === acquisition.requestId
                     ? sentAgentStart.agentStart : undefined;
-                keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== signature;
+                if (asksAgain && agentStart) {
+                    submittedPromptStack = agentStart.promptStack;
+                    submittedInstructionsPrepared = true;
+                }
+                keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== admittedIntent.signature;
                 // Creation can outlive the App. Save the draft and acquisition before sending the request.
                 if ((agentStart || appStartsAfterEnrollment) && !keepsEditedDraft && submitted.draftScope && submitted.draftId) {
                     submitted.flushComposerInput?.();
@@ -1328,7 +1341,7 @@ export function useCreateNewSession(params: Readonly<{
                     onAcquisitionChange: value => {
                         managedAcquisitionRef.current = value;
                         if (mountedRef.current && isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);
-                    }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
+                    }, onProgress: progress, onApprovalPending,
                 });
                 managedCancelRef.current = null;
                 if (isCurrent() && result.kind === 'delete_requested') {
@@ -1390,7 +1403,7 @@ export function useCreateNewSession(params: Readonly<{
                         // Settle the first Send against the revisions stored before it left this device.
                         recoveredManagedStart = { scope: draftScope, draftId, requestId };
                         managedStartAttemptId = requestId;
-                    } else if (lastSent?.signature !== signature) {
+                    } else if (lastSent?.signature !== admittedIntent.signature) {
                         // That Session got what was sent then. This draft may hold more, so it stays, ready for a new start.
                         keepsEditedDraft = true;
                         managedAcquisitionRef.current = null;
@@ -1436,7 +1449,7 @@ export function useCreateNewSession(params: Readonly<{
                     if (!selected || !isCurrent()) throw new Error('continuation_retired');
                     const binding = await bindNewManagedMachineCreationScope({ draft: selected, machine: result.machine,
                         source: { kind: 'session', sessionId: created.sessionId }, scope,
-                        signal: cancellation.signal, isCurrent, onApprovalPending: managedApproval.requestApproval });
+                        signal: cancellation.signal, isCurrent, onApprovalPending });
                     if (binding.kind === 'incomplete') {
                         progress({ kind: 'failed', code: binding.code, managedId: result.machine.id });
                         throw Object.assign(new Error(binding.code), { code: binding.code });
@@ -1449,7 +1462,13 @@ export function useCreateNewSession(params: Readonly<{
                     await afterCreated?.(created);
                 } };
             } catch (error) {
-                progress(managedCreationThrownFailure(error));
+                if (error instanceof NewSessionInstructionsPreparationError) {
+                    if (isCurrent() && !cancelled.signal.aborted) alertActionFailure({
+                        ...startFailureTitle(error.code), reason: t('bots.create.documentFailed'), code: error.code,
+                    });
+                } else {
+                    progress(managedCreationThrownFailure(error));
+                }
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             } finally {

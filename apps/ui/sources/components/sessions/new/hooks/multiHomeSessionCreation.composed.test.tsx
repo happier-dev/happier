@@ -1053,8 +1053,38 @@ describe('multi-Home Session creation composition', () => {
         } finally { await reopened.unmount(); }
     });
 
-    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
-        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA('FIX30-COMPOSER-START', { applyConnectionManager: true }));
+    it.each(['send', 'route-send', 'manual-send', 'use', 'cancel', 'cancel-start', 'start-refused', 'start-refused-then-unreachable', 'start-refused-then-stopped', 'start-refused-then-sleeping', 'prewarm-send', 'prewarm-response-lost', 'home-handed-back',
+        'instructions-one-off', 'instructions-preset', 'instructions-after-enrollment', 'instructions-replay',
+        'instructions-cancel', 'instructions-failure'] as const)('continues a managed Machine receipt through the real composer (%s)', async intent => {
+        const withInstructions = intent.startsWith('instructions-');
+        const appStartsAfterEnrollment = intent === 'instructions-after-enrollment';
+        const presetStart = intent === 'instructions-preset' || appStartsAfterEnrollment;
+        const replays = intent === 'instructions-replay';
+        const cancelsBeforeAcquisition = intent === 'instructions-cancel';
+        const secret = appStartsAfterEnrollment ? new Uint8Array(32).fill(17) : null;
+        const { createLegacyAccountEncryptionCurrentnessFixture, createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { createConnectedPurposeCatalogHttpBoundary } = await import('@/dev/testkit/harness/connectedAccountCatalogBoundary');
+        const { Encryption } = await import('@/sync/encryption/encryption');
+        const encryption = secret ? await Encryption.create(secret) : undefined;
+        const purposes = secret ? createConnectedPurposeCatalogHttpBoundary({ mode: 'e2ee', material: { type: 'legacy', secret } }) : null;
+        let sealingCurrentness: Awaited<ReturnType<typeof createSealingLegacyAccountEncryptionCurrentnessFixture>> | undefined;
+        const encryptionHttp = (url: string, init?: RequestInit) => {
+            if (!secret) return null;
+            const { pathname: path, searchParams } = new URL(url);
+            if (path === purposes?.path) return purposes.handle(url, init);
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') {
+                return Response.json(searchParams.get('recipient') === 'seal' && sealingCurrentness
+                    ? sealingCurrentness : createLegacyAccountEncryptionCurrentnessFixture({ secret }));
+            }
+            if (path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
+            return null;
+        };
+        sessionHttpBoundary = encryptionHttp;
+        ({ homeA, homeAScopeId, homeAToken } = await arrangeFocusedHomeA(
+            appStartsAfterEnrollment ? 'FIX30-INSTRUCTIONS-E2EE' : 'FIX30-COMPOSER-START',
+            { applyConnectionManager: true, ...(secret ? { recoverySecret: Buffer.from(secret).toString('base64url') } : {}) },
+        ));
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { createMachineFixture, flushHookEffects } = await import('@/dev/testkit');
         const { createManagedMachineSelectionDraft } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
@@ -1064,12 +1094,17 @@ describe('multi-Home Session creation composition', () => {
         const { seedNewSessionDraftV1 } = await import('../newSessionDraftSeed');
         const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         const scope = { serverId: homeAScopeId, accountId: 'account-a' };
+        if (secret) sealingCurrentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret, homeId: homeA.serverIdentityId!, accountId: scope.accountId,
+        });
         const spaceMembership = { spaceId: 'managed-captured-space', spaceSettingsTarget: scope };
         const catalog = { v: 1 as const, spaces: [{ ...createDefaultCollectionSpaceV1('sessionWork'),
             id: spaceMembership.spaceId, membership: { mode: 'manual_only' as const, tags: [{ ...scope, tagId: 'managed-space-tag' }] } }] };
-        accountHttpSettings = { collectionSpacesV1: catalog };
-        storage.getState().applySettingsLocal({ collectionSpacesV1: catalog });
-        const draftId = seedNewSessionDraftV1({ scope, seed: { spaceMembership } });
+        if (!appStartsAfterEnrollment) {
+            accountHttpSettings = { collectionSpacesV1: catalog };
+            storage.getState().applySettingsLocal({ collectionSpacesV1: catalog });
+        }
+        const draftId = seedNewSessionDraftV1({ scope, seed: appStartsAfterEnrollment ? { sessionName: 'Guest session' } : { spaceMembership } });
         if (!draftId) throw new Error('Expected captured managed draft');
         const seeded = readNewSessionDraftFromRepository({ scope, draftId });
         if (!seeded) throw new Error('Expected retained managed draft');
@@ -1085,27 +1120,59 @@ describe('multi-Home Session creation composition', () => {
         } });
         const coreHttp = await createDraftSurfaceCoreHttpBoundary();
         const joined = createDeferred<void>();
-        const acquisitions: unknown[] = [];
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: secret ? 'e2ee' : 'plain' });
+        const instructionWrites: RequestInit[] = [];
+        const instructions = { title: 'Guest instructions', markdown: 'Record which checks ran.' };
+        if (withInstructions) artifactHttpBoundary = (url, init) => {
+            const { origin, pathname, search } = new URL(url);
+            if (origin !== new URL(homeA.serverUrl).origin) return null;
+            if (pathname === '/v1/artifacts' && init?.method === 'POST') {
+                instructionWrites.push(init);
+                if (intent === 'instructions-failure') return Promise.resolve(Response.json({ error: 'forbidden' }, { status: 403 }));
+            }
+            return artifacts.handle(`${pathname}${search}`, init);
+        };
+        const acquisitions: Array<{ input: unknown; requestId: string | undefined; instructionWriteCount: number }> = [];
         const losesPrewarmResponse = intent === 'prewarm-response-lost';
         const prewarms = intent === 'prewarm-send' || losesPrewarmResponse;
         let acquireRequestId: string | undefined;
         const recoveryRequestIds: string[] = [];
         const controller = { machineId: 'machine-b', installationId: 'test-installation' };
+        const controllerCustodian = appStartsAfterEnrollment
+            ? { accountId: 'controller-owner', displayName: 'Controller Owner' }
+            : { accountId: scope.accountId, displayName: 'Account A' };
         const acquireHttp = await createExternalActionAccountHttpBoundary({
             serverUrl: homeA.serverUrl, serverIdentityId: homeA.serverIdentityId!, accountId: 'account-a',
-            machineId: controller.machineId, actionId: 'machines.managed.acquire', tokenEpoch: 1,
+            ...controller, actionId: 'machines.managed.acquire', tokenEpoch: 1,
+            ...(encryption ? { encryption, managedAcquireDelegation: true, custodian: controllerCustodian } : {}),
+            requesterInvocation: 'optional',
             execute: (input, context) => {
-                acquisitions.push(input);
                 acquireRequestId = context.requestId;
+                acquisitions.push({ input, requestId: acquireRequestId, instructionWriteCount: instructionWrites.length });
                 return { managedId: 'FIX30-paid' };
             },
         });
+        const preset = { id: 'guest-preset', homeId: homeA.serverIdentityId!, revision: 1 };
+        const launch = { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'FIX30 guest', choices: {} };
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const savedPreset = presetStart ? createPlainManagedMachinePresetFixture({
+            ...preset, name: launch.name, launch, controller,
+            owner: appStartsAfterEnrollment ? { kind: 'team', teamId: 'guest-team' } : { kind: 'account', accountId: scope.accountId },
+            ...(appStartsAfterEnrollment ? { teamAcquireDelegated: true } : {}),
+        }) : null;
+        const controllerAccess = {
+            installationPublicKey: Buffer.from(acquireHttp.machine.installationPublicKey!, 'base64').toString('base64url'),
+            custodian: { accountId: controllerCustodian.accountId },
+        };
         const selection = createManagedMachineSelectionDraft({
+            ...(savedPreset ? {
+                presetOrigin: { ...preset, controller, ...(appStartsAfterEnrollment ? { teamAcquireDelegated: true } : {}) },
+                presetContentOverride: { content: savedPreset.content },
+            } : {}),
             enrollmentIdentity: { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user', role: 'server', adminAccessAtCreation: 'none' },
-            selection: { kind: 'one-off', homeId: homeA.serverIdentityId!, controller,
-                launch: { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'FIX30 guest', choices: {} },
-                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
-            receipt: { controller, launch: { provider: { pluginId: 'custom.compute', localId: 'native' }, schemaVersion: 1, name: 'FIX30 guest', choices: {} },
+            selection: presetStart ? { kind: 'preset', ...preset } : { kind: 'one-off', homeId: homeA.serverIdentityId!, controller,
+                launch, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            receipt: { controller, launch,
                 optionStatus: 'current', prerequisites: [], billing: { location: 'cloud', stoppedBilling: 'billed' },
                 retentionCapabilities: { supportedIntents: ['delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
             archiveEffect: 'keep',
@@ -1116,7 +1183,8 @@ describe('multi-Home Session creation composition', () => {
         const spawned: unknown[] = [];
         const spawnHttp = await createExternalActionAccountHttpBoundary({
             serverUrl: homeA.serverUrl, serverIdentityId: homeA.serverIdentityId!, accountId: 'account-a',
-            machineId: guest.id, installationId: 'FIX30-guest-installation', actionId: 'session.spawn_new', tokenEpoch: 1,
+            machineId: guest.id, machine: guest, installationId: 'FIX30-guest-installation', actionId: 'session.spawn_new', tokenEpoch: 1,
+            ...(encryption ? { encryption } : {}),
             requesterInvocation: 'optional',
             execute: input => {
                 spawned.push(input);
@@ -1126,24 +1194,36 @@ describe('multi-Home Session creation composition', () => {
                     organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'accepted', localId: 'FIX30-input' } };
             },
         });
-        const guestRow = { ...createPlainMachineRowFixture({ id: guest.id, accountId: 'account-a', machine: guest }),
-            installationId: spawnHttp.machine.installationId, installationPublicKey: spawnHttp.machine.installationPublicKey };
+        const guestRow = spawnHttp.machine;
+        if (encryption) {
+            const { MachineEncryption } = await import('@/sync/encryption/machineEncryption');
+            const { EncryptionCache } = await import('@/sync/encryption/encryptionCache');
+            socketBoundary.machineRpcCipher = new MachineEncryption(guest.id, await encryption.openEncryption(null), new EncryptionCache());
+        }
         // The Home made this one, and the computer handed its Start back: this app sends it.
         const handedBack = intent === 'home-handed-back';
         let managed = ManagedMachineReadSnapshotV1Schema.parse({ id: 'FIX30-paid', homeId: homeA.serverIdentityId, controller,
             ...(handedBack ? { homeCreation: { errorCode: 'target_unavailable' } } : {}),
-            custodianAccountId: 'account-a', launch: selection.receipt.launch, allocation: 'bound',
+            custodianAccountId: controllerCustodian.accountId,
+            ...(appStartsAfterEnrollment ? { enrollmentAccountId: scope.accountId, controllerAccess } : {}),
+            launch: selection.receipt.launch, allocation: 'bound',
             resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} },
             creationState: 'active', enrolledMachineId: guest.id, desired: 'start', desiredWhen: 'now', intentRevision: 1,
             observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' },
             retention: selection.receipt.retention, wakeOnAcceptedMessage: false });
         sessionHttpBoundary = async (url, init) => {
             const path = new URL(url).pathname;
+            const accountResponse = encryptionHttp(url, init);
+            if (accountResponse) return accountResponse;
+            if (path === '/v1/machines/presets/get' && savedPreset) return Response.json({ kind: 'found', preset: savedPreset });
+            if (path === '/v1/machines/presets/resolve-acquire' && savedPreset) {
+                return Response.json({ kind: 'resolved', controller, controllerAccess });
+            }
             if (path === '/v2/session-organization') return Response.json(organization);
             if (path === '/v2/sessions/lookup-by-tags') return Response.json({ sessions: [] });
             if (path.startsWith('/v1/actions/machines.managed.acquire')) {
                 const response = await acquireHttp.handle(new URL(url), init);
-                if (losesPrewarmResponse && path === '/v1/actions/machines.managed.acquire' && acquisitions.length === 1) {
+                if ((losesPrewarmResponse || replays) && path === '/v1/actions/machines.managed.acquire' && acquisitions.length === 1) {
                     return new Response(null, { status: 502 });
                 }
                 return response;
@@ -1154,8 +1234,10 @@ describe('multi-Home Session creation composition', () => {
             if (path === managedMachineActionEndpointPathV1('machines.managed.get')) {
                 const target = JSON.parse(String(init?.body));
                 if (typeof target.creationRequestId === 'string') {
+                    if (cancelsBeforeAcquisition) return Response.json({ code: 'managed_not_found' }, { status: 404 });
                     recoveryRequestIds.push(target.creationRequestId);
                     expect(target.creationRequestId).toBe(acquireRequestId);
+                    if (replays) return Response.json({ ...managed, homeCreation: { pending: true } });
                 }
                 await joined.promise;
                 return Response.json(managed);
@@ -1178,7 +1260,7 @@ describe('multi-Home Session creation composition', () => {
             if (path === `/v1/machines/${guest.id}/access`) {
                 const custodian = { accountId: 'account-a', displayName: 'Account A' };
                 return Response.json({ machineId: guest.id, custodian, canManage: true, grants: [], ownDirectGrant: false, ownAccessSources: [],
-                    access: { custodian, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+                    access: { custodian, role: 'manage', resourceMode: encryption ? 'e2ee' : 'plain', accessState: 'ready' } });
             }
             return coreHttp(path) ?? createEmptyAccountBootstrapHttpResponse(path, init);
         };
@@ -1191,7 +1273,9 @@ describe('multi-Home Session creation composition', () => {
             await act(async () => {
                 const origin = new URL(homeA.serverUrl).origin;
                 // This person has no computer of their own, so none has described its folders or Agents yet.
-                const machines = handedBack ? [] : (machineHttpSnapshots.get(origin) ?? []).map(machine => ({ ...machine, installationId: controller.installationId }));
+                const machines = handedBack ? [] : (machineHttpSnapshots.get(origin) ?? []).map(machine => ({
+                    ...machine, installationId: controller.installationId, ...(appStartsAfterEnrollment ? { isShared: true } : {}),
+                }));
                 machineHttpSnapshots.set(origin, machines);
                 storage.getState().applyMachines(machines, true, { sourceServerId: homeAScopeId });
             });
@@ -1210,7 +1294,15 @@ describe('multi-Home Session creation composition', () => {
                 const picker = () => pickerScreen.root.findByType(NewSessionMachineSelectionContent);
                 // The receipt starts the session only while the composer holds a drafted prompt (58d receipt, Q2).
                 expect(picker().props.managedMachineStartsSession?.()).toBe(false);
-                await act(async () => { model.simpleProps.setSessionPrompt('FIX30 drafted work'); });
+                await act(async () => {
+                    model.simpleProps.setSessionPrompt('FIX30 drafted work');
+                    if (withInstructions) {
+                        const editor = hook.getCurrent().instructionsCreation;
+                        if (!editor) throw new Error('Expected the Instructions editor in New Session');
+                        editor.onDraftChange(instructions);
+                    }
+                });
+                expect(instructionWrites).toHaveLength(0);
                 expect(picker().props.managedMachineStartsSession?.()).toBe(true);
                 socketBoundary.emits.mockClear();
                 socketBoundary.fetches.mockClear();
@@ -1234,7 +1326,33 @@ describe('multi-Home Session creation composition', () => {
             } finally { await pickerScreen.unmount(); }
             if (intent === 'route-send') await hook.rerender();
             await flushHookEffects();
-            if (intent === 'manual-send' || handedBack) await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+            if (cancelsBeforeAcquisition) {
+                await act(async () => {
+                    const sending = readProductionCreateAction(hook.getCurrent())();
+                    hook.getCurrent().managedMachineDraft?.cancel?.();
+                    await sending;
+                });
+                expect(acquisitions).toEqual([]);
+                expect(spawned).toEqual([]);
+                expect(instructionWrites).toHaveLength(0);
+                expect(readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft).toEqual(instructions);
+                return;
+            }
+            if (intent === 'manual-send' || handedBack || withInstructions) {
+                await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+            }
+            if (intent === 'instructions-failure') {
+                await vi.waitFor(() => {
+                    expect(acquisitions).toHaveLength(0);
+                    expect(instructionWrites).toHaveLength(1);
+                    expect(modalBoundary.alert).toHaveBeenCalledWith(
+                        expect.any(String), expect.stringContaining('bots.create.documentFailed'), expect.anything(),
+                    );
+                });
+                expect(spawned).toHaveLength(0);
+                expect(readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft).toEqual(instructions);
+                return;
+            }
             if (intent === 'use' || intent === 'cancel') {
                 expect(acquisitions).toEqual([]);
                 expect(spawned).toEqual([]);
@@ -1254,15 +1372,40 @@ describe('multi-Home Session creation composition', () => {
                     requests: socketBoundary.fetches.mock.calls,
                 })).toBe(1);
             });
-            if (prewarms) {
-                expect(acquisitions[0]).not.toHaveProperty('agentStart');
+            const instructionsStack = () => [{
+                id: 'session.instructions', ref: { kind: 'doc', serverId: homeAScopeId, artifactId: artifacts.list()[0]?.id },
+                enabled: true, required: true, placement: 'system_append',
+            }];
+            if (withInstructions && !appStartsAfterEnrollment) {
+                expect(acquisitions[0]?.input).toHaveProperty('agentStart.promptStack', instructionsStack());
+                expect(acquisitions[0]?.instructionWriteCount).toBe(1);
+            }
+            if (replays) {
+                await vi.waitFor(() => expect(hook.getCurrent().managedMachineDraft?.progress).toMatchObject({ kind: 'failed', code: 'outcome_unknown' }));
+                // Home already holds the first Start, so a newer unsaved edit must stay only in the form.
+                const edited = { title: 'Newer instructions', markdown: 'Keep this edit for another Start.' };
+                await act(async () => { hook.getCurrent().instructionsCreation?.onDraftChange(edited); });
+                await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
+                await vi.waitFor(() => expect(acquisitions).toHaveLength(2));
+                expect(acquisitions[1]).toEqual(acquisitions[0]);
+                expect(acquisitions[0]?.requestId).toBeTruthy();
+                expect(recoveryRequestIds).toEqual([acquisitions[0]?.requestId]);
+                expect(instructionWrites).toHaveLength(1);
+                expect(readNewSessionDraftFromRepository({ scope, draftId })?.instructionsDraft).toEqual(edited);
+                return;
+            }
+            if (appStartsAfterEnrollment) {
+                expect(acquisitions[0]?.input).not.toHaveProperty('agentStart');
+                expect(acquisitions[0]?.instructionWriteCount).toBe(1);
+            } else if (prewarms) {
+                expect(acquisitions[0]?.input).not.toHaveProperty('agentStart');
                 expect(hook.getCurrent().managedMachineDraft?.acquisition ?? null).toBeNull();
                 if (losesPrewarmResponse) await vi.waitFor(() => {
                     expect(hook.getCurrent().managedMachineDraft?.progress).toMatchObject({ kind: 'failed', code: 'outcome_unknown' });
                 });
                 await act(async () => { void readProductionCreateAction(hook.getCurrent())(); });
             } else {
-                expect(acquisitions[0]).toMatchObject({ agentStart: { initialInput: { text: 'FIX30 drafted work' },
+                expect(acquisitions[0]?.input).toMatchObject({ agentStart: { initialInput: { text: 'FIX30 drafted work' },
                     organizationPlacement: { folderId: null, tagIds: ['ordinary-managed-label', 'managed-space-tag'] } } });
             }
             expect(hook.getCurrent().managedMachineDraft?.selection).toEqual(selection);
@@ -1294,9 +1437,14 @@ describe('multi-Home Session creation composition', () => {
             expect(spawned[0]).toMatchObject({
                 executionTarget: { serverId: homeA.serverIdentityId, machineId: guest.id }, initialInput: { text: 'FIX30 drafted work' },
                 managedCreation: { homeId: homeA.serverIdentityId, managedId: managed.id },
-                organizationPlacement: { sectionId: null, tagIds: ['ordinary-managed-label', 'managed-space-tag'] },
+                organizationPlacement: { sectionId: null, tagIds: appStartsAfterEnrollment
+                    ? ['ordinary-managed-label'] : ['ordinary-managed-label', 'managed-space-tag'] },
             });
             await flushHookEffects();
+            if (withInstructions) {
+                expect(spawned[0]).toHaveProperty('promptStack', instructionsStack());
+                expect(instructionWrites).toHaveLength(1);
+            }
             if (refusesStart) {
                 await vi.waitFor(() => expect(readStartFailure(hook.getCurrent())).not.toBeNull());
                 if (intent !== 'start-refused') {
