@@ -352,11 +352,13 @@ describe('web MCP consent', () => {
         }
     });
 
-    it('resumes and approves from a custom Web mount through a prefixed Home', async () => {
-        const mount = '/console/happier/';
+    it.each([
+        { mount: '/console/happier/', buildBase: '/console/happier' },
+        { mount: '/client/', buildBase: '' },
+    ])('resumes and approves from $mount with build base "$buildBase" through a prefixed Home', async ({ mount, buildBase }) => {
         const apiPrefix = '/proxy/home';
         const homeBase = `${homeUrl}${apiPrefix}`;
-        vi.stubEnv('EXPO_BASE_URL', '/console/happier');
+        vi.stubEnv('EXPO_BASE_URL', buildBase);
         await adoptHomeProfile({
             source: 'manual',
             descriptor: { v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: homeUrl,
@@ -402,9 +404,10 @@ describe('web MCP consent', () => {
         }
     });
 
-    it('refuses another API base on the same origin before sending a request', async () => {
+    it('refuses another API base on the same origin from a runtime Web mount', async () => {
+        vi.stubEnv('EXPO_BASE_URL', '');
         const foreignBase = '/other-home';
-        const original = new URL(entry(`${homeUrl}${foreignBase}`));
+        const original = new URL(entry(`${homeUrl}${foreignBase}`, '/client/'));
         original.searchParams.set('server', homeUrl);
         installBrowser(original.href);
         expect(getActiveServerSnapshot().serverUrl).toBe(homeUrl);

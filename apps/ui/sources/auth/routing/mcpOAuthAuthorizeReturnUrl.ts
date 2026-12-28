@@ -1,12 +1,12 @@
 import { MCP_OAUTH_AUTHORIZE_PATH } from '@happier-dev/protocol/mcp/mcpOAuthWebConsentV1';
 
-/** Preserve only a Home MCP authorization request through Web sign-in. */
+/**
+ * Read the MCP authorization intent from the current Web entry, including
+ * Server-selected mounts. The consent flow binds the request to the active Home.
+ */
 export function readMcpOAuthAuthorizeReturnUrl(): URL | null {
     if (typeof window === 'undefined' || !window.location?.href) return null;
     const location = new URL(window.location.href);
-    const mount = String(process.env.EXPO_BASE_URL ?? '').trim().replace(/^\/+|\/+$/u, '');
-    const landing = location.pathname.replace(/\/(?:index\.html)?$/u, '');
-    if (landing !== '' && landing !== '/ui' && landing !== `/${mount}`) return null;
     const returnTo = location.searchParams.get('returnTo');
     if (!returnTo) return null;
     try {
