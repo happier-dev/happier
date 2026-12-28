@@ -167,3 +167,30 @@ it.each(['saved', 'refused'] as const)('keeps paid AI mentions as an Artifact an
         expect(body).toContain('- any tool: not measured (invalid_provider_response)');
     } finally { await host.dispose(); }
 });
+
+it('keeps the paid answers when the credit runs out in the middle and asks nothing more', async () => {
+    const { services, request } = boundaries([]);
+    let creditAfter = 5;
+    request.mockImplementation(async () => {
+        if (creditAfter-- === 0) return { status: 402, headers: {}, body: new Uint8Array() };
+        // The answers already on their way arrive after the refusal.
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return task([{ total_count: 2 }]);
+    });
+    const save = vi.fn(async () => ({ artifactId: 'ai-mentions' }));
+    const host = await createPluginTestkit({ manifest, module: { activate, activateAccount },
+        services: { ...services, actions: { execute: save } as never } });
+    const queries = Array.from({ length: 9 }, (_, index) => 'question ' + index);
+    const input = { credentialRef, ...locale, domain: 'example.test', queries, platform: 'google' };
+    try {
+        const answer = dataForSeoAiVisibilityResult.parse(await host.invokeAction('ai/visibility', input));
+        expect(answer).toMatchObject({ successfulRuns: 5, saved: { artifactId: 'ai-mentions' } });
+        expect(answer.runs).toEqual(queries.map((query, index) => index < 5 ? { query, mentions: 2, status: 'measured' }
+            : { query, status: 'failed', code: 'insufficient_balance' }));
+        expect(request).toHaveBeenCalledTimes(6);
+
+        creditAfter = 0;
+        await expect(host.invokeAction('ai/visibility', { ...input, queries: ['question'] })).rejects.toMatchObject({ code: 'insufficient_balance' });
+        expect(save).toHaveBeenCalledOnce();
+    } finally { await host.dispose(); }
+});

@@ -91,11 +91,11 @@ export async function measureMentions(input: Locale & { domain: string; queries:
     const runs = new Array<MentionRun>(input.queries.length);
     const concurrency = Math.min(MAX_MENTION_QUERY_CONCURRENCY, Math.max(1, input.queries.length));
     let nextIndex = 0;
-    let fatalError: unknown = undefined;
-    let hasFatalError = false;
+    // An error every further question would meet too, such as no credit left: nothing more is asked.
+    let stop: { error: unknown } | undefined;
 
     async function worker() {
-        while (!hasFatalError) {
+        while (!stop) {
             signal.throwIfAborted();
             const index = nextIndex++;
             if (index >= input.queries.length) return;
@@ -110,11 +110,8 @@ export async function measureMentions(input: Locale & { domain: string; queries:
             } catch (error) {
                 signal.throwIfAborted();
                 if (!isPluginError(error) || !['provider_unavailable', 'rate_limited', 'invalid_provider_response'].includes(error.code)) {
-                    if (!hasFatalError) {
-                        hasFatalError = true;
-                        fatalError = error;
-                    }
-                    throw error;
+                    stop ??= { error };
+                    return;
                 }
                 runs[index] = { query, status: 'failed', code: error.code };
             }
@@ -122,7 +119,13 @@ export async function measureMentions(input: Locale & { domain: string; queries:
     }
 
     await Promise.all(Array.from({ length: concurrency }, () => worker()));
-    if (hasFatalError) throw fatalError;
+    if (stop) {
+        // Answers already paid for are kept; the other questions name why they weren't measured.
+        const { error } = stop;
+        if (!runs.some(run => run?.status === 'measured')) throw error;
+        const code = isPluginError(error) ? error.code : 'provider_unavailable';
+        input.queries.forEach((query, index) => { runs[index] ??= { query, status: 'failed', code }; });
+    }
 
     let successfulRuns = 0;
     let runsWithMentions = 0;
