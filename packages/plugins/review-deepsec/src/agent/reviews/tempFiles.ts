@@ -41,7 +41,9 @@ export async function createDeepSecTempFiles(): Promise<DeepSecTempFiles> {
 }
 
 /** DeepSec stores the batch's coverage report on each analyzed file, even files with no findings. */
-export async function readDeepSecCoverage(directory: string, limitedScope?: Readonly<{ folder?: string }>): Promise<{
+export async function readDeepSecCoverage(directory: string, limitedScope?: Readonly<{ folder?: string }>,
+  findingPaths?: ReadonlySet<string>): Promise<{
+  scannedFileHashes?: ReadonlyMap<string, string>;
   incompletePaths?: readonly string[];
   limitedCoverage?: Readonly<{ reviewed: number; total: number }>;
   candidateCount?: number;
@@ -50,6 +52,7 @@ export async function readDeepSecCoverage(directory: string, limitedScope?: Read
   let reviewed = 0;
   const folder = limitedScope?.folder && normalizeSafeOutputPath(limitedScope.folder);
   const skippedPaths = new Set<string>();
+  const scannedFileHashes = new Map<string, string>();
   let incomplete = false;
   async function visit(path: string): Promise<void> {
     const entries = await readdir(path, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
@@ -70,6 +73,9 @@ export async function readDeepSecCoverage(directory: string, limitedScope?: Read
         }
         const fileRecord = record(data);
         const filePath = fileRecord?.filePath;
+        if (typeof filePath === 'string' && findingPaths?.has(filePath) && typeof fileRecord?.fileHash === 'string') {
+          scannedFileHashes.set(filePath, fileRecord.fileHash);
+        }
         if (limitedScope && typeof filePath === 'string' && (!folder || filePath.startsWith(`${folder}/`))) {
           total += 1;
           if (fileRecord?.status === 'analyzed') reviewed += 1;
@@ -92,6 +98,7 @@ export async function readDeepSecCoverage(directory: string, limitedScope?: Read
   return {
     ...(incomplete || skippedPaths.size ? { incompletePaths: [...skippedPaths].sort() } : {}),
     ...(limitedScope ? { candidateCount: total } : {}),
+    ...(scannedFileHashes.size ? { scannedFileHashes } : {}),
     ...(limitedScope && reviewed < total ? { limitedCoverage: { reviewed, total } } : {}),
   };
 }

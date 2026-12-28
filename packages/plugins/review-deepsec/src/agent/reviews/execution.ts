@@ -19,7 +19,7 @@ import { parseDeepSecExport } from './exportOutput.js';
 import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
 import { DEEPSEC_AGENT_CLIS, DEEPSEC_DEFAULT_CONCURRENCY } from './profile.js';
 import { resolveDeepSecProfileMode } from './profileMode.js';
-import { normalizeDeepSecFindings } from './findings.js';
+import { normalizeDeepSecFindings, withDeepSecFindingKeys } from './findings.js';
 import {
   runDeepSecReview,
   usesDeepSecBundledClaude,
@@ -470,7 +470,10 @@ function createRuntime(
         return { status: 'cancelled' };
       }
 
-      const findings = normalizeDeepSecFindings('exportedEntries' in runResult ? runResult.exportedEntries ?? [] : []);
+      const normalizedFindings = normalizeDeepSecFindings('exportedEntries' in runResult ? runResult.exportedEntries ?? [] : []);
+      const findings = runResult.scannedFileHashes && context.services.availability('fs').status === 'available'
+        ? await withDeepSecFindingKeys(normalizedFindings, runResult.scannedFileHashes, context.services.fs, signal)
+        : normalizedFindings;
       emit({
         kind: 'output-delta',
         channel: 'assistant',

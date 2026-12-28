@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -64,6 +65,7 @@ function createRuntimeContext(params?: Readonly<{
     size: number;
     modifiedAtMs: number;
   }>>;
+  readWorkspaceFile?: PluginServices['fs']['readFile'];
   connectedAccounts?: Pick<PluginServices['connectedAccounts'], 'getBinding' | 'materialize' | 'resolveSelection'>;
   checkReadiness?: (request: Readonly<{
     candidates: readonly string[];
@@ -106,7 +108,7 @@ function createRuntimeContext(params?: Readonly<{
       run,
       spawn: params?.spawn ?? spawnFromDeepSecRun((request, options) => run(request, options)),
     },
-    fs: { stat },
+    fs: { stat, readFile: params?.readWorkspaceFile },
   } as unknown as PluginServices;
   const unavailable = async (): Promise<never> => {
     throw new Error('unavailable');
@@ -811,6 +813,53 @@ describe('activate', () => {
     expect(serialized).not.toContain('/private/deepsec/workspace/token.log');
   });
 
+  it('keeps native finding identity across wording and line changes when the anchored text is unique', async () => {
+    let source = '';
+    let scannedSource = '';
+    let rows: ReadonlyArray<Readonly<{ line: number; title: string; rule?: string }>> = [];
+    const fixture = createRuntimeContext({
+      async readWorkspaceFile() { return new TextEncoder().encode(source); },
+      async run(request) {
+        if (request.args?.[0] === 'process') {
+          const files = join(request.env?.DEEPSEC_DATA_ROOT ?? '', 'happier-review', 'files');
+          await mkdir(files, { recursive: true });
+          await writeFile(join(files, 'auth.json'), JSON.stringify({ filePath: 'src/auth.ts', status: 'analyzed',
+            fileHash: createHash('sha256').update(scannedSource.replaceAll('\r\n', '\n')).digest('hex') }));
+        }
+        if (request.args?.[0] !== 'export') return processResult();
+        const path = request.args[request.args.indexOf('--out') + 1];
+        await writeFile(path, JSON.stringify(rows.map(({ line, title, rule }) => ({
+          title, description: `${title} details`, severity: 'medium',
+          metadata: { filePath: 'src/auth.ts', lineNumbers: [line], vulnSlug: rule ?? 'input-check' },
+        }))));
+        return processResult();
+      },
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    async function keys(next: string, findings: typeof rows, lastScanned = next) {
+      source = next;
+      scannedSource = lastScanned;
+      rows = findings;
+      const request = createOpenRequest({ mode: 'repository_security_audit', profileLocalId: 'repository-security-audit' });
+      const opened = await runtime.executionRuns?.open(request, fixture.context);
+      if (!opened) throw new Error('Expected native DeepSec execution run');
+      try { return readStructuredOutput(await watchToTerminal(opened)).findings.map(finding => finding.toolFindingKey); }
+      finally { await opened.dispose(); }
+    }
+    const first = await keys('  checkInput(item);\r\ncheckOutput(item);', [
+      { line: 1, title: 'First description' }, { line: 2, title: 'Other occurrence' },
+    ]);
+    expect(first).toEqual([expect.any(String), expect.any(String)]);
+    expect(first[0]).not.toEqual(first[1]);
+    expect(await keys('checkInput(item);', [{ line: 1, title: 'Unclassified finding', rule: 'other' }])).toEqual([undefined]);
+    expect(await keys('\ncheckInput(item);', [{ line: 2, title: 'Rewritten description' }])).toEqual([first[0]]);
+    expect(await keys('checkInput(item);\ncheckInput(item);', [{ line: 1, title: 'Repeated source line' }])).toEqual([undefined]);
+    expect(await keys('checkInput(item);', [
+      { line: 1, title: 'First finding on this line' }, { line: 1, title: 'Second finding on this line' },
+    ])).toEqual([undefined, undefined]);
+    expect(await keys('checkOutput(item);', [{ line: 1, title: 'File changed during the scan' }], 'checkInput(item);')).toEqual([undefined]);
+  });
+
   it.each([undefined, 2])('passes the audit file limit and reports reduced coverage (%s)', async limit => {
     const fixture = createRuntimeContext({
       async run(request) {
@@ -1025,11 +1074,18 @@ describe('activate', () => {
   });
 
   it('preserves coverage and native keys on the failed OpenAI audit', async () => {
+    const source = '\ncheckDestination(value);';
     const fixture = createRuntimeContext({
+      async readWorkspaceFile() { return new TextEncoder().encode(source); },
       async run(request) {
         if (request.args?.[0] === 'process') {
           const files = join(request.env!.DEEPSEC_DATA_ROOT!, 'happier-review', 'files');
           await mkdir(files, { recursive: true });
+          await writeFile(join(files, 'redirect.json'), JSON.stringify({
+            filePath: 'src/redirect.ts', status: 'analyzed',
+            fileHash: createHash('sha256').update(source).digest('hex'),
+            analysisHistory: [{ phase: 'process' }],
+          }));
           await writeFile(join(files, 'skipped.json'), JSON.stringify({
             filePath: 'src/skipped.ts', status: 'error',
             analysisHistory: [{ phase: 'process', refusal: { refused: true, skipped: [{ filePath: 'src/skipped.ts' }] } }],
@@ -1069,7 +1125,7 @@ describe('activate', () => {
       reviewOutcome: 'failed',
       error: { code: 'deepsec_openai_security_refusal' },
       overviewMarkdown: expect.stringMatching(/Retrying won't lift this[\s\S]*src\/skipped.ts/),
-      findings: [expect.objectContaining({ filePath: 'src/redirect.ts' })],
+      findings: [expect.objectContaining({ filePath: 'src/redirect.ts', toolFindingKey: expect.any(String) })],
     });
   });
 

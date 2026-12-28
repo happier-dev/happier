@@ -55,6 +55,7 @@ type DeepSecUsageUnavailable = 'not_reported' | 'unavailable';
 export type DeepSecReviewRunResult = Readonly<{
   usageUnavailable?: DeepSecUsageUnavailable;
   incompletePaths?: readonly string[];
+  scannedFileHashes?: ReadonlyMap<string, string>;
   limitedCoverage?: Readonly<{ reviewed: number; total: number }>;
 }> & (
   | Readonly<{
@@ -511,6 +512,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     const coverageRead = readDeepSecCoverage(
       join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files'),
       audit && params.limit !== undefined ? { folder: params.folder } : undefined,
+      new Set(exportedEntries.filter(entry => entry.ruleId && entry.anchor.kind === 'line').map(entry => entry.anchor.filePath)),
     );
     if (blockedByOpenAi) {
       const diagnostic = {
