@@ -29,7 +29,7 @@ export type BotTemplateEditorSnapshot = Readonly<{
     revision: BotTemplateRevision;
     status: 'saved' | 'unsaved' | 'saving' | 'failed' | 'conflict';
     errorCode?: string;
-    releaseOptions: Readonly<{ version: string; changelog: string }>;
+    releaseOptions: Readonly<{ version?: string; changelog: string }>;
     needAuthoring: BotTemplateNeedAuthoring;
 }>;
 export type BotTemplateSave = (input: Readonly<{ draft: BotTemplateDraftV1; revision: BotTemplateRevision }>,
@@ -39,7 +39,7 @@ export type BotTemplateSave = (input: Readonly<{ draft: BotTemplateDraftV1; revi
 type Opening = Pick<BotTemplateEditorSnapshot, 'draft' | 'revision' | 'team'>;
 
 export function createBotTemplateEditorBuffer(opening: Opening) {
-    let snapshot: BotTemplateEditorSnapshot = { ...opening, status: 'saved', releaseOptions: { version: '1.0.0', changelog: '' }, needAuthoring: emptyNeedAuthoring };
+    let snapshot: BotTemplateEditorSnapshot = { ...opening, status: 'saved', releaseOptions: { changelog: '' }, needAuthoring: emptyNeedAuthoring };
     let savedDraft = opening.draft;
     let pending: Promise<void> | null = null;
     const listeners = new Set<() => void>();

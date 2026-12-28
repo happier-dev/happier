@@ -4,7 +4,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderScreen } from '@/dev/testkit';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
-import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { projectBotTemplateArtifactHeaderV1, projectBotTemplateReleaseV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateEditor } from './BotTemplateEditor';
 import { ReviewedDocumentShareSheet } from '@/components/sharing/documents/ReviewedDocumentShareSheet';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -44,11 +44,15 @@ describe('reviewed template release from the editor', () => {
         const releaseId = 'f77c79f3-beb6-4e4b-8e89-5f3957a48589';
         const account = { id: 'recipient', firstName: 'Ana', lastName: null, username: 'ana', avatar: null,
             bio: null, status: 'none', publicKey: null };
+        const second = { ...account, id: 'later-recipient', firstName: 'Bo', username: 'bo' };
         home = await createPlainArtifactHomeFixture('https://reviewed-template-share.test', { currentAccount: true,
             serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
-            handleRequest: async path => path.startsWith('/v1/user/search?') ? Response.json({ users: [account], nextCursor: null })
-                : path === '/v1/user/recipient' ? Response.json({ user: { ...account,
-                    recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } }) : null });
+            handleRequest: async path => {
+                if (path.startsWith('/v1/user/search?')) return Response.json({ users: [account, second], nextCursor: null });
+                const recipient = [account, second].find(candidate => path === `/v1/user/${candidate.id}`);
+                return recipient ? Response.json({ user: { ...recipient,
+                    recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } } }) : null;
+            } });
         const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId: home.home.id, sessionId: 'source' },
             releaseArtifactId: releaseId, content: { v: 1 as const, identity: { name: 'Garden', description: 'Plant care' },
                 startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
@@ -61,6 +65,9 @@ describe('reviewed template release from the editor', () => {
         const { ModalProvider } = await import('@/modal');
         const screen = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={home.home.id} /></ModalProvider>);
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-release')).not.toBeNull());
+        const notes = screen.find(node => node.props.accessibilityLabel === t('botTemplates.notes')
+            && typeof node.props.onChangeText === 'function');
+        await act(async () => notes.props.onChangeText('First public edition'));
         await screen.pressByTestIdAsync('bot-template-release');
         const sheet = screen.tree.root.findByType(ReviewedDocumentShareSheet);
         const buttonType = Reflect.get(RoundButton, 'type') ?? RoundButton;
@@ -89,7 +96,53 @@ describe('reviewed template release from the editor', () => {
         await screen.pressByTestIdAsync('document-share-done');
         await vi.waitFor(() => expect(screen.tree.root.findAllByType(ReviewedDocumentShareSheet)).toHaveLength(0));
         expect(home.requests.filter(request => request.path === '/v1/artifacts' && request.method === 'POST')).toHaveLength(1);
+        const originalRelease = home.boundary.readPlainBody(releaseId);
         await screen.unmount();
+
+        const reopened = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={home.home.id} /></ModalProvider>);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(t('botTemplates.sharedSavedAsYouEdit', { version: '1.0.0' })));
+        await act(async () => { reopened.changeTextByTestId('bot-template-name', 'Garden draft'); });
+        await reopened.pressByTestIdAsync('bot-template-release');
+        expect(reopened.getTextContent()).toContain(
+            `${t('botTemplates.sharedSavedAsYouEdit', { version: '1.0.0' })} ${t('botTemplates.templateSectionDescription', { name: 'Garden' })}`);
+        const reopenedSearch = reopened.find(node => node.props.testID === 'document-share-search' && typeof node.props.onFocus === 'function');
+        await act(async () => { reopenedSearch.props.onFocus(); });
+        const candidate = 'document-share-candidate-account:later-recipient';
+        await vi.waitFor(() => expect(reopened.findByTestId(candidate)).not.toBeNull());
+        await reopened.pressByTestIdAsync(candidate);
+        if (reopened.findByTestId('document-share-submit')) await reopened.pressByTestIdAsync('document-share-submit');
+
+        await vi.waitFor(() => expect(home!.boundary.readGrants(releaseId)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ principal: { kind: 'account', accountId: second.id }, accessLevel: 'view' }),
+        ])));
+        expect(home.boundary.readPlainBody(releaseId)).toBe(originalRelease);
+        await reopened.unmount();
+    });
+    it('opens a cold editor at the version already published on the Home', async () => {
+        home = await createPlainArtifactHomeFixture('https://cold-template-editor.test', { currentAccount: true,
+            serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }) });
+        const draftId = 'c3875135-317a-4bdd-910a-27aed742377a';
+        const releaseId = '983a05f5-2d13-49a9-9bd0-64c9c6edcdbd';
+        const draft = { v: 1 as const, state: 'draft' as const, sourceSessionRef: { serverId: home.home.id, sessionId: 'source' },
+            releaseArtifactId: releaseId, content: { v: 1 as const, identity: { name: 'Garden draft', description: 'Plant care' },
+                startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
+                    role: { name: 'Garden', instructions: roleInstructionsFromTextV1('Grow herbs'), runsAs: { kind: 'session' as const },
+                        workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
+                memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } }, candidates: { skills: [], memoryRules: [] } };
+        const released = { v: 1 as const, state: 'released' as const,
+            release: projectBotTemplateReleaseV1(draft, { version: '1.1.0', releasedAtMs: 1, changelog: 'Second edition' }) };
+        for (const [id, artifact] of [[draftId, draft], [releaseId, released]] as const) {
+            home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id, title: 'Garden draft', isDecrypted: true,
+                header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact), access: 'owner', publicAudience: 'none',
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
+        }
+        const { ModalProvider } = await import('@/modal');
+        const screen = await renderScreen(<ModalProvider><BotTemplateEditor artifactId={draftId} serverId={home.home.id} /></ModalProvider>);
+        const sharingStatus = t('botTemplates.sharedSavedAsYouEdit', { version: '1.1.0' });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(sharingStatus));
+        expect(screen.findByTestId('bot-template-version')?.props.value).toBe('1.1.0');
+        await screen.pressByTestIdAsync('bot-template-release');
+        expect(screen.getTextContent()).toContain(`${sharingStatus} ${t('botTemplates.templateSectionDescription', { name: 'Garden draft' })}`);
     });
 });
 

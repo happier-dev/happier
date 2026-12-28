@@ -225,6 +225,8 @@ function AuthorAside({ buffer }: Readonly<{ buffer: BotTemplateEditorBuffer }>) 
     return <BotTemplateWhatYouGet content={content} />;
 }
 
+const FIRST_TEMPLATE_VERSION = '1.0.0';
+
 function EditorIdentity(props: BodyProps) {
     const identity = useBotTemplateEditorValue(props.buffer, state => state.draft.content.identity);
     const pet = useBotTemplateEditorValue(props.buffer, state => state.draft.content.pet);
@@ -242,7 +244,7 @@ function EditorIdentity(props: BodyProps) {
     const edit = (key: 'name' | 'description', value: string) => props.buffer.edit(draft => ({ ...draft,
         content: { ...draft.content, identity: { ...draft.content.identity, [key]: value } } }));
     // Once a version is shared, the header names that version and says so; until then it is the private draft.
-    return <BotTemplateHeader identity={identity} pet={pet} author={team ? team.name ?? undefined : author} version={released?.version ?? version}
+    return <BotTemplateHeader identity={identity} pet={pet} author={team ? team.name ?? undefined : author} version={released?.version ?? version ?? FIRST_TEMPLATE_VERSION}
         sharing={t(team ? 'botTemplates.draftKind' : released ? 'botTemplates.shared' : 'botTemplates.privateDraft')}
         titleEditor={{ value: identity.name, placeholder: t('common.name'), accessibilityLabel: t('common.name'),
             onChangeText: value => edit('name', value), onCommit: () => { void props.buffer.commit(props.save); }, testID: 'bot-template-name' }}
@@ -323,16 +325,26 @@ function SaveState(props: BodyProps) {
 
 function ReleaseControls(props: BodyProps & Readonly<{ children: (controls: React.ReactNode, action: React.ReactNode) => React.ReactNode }>) {
     const options = useBotTemplateEditorValue(props.buffer, state => state.releaseOptions);
-    const { version, changelog } = options;
+    const { changelog } = options;
     const setVersion = (value: string) => props.buffer.editRelease({ ...props.buffer.getSnapshot().releaseOptions, version: value });
     const setChangelog = (value: string) => props.buffer.editRelease({ ...props.buffer.getSnapshot().releaseOptions, changelog: value });
     const [releasing, setReleasing] = React.useState(false);
-    const [releasedHere, setReleasedHere] = React.useState(false);
-    // Who has a copy, and of which version, stays one row away once any version is shared, not only this session.
-    const shared = releasedHere || props.released !== null;
-    // The sheet hangs from the Share… (or Shared with) control that opened it, like every share sheet on a wide layout.
+    const [releasedHere, setReleasedHere] = React.useState<Pick<BotTemplateReleasedHeader, 'title' | 'version'> | null>(null);
+    const released = props.released ?? releasedHere;
+    const fallbackVersion = released?.version ?? FIRST_TEMPLATE_VERSION;
+    const version = options.version ?? fallbackVersion;
+    const sharePublished = (published: NonNullable<typeof released>, anchor?: ShareSheetAnchor) => {
+        showDocumentShareSheet({ artifactId: props.buffer.getSnapshot().draft.releaseArtifactId, kind: 'bot_template.v1', scope: props.scope,
+            ...(anchor ? { anchor } : {}),
+            name: published.title, kindLabel: t('botTemplates.templateSection'), subtitle: `v${published.version}`,
+            description: `${t('botTemplates.sharedSavedAsYouEdit', { version: published.version })} ${t('botTemplates.templateSectionDescription', { name: published.title })} ${t('botTemplates.notIncluded')}` });
+    };
     const release = (anchor?: ShareSheetAnchor) => {
         if (releasing || !version.trim()) return;
+        if (released?.version === version.trim()) {
+            sharePublished(released, anchor);
+            return;
+        }
         const draft = props.buffer.getSnapshot().draft;
         showDocumentShareSheet({ artifactId: draft.releaseArtifactId, kind: 'bot_template.v1', scope: props.scope,
             ...(anchor ? { anchor } : {}),
@@ -347,31 +359,24 @@ function ReleaseControls(props: BodyProps & Readonly<{ children: (controls: Reac
                     if (state.status !== 'saved') throw new Error('template_draft_not_saved');
                     let shareUrl: string | undefined;
                     const result = await props.execute('template.release', { draftArtifactId: props.artifactId,
-                        expectedRevision: state.revision, version: releaseOptions.version, changelog: releaseOptions.changelog,
+                        expectedRevision: state.revision, version: releaseOptions.version ?? fallbackVersion, changelog: releaseOptions.changelog,
                         share: { recipients: [...selection.recipients], ...(selection.signedInLink ? { signedInLink: true } : {}) } },
                         { confirmed: true, executorOptions: { onPublicLinkIssued: issued => { shareUrl = issued.url; } } });
                     if (!result.ok) throw createActionExecuteFailureError(result);
-                    if (!BotTemplateActionOutputSchemasV1['template.release'].safeParse(result.result).success)
-                        throw new Error('template_release_failed');
-                    setReleasedHere(true);
+                    const published = BotTemplateActionOutputSchemasV1['template.release'].safeParse(result.result);
+                    if (!published.success) throw new Error('template_release_failed');
+                    setReleasedHere({ title: published.data.release.content.identity.name, version: published.data.release.version });
                     return { ...(shareUrl ? { shareUrl } : {}) };
                 } finally { setReleasing(false); }
             } } });
     };
     return props.children(<ItemGroup title={t('botTemplates.giveCopy')}>
         <Item title={t('botTemplates.version')} rightElement={<InlineTextField style={styles.field} editor={{ value: version,
-            placeholder: '1.0.0', accessibilityLabel: t('botTemplates.version'), onChangeText: setVersion, testID: 'bot-template-version' }} />} />
+            placeholder: FIRST_TEMPLATE_VERSION, accessibilityLabel: t('botTemplates.version'), onChangeText: setVersion, testID: 'bot-template-version' }} />} />
         <Item title={t('botTemplates.notes')} accessoryLayout="stacked" rightElement={<InlineTextField multiline style={styles.field}
             editor={{ value: changelog, placeholder: t('botTemplates.notes'), accessibilityLabel: t('botTemplates.notes'), onChangeText: setChangelog }} />} />
-        {shared ? <Item title={t('shareSheet.documents.title')} subtitle={t('botTemplates.shared')} onPress={event => {
-            const draft = props.buffer.getSnapshot().draft;
-            const anchor = resolvePressTriggerAnchor(event);
-            showDocumentShareSheet({ artifactId: draft.releaseArtifactId, kind: 'bot_template.v1', scope: props.scope,
-                ...(anchor ? { anchor } : {}),
-                name: draft.content.identity.name, kindLabel: t('botTemplates.templateSection'),
-                ...(props.released ? { subtitle: `v${props.released.version}` } : {}),
-                description: `${t('botTemplates.templateSectionDescription', { name: draft.content.identity.name })} ${t('botTemplates.notIncluded')}` });
-        }} /> : null}
+        {released ? <Item title={t('shareSheet.documents.title')} subtitle={t('botTemplates.shared')}
+            onPress={event => sharePublished(released, resolvePressTriggerAnchor(event))} /> : null}
     </ItemGroup>, <RoundButton size="normal" title={t('botTemplates.shareEllipsis')} loading={releasing}
             disabled={!version.trim() || releasing} onPress={event => release(resolvePressTriggerAnchor(event))} testID="bot-template-release" />
     );
