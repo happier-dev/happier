@@ -35,6 +35,7 @@ import {
     installDisconnectedServerSocketBoundary,
     restoreServerAccountForTest,
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { getActiveServerSnapshot, setActiveServer, upsertServerProfileOnly } from '@/sync/domains/server/serverRuntime';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { TranscriptFindProvider } from '@/components/sessions/transcript/find/TranscriptFindContext';
 import { createTranscriptFindRowStore } from '@/components/sessions/transcript/find/transcriptFindRowStore';
@@ -91,6 +92,7 @@ beforeEach(async () => {
     currentSnapshot = undefined;
     account = await restoreServerAccountForTest({
         serverUrl: 'https://workflow.example',
+        additionalRequestOrigins: ['https://focused.example'],
         request: async (url, init) => {
             const parsed = new URL(String(url));
             if (parsed.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -189,6 +191,29 @@ describe('WorkflowActivityView', () => {
         await waitForRecord(tree);
         return tree;
     }
+
+    it('opens the Workflow run from its Session Home while another Home has focus', async () => {
+        setWorkflowRecord(snapshot({ title: 'Run on the Session Home' }));
+        const focused = await upsertServerProfileOnly({ serverUrl: 'https://focused.example', name: 'Focused Home' });
+        await setActiveServer({ serverId: focused.id });
+        expect(getActiveServerSnapshot().serverId).toBe(focused.id);
+        const { SessionMessageDetailsView } = await import('@/components/sessions/transcript/details/SessionMessageDetailsView');
+        const toolProps = workflowProps(makeToolCall({ name: 'Workflow', state: 'running' }));
+        const session = createSessionFixture({ id: 'sess_1', serverId: account!.home.id, metadata: toolProps.metadata });
+        try {
+            const screen = await renderScreen(<SessionMessageDetailsView
+                sessionId={session.id}
+                session={session}
+                message={{ kind: 'tool-call', id: 'workflow-row', localId: null, createdAt: 1, tool: toolProps.tool, children: [] }}
+                showComposer={false}
+            />);
+            await waitForRecord(screen.tree);
+            expect(recordRequests.map(({ origin }) => origin)).toEqual(['https://workflow.example']);
+            expect(getActiveServerSnapshot().serverId).toBe(focused.id);
+        } finally {
+            await setActiveServer({ serverId: account!.home.id });
+        }
+    });
 
     it('projects the decoded workflow body and reveals a late agent with unclamped normalized detail', async () => {
         const run = largeSnapshot(20);

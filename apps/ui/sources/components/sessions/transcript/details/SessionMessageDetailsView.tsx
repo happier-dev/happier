@@ -142,7 +142,7 @@ function ToolCallDetailsView(props: Readonly<{
     showComposer: boolean | 'host';
     bottomCleared: boolean;
     recipientOverride?: ParticipantRecipientV1;
-    header?: React.ReactNode;
+    header?: React.ComponentProps<typeof ToolFullView>['header'];
     declinedApproval?: DeclinedApprovalDisposition | null;
 }>) {
     const ownerMetadata = readSessionOwnerMetadataView(props.session);
@@ -306,7 +306,7 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     bottomCleared?: boolean;
     recipientOverride?: ParticipantRecipientV1;
     /** What scrolls above the conversation: the tool-details page's own header, or a phone Run page's choices. */
-    header?: React.ReactNode;
+    header?: React.ComponentProps<typeof ToolFullView>['header'];
     declinedApproval?: DeclinedApprovalDisposition | null;
 }>) => {
     const { theme } = useUnistyles();

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 // Static route/store imports reach the SDK before the runtime fixture's setup hook.
@@ -16,8 +17,10 @@ import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/pane
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { storage } from '@/sync/domains/state/storageStore';
 import {
+  createAnsweredMachineFixture,
   createSessionFixture,
   createSessionMessagesFixture,
+  makeToolCall,
   flushHookEffects,
   renderScreen,
   standardCleanup,
@@ -42,6 +45,7 @@ let mockMessage: any = null;
 let mockMessagesById: Record<string, any> = {};
 let mockCommittedMessages: any[] = [];
 const toolFullViewSpy = vi.fn();
+let RealToolFullView: typeof import('@/components/tools/shell/views/ToolFullView').ToolFullView | undefined;
 const deriveSessionParticipantTargetsMock = vi.fn<(..._args: unknown[]) => ReadonlyArray<SessionParticipantTarget>>(() => []);
 const deriveAutoRecipientFromFocusedToolTranscriptMock = vi.fn<(..._args: unknown[]) => ParticipantRecipientV1 | null>(() => null);
 const routerBackSpy = vi.fn();
@@ -126,6 +130,7 @@ vi.mock('@/components/ui/forms/Deferred', () => ({ Deferred: ({ children }: any)
 vi.mock('@/components/tools/shell/views/ToolFullView', () => ({
   ToolFullView: (props: any) => {
     toolFullViewSpy(props);
+    if (RealToolFullView) return <RealToolFullView {...props} />;
     return React.createElement(
       'ToolFullView',
       { testID: 'tool-full-view' },
@@ -139,7 +144,10 @@ vi.mock('@/components/tools/shell/views/ToolFullView', () => ({
   },
 }));
 vi.mock('@/components/tools/shell/presentation/ToolStatusIndicator', () => ({ ToolStatusIndicator: () => React.createElement('ToolStatusIndicator') }));
-vi.mock('@/components/ui/text/Text', () => ({ Text: ({ children }: any) => React.createElement('Text', null, children) }));
+vi.mock('@/components/ui/text/Text', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/text/Text')>(),
+  Text: ({ children }: React.PropsWithChildren) => React.createElement('Text', null, children),
+}));
 vi.mock('@/components/sessions/agentInput', () => ({
   AgentInput: (props: any) =>
     React.createElement(
@@ -219,6 +227,7 @@ describe('Session message route hydration', () => {
     }
     await standardCleanup();
     coldSource = false;
+    RealToolFullView = undefined;
     initialMessagesDeferred?.resolve(Response.json({ messages: [], hasMore: false, nextBeforeSeq: null }));
     syncOnSessionVisibleSpy.mockRestore();
     syncLoadOlderMessagesSpy.mockRestore();
@@ -321,6 +330,42 @@ describe('Session message route hydration', () => {
     }
   });
 
+  it.each([
+    { pending: false, endsAs: 'machineGuard.session.stopped', inProgress: 'toolView.outcome.running' },
+    { pending: true, endsAs: 'approvals.status.canceled', inProgress: 'toolView.outcome.waiting' },
+  ] as const)('updates the call header when the Session stops (pending permission: $pending)', async ({ pending, endsAs, inProgress }) => {
+    ({ ToolFullView: RealToolFullView } = await vi.importActual<typeof import('@/components/tools/shell/views/ToolFullView')>(
+      '@/components/tools/shell/views/ToolFullView',
+    ));
+    const machineId = 'tool-details-machine';
+    const setMachine = (online: boolean) => {
+      const current = createAnsweredMachineFixture({ id: machineId, active: online, activeAt: Date.now() });
+      storage.setState(state => ({
+        machines: { ...state.machines, [machineId]: current },
+        machineListByServerId: { ...state.machineListByServerId, [runtime.serverId]: [current] },
+        machineListStatusByServerId: { ...state.machineListStatusByServerId, [runtime.serverId]: 'idle' },
+      }));
+    };
+    setMachine(true);
+    mockSession = { ...mockSession, active: true, presence: 'online', metadata: { machineId, path: '/repo' } };
+    mockMessage = { kind: 'tool-call', id: 'message-1', seq: 1, localId: null, createdAt: 1, children: [],
+      tool: makeToolCall({ name: 'Bash', state: 'running', input: { command: 'pwd' }, result: null,
+        ...(pending ? { permission: { id: 'p1', status: 'pending' } } : {}) }),
+    };
+    const screen = await renderMessageScreen(MessageScreen);
+    const outcome = () => screen.findAllByTestId('tool-details-outcome')
+      .map(node => node.props.accessibilityLabel).find(label => typeof label === 'string');
+    expect(outcome()).toBe(inProgress);
+    await act(async () => {
+      setMachine(false);
+      mockSession = { ...mockSession, active: false, presence: 'offline' };
+      applyMessageFixtures();
+    });
+    expect(outcome()).toBe(inProgress);
+    await act(async () => { setMachine(true); });
+    expect(outcome()).toBe(endsAs);
+  });
+
   describe('names the Agent that asked a question a manager answered', () => {
     const openAnsweredQuestion = (answeredBy: unknown) => {
       mockSearchParams = { id: 'session-1', messageId: 'message-1' };
@@ -334,7 +379,11 @@ describe('Session message route hydration', () => {
         },
       };
     };
-    const headerAskedBy = () => (toolFullViewSpy.mock.calls.at(-1)?.[0].header as React.ReactElement<{ askedBy?: string | null }>).props.askedBy;
+    const headerAskedBy = () => {
+      const { header, tool } = toolFullViewSpy.mock.calls.at(-1)![0] as React.ComponentProps<typeof import('@/components/tools/shell/views/ToolFullView').ToolFullView>;
+      const node = typeof header === 'function' ? header(tool) : header;
+      return React.isValidElement<{ askedBy?: string | null }>(node) ? node.props.askedBy : undefined;
+    };
 
     it('passes the asking Session name to the page header when a manager Session answered the question', async () => {
       openAnsweredQuestion({ kind: 'session', sessionId: 'manager-1' });

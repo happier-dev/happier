@@ -73,8 +73,8 @@ interface ToolFullViewProps {
     discardedMessages?: readonly DiscardedPendingMessage[] | null;
     /** The exact destination those rows belong to; omitted means the main Session. */
     pendingRecipient?: PendingMessage['recipient'];
-    /** The page's own header when this view is the whole tool-details page; hosts with their own header omit it. */
-    header?: React.ReactNode;
+    /** A tool-details header can use the same projected call as the body. */
+    header?: React.ReactNode | ((tool: ToolCall) => React.ReactNode);
     /** The same matched Action approval decision that the page header displays. */
     declinedApproval?: DeclinedApprovalDisposition | null;
 }
@@ -108,6 +108,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
         });
     }, [detachedOutput, interaction?.machineOffline, interaction?.permissionDisabledReason, tool]);
 
+    const renderedHeader = typeof header === 'function' ? header(toolForRendering) : header;
     const outputExpired = toolForRendering.toolOutputAvailability?.status === 'expired';
 
     const permissionTerminalErrorMessage = React.useMemo(() => {
@@ -283,6 +284,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                                 metadata={metadata || null}
                                 messages={messages}
                                 sessionId={sessionId}
+                                serverId={serverId ?? undefined}
                                 detailLevel="full"
                                 interaction={interaction}
                             />
@@ -297,7 +299,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                 </TextSelectabilityScope>
             ) : null;
         // The page header stands a section apart from the conversation it names.
-        const pageHeader = header ? <View style={styles.transcriptPageHeader}>{header}</View> : null;
+        const pageHeader = renderedHeader ? <View style={styles.transcriptPageHeader}>{renderedHeader}</View> : null;
         const transcriptHeader = pageHeader && toolTranscriptHeader ? <>{pageHeader}{toolTranscriptHeader}</> : pageHeader ?? toolTranscriptHeader;
 
         return (
@@ -342,7 +344,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
     const structuredPage = usesStructuredToolDetailsPage(normalizedToolName);
     const page = (
         <ItemList testID="tool-details-page">
-            {header}
+            {renderedHeader}
             {outputExpired || structuredPage || !SpecializedFullView ? (
                 <TextSelectabilityScope selectable>
                     <ToolCallDetailsSections tool={toolForRendering} serverId={serverId} sessionId={sessionId} declinedApproval={declinedApproval} />
@@ -355,6 +357,7 @@ function ToolFullViewContent({ tool, owningMessageId, sessionId, serverId, metad
                             metadata={metadata || null}
                             messages={messages}
                             sessionId={sessionId}
+                            serverId={serverId ?? undefined}
                             detailLevel="full"
                             jumpChildId={normalizedJumpChildId}
                             interaction={interaction}

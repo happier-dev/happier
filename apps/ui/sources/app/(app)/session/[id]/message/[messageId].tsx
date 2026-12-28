@@ -5,7 +5,7 @@ import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace
 import { View } from 'react-native';
 import type { ViewStyle } from 'react-native';
 import { storage, useMessage, useTranscriptApprovalArtifactsForSession, useResolvedSessionMessageRouteId, useSession, useSessionTranscriptLoaded } from "@/sync/domains/state/storage";
-import { resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
+import { resolveSessionMessageRouteId, type ToolCall } from '@happier-dev/session-core/messages';
 import { sync } from '@/sync/sync';
 import { Deferred } from "@/components/ui/forms/Deferred";
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
@@ -136,9 +136,9 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
     const declinedApproval = tool
         ? readDeclinedApprovalAtToolCall({ requests: approvalRequests, sessionId: props.sessionId, messageId: message?.id, tool })
         : null;
-    const toolPageHeader = React.useMemo(
-        () => tool ? <ToolDetailsPageHeader tool={tool} metadata={ownerMetadata} askedBy={askedBy} declinedApproval={declinedApproval} /> : null,
-        [askedBy, declinedApproval, ownerMetadata, tool],
+    const toolPageHeader = React.useCallback(
+        (projectedTool: ToolCall) => <ToolDetailsPageHeader tool={projectedTool} metadata={ownerMetadata} askedBy={askedBy} declinedApproval={declinedApproval} />,
+        [askedBy, declinedApproval, ownerMetadata],
     );
 
     // A call's page is opened from its Session: Back returns there, even on a deep link with no history. A hosted
