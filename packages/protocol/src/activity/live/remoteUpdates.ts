@@ -292,6 +292,7 @@ export function projectWorkflowActivityForm(
   let heldStepIndex: number | undefined;
   let failedStepIndex: number | undefined;
   for (const destination of progress.destinations ?? []) {
+    if (destination.sourceKey !== '$root') continue;
     const name = destination.name?.trim() || undefined;
     const ordinal = destination.ordinal;
     const index = ordinal !== undefined && ordinal <= progress.total ? ordinal - 1 : undefined;

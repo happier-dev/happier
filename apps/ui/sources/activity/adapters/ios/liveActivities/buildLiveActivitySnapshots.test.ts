@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
+import { resolveActivityItemForm } from '@/activity/presentation/activityItemForm';
 import { buildActivitySurfaceViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
@@ -806,6 +807,28 @@ describe('buildLiveActivitySnapshots', () => {
 
         expect(buildStableLiveActivitySnapshotFingerprint(first[0]!))
             .toBe(buildStableLiveActivitySnapshotFingerprint(second[0]!));
+    });
+});
+
+it('marks the parent call as failed when a child step has the same ordinal as a completed parent step', () => {
+    const observation = (recordId: string, lifecycle: 'completed' | 'failed') =>
+        ({ recordId, lifecycle, sequence: '1', attempt: '1', contentRevision: '1' });
+    const summary = createWorkflowRunSummaryFixture({
+        state: 'failed',
+        stepProgress: { completed: 1, total: 2, destinations: [
+            { sourceKey: '$root', blockId: 'prepare', ordinal: 1, name: 'Prepare', sessionIds: [],
+                observation: observation('018f9427-ce27-4182-8f02-941f590b88ea', 'completed') },
+            { sourceKey: '$root', blockId: 'deploy', ordinal: 2, name: 'Deploy', sessionIds: [],
+                observation: observation('018f9427-ce27-4182-8f02-941f590b88eb', 'failed') },
+            { sourceKey: 'builtin:child', blockId: 'upload', ordinal: 1, name: 'Upload', sessionIds: [],
+                observation: observation('018f9427-ce27-4182-8f02-941f590b88ec', 'failed') },
+        ] },
+    });
+    const item = buildWorkflowActivityItem(
+        { id: summary.id, updatedAt: 1_000, summary, metadata: null }, { serverId: 'home', accountId: 'account' },
+    );
+    expect(item && resolveActivityItemForm(item)).toMatchObject({
+        kind: 'rail', names: ['Prepare', 'Deploy'], states: ['done', 'failed'],
     });
 });
 
