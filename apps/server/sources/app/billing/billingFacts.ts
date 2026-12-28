@@ -4,7 +4,7 @@ import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 
 import type { DerivedBillingFacts, DerivedPlanFacts } from "./reconcileBilling";
 import type { PolarSubscription } from "./polarClient";
-import type { RevenueCatSubscriber } from "./revenueCatClient";
+import { awaitsStoreRenewal, type RevenueCatSubscriber } from "./revenueCatClient";
 import type { SubscriberTerm } from "./subscriberIntake";
 import { latestDate, type PaidSubscriptionFacts } from "./subscriberPeriods";
 
@@ -181,8 +181,7 @@ export function deriveRevenueCatFacts(
             renews: renewing,
             voiceBillingBlocked: Boolean(expiry && (expiry <= now || (grace && grace > expiry))),
         } : null;
-        const unconfirmed = candidate && isStoreRenewalUnresolved(candidate, now)
-            && !subscription?.refunded_at && !subscription?.billing_issues_detected_at && !grace;
+        const unconfirmed = subscription && awaitsStoreRenewal(subscription, now);
         if (candidate && (live || unconfirmed)) planCandidates.push(candidate);
         if (candidate && endsAt) lastPeriodByStore.set(candidate.source, Math.max(endsAt.getTime(), lastPeriodByStore.get(candidate.source) ?? 0));
         const ownPurchase = plan && !sandbox && subscription?.ownership_type?.toLowerCase() !== "family_shared" ? subscription : null;

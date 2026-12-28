@@ -158,6 +158,41 @@ describe("registerAccountErasureRoute", () => {
         expect(fetchImpl).toHaveBeenCalledTimes(2);
     });
 
+    it("reviews a store whose finished period can still renew, and no store that ended", async () => {
+        await createAccount("store-subscriber");
+        vi.stubEnv("REVENUECAT_SECRET_KEY", "rc-test-secret");
+        const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+        const period = { purchase_date: daysAgo(31), store: "app_store", is_sandbox: false, refunded_at: null as string | null,
+            expires_date: daysAgo(1), grace_period_expires_date: null, unsubscribe_detected_at: null as string | null };
+        let subscriptions: Record<string, unknown> = {};
+        const fetchImpl: typeof fetch = async () => Response.json({ subscriber: {
+            entitlements: {}, non_subscriptions: {}, subscriptions } });
+        await withAuthenticatedTestApp(app => {
+            app.decorate("disconnectAccountSockets", () => undefined);
+            registerAccountErasureRoute(app, { fetchImpl });
+        }, async app => {
+            const headers = { "x-test-user-id": "store-subscriber" };
+            const reviewed = async (next: Record<string, unknown>) => {
+                subscriptions = next;
+                const preview = await app.inject({ method: "GET", url: ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, headers });
+                return AccountErasurePreviewResponseV1Schema.parse(preview.json()).storeCancellations?.map(({ store }) => store);
+            };
+            expect(await reviewed({ plus: { ...period, unsubscribe_detected_at: daysAgo(3) } })).toBeUndefined();
+            expect(await reviewed({ plus: { ...period, refunded_at: daysAgo(3) } })).toBeUndefined();
+            expect(await reviewed({ plus: { ...period, is_sandbox: true } })).toBeUndefined();
+            // The plan left for a higher one is over; the higher one was cancelled.
+            expect(await reviewed({ plus: { ...period, expires_date: daysAgo(9) },
+                pro: { ...period, unsubscribe_detected_at: daysAgo(3) } })).toBeUndefined();
+            expect(await reviewed({ plus: { ...period, grace_period_expires_date: daysAgo(-2) } })).toEqual(["app_store"]);
+            expect(await reviewed({ plus: period })).toEqual(["app_store"]);
+            const first = await app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1, headers, payload: { confirmation: "DELETE" } });
+            expect(first.statusCode).toBe(409);
+            const confirmed = await app.inject({ method: "POST", url: ACCOUNT_ERASURE_HTTP_PATH_V1, headers,
+                payload: { confirmation: "DELETE", storeCancellationAcknowledged: true } });
+            expect(confirmed.statusCode).toBe(200);
+        });
+    });
+
     it("does not show generic store links when RevenueCat reports no subscriber", async () => {
         await createAccount("no-store-subscriber");
         vi.stubEnv("REVENUECAT_SECRET_KEY", "rc-test-secret");

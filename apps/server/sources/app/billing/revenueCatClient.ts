@@ -35,6 +35,13 @@ const STORE_CANCELLATION_URLS = {
     amazon: "https://www.amazon.com/gp/mas/your-account/myapps/yoursubscriptions",
 } as const;
 
+/** A finished store period the store has neither renewed, ended nor reported a payment problem for: it can still renew and charge. */
+export function awaitsStoreRenewal(subscription: RevenueCatSubscriber["subscriptions"][string], now: Date): boolean {
+    return !subscription.is_sandbox && !subscription.refunded_at && !subscription.unsubscribe_detected_at
+        && !subscription.billing_issues_detected_at && !subscription.grace_period_expires_date
+        && subscription.expires_date !== null && new Date(subscription.expires_date) <= now;
+}
+
 /** RevenueCat v1 has one subscriber-wide management_url; mixed-store purchases need each store's destination. */
 export function readRevenueCatErasureStoreCancellations(subscriber: RevenueCatSubscriber | null | undefined, now = new Date()) {
     const stores = new Set<keyof typeof STORE_CANCELLATION_URLS>();
@@ -42,13 +49,19 @@ export function readRevenueCatErasureStoreCancellations(subscriber: RevenueCatSu
     if (subscriber === undefined) {
         for (const store of Object.keys(STORE_CANCELLATION_URLS) as Array<keyof typeof STORE_CANCELLATION_URLS>) stores.add(store);
     }
-    for (const entry of Object.values(subscriber?.subscriptions ?? {})) {
+    const entries = Object.values(subscriber?.subscriptions ?? {});
+    // Only the store's last period can still renew; an earlier one was left for another plan.
+    const isLastPeriod = (entry: RevenueCatSubscriber["subscriptions"][string]) => !entries.some(other =>
+        other.store === entry.store && !other.is_sandbox && other.expires_date !== null
+        && Date.parse(other.expires_date) > Date.parse(entry.expires_date ?? ""));
+    for (const entry of entries) {
         const store = entry.store;
         if (!(store === "app_store" || store === "play_store" || store === "amazon")
             || entry.is_sandbox || entry.refunded_at || entry.unsubscribe_detected_at) continue;
         if (!(entry.expires_date !== null && new Date(entry.expires_date) > now
             || entry.grace_period_expires_date !== null && entry.grace_period_expires_date !== undefined
-                && new Date(entry.grace_period_expires_date) > now)) continue;
+                && new Date(entry.grace_period_expires_date) > now
+            || awaitsStoreRenewal(entry, now) && isLastPeriod(entry))) continue;
         stores.add(store);
     }
     return [...stores].sort().map(store => ({ store, url: STORE_CANCELLATION_URLS[store] }));
