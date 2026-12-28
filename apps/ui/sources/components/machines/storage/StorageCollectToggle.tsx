@@ -202,11 +202,6 @@ export function useStorageCollect(
     },
     [items, send],
   );
-  const stateOf = React.useCallback(
-    (row: StorageCollectable): StorageCollectState =>
-      input.readOnly ? 'none' : describeStorageCollect(row, items),
-    [input.readOnly, items],
-  );
   const groupOf = React.useCallback(
     (rows: readonly StorageCollectable[]) =>
       input.readOnly ? null : describeStorageGroupCollect(rows, items),
@@ -219,11 +214,10 @@ export function useStorageCollect(
       toggle,
       rowProps,
       collectAll,
-      stateOf,
       groupOf,
       clear: () => send({ clear: true }),
     }),
-    [pile, items, toggle, rowProps, collectAll, stateOf, groupOf, send],
+    [pile, items, toggle, rowProps, collectAll, groupOf, send],
   );
 }
 export type StorageCollectController = ReturnType<typeof useStorageCollect>;

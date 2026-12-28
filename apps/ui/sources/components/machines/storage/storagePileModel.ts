@@ -167,47 +167,45 @@ export function resolveStorageCollectToggle(
 }
 
 /** Group and range sweeps take the verdict default; Caution and Keep require an explicit row choice. */
-function sweepable(
+function describeStorageSweepItem(
   item: StorageCollectable,
   pile: StoragePileMembership,
-): boolean {
-  if (!storageVerdictStartsTicked(item.verdict)) return false;
+): 'available' | 'collected' | null {
+  if (!storageVerdictStartsTicked(item.verdict)) return null;
   const state = describeStorageCollect(item, pile);
-  return state === 'collected' || state === 'available';
+  return state === 'available' || state === 'collected' ? state : null;
 }
 
 export function describeStorageGroupCollect(
   items: readonly StorageCollectable[],
   pile: StoragePileMembership,
-): 'checked' | 'mixed' | 'unchecked' | null {
-  const candidates = items.filter((item) => sweepable(item, pile));
-  if (candidates.length === 0) return null;
-  const collected = candidates.filter((item) =>
-    pileEntryFor(item, pile),
-  ).length;
-  return collected === 0
-    ? 'unchecked'
-    : collected === candidates.length
-      ? 'checked'
-      : 'mixed';
+): Readonly<{ state: 'checked' | 'mixed' | 'unchecked'; availableCount: number }> | null {
+  let availableCount = 0;
+  let collectedCount = 0;
+  for (const item of items) {
+    const state = describeStorageSweepItem(item, pile);
+    if (state === 'available') availableCount += 1;
+    if (state === 'collected') collectedCount += 1;
+  }
+  if (availableCount === 0 && collectedCount === 0) return null;
+  const state = collectedCount === 0 ? 'unchecked' : availableCount === 0 ? 'checked' : 'mixed';
+  return { state, availableCount };
 }
 
-/** "Collect all N that can go": adds the rest; when all of them are in, the same press takes them out. */
+/** "Collect all" adds eligible items; when they are all in the pile, the group checkbox removes them. */
 export function resolveStorageCollectAll(
   items: readonly StorageCollectable[],
   pile: StoragePileMembership,
 ): StoragePileDelta | null {
-  const state = describeStorageGroupCollect(items, pile);
-  if (state === null) return null;
-  const candidates = items.filter((item) => sweepable(item, pile));
-  if (state === 'checked')
-    return {
-      remove: candidates.map((item) => pileEntryFor(item, pile)!.itemId),
-    };
-  const add = candidates
-    .filter((item) => !pileEntryFor(item, pile))
-    .map(toStorageItemRef);
-  return add.length ? { add } : null;
+  const add: StorageItemRefV1[] = [];
+  const remove: string[] = [];
+  for (const item of items) {
+    const state = describeStorageSweepItem(item, pile);
+    if (state === 'available') add.push(toStorageItemRef(item));
+    if (state === 'collected') remove.push(pileEntryFor(item, pile)!.itemId);
+  }
+  if (add.length > 0) return { add };
+  return remove.length > 0 ? { remove } : null;
 }
 
 export function describeStoragePileBar(
@@ -290,7 +288,7 @@ function describeTrashEmptyOutcomes(stayed: readonly TrashEmptyResultV1['outcome
  */
 export function resolveStorageCollectRange(input: Readonly<{ rows: readonly StorageCollectable[]; pile: StoragePileMembership;
   anchorKey: string | null; targetKey: string }>): StoragePileDelta | null {
-  const eligible = new Set(input.rows.filter((row) => sweepable(row, input.pile)).map((row) => row.itemId));
+  const eligible = new Set(input.rows.filter((row) => describeStorageSweepItem(row, input.pile) !== null).map((row) => row.itemId));
   const keys = new Set(resolveHappierListMultiSelectionRange({ visibleOrderedKeys: input.rows.map((row) => row.itemId),
     anchorKey: input.anchorKey, targetKey: input.targetKey, eligibleKeys: eligible }));
   if (keys.size === 0) return null;

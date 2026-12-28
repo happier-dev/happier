@@ -162,11 +162,11 @@ describe('collecting a row into the pile (the pile is the one authority, ruling 
       item('f', '/r/f', 'forbidden'),
       item('c', '/r/c', 'check'),
     ];
-    expect(describeStorageGroupCollect(rows, [])).toBe('unchecked');
-    expect(describeStorageGroupCollect(rows, [ref('a', '/r/a')])).toBe('mixed');
+    expect(describeStorageGroupCollect(rows, [])).toEqual({ state: 'unchecked', availableCount: 2 });
+    expect(describeStorageGroupCollect(rows, [ref('a', '/r/a')])).toEqual({ state: 'mixed', availableCount: 1 });
     expect(
       describeStorageGroupCollect(rows, [ref('a', '/r/a'), ref('b', '/r/b')]),
-    ).toBe('checked');
+    ).toEqual({ state: 'checked', availableCount: 0 });
     expect(
       describeStorageGroupCollect([item('k', '/r/k', 'keep')], []),
     ).toBeNull();

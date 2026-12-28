@@ -33,7 +33,6 @@ import { StorageItemRow } from './StorageItemRow';
 import { StoragePileDock } from './StoragePileDock';
 import { renderStorageListState, StorageReadNotice } from './StorageReadNotice';
 import { describeStorageVerdict, storageEvidenceLabel } from './storageReasonPresentation';
-import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 import { StorageVolumeRow } from './StorageVolumes';
 import { describeStorageFailure, selectStorageHeadlineVolume } from './storageViewModel';
 
@@ -250,10 +249,8 @@ const WorktreeGroup = React.memo(function WorktreeGroup(
 ) {
   const { collect } = props;
   const name = nameOf(props.repo);
-  const groupState = collect.groupOf(props.rows);
-  const sweep = props.rows.filter(
-    (row) => storageVerdictStartsTicked(row.verdict) && collect.stateOf(row) === 'available',
-  ).length;
+  const group = collect.groupOf(props.rows);
+  const sweep = group?.availableCount ?? 0;
   const shown = props.expanded
     ? props.rows
     : props.rows.slice(0, GROUP_PREVIEW_ROWS);
@@ -266,9 +263,9 @@ const WorktreeGroup = React.memo(function WorktreeGroup(
     <ItemGroup
       title={name}
       titleLeading={
-        groupState ? (
+        group ? (
           <StorageCollectToggle
-            state={`group-${groupState}`}
+            state={`group-${group.state}`}
             label={t('machineStorage.worktrees.collectGroup', { name })}
             onPress={() => collect.collectAll(props.rows)}
             testID={`machine-storage-worktrees-group-${name}-collect`}

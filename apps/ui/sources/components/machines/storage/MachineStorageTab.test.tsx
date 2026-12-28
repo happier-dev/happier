@@ -3069,6 +3069,35 @@ describe('MachineStorageTab', () => {
         await vi.waitFor(() => expect(emptyRequests()).toHaveLength(1));
     });
 
+    it('counts only Safe suggestions in Collect all and lets Caution be collected individually', async () => {
+        const safe = item('safe-cache', 'Safe cache', GB, 'safe', 'downloads_again');
+        const caution = item('caution-cache', 'Caution cache', GB, 'caution', 'not_rebuildable');
+        const addRequests: unknown[] = [];
+        const { screen } = await mount({ id: 'storage', page: 'suggestions' }, {}, ({ method, payload }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_SUGGESTIONS_LIST) {
+                return { revision: 1, items: payload?.group === 'can-be-rebuilt' ? [safe, caution] : [] };
+            }
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) {
+                return { revision: 1, items: [], summary: SUMMARY.pile };
+            }
+            if (method === RPC_METHODS.DAEMON_STORAGE_PILE_SET) {
+                addRequests.push(payload?.add);
+                const items = [safe, caution].slice(0, addRequests.length).map(resolved);
+                return { revision: 1 + addRequests.length, items, summary: { ...SUMMARY.pile, count: items.length } };
+            }
+            return undefined;
+        });
+        const all = 'machine-storage-suggestions-rebuilt-all';
+        const cautionToggle = 'machine-storage-suggestion-caution-cache-collect';
+        await vi.waitFor(() => expect(screen.findByTestId(all)).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('machineStorage.suggestions.collectAll', { count: 1 }));
+        await screen.pressByTestIdAsync(all);
+        await vi.waitFor(() => expect(addRequests).toEqual([[{ itemId: safe.itemId, path: safe.path }]]));
+        await vi.waitFor(() => expect(screen.findByTestId(all)).toBeNull());
+        await screen.pressByTestIdAsync(cautionToggle);
+        await vi.waitFor(() => expect(addRequests.at(-1)).toEqual([{ itemId: caution.itemId, path: caution.path }]));
+    });
+
     it('lists a few thousand suggestions through one recycler: a window of rows is mounted, every row stays reachable', async () => {
         const TOTAL = 3_000;
         const everything = Array.from({ length: TOTAL }, (_, index) => ({
