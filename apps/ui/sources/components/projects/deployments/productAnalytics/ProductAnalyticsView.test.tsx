@@ -226,6 +226,9 @@ function productReads(options: Readonly<{
   beforeRead?: (actionId: string, input: unknown) => Promise<void>;
   compare?: (funnelId: string | undefined) => unknown;
   recordedRelease?: string;
+  readRelease?: (
+    input: Omit<Parameters<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>[0], 'partition' | 'dimension'>,
+  ) => ReturnType<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>;
   pagedProperties?: boolean;
 }> = {}) {
   const calls: { actionId: string; input: unknown }[] = [];
@@ -265,6 +268,9 @@ function productReads(options: Readonly<{
         return options.pagedProperties
           ? { rows: rows.slice(offset ?? 0, (offset ?? 0) + 1), hasMore: !offset }
           : { rows, hasMore: false };
+      }
+      if (dimension.kind === 'release' && options.readRelease) {
+        return options.readRelease({ since, until, limit, offset, filters });
       }
       const key = dimension.kind === 'release' && options.recordedRelease ? options.recordedRelease : dimension.kind;
       return { rows: [{ key, events: 2, uniqueActors: 2 }], hasMore: false };
@@ -337,11 +343,12 @@ function productTab(
   reads: ReturnType<typeof productReads>['reads'],
   refreshKey: number | null = null,
   canEditFunnel = true,
+  window = { label: '24 h', ms: 86_400_000 },
 ) {
   return (
     <AppPresentationPlatformProvider><ModalProvider><CoreCollectionScope>
       <ProductAnalyticsTab reads={reads} active environmentName="production" collectorName="collector"
-        window={{ label: '24 h', ms: 86_400_000 }} refreshKey={refreshKey} collectorReadiness={null}
+        window={window} refreshKey={refreshKey} collectorReadiness={null}
         endpoint={ENDPOINT} canEditFunnel={canEditFunnel} />
     </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
   );
@@ -1221,6 +1228,83 @@ describe('ProductAnalyticsView', () => {
       expect(overviewRequests().at(-1)?.filters).toBeUndefined();
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('retries Release continuation, preserves filters, and clears old choices for a new window', async () => {
+    const fixture = createCaptureSqliteFixture();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+      const partition = 'release-catalog';
+      const versions = Array.from({ length: 10 }, (_, index) => `1.2.${index}`);
+      const tenth = versions[9]!;
+      const recent = '2.0.0';
+      await store.ingest(partition, [...versions, recent].map((serviceVersion, index) => ({
+        id: `purchase-${index}`, name: 'purchase', serviceVersion, actorId: `customer-${index}`,
+        at: PRODUCT_ANALYTICS_NOW - (serviceVersion === recent ? 60_000 : 7_200_000),
+      })));
+      let failContinuation = true;
+      const { reads, calls } = productReads({
+        readRelease: (input) => {
+          if (input.offset && failContinuation) {
+            failContinuation = false;
+            throw new HappyError('analytics_store_unavailable', false, { code: 'analytics_store_unavailable' });
+          }
+          return store.queryBreakdown({ ...input, partition, dimension: { kind: 'release' } });
+        },
+      });
+      const eventFilter = { dimension: 'event', operator: 'is', value: 'purchase' };
+      router.module.router.setParams({ productFilters: JSON.stringify([eventFilter]) });
+      const chip = 'project-deployments.telemetry.product.release';
+      const screen = await renderScreen(productTab(reads));
+      const option = (version: string) => screen.findByTestId(`${chip}:${version}`);
+      const action = (label: string) => screen.findByTestId(`${chip}.list`)?.findAll(node => {
+        const { accessibilityLabel, children, onPress } = node.props;
+        return typeof node.type === 'string' && typeof onPress === 'function' &&
+          (accessibilityLabel === label || children === label);
+      })[0];
+      const releaseReads = () => calls
+        .filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
+        .map(({ input }) => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input))
+        .filter(({ dimension }) => dimension.kind === 'release');
+      try {
+        expect(releaseReads()).toHaveLength(0);
+        await screen.pressByTestIdAsync(chip);
+        await vi.waitFor(() => expect(option(versions[0]!)).toBeTruthy());
+        expect(option(tenth)).toBeNull();
+        expect(releaseReads()).toHaveLength(1);
+        expect(action(t('common.loadMore')), 'Release continuation').toBeTruthy();
+        await act(async () => { action(t('common.loadMore'))!.props.onPress(); });
+        await vi.waitFor(() => expect(action(t('common.retry'))).toBeTruthy());
+        expect(option(versions[0]!)).toBeTruthy();
+        expect(option(tenth)).toBeNull();
+        await act(async () => { action(t('common.retry'))!.props.onPress(); });
+        await vi.waitFor(() => expect(option(tenth)).toBeTruthy());
+        expect(action(t('common.loadMore'))).toBeUndefined();
+        expect(releaseReads()).toHaveLength(3);
+        expect(releaseReads()[2]).toEqual(releaseReads()[1]);
+
+        await screen.pressByTestIdAsync(`${chip}:${tenth}`);
+        expect(JSON.parse(String(router.spies.setParams.mock.lastCall?.[0]?.productFilters))).toEqual([
+          eventFilter, { dimension: 'release', operator: 'is', value: tenth },
+        ]);
+        await screen.pressByTestIdAsync(chip);
+        await vi.waitFor(() => expect(option(versions[0]!)).toBeTruthy());
+        expect(releaseReads().at(-1)?.filters).toEqual([{ kind: 'event', operator: 'is', value: 'purchase' }]);
+        await screen.update(productTab(reads, null, true, { label: '1 h', ms: 3_600_000 }));
+        await vi.waitFor(() => expect(option(recent)).toBeTruthy());
+        expect(releaseReads().at(-1)).toMatchObject({ since: PRODUCT_ANALYTICS_NOW - 3_600_000 });
+        expect(releaseReads().at(-1)?.offset ?? 0).toBe(0);
+        expect(option(versions[0]!)).toBeNull();
+        expect(option(tenth)).toBeTruthy();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      now.mockRestore();
+      fixture.close();
     }
   });
 

@@ -15,7 +15,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
-import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { SelectionList, SelectionListFilterChip } from '@/components/ui/selectionList';
 import { HorizontalScrollableRow } from '@/components/ui/scroll/HorizontalScrollableRow';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -37,7 +37,7 @@ import {
   type ProductBreakdownSegment,
   type ReadProductBreakdown,
 } from './ProductBreakdownCard';
-import type { ProductViewBreakdown, ProductViewChoice, ReadProductPropertyChoices } from './productAnalyticsReads';
+import type { ProductViewBreakdown, ProductViewChoice, ReadProductChoicePage, ReadProductPropertyChoices } from './productAnalyticsReads';
 import { formatProductWindow } from './productAnalyticsFormat';
 import {
   readProductPropertySelection,
@@ -58,7 +58,7 @@ import { ProductFunnelCard, type ProductFunnelStatus } from './ProductFunnelCard
 import { ProductKpiStrip } from './ProductKpiStrip';
 import { ProductLiveNowButton } from './ProductLiveNow';
 import { ProductOnboarding } from './ProductOnboarding';
-import { ProductPropertyPicker } from './ProductPropertyPicker';
+import { ProductChoicePageAction, ProductPropertyPicker, useProductChoicePages } from './ProductPropertyPicker';
 import { ProductRetentionCard } from './ProductRetentionCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import {
@@ -102,7 +102,7 @@ export type ProductAnalyticsViewProps = Readonly<{
   readBreakdown?: ReadProductBreakdown;
   /** `telemetry.events.names.list`, read on demand only when the Funnel editor opens. */
   readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
-  readReleaseNames?: (signal: AbortSignal) => Promise<readonly string[]>;
+  readReleaseChoices?: ReadProductChoicePage;
   readPropertyChoices?: ReadProductPropertyChoices;
   selection?: object;
   onLiveOpenChange?: (open: boolean) => void;
@@ -416,24 +416,14 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
   const labels = useCollectionConditionEditorLabels();
   // The filter model reads only the page's filter facts, so a Live now tick or a funnel switch never rebuilds it.
   const breakdowns = props.data?.breakdowns;
-  const { readPropertyChoices, readReleaseNames } = props;
+  const { readPropertyChoices, readReleaseChoices } = props;
   const [releaseMenuOpen, setReleaseMenuOpen] = React.useState(false);
-  const [releaseCatalog, setReleaseCatalog] = React.useState<Readonly<{
-    read: NonNullable<typeof readReleaseNames>;
-    names: readonly string[];
-    failed: boolean;
-  }> | null>(null);
-  React.useEffect(() => {
-    if (!releaseMenuOpen || !readReleaseNames) return;
-    const controller = new AbortController();
-    readReleaseNames(controller.signal).then(
-      names => { if (!controller.signal.aborted) setReleaseCatalog({ read: readReleaseNames, names, failed: false }); },
-      () => { if (!controller.signal.aborted) setReleaseCatalog({ read: readReleaseNames, names: [], failed: true }); },
-    );
-    return () => controller.abort();
-  }, [releaseMenuOpen, readReleaseNames]);
-  const catalog = releaseCatalog?.read === readReleaseNames ? releaseCatalog : null;
-  const releases = catalog?.names ?? props.data?.releases;
+  const releasePages = useProductChoicePages(releaseMenuOpen ? readReleaseChoices : undefined, selection);
+  const releaseChoices = releasePages.choices;
+  const releases = React.useMemo(
+    () => releaseChoices ? releaseChoices.map(choice => choice.id) : props.data?.releases,
+    [releaseChoices, props.data?.releases],
+  );
   const surfaces = props.data?.surfaces;
   const shownCards = React.useMemo(() => PRODUCT_BREAKDOWN_CARDS.map(card => {
     const segment = breakdownSegments[card.id] ?? card.segments[0]!;
@@ -555,6 +545,19 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
     filters.flatMap((entry) => (entry.dimension === 'release' ? [entry] : []))[0] ?? null;
   const filteredEmpty = filters.length > 0 && ready.totalEvents === 0;
   const allReleases = t('deploymentTelemetry.product.filter.allReleases');
+  const releaseTestID = `${testID}.release`;
+  const releaseOptions = () => [
+    { id: ALL_RELEASES, label: allReleases },
+    ...[...new Set([...(releases ?? []), ...(release ? [release.value] : [])])].map(version => ({
+      id: version,
+      label: version,
+    })),
+  ];
+  const selectRelease = (id: string) => onFiltersChange(
+    id === ALL_RELEASES
+      ? removeProductFilter(filters, 'release')
+      : setProductFilter(filters, { dimension: 'release', operator: 'is', value: id }),
+  );
   const filterLine = impact ? (
     <View style={styles.filterLine} testID={`${testID}.impact-line`}>
       {/* The versions and the way back keep their width; only the explanation gives way on a narrow line. */}
@@ -584,35 +587,42 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
         activeCount={filters.length}
         testID={`${testID}.filter-menu`}
       />
-      {readReleaseNames || release || (releases?.length ?? 0) > 0 ? (
+      {readReleaseChoices || release || (releases?.length ?? 0) > 0 ? (
         <SelectionListFilterChip
           filter={{
-            id: `${testID}.release`,
-            testID: `${testID}.release`,
+            id: releaseTestID,
+            testID: releaseTestID,
             label: t('deploymentTelemetry.product.filter.release'),
             valueLabel: release
               ? `${release.operator === 'is_not' ? `${labels.operators.is_not} ` : ''}${release.value}`
               : allReleases,
             selectedId: release?.value ?? ALL_RELEASES,
+            open: releaseMenuOpen,
             onOpenChange: setReleaseMenuOpen,
-            ...(catalog?.failed ? { resultHint: t('deploymentTelemetry.product.unavailable') } : {}),
-            options: [
-              { id: ALL_RELEASES, label: allReleases },
-              ...[...new Set([...(releases ?? []), ...(release ? [release.value] : [])])].map((version) => ({
-                id: version,
-                label: version,
-              })),
-            ],
-            onChange: (id: string) =>
-              onFiltersChange(
-                id === ALL_RELEASES
-                  ? removeProductFilter(filters, 'release')
-                  : setProductFilter(filters, {
-                      dimension: 'release',
-                      operator: 'is',
-                      value: id,
-                    }),
+            ...(readReleaseChoices ? {
+              renderPopoverContent: ({ close, maxHeight }) => (
+                <SelectionList
+                  rootStep={{
+                    id: `filter:${releaseTestID}`,
+                    sections: [{
+                      kind: 'static',
+                      id: `filter:${releaseTestID}:options`,
+                      options: releaseOptions().map(option => ({ ...option, testID: `${releaseTestID}:${option.id}` })),
+                    }],
+                  }}
+                  selectedOptionId={release?.value ?? ALL_RELEASES}
+                  onSelect={(id) => { close(); selectRelease(id); }}
+                  onRequestClose={close}
+                  listAccessibilityLabel={t('deploymentTelemetry.product.filter.release')}
+                  maxHeight={maxHeight}
+                  pinnedRow={releasePages.failure || releasePages.loadMore
+                    ? <ProductChoicePageAction {...releasePages} /> : undefined}
+                  currentUiContextForegroundOverlay
+                  testID={`${releaseTestID}.list`}
+                  disableTransitions
+                />
               ),
+            } : { options: releaseOptions(), onChange: selectRelease }),
           }}
         />
       ) : null}

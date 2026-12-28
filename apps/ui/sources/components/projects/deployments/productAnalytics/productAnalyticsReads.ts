@@ -271,29 +271,40 @@ export function productViewQuery(input: Readonly<{
 
 const EVENT_NAMES_LIMIT = Math.min(50, PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows - 1);
 
-export async function readProductReleaseNames(
-  reads: TelemetryCaptureReads,
-  input: ProductSelection,
-  signal: AbortSignal,
-): Promise<readonly string[]> {
-  const result = await reads.analytics('breakdown', breakdownInput({
-    ...input,
-    filters: input.filters.filter(filter => filter.dimension !== 'release'),
-  }, { kind: 'release' }), signal);
-  return result.rows.map(row => row.key);
-}
-
-type ProductPropertyChoice = Readonly<{
+type ProductChoice = Readonly<{
   id: string;
   label: string;
   selection?: ProductPropertySelection;
 }>;
 
+type ProductChoicePage = Readonly<{ choices: readonly ProductChoice[]; nextOffset: number | null }>;
+
+export type ReadProductChoicePage = (offset: number, signal: AbortSignal) => Promise<ProductChoicePage>;
+
+export async function readProductReleaseChoices(
+  reads: TelemetryCaptureReads,
+  input: ProductSelection,
+  offset: number,
+  signal: AbortSignal,
+): Promise<ProductChoicePage> {
+  const result = await reads.analytics('breakdown', {
+    ...breakdownInput({
+      ...input,
+      filters: input.filters.filter(filter => filter.dimension !== 'release'),
+    }, { kind: 'release' }),
+    ...(offset > 0 ? { offset } : {}),
+  }, signal);
+  return {
+    choices: result.rows.map(({ key }) => ({ id: key, label: key })),
+    nextOffset: result.hasMore ? offset + result.rows.length : null,
+  };
+}
+
 export type ReadProductPropertyChoices = (
   key: string | null,
   offset: number,
   signal: AbortSignal,
-) => Promise<Readonly<{ choices: readonly ProductPropertyChoice[]; nextOffset: number | null }>>;
+) => Promise<ProductChoicePage>;
 
 function readProductPropertyKeys(
   reads: TelemetryCaptureReads,

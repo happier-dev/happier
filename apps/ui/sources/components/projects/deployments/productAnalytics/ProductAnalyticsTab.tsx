@@ -50,7 +50,7 @@ import {
   readProductMarkers,
   readProductPropertyChoices,
   type ReadProductPropertyChoices,
-  readProductReleaseNames,
+  readProductReleaseChoices,
   readProductRetention,
   saveProductFunnel,
 } from './productAnalyticsReads';
@@ -290,8 +290,9 @@ export function ProductAnalyticsTab(
       retry || offset ? undefined : read.initialBreakdowns, offset) : null,
   [reads, read]);
   const releaseSelection = read?.query;
-  const readReleaseNames = React.useCallback((signal: AbortSignal) =>
-    releaseSelection ? readProductReleaseNames(reads, releaseSelection, signal) : Promise.resolve([]),
+  const readReleaseChoices = React.useMemo(() => releaseSelection
+    ? (offset: number, signal: AbortSignal) => readProductReleaseChoices(reads, releaseSelection, offset, signal)
+    : undefined,
   [reads, releaseSelection]);
   const readPropertyChoices = React.useCallback<ReadProductPropertyChoices>((key, offset, signal) =>
     releaseSelection
@@ -447,7 +448,7 @@ export function ProductAnalyticsTab(
       renderCommitDiff={renderCommitDiff}
       readBreakdown={active ? readBreakdown : undefined}
       readEventNames={active ? readEventNames : undefined}
-      readReleaseNames={active ? readReleaseNames : undefined}
+      readReleaseChoices={active ? readReleaseChoices : undefined}
       readPropertyChoices={active ? readPropertyChoices : undefined}
       selection={selection}
       onLiveOpenChange={liveReference || hasHostedUpdates ? setLiveOpen : undefined}
