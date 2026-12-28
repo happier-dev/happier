@@ -3,6 +3,8 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { createFillTemplate } from '../testkit/fillTemplate.js';
+import { DESIGN_LAYER_ATTRIBUTE } from '../render/renderDesignFrame.js';
 import { createPricingHeroResult } from '../testkit/designResults.js';
 import { DesignFramePreview, DesignPanelCard, type DesignPanelVariant } from './designPanelCard.js';
 import { designMixPart, type DesignMixPart } from './editor/designNavigation.js';
@@ -55,6 +57,55 @@ const tabs = (container: HTMLElement) => [...container.querySelectorAll<HTMLElem
 const drawnText = (container: HTMLElement) => container.querySelector('.dpc-host')?.shadowRoot?.textContent;
 
 describe('Design panel card', () => {
+    it('fits a portrait variant and Mix inside the resized card while keeping the bottom layer selectable', async () => {
+        const receivers = new Map<Element, (width: number, height: number) => void>();
+        vi.stubGlobal('ResizeObserver', class {
+            private observed?: Element;
+            constructor(private readonly callback: ResizeObserverCallback) {}
+            observe(target: Element) {
+                this.observed = target;
+                receivers.set(target, (width, height) => this.callback(
+                    [{ target, contentRect: { width, height } } as ResizeObserverEntry], this as unknown as ResizeObserver,
+                ));
+            }
+            disconnect() { if (this.observed) receivers.delete(this.observed); }
+        });
+        const work = createFillTemplate();
+        const variants: DesignPanelVariant[] = [{ id: 'story', index: 1, title: 'Story', frameId: 'story', status: 'ready' }];
+        const onToggle = vi.fn();
+        const selecting = { onToggle, onCancel: vi.fn(), onMix: vi.fn(), onExplore: vi.fn() };
+        const card = await mount({ work, variants, focusVariantId: 'story', selecting });
+        const preview = () => card.container.querySelector('.dpc-live .dpc-preview')!;
+        const resize = (width: number, height: number) => act(async () => receivers.get(preview())!(width, height));
+        const paintedHeight = () => {
+            const stage = preview().querySelector<HTMLElement>('.dpc-stage')!;
+            const scale = Number(/scale\(([^)]+)\)/u.exec(stage.style.transform)?.[1]);
+            return Number.parseFloat(stage.style.height) * scale;
+        };
+        try {
+            await resize(200, 420);
+            expect(paintedHeight()).toBeCloseTo(1920 * 200 / 1080);
+            await resize(330, 420);
+            expect(paintedHeight()).toBeCloseTo(420);
+            const layerId = Object.entries(work.frames.story!.layerTree.nodes).find(([, node]) =>
+                node.kind === 'element' && node.attributes['data-name'] === 'Hero image')![0];
+            const hero = preview().querySelector('.dpc-host')!.shadowRoot!.querySelector(`[${DESIGN_LAYER_ATTRIBUTE}="${layerId}"]`)!;
+            await act(async () => hero.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true })));
+            expect(onToggle).toHaveBeenCalledWith(expect.objectContaining({ frameId: 'story', layerId }));
+            await card.render({ work, variants, focusVariantId: 'story', mix: {
+                work, frameId: 'story', destination: 'Story', parts: [], onBack: vi.fn(), onImplement: vi.fn(),
+            } });
+            await resize(330, 420);
+            expect(paintedHeight()).toBeCloseTo(420);
+            await card.render({ work, variants, focusVariantId: 'story', inDetails: true });
+            await resize(330, 420);
+            expect(paintedHeight()).toBeCloseTo(1920 * 330 / 1080);
+        } finally {
+            await card.unmount();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('draws the explicit Export viewport while a card draws the same frame at its own size', async () => {
         const card = await mount({ focusVariantId: 'v1' });
         const exportPreview = document.createElement('div');

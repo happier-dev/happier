@@ -269,7 +269,7 @@ export function DesignFramePreview(props: DesignPanelPreview & {
    * `content`: a frame whose layers cover only part of its width (a few shapes on a blank frame) shows those layers
    * centred in the box, at most at their own size, instead of the whole frame scaled to the box's width.
    */
-  fit?: 'width' | 'content';
+  fit?: 'width' | 'content' | 'contain';
   /** In a phone-sized box, draw the design at the Work's own phone size when it has one. */
   reflow?: boolean;
   pick?: DesignPreviewPick;
@@ -279,21 +279,27 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   const boxRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<DesignFrameRenderer | null>(null);
+  const contain = props.fit === 'contain';
   const [width, setWidth] = useState(0);
+  const [height, setHeight] = useState(0);
   const [content, setContent] = useState<Readonly<{ x: number; y: number; scale: number }> | null>(null);
   const [markBoxes, setMarkBoxes] = useState<readonly MarkBox[]>([]);
   const viewport = designPreviewViewport(props.work, props.frameId, props.reflow && width > 0 && width < NARROW_PREVIEW, props.viewportId);
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box) return;
-    setWidth(box.getBoundingClientRect().width);
+    const measure = ({ width, height }: Pick<DOMRectReadOnly, 'width' | 'height'>) => {
+      setWidth(width);
+      if (contain) setHeight(height);
+    };
+    measure(box.getBoundingClientRect());
     if (typeof ResizeObserver !== 'function') return;
-    const observer = new ResizeObserver(
-      ([entry]) => entry && setWidth(entry.contentRect.width),
-    );
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) measure(entry.contentRect);
+    });
     observer.observe(box);
     return () => observer.disconnect();
-  }, []);
+  }, [contain]);
   useLayoutEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -442,8 +448,8 @@ export function DesignFramePreview(props: DesignPanelPreview & {
   };
   const atName = pick && keyboard && atLayer && layerTree?.nodes[atLayer]
     ? `${designMixPart(props.work, props.frameId, atLayer, 0).name}${picked?.some(({ layerId }) => layerId === atLayer) ? say('plugins.design.ui.selected', ', selected') : ''}` : '';
-  const scale = content ? content.scale : width > 0 ? Math.min(1, width / viewport.width) : 0;
-  const left = content ? 0 : Math.max(0, Math.round((width - viewport.width) / 2));
+  const scale = content?.scale ?? Math.min(1, width / viewport.width, contain ? height / viewport.height : 1);
+  const left = content ? 0 : Math.max(0, Math.round((width - viewport.width * scale) / 2));
   // Structural layout is the preview's own, so it draws the same in the card, Details and a proposal review.
   return (
     <div
@@ -1124,7 +1130,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
             {mix ? (
               <>
                 <DesignFramePreview work={mix.work} frameId={mix.frameId} modeId={modeId(mix.work)} height={previewHeight} reflow
-                  resolveAsset={mix.resolveAsset ?? props.resolveAsset} fonts={mix.fonts} />
+                  fit={props.inDetails ? 'width' : 'contain'} resolveAsset={mix.resolveAsset ?? props.resolveAsset} fonts={mix.fonts} />
                 {mix.outcome ? (
                   <span className="dpc-ribbon" role="status">
                     <DesignIcon name={mix.outcome === 'applied' ? 'checkCircle' : 'history'} size={13} className={mix.outcome === 'applied' ? 'done' : undefined} />
@@ -1139,6 +1145,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
                   frameId={focus.frameId}
                   modeId={selectedMode}
                   height={previewHeight}
+                  fit={props.inDetails ? 'width' : 'contain'}
                   reflow
                   resolveAsset={focus.resolveAsset ?? props.resolveAsset}
                   fonts={focus.fonts}
