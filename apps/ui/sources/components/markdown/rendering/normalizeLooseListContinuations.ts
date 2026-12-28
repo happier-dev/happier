@@ -11,8 +11,8 @@ const orderedListMarkerPattern = /^( {0,3})(\d+\.)(\s+)(.*)$/;
 const orderedListCandidatePattern = /(?:^|\n) {0,3}\d+\.[^\S\n]/;
 const openingCodeFencePattern = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const closingCodeFencePattern = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
-const thematicBreakPattern = /^( {0,3})(?:-{3,}|\*{3,}|_{3,})\s*$/;
-const headingBoundaryPattern = /^( {0,3})#{1,6}\s+/;
+const thematicBreakPattern = /^( {0,3})(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})\s*$/;
+const headingBoundaryPattern = /^( {0,3})#{1,6}(?:[ \t]|\r?$)/;
 const fenceBoundaryPattern = /^( {0,3})(`{3,}|~{3,})/;
 const boldLineBoundaryPattern = /^(?:\*\*[^*\n].*\*\*|__[^_\n].*__)$/;
 const outlineBoldPattern = /^(?:\*\*[^*\n]+\*\*|__[^_\n]+__)$/;
@@ -301,11 +301,17 @@ const listItemFencePattern = /^\s*(?:(?:[-*+]|\d+[.)])\s+)*(?:`{3,}|~{3,})/;
  */
 export function continuesListItem(previous: string, line: string): boolean {
     if (isBlankLine(previous) || isBlankLine(line) || readLeadingSpaceCount(line) < 2) return false;
-    if (previous.endsWith('  ') || previous.endsWith('\\')) return false;
+    const previousLine = readMarkdownLineContent(previous).trimStart();
+    const previousContent = previousLine.replace(listItemPrefixPattern, '');
+    const nextContent = line.trimStart();
+    if (previousContent.endsWith('  ') || previousContent.endsWith('\\')) return false;
+    if (isHardBlockBoundary(previousContent, 0) || isHardBlockBoundary(nextContent, 0)) return false;
+    // A spaced rule can also look like a nested list prefix.
+    if (previousLine !== previousContent && isHardBlockBoundary(previousLine, 0)) return false;
     if (listItemFencePattern.test(previous) || listItemFencePattern.test(line)) return false;
     if (listItemLinePattern.test(line) || line.includes('|')) return false;
     const first = line.trimStart().charAt(0);
-    return first !== '>' && first !== '#' && first !== '<';
+    return first !== '>' && first !== '<';
 }
 
 /**
