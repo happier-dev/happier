@@ -217,12 +217,13 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(
       normalizedWebappUrl = new URL(normalizeUrlOrThrow(serverUrl, '--server-url')).origin;
     }
     const normalizedServerUrl = normalizeUrlOrThrow(serverUrl, '--server-url');
+    const normalizedLocalServerUrl = localServerUrl ? normalizeUrlOrThrow(localServerUrl, '--local-server-url') : null;
     const selection: EphemeralResolvedServerSelection = {
       homeTarget: await resolveCliHomeTarget({ kind: 'https_url', url: normalizedServerUrl }),
       serverUrl: normalizedServerUrl,
       webappUrl: normalizedWebappUrl,
-      activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl),
-      localServerUrl: localServerUrl ? normalizeUrlOrThrow(localServerUrl, '--local-server-url') : null,
+      activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl, normalizedLocalServerUrl),
+      localServerUrl: normalizedLocalServerUrl,
       application: { kind: 'ephemeralEnv' },
     };
     applyEphemeralSelectionEnv(selection);
@@ -370,7 +371,7 @@ export async function resolveServerSelectionFromArgs(argsRaw: string[]): Promise
         serverUrl: normalizedServerUrl,
         localServerUrl: normalizedLocalServerUrl,
         webappUrl: normalizedWebappUrl ?? deriveDefaultWebappUrl(normalizedServerUrl),
-        activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl),
+        activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl, normalizedLocalServerUrl),
         application: shouldPersistServerUrlSelection
           ? { kind: 'upsertServerProfile', name: deriveProfileNameFromServerUrl(normalizedServerUrl) }
           : { kind: 'ephemeralEnv' },

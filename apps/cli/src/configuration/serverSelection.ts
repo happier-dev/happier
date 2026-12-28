@@ -155,7 +155,9 @@ function findSavedPairingProfile(
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-export function resolveInvocationUrlServerId(settingsFile: string, serverUrl: string): string {
+export function resolveInvocationUrlServerId(
+  settingsFile: string, serverUrl: string, localServerUrl?: string | null,
+): string {
   const addressId = deriveServerIdFromUrl(serverUrl);
   const legacyId = deriveServerIdFromUrl(createServerUrlComparableKey(serverUrl));
   const persisted = readActiveServerFromSettingsFile(settingsFile);
@@ -165,8 +167,16 @@ export function resolveInvocationUrlServerId(settingsFile: string, serverUrl: st
   const legacyProfile = persisted?.servers[legacyId];
   const addressKey = createServerAddressComparableKey(serverUrl);
   if (addressId !== legacyId && safeCreateComparableServerUrlKey(legacyProfile?.serverUrl) === addressKey) return legacyId;
-  if (Object.values(persisted?.servers ?? {}).some(profile => matchesServerProfileAddress(profile, serverUrl))) return addressId;
   const { serversDir } = resolveCliHomeStoragePaths(dirname(settingsFile));
+  const addressMatches = Object.values(persisted?.servers ?? {}).filter(profile => matchesServerProfileAddress(profile, serverUrl));
+  if (addressMatches.length > 0) {
+    const [profile] = addressMatches;
+    // A persisted sign-in can use a named profile ID instead of the URL-derived ID.
+    if (addressMatches.length === 1 && profile && !persisted?.servers[addressId]
+      && !hasAccessKeyForServerId(serversDir, addressId) && hasAccessKeyForServerId(serversDir, profile.id)
+      && matchesSelectedProfileAddress(profile, localServerUrl ?? serverUrl)) return profile.id;
+    return addressId;
+  }
   return findSavedPairingProfile(persisted, serverUrl, addressId, serversDir)?.id ?? addressId;
 }
 
