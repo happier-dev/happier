@@ -78,6 +78,7 @@ export const AccountUsageResetsLine = React.memo(function AccountUsageResetsLine
     serviceId: string | null;
     accountId: string | null;
     serverId?: string;
+    openedSessionId?: string;
     snapshotFetchedAtMs: number | null;
     now: number;
     /** After a reset is applied: read the account again so its meters show the fresh window. */
@@ -154,6 +155,7 @@ const ConnectedAccountResetsLine = React.memo(function ConnectedAccountResetsLin
     serviceId: string;
     accountId: string;
     serverId?: string;
+    openedSessionId?: string;
     snapshotFetchedAtMs: number | null;
     onApplied: () => void;
     recoveryCreditsObservedAtMs?: number | null;

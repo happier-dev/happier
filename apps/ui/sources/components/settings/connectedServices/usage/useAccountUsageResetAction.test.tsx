@@ -12,7 +12,7 @@ import type { ConnectedServiceQuotaSummary } from '@/hooks/server/connectedServi
 import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { AccountDetailFactsSections } from '../account/AccountDetailSections';
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -49,6 +49,7 @@ import { AccountUsageResetsLine } from './AccountUsageFacts';
 import { useAccountUsageResetAction } from './useAccountUsageResetAction';
 import { machineAdministrationTargetPreferencesFixture } from '@/dev/testkit/fixtures/machineAdministrationFixture';
 import { UsageWidgetBody } from '@/components/settings/usage/widgets/UsageWidgetBody';
+import { UsageSessionPageHost } from '@/components/settings/usage/widgets/usageBodyKit';
 import { UsageResetPlannerWidget } from '@/components/settings/usage/widgets/UsageResetPlannerWidget';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -70,7 +71,8 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); });
 
-it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)', async (machineKnown) => {
+it.each(['known Machine', 'no Machine', 'opened Session'] as const)('uses only the Home shown in Resets (%s)', async (scenario) => {
+    const openedSession = scenario === 'opened Session';
     const bridge = await loadSyncSingletonForTests();
     const previous = storage.getState();
     const home = createHomeGovernanceHarness();
@@ -101,7 +103,9 @@ it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)',
         const session = createSessionFixture({ id: `${name}-session`, serverId, active: true, activeAt: now, metadata: {
             path: '/repo', host: name, machineId: machine.id, flavor: 'codex',
             connectedServices: { v: 2, bindingsByServiceId: {
-                'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: accountId },
+                'happier.agent.codex/openai-codex': name === 'other' && openedSession
+                    ? { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'other-member', appliedProfileId: accountId }
+                    : { source: 'connected', selection: 'profile', profileId: accountId },
             } },
         } });
         return { serverId, serverUrl, serverIdentityId, accountId: homeAccountId, machine, session };
@@ -119,11 +123,25 @@ it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)',
     await storage.getState().activateSettingsScope(frontScope);
     storage.getState().applyProfile({ ...profileDefaults, id: front.accountId });
     storage.getState().applyMachines([front.machine], true, { sourceServerId: frontScope.serverId });
-    storage.getState().applyMachines(machineKnown ? [other.machine] : [], true, { sourceServerId: other.serverId });
+    if (!openedSession) {
+        storage.getState().applyMachines(scenario === 'known Machine' ? [other.machine] : [], true, { sourceServerId: other.serverId });
+    }
     storage.setState(state => ({
-        sessions: { ...state.sessions, [front.session.id]: { ...front.session, serverId: frontScope.serverId }, [other.session.id]: other.session },
+        sessions: {
+            ...state.sessions,
+            [front.session.id]: { ...front.session, serverId: frontScope.serverId },
+            ...(openedSession ? {} : { [other.session.id]: other.session }),
+        },
         isDataReady: true,
     }));
+    if (openedSession) {
+        // The Session route reads its full row from the background Home, without hydrating that Home's Fleet.
+        home.answer(other.serverId, `/v2/sessions/${other.session.id}`, { body: createPlainSessionByIdResponseFixture(other.session) });
+        const { sync } = await import('@/sync/sync');
+        await expect(sync.ensureSessionVisibleForMessageRoute(other.session.id, {
+            serverId: other.serverId, hydrateMessages: false, includeTurnsProjection: false,
+        })).resolves.toMatchObject({ kind: 'available', sessionId: other.session.id });
+    }
     const query = normalizeUsageQuery({ session: other.session.id });
     const recordKey = { providerId: 'openai', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
     const quota = ConnectedServiceQuotaGetResultV1Schema.parse({
@@ -140,12 +158,14 @@ it.each([true, false])('uses only the Home shown in Resets (Machine known: %s)',
     });
     const slice = resolveUsagePageAggregation({ queries: [query], nowMs: now, quota: { status: 'available', value: [quota] } },
         bundledUsageModelPriceCatalog).results[0]!;
-    const screen = await renderScreen(<UsageResetPlannerWidget id="usage_resets" testID="reset" serverId={other.serverId}
-        query={query} slice={slice} model={{ refresh: async () => {} }} />);
+    const screen = await renderScreen(<UsageSessionPageHost value={openedSession ? other.session.id : null}>
+        <UsageResetPlannerWidget id="usage_resets" testID="reset" serverId={other.serverId}
+            query={query} slice={slice} model={{ refresh: async () => {} }} />
+    </UsageSessionPageHost>);
     try {
         await screen.pressByTestIdAsync('reset.credits.personal:use');
         await waitForHomeGovernance(() => expect(Modal.alert).toHaveBeenCalled());
-        if (machineKnown) {
+        if (scenario !== 'no Machine') {
             expect(attempts).toEqual([{ serverId: other.serverId, machineId: other.machine.id, input: expect.objectContaining({
                 machineId: other.machine.id, sessionId: other.session.id, profileId: accountId, providerCreditId: 'fixture-credit',
             }) }]);
