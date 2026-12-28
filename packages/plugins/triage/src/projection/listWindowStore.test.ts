@@ -1651,6 +1651,37 @@ describe('the mounted PRs & Issues window store', () => {
         }
     });
 
+    it('keeps the sorted window and its bulk entry when another reader projects the same pull request', async () => {
+        const harness = createHarness({ sameSourceForB: true, sortFields: ['created'] });
+        const sort = { field: 'created', direction: 'asc' } as const;
+        const sortedToB = { ...TRIAGE_LIST_DEFAULT_LENS_V1, sort,
+            filters: { ...TRIAGE_LIST_DEFAULT_LENS_V1.filters, sources: [{ source: SOURCE_A, sourceInstanceId: INSTANCE_B }] } };
+        const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });
+        try {
+            await store.refresh('view');
+            store.setLens(sortedToB);
+            await store.refresh('view');
+            const shown = store.getSnapshot().window?.rows[0];
+            if (shown === undefined) throw new Error('Expected the sorted row');
+            const key = triageEntryRowKey(shown.entryRef);
+            expect(shown.selected).toMatchObject({ kind: 'selected', sourceInstanceId: INSTANCE_B });
+            const reads = harness.scanCalls.count;
+
+            const other = store.project({ ...sortedToB,
+                filters: { ...sortedToB.filters, sources: [{ source: SOURCE_A, sourceInstanceId: INSTANCE_A }] } });
+
+            expect(other?.rows.find(row => triageEntryRowKey(row.entryRef) === key)?.selected)
+                .toMatchObject({ kind: 'selected', sourceInstanceId: INSTANCE_A });
+            expect(harness.scanCalls.count).toBe(reads);
+            expect(store.getRow(key)).toBe(shown);
+            await store.refresh('view');
+            expect(store.getSnapshot().window?.rows[0]?.selected).toEqual(shown.selected);
+            expect(store.getRow(key)?.selected).toEqual(shown.selected);
+        } finally {
+            store.dispose();
+        }
+    });
+
     it('projects completed and failed shared reads into the provider-silent picker', async () => {
         const harness = createHarness();
         const store = createTriageListWindowStore({ readEntries: harness.readEntries, nowMs: () => harness.clock.nowMs });

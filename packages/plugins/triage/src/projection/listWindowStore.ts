@@ -743,7 +743,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         }
         return foldTriageListWindow({
             // A one-off reader shares admitted rows, but does not replace the mounted lens's window baseline.
-            baseline: retainWindow ? foldBaseline : { ...foldBaseline },
+            baseline: retainWindow ? foldBaseline : { ...foldBaseline, entries: new Map(foldBaseline.entries) },
             includePreviewMembers: retainWindow && projectionLens.tasks === undefined,
             onRowProjected: entryRef => {
                 if (retainWindow) changedRowKeys.add(triageEntryRowKey(entryRef));
