@@ -1176,11 +1176,17 @@ it.each(['standalone', 'embedded', 'phone'] as const)('opens a finished conversa
                 expect(detailsOpen).toBe(false);
                 expect(screen.findByTestId(activity)).not.toBeNull();
             });
+            await vi.waitFor(() => expect(screen.findByTestId('discussion-details-header.title')?.props.children).toBe('Review receipt'));
             await screen.pressByTestIdAsync('discussion-details-back');
             await returned();
             await open();
             await act(async () => { expect(command('session.panel.chat.open')).toBe(true); });
             await returned();
+        } else if (surface === 'standalone') {
+            // Beside the thread the conversation closes from its own header, without opening a menu.
+            await screen.pressByTestIdAsync('discussion-details-close');
+            await vi.waitFor(() => expect(screen.getTextContent()).not.toContain(answer));
+            await open();
         }
     } finally {
         await screen.unmount();

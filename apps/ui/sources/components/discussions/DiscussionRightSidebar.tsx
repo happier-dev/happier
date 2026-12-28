@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { Modal } from '@/modal';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -19,7 +19,6 @@ import { DETAILS_TAB_STRIP_METRICS } from '@/components/appShell/panes/details/h
 import { PhoneDetailsStartContext } from '@/components/appShell/panes/details/PhoneDetailsStartSheet';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { t } from '@/text';
 import { DetailsSurfaceHost } from '@/components/appShell/panes/details/surfaces/DetailsSurfaceHost';
 import { createDetailsSurfacePaneCallbacks } from '@/components/appShell/panes/details/surfaces/detailsSurfaceRegistry';
@@ -30,6 +29,7 @@ import { usePaneActionRailRightPaneHiddenByDetails } from '@/components/appShell
 import type { PaneBuiltinAdapter, PaneRightSidebarAdapter } from '@/components/appShell/panes/types';
 import { RightSidebarActionRail } from '@/components/appShell/rightSidebar/RightSidebarActionRail';
 import { RightSidebarPaneHeader } from '@/components/appShell/rightSidebar/RightSidebarPaneHeader';
+import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope } from '@/components/appShell/panes/paneHeaderSlot';
 import { toggleRightSidebarTab, usePublishRightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import {
@@ -49,6 +49,7 @@ import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingCh
 import type { DiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
 import { resolveDiscussionMobileSurfaces } from '@/components/workspaceCockpit/discussion/discussionMobileSurfaces';
 import { buildDiscussionPaneScopeId } from './discussionPaneScope';
+import { useDiscussionTitles } from './useDiscussionTitles';
 import {
     createDiscussionRightSidebarPanelsStore,
     DiscussionPhoneDetailsPresentedContext,
@@ -72,7 +73,7 @@ const CLOSED_DISCUSSION_NON_DETAILS_PANE = Object.freeze({
 });
 const selectDiscussionDetailsRawState = (scope: PaneScopeState | null) => scope?.details ?? null;
 
-function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: string | null }>) {
+function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: string | null; discussionId?: string }>) {
     const pane = useAppPaneScope(props.scopeId, selectDiscussionDetailsRawState);
     const detailsView = React.useMemo(
         () => (pane.scopeState ? buildDetailsWorkspaceStateView(pane.scopeState) : null),
@@ -95,20 +96,26 @@ function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: str
         openTab: pane.openDetailsTab, closeTab: pane.closeDetailsTab, replaceTab: pane.replaceDetailsTab,
         pinTab: pane.pinDetailsTab, unpinTab: pane.unpinDetailsTab,
     }), [pane.openDetailsTab, pane.closeDetailsTab, pane.replaceDetailsTab, pane.pinDetailsTab, pane.unpinDetailsTab]);
-    // On a phone Details covers the whole page, its header too, so its strip carries Back as a Session's does.
-    // A Start in its own sheet keeps the sheet's way out.
+    // On a phone Details covers the whole page, its header too, so its own band names the Discussion Back leads to.
+    // Beside the thread the pane's close is in reach, as a Session's is. A Start in its own sheet keeps the sheet's way out.
     const inStartSheet = React.useContext(PhoneDetailsStartContext) !== null;
     const phone = useSurfaceStateSize() === 'phone' && !inStartSheet;
-    const insets = useChromeSafeAreaInsets();
+    const address = React.useMemo(() => props.serverId ? { serverId: props.serverId } : null, [props.serverId]);
+    const namedIds = React.useMemo(() => phone && props.discussionId ? [props.discussionId] : [], [phone, props.discussionId]);
+    const title = useDiscussionTitles({ address, discussionIds: namedIds }).get(props.discussionId ?? '') ?? '';
+    const back = React.useMemo(() => ({ onBack: pane.closeDetails, includeTopInset: true, backTestID: 'discussion-details-back' }), [pane.closeDetails]);
     const { theme } = useUnistyles();
-    const renderBack = React.useCallback(() => <IconButton variant="plain" size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
-        testID="discussion-details-back" accessibilityLabel={t('common.back')} onPress={pane.closeDetails}
-        icon={<Icon name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'} size={24} color={theme.colors.chrome.header.foreground} />} />,
-    [pane.closeDetails, theme.colors.chrome.header.foreground]);
-    return <DetailsSplitWorkspace pane={detailsPaneApi} closeLastTab={pane.closeDetails}
-        paddingTop={phone ? insets.top : undefined} renderHeaderLeadingActions={phone ? renderBack : null}
-        renderTabContent={(tab, presentation) => <DetailsSurfaceHost paneScopeId={props.scopeId} tab={tab} active={presentation.active}
-            scope={DISCUSSION_DETAILS_SCOPE} region="details" renderers={renderers} callbacks={callbacks} />} />;
+    const renderClose = React.useCallback(() => <IconButton variant="plain" size={DETAILS_TAB_STRIP_METRICS.actionSizePx}
+        testID="discussion-details-close" accessibilityLabel={t('session.detailsPanel.closeA11y')} onPress={pane.closeDetails}
+        icon={<Icon name="x" size={DETAILS_TAB_STRIP_METRICS.actionGlyphPx} color={theme.colors.text.secondary} />} />,
+    [pane.closeDetails, theme.colors.text.secondary]);
+    return <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+        {phone ? <PaneHeader testID="discussion-details-header" title={title} navigation={back} /> : null}
+        <DetailsSplitWorkspace pane={detailsPaneApi} closeLastTab={pane.closeDetails}
+            renderHeaderActions={phone || inStartSheet ? null : renderClose}
+            renderTabContent={(tab, presentation) => <DetailsSurfaceHost paneScopeId={props.scopeId} tab={tab} active={presentation.active}
+                scope={DISCUSSION_DETAILS_SCOPE} region="details" renderers={renderers} callbacks={callbacks} />} />
+    </View>;
 }
 
 const selectDiscussionRightPaneState = (scope: Readonly<{ right: Readonly<{ isOpen: boolean; activeTabId: string | null; selectedDestination?: unknown }> }> | null) =>
@@ -252,10 +259,10 @@ export function DiscussionPaneHost(props: Readonly<{
         };
         const details: PaneBuiltinAdapter = {
             destinationIds: ['details'], defaultDestinationId: 'details',
-            render: ({ scopeId }) => <DiscussionDetailsPane scopeId={scopeId} serverId={props.scope?.serverId} />,
+            render: ({ scopeId }) => <DiscussionDetailsPane scopeId={scopeId} serverId={props.scope?.serverId} discussionId={props.discussionId} />,
         };
         return { sidebar, pane, details };
-    }, [store, navigation, items, props.scope?.serverId]);
+    }, [store, navigation, items, props.scope?.serverId, props.discussionId]);
     return (
         <DiscussionRightSidebarPanelsContext.Provider value={panelsEnabled ? store : null}>
             <DiscussionNavigationContext.Provider value={navigation}>

@@ -222,7 +222,7 @@ const styles = StyleSheet.create((theme) => ({
     attributionFact: { flexShrink: 0 },
     // A body reads at the Session transcript's step (one reading size across conversations).
     messageText: { ...Typography.default(), color: theme.colors.text.primary },
-    reference: { marginLeft: 46, marginRight: theme.space.s16, marginTop: theme.space.s6 },
+    reference: { width: '100%', alignSelf: 'center', paddingRight: theme.space.s16, paddingTop: theme.space.s6 },
     selectionToolbar: { position: 'absolute', left: 12, right: 12, bottom: 12 },
     meta: {  color: theme.colors.text.secondary, ...Typography.variant('meta') },
     timestamp: {  color: theme.colors.text.tertiary, ...Typography.variant('meta'), fontVariant: ['tabular-nums'] },
@@ -1899,7 +1899,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             </DiscussionWorkflowRoundRow>;
         }
         if (item.kind === 'agent_activity_reference') {
-            return <View style={styles.reference}>
+            return <View style={[styles.reference, threadColumn, styles.threadTextLine]}>
                 <DiscussionAgentActivityReference entry={item.entry} subagent={item.subagent} onPress={() => openRun(item)} />
             </View>;
         }
