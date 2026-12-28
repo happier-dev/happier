@@ -117,6 +117,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
    * As in Codex, every client of the shared server then sees each turn: the input, the command and the reply.
    */
   terminalCommand?: string;
+  /** A turn whose input contains `text` stays at work until this file exists. */
+  holdTurn?: Readonly<{ text: string; untilFile: string }>;
   initialGoal?: FakeCodexAppServerGoal | null;
   goalSetBehavior?: 'objectiveRequired' | 'nativePartial';
   vendorPlugins?: readonly FakeCodexAppServerVendorPlugin[];
@@ -138,7 +140,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
 
     'import { createServer } from "node:http";',
     'import { connect } from "node:net";',
-    'import { mkdir, readdir } from "node:fs/promises";',
+    'import { mkdir, readdir, stat } from "node:fs/promises";',
     'import { dirname, join } from "node:path";',
     'import { randomUUID } from "node:crypto";',
     `import WebSocketPackage from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('ws')).href)};`,
@@ -147,6 +149,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     'if (process.argv.includes("--version")) { console.log(`codex-cli ${nativeVersion}`); process.exit(0); }',
     'if (process.argv[2] === "features" || process.argv[2] === "login") process.exit(0);',
     `const terminalCommand = ${JSON.stringify(params.terminalCommand ?? null)};`,
+    `const holdTurn = ${JSON.stringify(params.holdTurn ?? null)};`,
     'if (terminalCommand && process.argv.includes("--remote")) {',
     '  const endpoint = process.argv[process.argv.indexOf("--remote") + 1];',
     '  const threadId = process.argv[process.argv.indexOf("resume") + 1];',
@@ -580,6 +583,7 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '        }',
     '      }',
     '    }, turnDelayMs + 5);',
+    '    while (holdTurn && promptText.includes(holdTurn.text) && !(await stat(holdTurn.untilFile).catch(() => null))) await new Promise((resolve) => setTimeout(resolve, 50));',
     '    setTimeout(() => {',
     '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { ...(terminalCommand ? { threadId, turnId } : {}), itemId: messageId, delta: responseText ?? `reply:${promptText}:` } }) + "\\n");',
     '    }, turnDelayMs + 6);',
