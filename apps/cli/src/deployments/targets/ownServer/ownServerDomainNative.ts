@@ -219,7 +219,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                 const result = await readNativeComposeLogsForHost({ containerIds: [containerId],
                     run: (args, nativeSignal, capture) => io.run({ command: profile.command, args, cwd: profile.cwd,
                         env: profile.env, signal: nativeSignal ?? signal, ...capture }),
-                }, { kind: 'read', signal, window: 'latest', maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES });
+                }, { kind: 'read', signal, maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES });
                 return result.kind === 'page' ? result.page : null;
             },
         };

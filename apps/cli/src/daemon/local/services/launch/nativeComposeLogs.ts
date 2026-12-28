@@ -49,33 +49,29 @@ function readLogSource(input: NativeComposeLogSource, options: Pick<ManagedServi
 
 /** Warm and cold readers share the same generation page and masking owner. */
 export async function readNativeComposeLogsForHost(input: NativeComposeLogSource,
-    options: ManagedServiceNativeLogReadForHost & Readonly<{ window?: 'latest' }>): Promise<ManagedServiceNativeLogResultV1> {
+    options: ManagedServiceNativeLogReadForHost): Promise<ManagedServiceNativeLogResultV1> {
     options.signal?.throwIfAborted();
     assertRedaction(input, options.allowIncompleteSecretMasking);
     const source = readLogSource(input, options);
     if (source.kind) return source;
     const { sourceRevision } = source;
     const bytes = Buffer.alloc(options.maxBytes);
-    const keepLatest = options.window === 'latest';
     let used = 0;
     let truncated = false;
     let inspection: { start: number; end: number } | undefined;
-    const append = (chunk: Uint8Array) => {
-        if (keepLatest) {
-            // Docker emits its selected tail from oldest to newest. Keep its newest bytes
-            // inside the same diagnostic budget when the line-based selection overflows.
-            const overflow = Math.max(0, used + chunk.byteLength - bytes.byteLength);
-            if (overflow) {
-                truncated = true;
-                bytes.copyWithin(0, Math.min(overflow, used), used);
-                chunk = chunk.subarray(Math.max(0, overflow - used));
-                used = Math.max(0, used - overflow);
-            }
+    // Docker emits its selected tail from oldest to newest. A container's newest bytes stay, from `start` on, when
+    // its lines overflow the page: its reader follows on from the end.
+    const append = (chunk: Uint8Array, start: number) => {
+        const overflow = used + chunk.byteLength - bytes.byteLength;
+        if (overflow > 0) {
+            truncated = true;
+            const dropped = Math.min(overflow, used - start);
+            bytes.copyWithin(start, start + dropped, used);
+            used -= dropped;
+            chunk = chunk.subarray(overflow - dropped);
         }
-        const length = Math.min(chunk.byteLength, bytes.byteLength - used);
-        bytes.set(chunk.subarray(0, length), used);
-        used += length;
-        truncated ||= length < chunk.byteLength;
+        bytes.set(chunk, used);
+        used += chunk.byteLength;
     };
     // Explicitly permitted incomplete masking still uses the same native
     // streaming boundary, with no secret material invented for that path.
@@ -83,13 +79,13 @@ export async function readNativeComposeLogsForHost(input: NativeComposeLogSource
     const redaction = temporaryRedaction ?? input.redactionLease!;
     try {
         for (const [index, id] of input.containerIds.entries()) {
-            if (!keepLatest && used >= bytes.byteLength) {
+            if (used >= bytes.byteLength) {
                 truncated = true;
                 break;
             }
             if (index) {
-                append(Buffer.from('\n'));
-                if (!keepLatest && used >= bytes.byteLength) {
+                append(Buffer.from('\n'), used);
+                if (used >= bytes.byteLength) {
                     truncated = true;
                     break;
                 }
@@ -98,12 +94,17 @@ export async function readNativeComposeLogsForHost(input: NativeComposeLogSource
             // by the remaining byte budget; the byte projection retains output
             // and the process result buffers none.
             const start = used;
-            const tailLines = Math.max(1, keepLatest ? bytes.byteLength : bytes.byteLength - used);
+            const tailLines = bytes.byteLength - used;
             const result = await input.run(['logs', '--tail', String(tailLines), id], options.signal, {
                 maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
-                output: { redaction, onChunk(_stream, chunk) { append(chunk); } },
+                output: { redaction, onChunk(_stream, chunk) { append(chunk, start); } },
             });
             if (result.exitCode !== 0) return { kind: 'unavailable', reason: 'unavailable' };
+            // Dropping older bytes can leave the rest of a split character in front.
+            let head = start;
+            while (head < used && (bytes[head]! & 0xc0) === 0x80) head++;
+            bytes.copyWithin(start, head, used);
+            used -= head - start;
             if (id === input.inspectContainerLog?.id) inspection = { start, end: used };
         }
         options.signal?.throwIfAborted();

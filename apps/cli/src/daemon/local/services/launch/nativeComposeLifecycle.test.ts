@@ -819,7 +819,7 @@ describe('Compose exact native resource lifetime', () => {
             expect(result).toMatchObject({ kind: 'page', page: { truncated: true, nextCursor: null } });
             if (!result || !('kind' in result) || result.kind !== 'page') throw new Error('Expected a native log page');
             expect(result.page.text).toHaveLength(8192);
-            expect(result.page.text).toBe(('useful '.repeat(2048)).slice(0, 8192));
+            expect(result.page.text).toBe(('useful '.repeat(2048)).slice(-8192));
             expect(reads).toEqual([expect.objectContaining({
                 args: ['logs', '--tail', '8192', ids[0]],
                 maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,

@@ -25,6 +25,23 @@ describe('nativeComposeLogs performance (Providers #5)', () => {
         expect(calls[0]).toEqual(['logs', '--tail', String(maxBytes), 'c1']);
     });
 
+    it('keeps the newest lines of each container when its log is longer than the page', async () => {
+        const run = (size: number) => async (args: readonly string[], _signal?: AbortSignal,
+            capture?: { output?: { onChunk(stream: 'stdout' | 'stderr', chunk: Uint8Array): void } }) => {
+            const id = args.at(-1)!;
+            for (let line = 0; line < size; line++) capture?.output?.onChunk('stdout', Buffer.from(`${id} line ${line}\n`));
+            return { exitCode: 0 };
+        };
+        const long = await readNativeComposeLogsForHost({ containerIds: ['web'], run: run(500) }, { kind: 'read', maxBytes: 1024 });
+        expect(long).toMatchObject({ kind: 'page', page: { truncated: true, text: expect.stringMatching(/web line 498\nweb line 499\n$/u) } });
+        const two = await readNativeComposeLogsForHost({ containerIds: ['a', 'b'], run: run(60) }, { kind: 'read', maxBytes: 1024 });
+        if (two.kind !== 'page') throw new Error('Expected a page');
+        expect(two.page.text).toContain('a line 0\n');
+        expect(two.page.text).toContain('a line 59\n\n');
+        expect(two.page.text).toMatch(/b line 59\n$/u);
+        expect(Buffer.byteLength(two.page.text)).toBeLessThanOrEqual(1024);
+    });
+
     it('shrinks --tail by the remaining byte budget across subsequent containers', async () => {
         const calls: string[][] = [];
         const maxBytes = 8192;
