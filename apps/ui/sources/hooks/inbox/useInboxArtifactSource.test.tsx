@@ -25,7 +25,7 @@ const { useDiscussionListRows } = await import('@/sync/ops/discussions/useDiscus
 
 afterEach(async () => { standardCleanup(); await account.reset(); });
 
-it('finds Needs-you beyond retained unread Updates with a notice-only lookup and one open-approvals page', async () => {
+it('finds Needs-you beyond retained unread Updates without paging the combined inventory', async () => {
     const home = await account.restore({ machines: [] });
     const scope = storage.getState().settingsScope!;
     const updates = Array.from({ length: 500 }, (_, index) => createAccountNoticeArtifactFixture({
@@ -59,8 +59,9 @@ it('finds Needs-you beyond retained unread Updates with a notice-only lookup and
     const screen = await renderScreen(<InboxArtifactSourceBoundary><Count /></InboxArtifactSourceBoundary>);
     try {
         await vi.waitFor(() => expect(needsYou).toBe(1));
-        const approvalPages = inventoryRequests.filter(url => url.searchParams.has('approvalStates'));
-        expect(approvalPages.map(url => [url.searchParams.get('limit'), url.searchParams.has('cursor')])).toEqual([['100', false]]);
+        const combinedPages = inventoryRequests.filter(url => url.searchParams.has('approvalStates')
+            && url.searchParams.get('kinds')?.includes('account_notice.v1'));
+        expect(combinedPages.map(url => [url.searchParams.get('limit'), url.searchParams.has('cursor')])).toEqual([['100', false]]);
         const noticePages = inventoryRequests.filter(url => !url.searchParams.has('approvalStates'));
         expect(noticePages.length).toBeGreaterThan(0);
         expect(noticePages.every(url => url.searchParams.get('kinds') === '["account_notice.v1","usage_notice.v1"]')).toBe(true);
@@ -556,7 +557,7 @@ it.each([2000, 10_500])('applies an inventory page without re-sorting %i retaine
 });
 
 // P03-INBOX-BODIES: a cold shell summary reads header facts; approval bodies follow a presenting consumer.
-async function seedColdInbox(approvalCount: number) {
+async function seedColdInbox(approvalCount: number, leadingUpdates = 0) {
     const home = await account.restore({ machines: [] });
     const scope = storage.getState().settingsScope!;
     const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
@@ -571,12 +572,17 @@ async function seedColdInbox(approvalCount: number) {
     });
     const notice = createAccountNoticeArtifactFixture({ id: 'cold-notice', ownerAccountId: scope.accountId, access: 'owner',
         publicAudience: 'none', header: { type: 'blocked' } });
-    for (const row of [...approvals, notice]) boundary.replaceStoredRow(createPlainArtifactHttpFixture(row, scope.accountId));
+    const notices = leadingUpdates === 0 ? [notice] : Array.from({ length: leadingUpdates }, (_, index) =>
+        createAccountNoticeArtifactFixture({ id: `cold-update-${index}`, ownerAccountId: scope.accountId,
+            sourceServerId: scope.serverId, updatedAt: 1_000 + index, header: { type: 'update' } }));
+    for (const row of [...approvals, ...notices]) boundary.replaceStoredRow(createPlainArtifactHttpFixture(row, scope.accountId));
+    const lists: URL[] = [];
     // Body bytes are the bytes of full (non-`headers` projection) reads.
     const reads = { approvalBodies: 0, noticeBodies: 0, bodyBytes: 0, headerReads: 0 };
     // The cold census lists the same stored rows; an empty census would retire the seeded notice.
     account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
         const url = new URL(request.url);
+        lists.push(url);
         const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
         if (!response) throw new Error('Expected Artifact list boundary');
         return { body: await response.json() };
@@ -595,8 +601,9 @@ async function seedColdInbox(approvalCount: number) {
     } });
     // The inventory page carries headers only, as the Home's kinds list does.
     await act(async () => { storage.setState({ isDataReady: true, profileScope: scope });
-        storage.getState().applyArtifacts([...approvals, notice].map(row => ({ ...row, body: undefined }))); });
-    return { reads, approvals, boundary };
+        if (leadingUpdates === 0) storage.getState().applyArtifacts([...approvals, notice].map(row => ({ ...row, body: undefined })));
+    });
+    return { reads, approvals, boundary, lists };
 }
 
 it('counts a cold shell Inbox from headers without reading approval or notice bodies', async () => {
@@ -615,6 +622,23 @@ it('counts a cold shell Inbox from headers without reading approval or notice bo
     expect(reads.approvalBodies).toBe(0);
     expect(reads.noticeBodies).toBe(0);
     await act(async () => { screen.unmount(); });
+});
+
+it('finds an older open approval after informational updates fill the shell badge', async () => {
+    const { reads, lists } = await seedColdInbox(1, 100);
+    let needsYou = -1;
+    function Badge() { needsYou = useInboxArtifactNeedsYouCount(); return null; }
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Badge /></InboxArtifactSourceBoundary>);
+    try {
+        await vi.waitFor(() => expect(needsYou).toBe(1));
+        expect(lists[0]?.searchParams.get('limit')).toBe('100');
+        const approvalPages = lists.filter(url => url.searchParams.has('approvalStates')
+            && !url.searchParams.get('kinds')?.includes('account_notice.v1'));
+        expect(approvalPages).toHaveLength(1);
+        expect(approvalPages[0]?.searchParams.get('approvalStates')).toBe('["open"]');
+        expect(lists.every(url => !url.searchParams.has('cursor'))).toBe(true);
+        expect(reads.bodyBytes).toBe(0);
+    } finally { await screen.unmount(); }
 });
 
 it('reads approval bodies only while a presenting consumer is mounted, then keeps the count from headers', async () => {

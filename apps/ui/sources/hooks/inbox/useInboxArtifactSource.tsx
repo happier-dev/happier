@@ -5,7 +5,8 @@ import { useLaunchUsable } from '@/boot/launchCurtain';
 import { useActivityBoundaryRefresh } from '@/activity/source/useActivityBoundaryRefresh';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
-import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
+import { isArtifactInventoryLoaded, type ArtifactInventorySelection } from '@/sync/domains/artifacts/artifactInventory';
+import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { countInboxArtifactRows, INBOX_NOTICE_ARTIFACT_KINDS, projectInboxArtifactItems, type InboxArtifactItems } from '@/sync/domains/artifacts/inboxArtifacts';
 import { BADGE_COUNT_MAX } from '@/components/ui/navigation/tabBadge/tabBadgeModel';
 import { useStorage, useArtifactsLoaded, useInboxArtifactBodyHydration } from '@/sync/domains/state/storage';
@@ -37,6 +38,14 @@ const RowDemandContext = React.createContext<(() => () => void) | null>(null);
 const ReadsAdmittedContext = React.createContext(true);
 const NO_ARTIFACTS: Readonly<Record<string, DecryptedArtifact>> = Object.freeze({});
 const NO_ARTIFACT_KINDS: readonly string[] = Object.freeze([]);
+
+const OPEN_APPROVALS = { kinds: Object.values(APPROVAL_ARTIFACT_KINDS_V1),
+    approvalStates: ['open'] } as const satisfies ArtifactInventorySelection;
+
+function InboxApprovalAttentionRead(): null {
+    useArtifactInventoryRead(true, OPEN_APPROVALS);
+    return null;
+}
 
 function InboxNoticeAttentionRead(): null {
     useArtifactInventoryRead(true, INBOX_NOTICE_ARTIFACT_KINDS);
@@ -94,9 +103,9 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         { window: countWindow, onSettled },
     );
     const noticesLoaded = useArtifactsLoaded(INBOX_NOTICE_ARTIFACT_KINDS);
-    // Updates can fill the badge window without answering whether a notice needs a decision.
-    // The amber indicator reads that family alone and releases it after a positive or complete observation.
-    const readNoticeAttention = windowSettled && windowSatisfied && items.needsYouCount === 0 && !noticesLoaded;
+    const openApprovalsLoaded = useArtifactsLoaded(OPEN_APPROVALS);
+    // Updates can fill the badge window before any item needing a decision appears.
+    const attentionUnanswered = windowSettled && windowSatisfied && items.needsYouCount === 0;
     const [noticeDemand, setNoticeDemand] = React.useState(0);
     const [approvalDemand, setApprovalDemand] = React.useState(0);
     const demandBodies = React.useCallback((approvals: boolean) => {
@@ -147,7 +156,8 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         <NeedsYouCountContext.Provider value={items.needsYouCount + approvals.length}>
         {readOtherHomes && scope ? <InboxOtherHomeApprovalReaders key={scope.serverId} activeServerId={scope.serverId}
             publish={publishOtherHome} /> : null}
-        {readNoticeAttention ? <InboxNoticeAttentionRead /> : null}
+        {attentionUnanswered && !openApprovalsLoaded ? <InboxApprovalAttentionRead /> : null}
+        {attentionUnanswered && !noticesLoaded ? <InboxNoticeAttentionRead /> : null}
         <RowDemandContext.Provider value={demandRows}><BodyDemandContext.Provider value={demandBodies}>
             <ReadsAdmittedContext.Provider value={readsAdmitted}>
                 <OtherHomeApprovalDemand.Provider value={demandOtherHomes}>
