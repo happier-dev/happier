@@ -378,6 +378,9 @@ describe('Services → Checks rows (lab svcChk: named by what they check, Every,
       title: 'HTTP · Production', address: '127.0.0.1:33237/api/v1/events' },
     { endpoint: 'http://[::1]:8080/ready', subject: { kind: 'machineService', machineId: 'machine', serviceId: 'orders-api' },
       title: 'HTTP · orders-api', address: '[::1]:8080/ready' },
+    // A watched service is saved under an id that names nothing to a person.
+    { endpoint: 'http://127.0.0.1:8080/ready', subject: { kind: 'machineService', machineId: 'machine', serviceId: '6fda9dff-f9c1-4c39-ad50-7e54ca4eba1e' },
+      title: 'HTTP · 127.0.0.1:8080/ready', address: '127.0.0.1:8080/ready' },
     { endpoint: 'https://shop.example:8443/ready', subject: { kind: 'environment', environmentId: 'prod' },
       title: 'HTTP · shop.example', address: 'shop.example:8443/ready' },
   ])('names a row from the checked host or local subject and keeps the endpoint secondary ($title)', async ({ endpoint, subject, title, address }) => {

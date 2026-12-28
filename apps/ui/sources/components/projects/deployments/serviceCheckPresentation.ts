@@ -210,6 +210,7 @@ export type ServiceCheckDefinitionReadOptions = Readonly<{
     content: DeploymentDomainContentV1;
   }>[];
 }>;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const storedHealthSource = StoredHealthCheckSourceConfigV1Schema;
 const storedHttpConfig = createStoredReadSchema(HealthCheckServiceHttpConfigV1Schema);
 const storedTcpConfig = createStoredReadSchema(HealthCheckTcpConfigV1Schema);
@@ -281,18 +282,21 @@ export function projectServiceCheckDefinition(
   const labelUrl = target ? new URL(target.url) : null;
   if (labelUrl) { labelUrl.search = ''; labelUrl.hash = ''; }
   const targetHost = labelUrl?.hostname ?? hostname ?? (tcp?.success ? tcp.data.host : dns?.success ? dns.data.hostname : null);
+  const addressLabel = labelUrl ? formatDeploymentLiveAddress(labelUrl.href) : address;
   let titleTarget: ServiceCheckTitleTarget | null = null;
   if (targetHost) {
     if (!isLoopbackHostname(targetHost)) titleTarget = { kind: 'host', label: targetHost };
     else if (domain?.content.target?.service) titleTarget = { kind: 'service', label: domain.content.target.service };
-    else if (source?.subject.kind === 'machineService') titleTarget = { kind: 'service', label: source.subject.serviceId };
+    // A watched service's id is generated and names nothing to a person; its address does.
+    else if (source?.subject.kind === 'machineService') titleTarget = UUID.test(source.subject.serviceId) && addressLabel
+      ? { kind: 'host', label: addressLabel } : { kind: 'service', label: source.subject.serviceId };
     else if (source?.subject.kind === 'environment') titleTarget = { kind: 'environment', id: source.subject.environmentId };
   }
   const name = options.kindName?.(check.kind) ?? bundledCheckKindTitle(check.kind);
   return {
     titleTarget,
     checkId: check.checkId, customName: check.name?.trim() || null, name,
-    targetLabel: labelUrl ? formatDeploymentLiveAddress(labelUrl.href) : address ?? (dns?.success ? `${dns.data.recordType} ${dns.data.hostname}`
+    targetLabel: addressLabel ?? (dns?.success ? `${dns.data.recordType} ${dns.data.hostname}`
       : keyFlow?.success ? keyFlowTargetLabel(keyFlow.data) : null),
     periodMs: check.periodMs, domainId, address,
     expectStatus: target?.expectStatus ?? null,
