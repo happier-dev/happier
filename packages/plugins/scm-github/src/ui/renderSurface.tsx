@@ -101,7 +101,7 @@ import {
   type SessionPullRequestNativeStatusV1,
 } from '@happier-dev/triage-protocol/v1';
 import { GithubChecksRunDrilldown } from './detail/checksRunDrilldown.js';
-import { GithubReadFailure, GithubReadFailureDetails } from './detail/readFailure.js';
+import { GithubReadFailure, GithubReadFailureDetails, incompleteDescription } from './detail/readFailure.js';
 import { PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
 import { useGithubWrite, type GithubObservedEntryHandlerV1, type GithubWriteControllerV1 } from './detail/useGithubWrite.js';
 import { describeGithubWriteFailure, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
@@ -305,28 +305,6 @@ import {
 const GITHUB_PULL_REQUEST_PANELS_WITHOUT_REVIEW: readonly string[] = Object.freeze(
   GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.kinds.find((kind) => kind.id === 'pull-request')?.detailTabs
     ?.map((tab) => tab.id).filter((id) => id !== 'review') ?? []);
-
-/**
- * The sentence a walk owes its reader when it stopped without finishing.
- *
- * Only the changed-file plane has a documented ceiling, so only it supplies a
- * ceiling sentence. A plane with no ceiling never claims one — saying "GitHub
- * caps this list" about a timeline would be a fact this product invented.
- */
-function incompleteDescription(
-  text: PluginTranslate,
-  incomplete: 'ceiling' | 'pagination' | null,
-  ceilingSentence: string | null,
-): string | null {
-  if (incomplete === 'pagination') {
-    return text(
-      'plugins.github.ui.incompletePagination',
-      'GitHub offered another page in a form this build will not follow, so this list'
-        + ' stops here.',
-    );
-  }
-  return incomplete === 'ceiling' ? ceilingSentence : null;
-}
 
 /**
  * The banner a later-page failure owes its reader.

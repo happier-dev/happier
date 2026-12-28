@@ -1,7 +1,29 @@
 import * as React from 'react';
-import { ErrorState, Stack, TechnicalDetailsDisclosure, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { ErrorState, Stack, TechnicalDetailsDisclosure, usePluginTranslation, type PluginTranslate } from '@happier-dev/plugin-ui';
 import { describeTriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { GithubReadFailureV1 } from './readBoundary.js';
+
+/**
+ * The sentence a walk owes its reader when it stopped without finishing.
+ *
+ * Only the changed-file plane has a documented ceiling, so only it supplies a
+ * ceiling sentence. A plane with no ceiling never claims one — saying "GitHub
+ * caps this list" about a timeline would be a fact this product invented.
+ */
+export function incompleteDescription(
+  text: PluginTranslate,
+  incomplete: 'ceiling' | 'pagination' | null,
+  ceilingSentence: string | null,
+): string | null {
+  if (incomplete === 'pagination') {
+    return text(
+      'plugins.github.ui.incompletePagination',
+      'GitHub offered another page in a form this build will not follow, so this list'
+        + ' stops here.',
+    );
+  }
+  return incomplete === 'ceiling' ? ceilingSentence : null;
+}
 
 /** The source and dispatch owners' exact codes stay behind the shared disclosure. */
 export function GithubReadFailureDetails({ failures }: Readonly<{ failures: readonly (GithubReadFailureV1 | null)[] }>): React.ReactElement | null {

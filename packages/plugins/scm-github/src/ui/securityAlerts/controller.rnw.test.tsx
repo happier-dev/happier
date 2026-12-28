@@ -174,6 +174,60 @@ describe('the selected security alert controller', () => {
     expect(calls.filter(id => !/^github\/(security-alert|dependabot-alert|code-scanning-alert)\//u.test(id))).toEqual([]);
   });
 
+  it.each(['refused continuation', 'incomplete', 'incomplete with no rows', 'complete empty'])(
+    'reports Locations evidence for %s',
+    async scenario => {
+      const input = detailInput();
+      const incomplete = scenario.startsWith('incomplete');
+      const rows = scenario === 'refused continuation' || scenario === 'incomplete' ? [location] : [];
+      let fixture!: PluginUiTestkit;
+      await act(async () => { fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'alert-locations', mountNonce: 'alert-locations' },
+        authorPlugin: { id: 'happier.scm.forge.github', version: '0.0.0' },
+        surface: renderSurface, launchInput: { ...input, panel: 'locations' },
+        surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { executeAction: async ({ action, input: payload }) => {
+          const localId = (action as { localId: string }).localId;
+          if (localId === ids.read) return answer(input);
+          if (localId === ids.readLocation) return GithubCodeScanningLocationResultV1Schema.parse({
+            kind: 'location', location, code: null, projectionTruncated: false, firstLine: 2, lastLine: 3,
+            totalLines: 0, sourceUrl: `https://github.com/owner/repo/blob/${location.commitSha}/src/a.ts`,
+          });
+          if (localId !== ids.listLocations) throw new Error('Unexpected read');
+          if (typeof payload === 'object' && payload !== null && 'continuation' in payload) {
+            return GithubCodeScanningLocationsResultV1Schema.parse({ kind: 'unavailable',
+              failure: { class: 'permission', code: 'location_page_denied' } });
+          }
+          return GithubCodeScanningLocationsResultV1Schema.parse({ kind: 'locations', rows,
+            ...(scenario === 'refused continuation' ? { continuation: 'next-page' } : {}),
+            ...(incomplete ? { incomplete: 'pagination' } : {}),
+          });
+        } },
+      }); });
+      mounted.push(fixture);
+
+      if (scenario === 'complete empty') {
+        await expect(fixture.getByText('No locations reported')).resolves.toBeDefined();
+        await expect(fixture.queryByText('Showing what was read so far')).resolves.toBeUndefined();
+        return;
+      }
+      if (scenario === 'refused continuation') {
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Show more locations' })); });
+      }
+      if (rows.length > 0) await expect(fixture.getByText('src/a.ts:2')).resolves.toBeDefined();
+      await expect(fixture.getByText('Showing what was read so far')).resolves.toBeDefined();
+      await expect(fixture.queryByText('No locations reported')).resolves.toBeUndefined();
+      if (incomplete) {
+        await expect(fixture.getByText('GitHub offered another page in a form this build will not follow, so this list stops here.'))
+          .resolves.toBeDefined();
+        await expect(fixture.queryByRole('button', { name: 'Show more locations' })).resolves.toBeUndefined();
+      } else {
+        await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+        await expect(fixture.getByText('location_page_denied')).resolves.toBeDefined();
+      }
+    },
+  );
+
   it('cancels a hidden acquisition, rejects its late result and retries on the next visible interval', async () => {
     let active = true;
     let current!: GithubSecurityAlertControllerV1;
