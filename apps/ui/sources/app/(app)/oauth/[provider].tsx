@@ -273,19 +273,17 @@ function normalizeComparableServerUrl(value: unknown): string {
     return createServerUrlComparableKey(value);
 }
 
-function resolveProvisioningModes(raw: string | null): Readonly<{ allowPlain: boolean; allowE2ee: boolean }> {
-    if (raw == null) {
-        // Back-compat: older servers don't include provisioningModes, so assume both options.
-        return { allowPlain: true, allowE2ee: true };
-    }
+type ProvisioningMode = 'plain' | 'e2ee';
 
-    const modes = raw
-        .split(',')
-        .map((value) => value.trim().toLowerCase())
-        .filter(Boolean);
-    const set = new Set(modes);
-
-    return { allowPlain: set.has('plain'), allowE2ee: set.has('e2ee') };
+function resolveProvisioningDecision(storagePolicy: string | null, raw: string | null): ProvisioningMode | 'choose' | 'unavailable' {
+    // Older Homes omit provisioningModes. Fall back to the policy those Homes returned.
+    const modes = raw?.split(',').map((value) => value.trim().toLowerCase());
+    const allowPlain = storagePolicy !== 'required_e2ee' && (modes?.includes('plain') ?? true);
+    const allowE2ee = storagePolicy !== 'plaintext_only' && (modes?.includes('e2ee') ?? true);
+    if (allowPlain && allowE2ee) return storagePolicy === 'optional' ? 'choose' : 'e2ee';
+    if (allowPlain) return 'plain';
+    if (allowE2ee) return 'e2ee';
+    return 'unavailable';
 }
 
 async function maybeActivateServerTarget(
@@ -333,7 +331,9 @@ function OAuthProviderReturnBody() {
     const [busy, setBusy] = React.useState(false);
     const [usernameHint, setUsernameHint] = React.useState<string | null>(null);
     const [usernameValue, setUsernameValue] = React.useState<string>('');
-    const [provisioningChoiceOpen, setProvisioningChoiceOpen] = React.useState(false);
+    const [provisioningChoice, setProvisioningChoice] = React.useState<ProvisioningMode | 'choose' | null>(null);
+    const provisioningChoiceOpen = provisioningChoice === 'choose';
+    const chosenDirectoryProvisioningMode = provisioningChoiceOpen ? null : provisioningChoice;
     const [termsRequiredMode, setTermsRequiredMode] = React.useState<'plain' | 'e2ee' | null>(null);
     const [termsAccepted, setTermsAccepted] = React.useState(false);
     const [termsProblem, setTermsProblem] = React.useState(false);
@@ -402,6 +402,7 @@ function OAuthProviderReturnBody() {
     const resolvedStoragePolicy = paramString(params, 'storagePolicy');
     const resolvedProvisioning = paramString(params, 'provisioning');
     const resolvedProvisioningModes = paramString(params, 'provisioningModes');
+    const directoryProvisioningRequired = resolvedProvisioning === 'required';
     const resolvedAccountMode = paramString(params, 'accountMode');
     const resolvedPurpose = paramString(params, 'purpose');
     const resolvedResultHandle = paramString(params, 'resultHandle');
@@ -713,7 +714,7 @@ function OAuthProviderReturnBody() {
                                 : await TokenStorage.clearPendingExternalAuth();
                             pendingAuthContextRef.current = null;
                             setUsernameHint(null);
-                            setProvisioningChoiceOpen(false);
+                            setProvisioningChoice(null);
                             setTermsRequiredMode(null);
                             if (ctx.accountContinuation) {
                                 const destination = createAccountServiceReturn(ctx.accountContinuation);
@@ -806,7 +807,7 @@ function OAuthProviderReturnBody() {
         }
 
         const directoryAttempt = accountDirectoryAttemptRef.current;
-        if (directoryAttempt?.pending?.mode === 'keyed') {
+        if (directoryAttempt?.pending && (directoryAttempt.pending.mode === 'keyed' || directoryProvisioningRequired)) {
             if (directoryAttempt.controller.signal.aborted) return;
             setUsernameHint(null);
             setDirectoryUsername({ pendingKey: resolvedPending, value: nextUsername });
@@ -830,42 +831,25 @@ function OAuthProviderReturnBody() {
             return;
         }
         if (nextCtx.provisioning === 'required') {
-            const modes = resolveProvisioningModes(nextCtx.provisioningModes);
-            if (nextCtx.storagePolicy === 'optional') {
-                if (modes.allowPlain && modes.allowE2ee) {
-                    setProvisioningChoiceOpen(true);
-                    return;
-                }
-                if (modes.allowPlain) {
-                    finalizeAuth({ mode: 'plain' });
-                    return;
-                }
-                if (modes.allowE2ee) {
-                    finalizeAuth({ mode: 'e2ee' });
-                    return;
-                }
-
-                // This Home offers neither kind of Account.
+            const decision = resolveProvisioningDecision(nextCtx.storagePolicy, nextCtx.provisioningModes);
+            if (decision === 'choose') {
+                setProvisioningChoice('choose');
+            } else if (decision === 'unavailable') {
                 fireAndForget(TokenStorage.clearPendingExternalAuth(), { tag: 'OAuthProviderReturn.provisioningModesUnavailable' });
                 pendingAuthContextRef.current = null;
-                setUsernameHint(null);
                 setExternalFailure({
                     presentation: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }),
                     iconName: oauthProviderIconName(nextCtx.providerId, nextCtx.presentation),
                     restart: '/',
                 });
-                return;
+            } else {
+                finalizeAuth({ mode: decision });
             }
-            if (nextCtx.storagePolicy === 'plaintext_only') {
-                finalizeAuth({ mode: 'plain' });
-                return;
-            }
-            finalizeAuth({ mode: 'e2ee' });
             return;
         }
 
         finalizeAuth({ mode: nextCtx.secret ? 'e2ee' : 'plain' });
-    }, [busy, finalizeAuth, resolvedPending, router, usernameValue]);
+    }, [busy, directoryProvisioningRequired, finalizeAuth, resolvedPending, router, usernameValue]);
 
     const cancelUsername = React.useCallback(() => {
         fireAndForget((async () => {
@@ -874,18 +858,23 @@ function OAuthProviderReturnBody() {
         pendingAuthContextRef.current = null;
         setUsernameHint(null);
         setUsernameValue('');
-        setProvisioningChoiceOpen(false);
+        setProvisioningChoice(null);
         router.replace('/');
     }, [router]);
 
-    const chooseProvisioningMode = React.useCallback((mode: 'plain' | 'e2ee') => {
+    const chooseProvisioningMode = React.useCallback(async (mode: ProvisioningMode) => {
+        const directoryAttempt = accountDirectoryAttemptRef.current;
+        if (directoryAttempt?.pending) {
+            if (!directoryAttempt.controller.signal.aborted) setProvisioningChoice(mode);
+            return;
+        }
         const ctx = pendingAuthContextRef.current;
         if (!ctx) {
             router.replace('/');
-            return Promise.resolve();
+            return;
         }
         pendingAuthContextRef.current = { ...ctx, chosenMode: mode };
-        setProvisioningChoiceOpen(false);
+        setProvisioningChoice(null);
         return finalizeAuth({ mode });
     }, [finalizeAuth, router]);
 
@@ -1203,10 +1192,28 @@ function OAuthProviderReturnBody() {
                     }
 
                     const username = directoryUsername?.pendingKey === resolvedPending ? directoryUsername.value : undefined;
-                    if (pendingDirectoryAuth?.mode === 'keyed' && status === 'username_required' && username === undefined) {
+                    const acceptsUsername = pendingDirectoryAuth?.mode === 'keyed' || directoryProvisioningRequired;
+                    if (acceptsUsername && status === 'username_required' && username === undefined) {
                         if (disposed || controller.signal.aborted) return;
                         setUsernameHint(reasonFromParams === 'invalid_login' ? t('friends.username.invalid') : t('friends.username.taken'));
                         setUsernameValue(loginFromParams ?? '');
+                        return;
+                    }
+
+                    const provisioningMode = directoryProvisioningRequired
+                        ? chosenDirectoryProvisioningMode ?? resolveProvisioningDecision(resolvedStoragePolicy, resolvedProvisioningModes)
+                        : undefined;
+                    if (provisioningMode === 'choose') {
+                        if (!disposed && !controller.signal.aborted) setProvisioningChoice('choose');
+                        return;
+                    }
+                    if (provisioningMode === 'unavailable') {
+                        safeSetDirectoryJourney({
+                            kind: 'error',
+                            failure: { source: 'oauth_callback', code: 'service_unavailable' },
+                            ...providerPresentation,
+                            endpointUrl: directoryEndpoint ?? resolvedEndpointUrl ?? '',
+                        });
                         return;
                     }
 
@@ -1227,6 +1234,7 @@ function OAuthProviderReturnBody() {
                         mode: resolvedMode,
                         pending: pendingDirectoryAuth,
                         username,
+                        provisioningMode,
                         ...(directoryTermsAccepted ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
                         onCredentialCommitStarted: () => {
                             accountDirectoryCredentialCommitStartedRef.current = true;
@@ -1255,6 +1263,7 @@ function OAuthProviderReturnBody() {
 
                     if (
                         result.kind === 'failed' && result.code === 'keyed-authentication-required'
+                        && !directoryProvisioningRequired
                         && pendingDirectoryAuth?.mode === 'keyless'
                         && directoryEndpoint
                         && directoryIdentity
@@ -1307,7 +1316,7 @@ function OAuthProviderReturnBody() {
                         }
                     }
 
-                    if (pendingDirectoryAuth?.mode === 'keyed' && result.kind === 'failed'
+                    if (acceptsUsername && result.kind === 'failed'
                         && (result.code === 'username-required' || result.code === 'invalid-username' || result.code === 'username-taken')) {
                         setUsernameHint(mapFinalizeErrorToMessage(result.code));
                         return;
@@ -1723,33 +1732,18 @@ function OAuthProviderReturnBody() {
                     }
 
                     if (resolvedProvisioning === 'required') {
-                        const modes = resolveProvisioningModes(resolvedProvisioningModes);
-                        if (resolvedStoragePolicy === 'optional') {
-                            if (modes.allowPlain && modes.allowE2ee) {
-                                setProvisioningChoiceOpen(true);
-                                return;
-                            }
-                            if (modes.allowPlain) {
-                                finalizeAuth({ mode: 'plain' });
-                                return;
-                            }
-                            if (modes.allowE2ee) {
-                                finalizeAuth({ mode: 'e2ee' });
-                                return;
-                            }
-
+                        const decision = resolveProvisioningDecision(resolvedStoragePolicy, resolvedProvisioningModes);
+                        if (decision === 'choose') {
+                            setProvisioningChoice('choose');
+                        } else if (decision === 'unavailable') {
                             await TokenStorage.clearPendingExternalAuth({
                                 serverUrl: state.serverUrl, serverId: state.serverId, removeExact: state,
                             });
                             pendingAuthContextRef.current = null;
                             showInvalidSignIn(state.teamContinuation ? returnTo : '/');
-                            return;
+                        } else {
+                            finalizeAuth({ mode: decision });
                         }
-                        if (resolvedStoragePolicy === 'plaintext_only') {
-                            finalizeAuth({ mode: 'plain' });
-                            return;
-                        }
-                        finalizeAuth({ mode: 'e2ee' });
                         return;
                     }
 
@@ -1955,6 +1949,12 @@ function OAuthProviderReturnBody() {
         resolvedEndpointIdentity,
         resolvedCanonicalServerUrl,
         resolvedDirectoryReturn,
+        resolvedMode,
+        resolvedProvisioning,
+        resolvedProvisioningModes,
+        resolvedStoragePolicy,
+        directoryProvisioningRequired,
+        chosenDirectoryProvisioningMode,
         directoryTermsAccepted,
         directoryUsername,
         auth.login,
@@ -2177,7 +2177,7 @@ function OAuthProviderReturnBody() {
         </AuthRouteStepFrame>;
     }
 
-    if (visibleAccountDirectoryJourney) {
+    if (visibleAccountDirectoryJourney && !provisioningChoiceOpen) {
         if (visibleAccountDirectoryJourney.kind === 'browser_wait') {
             const { wait, returnTo } = visibleAccountDirectoryJourney;
             return <OAuthBrowserWaitStep wait={wait} onBack={async () => {
@@ -2277,7 +2277,7 @@ function OAuthProviderReturnBody() {
             progress={{ index: 1, count: 3 }}
             title={wizardTitle}
             subtitle={wizardSubtitle}
-            onBack={handleBack}
+            onBack={visibleAccountDirectoryJourney ? cancelAccountDirectoryJourney : handleBack}
         >
             {body}
         </AuthRouteStepFrame>

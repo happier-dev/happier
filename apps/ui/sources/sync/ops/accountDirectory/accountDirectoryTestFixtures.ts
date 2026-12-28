@@ -57,10 +57,11 @@ export function createDirectoryHttpFixture(options: Readonly<{
     sameServiceHome?: boolean;
     /** Match a real key login's retained E2EE custody without changing the Home Account mode. */
     directoryRecoverySecret?: Uint8Array;
+    freshDirectoryBinding?: Readonly<{ signingPublicKey: Uint8Array; contentPublicKey: Uint8Array }>;
 }> = {}) {
-    const directoryContentPublicKey = options.directoryRecoverySecret
+    const directoryContentPublicKey = options.freshDirectoryBinding?.contentPublicKey ?? (options.directoryRecoverySecret
         ? tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(options.directoryRecoverySecret)).publicKey
-        : null;
+        : null);
     const homeRecoverySecret = new Uint8Array(32).fill(7);
     const directoryToken = createAccountTokenForTests('account-directory');
     const endpoint = 'https://directory.test';
@@ -99,6 +100,7 @@ export function createDirectoryHttpFixture(options: Readonly<{
         ? 'e2ee'
         : options.sameServiceHome ? state.mode : state.me.encryptionMode;
     const directoryHomeWire = (entry: AccountDirectoryHomeEntryV1): WireAccountDirectoryHomeEntryV1 => {
+        if (options.freshDirectoryBinding) return { ...entry, label: null };
         if (!directoryContentPublicKey) return toAccountDirectoryHomeWire(entry);
         const dataKey = tweetnacl.randomBytes(32);
         return { ...entry, label: projectPrivateLabelForRecipientV1({
@@ -181,9 +183,14 @@ export function createDirectoryHttpFixture(options: Readonly<{
         }));
         if (path === '/v1/account/encryption/currentness') return json(state.mode === 'plain'
             ? createPlainAccountEncryptionCurrentnessFixture()
-            : AccountEncryptionCurrentnessResponseSchema.parse({ mode: state.mode, version: 1, signingKeyFingerprint: null,
-                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(homeRecoverySecret)).publicKey),
-                updatedAt: 0, recipientEnvelopeReadiness: { status: 'available' } }));
+            : AccountEncryptionCurrentnessResponseSchema.parse({ mode: state.mode, version: 1,
+                signingKeyFingerprint: options.freshDirectoryBinding
+                    ? computeAccountEncryptionMigrateKeyFingerprintV1(options.freshDirectoryBinding.signingPublicKey) : null,
+                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
+                    (options.sameServiceHome ? directoryContentPublicKey : null)
+                    ?? tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(homeRecoverySecret)).publicKey),
+                updatedAt: 0, recipientEnvelopeReadiness: options.freshDirectoryBinding
+                    ? { status: 'unavailable', reason: 'encryption_setup_required' } : { status: 'available' } }));
         if (path.includes('/finalize')) return state.exchangeStatus === 200
             ? json({ token: directoryToken }) : json({ error: state.exchangeError }, state.exchangeStatus);
         throw new Error(`Unexpected HTTP fixture request: ${requestEndpoint}${path}`);

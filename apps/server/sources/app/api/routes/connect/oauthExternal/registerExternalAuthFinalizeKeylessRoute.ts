@@ -67,6 +67,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 pending: z.string().check(z.minLength(1)),
                 proof: z.string().check(z.minLength(1)),
                 username: z.optional(z.string().check(z.minLength(1))),
+                provisionPlain: z.optional(z.literal(true)),
                 termsAcceptance: z.optional(HostedTermsAcceptanceSchema),
             }),
             response: {
@@ -407,11 +408,16 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 }
                 throw error;
             });
+        const provisionsDirectoryPlain = isAccountDirectory && request.body.provisionPlain === true;
         if (existingIdentity) {
+            if (provisionsDirectoryPlain) return reply.code(403).send({ error: "not-eligible" });
             return await finalizeExistingIdentity(existingIdentity);
         }
 
-        if (isAccountDirectory) {
+        const directoryPreparation = provisionsDirectoryPlain
+            ? await prepareSameServiceHomeEntry({ env: requestHomeEnv })
+            : null;
+        if (isAccountDirectory && directoryPreparation?.status !== "ready") {
             await db.repeatKey.deleteMany({ where: { key: pendingKey } });
             return reply.code(403).send({
                 error: "keyed-authentication-required",
@@ -519,6 +525,8 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                     usernamePolicyEnv: requestHomeEnv,
                     identityConnection,
                     verifiedMailbox: identityConnection.verifiedMailbox,
+                    directoryPreparation,
+                    requireSameServiceHomeEntry: provisionsDirectoryPlain,
                     ...(isTeamAdmission ? {
                         teamOAuthAdmission: {
                             env: requestHomeEnv,
@@ -546,7 +554,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                         : undefined;
                 if (parsedValue.securityBinding && !authenticationEvidence) throw new Error("invalid-pending");
                 const token = await auth.createTokenInTx(tx, account.id, undefined, { signIn: "new", signInMethod: providerId,
-                    kind: "account",
+                    kind: isAccountDirectory ? "account_directory" : "account",
                     authority: "present_user",
                     authenticationEvidence,
                 });
@@ -559,6 +567,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
                 return reply.code(403).send({ error: "not-eligible" });
             }
             if (error instanceof Error && error.message === PROVIDER_ALREADY_LINKED_ERROR) {
+                if (provisionsDirectoryPlain) return reply.code(403).send({ error: "not-eligible" });
                 const racedIdentity = await db.accountIdentity.findFirst({
                     where: { provider: providerId, providerUserId },
                     select: { accountId: true },

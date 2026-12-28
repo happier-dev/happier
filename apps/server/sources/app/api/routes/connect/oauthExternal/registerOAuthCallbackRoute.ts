@@ -757,33 +757,42 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, error: "invalid_profile" }));
                 }
 
+                const isSameServiceDirectorySignup = Boolean(accountDirectoryTarget && !isAlreadyLinked
+                    && effectiveHomeMethods?.status === "ready"
+                    && effectiveHomeMethods.signInService?.mode === "self");
+                const usesHomeProvisioning = isSameServiceDirectorySignup || (!accountDirectoryTarget && authMode === "keyless");
+                const encryptionEnv = readEncryptionFeatureEnv(requestHomeEnv);
+                const provisioningModes = !usesHomeProvisioning || isAlreadyLinked ? "" : await (async () => {
+                    const admission = isTeamAdmission ? pendingSecurityBinding.admission ?? undefined : undefined;
+                    // Finalization decides a Team admission with this same owner, so the choice offered here is one it accepts.
+                    const canProvision = async (mode: "keyed" | "keyless") => (isTeamAdmission
+                        ? await isEffectiveHomeAuthMethodActionEnabled({
+                            env: requestHomeEnv,
+                            methodId: providerId,
+                            actionId: "provision",
+                            mode,
+                            ...(admission ? { admission } : {}),
+                        })
+                        : isHomeActionEnabled("provision", mode))
+                        && (admission !== undefined || !shouldDenyPublicSignupProvisioningAction({
+                            env: requestHomeEnv,
+                            requestIp: request.ip,
+                            methodId: providerId,
+                            mode,
+                        }));
+                    const modes: string[] = [];
+                    if (authMode === "keyless" && resolveKeylessAccountsAvailability(requestHomeEnv).ok
+                        && encryptionEnv.storagePolicy !== "required_e2ee"
+                        && await canProvision("keyless")) modes.push("plain");
+                    if (encryptionEnv.storagePolicy !== "plaintext_only" && await canProvision("keyed")) modes.push("e2ee");
+                    return modes.join(",");
+                })();
+                const provisioningParams = {
+                    storagePolicy: encryptionEnv.storagePolicy,
+                    ...(isAlreadyLinked ? {} : { provisioning: "required", provisioningModes }),
+                };
+
                 if (authMode === "keyless") {
-                    const encryptionEnv = readEncryptionFeatureEnv(requestHomeEnv);
-                    const provisioningModes = isAlreadyLinked ? "" : await (async () => {
-                        const admission = isTeamAdmission ? pendingSecurityBinding.admission ?? undefined : undefined;
-                        // Finalization decides a Team admission with this same owner, so the choice offered here is one it accepts.
-                        const canProvision = async (mode: "keyed" | "keyless") => (isTeamAdmission
-                            ? await isEffectiveHomeAuthMethodActionEnabled({
-                                env: requestHomeEnv,
-                                methodId: providerId,
-                                actionId: "provision",
-                                mode,
-                                ...(admission ? { admission } : {}),
-                            })
-                            : isHomeActionEnabled("provision", mode))
-                            && (admission !== undefined || !shouldDenyPublicSignupProvisioningAction({
-                                env: requestHomeEnv,
-                                requestIp: request.ip,
-                                methodId: providerId,
-                                mode,
-                            }));
-                        const modes: string[] = [];
-                        if (resolveKeylessAccountsAvailability(requestHomeEnv).ok
-                            && encryptionEnv.storagePolicy !== "required_e2ee"
-                            && await canProvision("keyless")) modes.push("plain");
-                        if (encryptionEnv.storagePolicy !== "plaintext_only" && await canProvision("keyed")) modes.push("e2ee");
-                        return modes.join(",");
-                    })();
                     if (isTeamAdmission && !isAlreadyLinked && !provisioningModes) {
                         return reply.redirect(buildRedirectUrl(webAppUrl, {
                             ...redirectBaseParams,
@@ -835,11 +844,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                         },
                     });
 
-                    if (accountDirectoryTarget) {
-                        // Do not change authentication mode inside a live
-                        // continuation. An unlinked keyless Directory attempt
-                        // is completed once with the typed keyed-required
-                        // result; the client then starts a fresh keyed attempt.
+                    if (!usesHomeProvisioning) {
                         return reply.redirect(buildRedirectUrl(webAppUrl, {
                             ...redirectBaseParams,
                             pending: pendingKey,
@@ -848,8 +853,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
 
                     const redirectParams: Record<string, string> = {
                         ...redirectBaseParams,
-                        storagePolicy: encryptionEnv.storagePolicy,
-                        ...(isAlreadyLinked ? {} : { provisioning: "required", provisioningModes }),
+                        ...provisioningParams,
                     };
                     if (isAlreadyLinked && alreadyLinked?.accountId) {
                         const account = await db.account.findUnique({
@@ -931,17 +935,19 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     },
                 });
 
+                const keyedRedirectParams = isSameServiceDirectorySignup
+                    ? { ...redirectBaseParams, ...provisioningParams }
+                    : redirectBaseParams;
                 if (usernameRequired) {
                     return reply.redirect(buildRedirectUrl(webAppUrl, {
-                        ...redirectBaseParams,
+                        ...keyedRedirectParams,
                         status: "username_required",
                         reason: usernameReason ?? "invalid_login",
                         login,
                         pending: pendingKey,
                     }));
                 }
-
-                return reply.redirect(buildRedirectUrl(webAppUrl, { ...redirectBaseParams, pending: pendingKey }));
+                return reply.redirect(buildRedirectUrl(webAppUrl, { ...keyedRedirectParams, pending: pendingKey }));
             }
 
             const account = await db.account.findUnique({

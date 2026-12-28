@@ -1,3 +1,5 @@
+import { computeAccountEncryptionMigrateKeyFingerprintV1, signAccountContentKeyBindingV1 } from "@happier-dev/protocol";
+import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 import { signExternalOAuthFinalize } from "./testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -153,6 +155,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         globalThis.fetch = originalFetch;
         await db.repeatKey.deleteMany();
         await db.homeSettings.deleteMany();
+        await db.homeGovernancePolicy.deleteMany();
         await db.simpleCache.deleteMany({ where: { key: "server_identity_id" } }).catch(() => undefined);
         await db.accountIdentity.deleteMany();
         await deleteAccountFixtures();
@@ -398,6 +401,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         const redirect = new URL(callbackRes.headers.location!);
         expect(redirect.searchParams.get("purpose")).toBe("account_directory");
         expect(redirect.searchParams.get("credentialTarget")).toBe("account_directory");
+        expect(redirect.searchParams.has("provisioning")).toBe(false);
         expect(redirect.searchParams.get("endpointUrl")).toBe(SERVING_ENDPOINT_URL);
         expect(redirect.searchParams.get("endpointServerIdentityId")).toBe(serverIdentityId);
         const pendingKey = redirect.searchParams.get("pending");
@@ -563,8 +567,120 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         await app.close();
     });
 
-    it("keeps an unlinked Directory keyless continuation keyless and requests a fresh keyed sign-in", async () => {
-        applyDirectoryOAuthEnv(harness);
+    it.each([
+        { storagePolicy: "plaintext_only", modes: "plain", mode: "plain" },
+        { storagePolicy: "optional", modes: "plain,e2ee", mode: "plain" },
+        { storagePolicy: "optional", modes: "plain,e2ee", mode: "e2ee" },
+        { storagePolicy: "required_e2ee", modes: "e2ee", mode: "e2ee" },
+        { storagePolicy: "required_e2ee", modes: "e2ee", mode: "e2ee", attemptMode: "keyed" },
+        { storagePolicy: "optional", modes: "plain,e2ee", mode: "plain", changeRole: true },
+        { storagePolicy: "optional", modes: "plain,e2ee", mode: "e2ee", changeRole: true },
+    ])("adjudicates a new Directory sign-up ($storagePolicy, $mode, start: $attemptMode, role removed: $changeRole)", async ({
+        storagePolicy, modes, mode, attemptMode = "keyless", changeRole = false,
+    }) => {
+        const canonicalServerUrl = "https://api.happier.dev";
+        const serverIdentityId = "srv_directory_oauth_test";
+        applyDirectoryOAuthEnv(harness, {
+            HAPPIER_CANONICAL_SERVER_URL: canonicalServerUrl,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: storagePolicy,
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: "1",
+        });
+        stubGithubProviderNetwork({ id: 987, login: "new-account" });
+        const app = createTestApp();
+        connectRoutes(app);
+        accountRoutes(app);
+        await app.ready();
+
+        const signingKeyPair = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(29));
+        const params = await requestDirectoryParams(app, {
+            purpose: "account_directory", mode: attemptMode,
+            ...(attemptMode === "keyless" ? { proofHash: DIRECTORY_PROOF_HASH } : {
+                publicKey: privacyKit.encodeBase64(signingKeyPair.publicKey),
+            }),
+            endpointUrl: SERVING_ENDPOINT_URL, endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
+        });
+        expect(params.statusCode, params.body).toBe(200);
+        const callback = await runCallback(app, params.json().url);
+        expect(callback.statusCode).toBe(302);
+        const redirect = new URL(callback.headers.location!);
+        expect(Object.fromEntries(redirect.searchParams)).toMatchObject({
+            mode: attemptMode, purpose: "account_directory", credentialTarget: "account_directory",
+            endpointUrl: SERVING_ENDPOINT_URL, endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
+            storagePolicy, provisioning: "required", provisioningModes: modes,
+        });
+        expect(await db.account.count()).toBe(0);
+        const pending = redirect.searchParams.get("pending")!;
+        const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+        const contentPublicKeySig = signAccountContentKeyBindingV1({
+            accountSigningSecretKey: signingKeyPair.secretKey, contentPublicKey,
+        });
+        const finalize = async (acceptTerms: boolean) => await app.inject({
+            method: "POST",
+            url: `/v1/auth/external/github/${mode === "plain" ? "finalize-keyless" : "finalize"}`,
+            payload: {
+                pending,
+                ...(attemptMode === "keyless" ? { proof: DIRECTORY_PROOF } : {}),
+                ...(mode === "plain" ? { provisionPlain: true } : {
+                    ...await signExternalOAuthFinalize({ providerId: "github", pending, signingKeyPair, credentialKind: "account_directory" }),
+                    contentPublicKey: privacyKit.encodeBase64(contentPublicKey),
+                    contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig),
+                }),
+                ...(acceptTerms ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
+            },
+        });
+        const needsTerms = await finalize(false);
+        expect(needsTerms.statusCode, needsTerms.body).toBe(403);
+        expect(needsTerms.json()).toEqual({ error: "terms_acceptance_required" });
+        expect(await db.account.count()).toBe(0);
+
+        if (changeRole) {
+            await db.homeGovernancePolicy.create({
+                data: { id: "home", authenticationPolicy: { v: 1, signInService: { mode: "disabled" } } },
+            });
+            const refused = await finalize(true);
+            expect(refused.statusCode).toBe(403);
+            expect(refused.json()).toEqual({ error: "not-eligible" });
+            expect(await db.account.count()).toBe(0);
+            return;
+        }
+        const accepted = await finalize(true);
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        if (mode === "e2ee") expect(accepted.json()).toMatchObject({ accountCreated: true });
+        const verified = await auth.verifyToken(accepted.json().token);
+        expect(verified).toMatchObject({ authTokenKind: "account_directory", authority: "present_user" });
+        const account = await db.account.findUniqueOrThrow({ where: { id: verified!.userId } });
+        expect(account).toMatchObject({
+            encryptionMode: mode, acceptedTermsVersion: HAPPIER_CLOUD_TERMS_VERSION,
+            preferredHomeServerIdentityId: serverIdentityId,
+        });
+        if (mode === "e2ee") {
+            expect(new Uint8Array(account.contentPublicKey!)).toEqual(contentPublicKey);
+            expect(new Uint8Array(account.contentPublicKeySig!)).toEqual(contentPublicKeySig);
+            const homeToken = await auth.createToken(account.id, undefined, {
+                signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+            });
+            const currentness = await app.inject({
+                method: "GET", url: "/v1/account/encryption/currentness",
+                headers: { authorization: `Bearer ${homeToken}` },
+            });
+            expect(currentness.statusCode, currentness.body).toBe(200);
+            expect(currentness.json()).toMatchObject({
+                mode: "e2ee",
+                signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(signingKeyPair.publicKey),
+                contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(contentPublicKey),
+                recipientEnvelopeReadiness: { status: "unavailable", reason: "encryption_setup_required" },
+            });
+        } else {
+            expect(account.contentPublicKey).toBeNull();
+        }
+        expect(await db.accountIdentity.count({ where: { accountId: account.id, provider: "github" } })).toBe(1);
+    });
+
+    it.each(["self", "disabled"] as const)("preserves the unlinked Directory fallback with Home sign-in service %s", async (serviceMode) => {
+        applyDirectoryOAuthEnv(harness, {
+            HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: serviceMode,
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_AUTO_PROVISION: "1",
+        });
         stubGithubProviderNetwork({
             id: 987,
             login: "unlinked-directory-user",
@@ -591,6 +707,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
         expect(callbackRes.statusCode).toBe(302);
         const redirect = new URL(callbackRes.headers.location!);
         expect(redirect.searchParams.get("mode")).toBe("keyless");
+        expect(redirect.searchParams.get("provisioning")).toBe(serviceMode === "self" ? "required" : null);
         const pending = redirect.searchParams.get("pending");
         expect(pending).toMatch(/^oauth_pending_/);
 

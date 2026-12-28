@@ -432,6 +432,14 @@ They must never cause an E2EE Account or row to be reinterpreted as plain, creat
 attach replacement keys, try plaintext after decryption fails, or return
 empty/default content.
 
+When a Home also serves as its own Account Directory, a new App completing
+provider sign-up uses the Home's sign-up policy before creating the Account.
+If the policy offers both plain and E2EE Accounts, the App shows the same chooser
+as ordinary Home sign-up. If only one mode is allowed, it continues with that mode.
+Leaving the chooser creates no Account. Finalization uses the original provider
+return, applies hosted Terms where required, and writes the signed content public
+key binding at creation for E2EE. Existing provider links keep their stored mode.
+
 The development `GET /v1/account/encryption/currentness` response includes
 `recipientEnvelopeReadiness`, projected by the server's
 `deriveAccountRecipientEnvelopeReadinessFromRow` owner. It contains only

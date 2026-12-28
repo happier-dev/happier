@@ -380,6 +380,26 @@ describe('accountDirectoryAuthClient', () => {
         expect(JSON.parse(String(entryRequest?.init?.body))).toMatchObject({ purpose: 'account_service' });
     });
 
+    it.each(['self', 'disabled'] as const)('uses the advertised OAuth return for signup with Home sign-in service %s', async (mode) => {
+        serveAuthEntry({
+            v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null,
+            signInService: { v: 1, mode },
+            actions: [
+                { kind: 'authenticate', methodId: 'github', origin: 'home', action: 'login', mode: 'keyless', presentation: { displayName: 'Provider' } },
+                { kind: 'authenticate', methodId: 'github', origin: 'home', action: 'provision', mode: 'keyed', presentation: { displayName: 'Provider' } },
+                { kind: 'authenticate', methodId: 'github', origin: 'home', action: 'provision', mode: 'keyless', presentation: { displayName: 'Provider' } },
+            ],
+        });
+        const discovered = await accountDirectoryAuthClient.discoverAuthenticationMethods({
+            endpointUrl: 'https://accounts.example.test',
+        });
+        if (discovered.kind !== 'supported_account_service') throw new Error('Expected the account service');
+        expect(discovered.authenticationActions.filter(({ action }) => action.id === 'provision').map(({ execution }) => execution))
+            .toEqual((mode === 'self' ? ['keyless'] : ['keyed', 'keyless']).map(executionMode => (
+                { kind: 'oauth', providerId: 'github', mode: executionMode }
+            )));
+    });
+
     it('offers email and password sign-in and creation on an account service, never attaching it to an existing Account', async () => {
         serveAuthEntry({
             v: 1,

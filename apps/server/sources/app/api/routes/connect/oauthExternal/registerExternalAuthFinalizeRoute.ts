@@ -193,12 +193,9 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             isAccountDirectory
             && (parsedValue as { authMode?: unknown }).authMode
                 === "keyed";
-        if (isAccountDirectory && !isKeyedAccountDirectory) {
-            await deleteOAuthPendingBestEffort(pendingKey);
-            return reply.code(400).send({ error: "invalid-pending" });
-        }
+        const provisionsDirectoryE2ee = isAccountDirectory && !isKeyedAccountDirectory;
         if (
-            isKeyedAccountDirectory
+            isAccountDirectory
             && !await isCurrentAccountDirectoryOAuthTarget(parsedValue, requestHomeEnv)
         ) {
             await deleteOAuthPendingBestEffort(pendingKey);
@@ -354,6 +351,12 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             && sameServiceBootstrapPreparation.reason === "server_identity_mismatch"
         ) {
             throw new Error("Same-service Home descriptor identity mismatch");
+        }
+
+        if (provisionsDirectoryE2ee && (
+            sameServiceBootstrapPreparation?.status !== "ready" || !contentKeyBinding || existingAccount || alreadyLinked
+        )) {
+            return reply.code(403).send({ error: "not-eligible" });
         }
 
         if (isAccountDirectory && alreadyLinked) {
@@ -703,6 +706,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
                         identityConnection: preparedIdentityConnection,
                         verifiedMailbox: preparedIdentityConnection.verifiedMailbox,
                         directoryPreparation: sameServiceBootstrapPreparation,
+                        requireSameServiceHomeEntry: provisionsDirectoryE2ee,
                         ...(isTeamAdmission ? {
                             teamOAuthAdmission: {
                                 env: requestHomeEnv,

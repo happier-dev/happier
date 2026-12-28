@@ -58,6 +58,8 @@ export interface PreparedFreshAccount {
     verifiedMailbox?: NormalizedVerifiedEmail;
     /** Only deliberate Directory-purpose authentication supplies this effect. */
     directoryPreparation?: SameServiceHomeEntryPreparation | null;
+    /** Directory sign-up through a Home requires that Home to be admitted in the same transaction. */
+    requireSameServiceHomeEntry?: boolean;
     /** Qualified invitation audience; the caller still consumes the invitation in this transaction. */
     teamInvitationTeamId?: string;
     teamOAuthAdmission?: Readonly<{
@@ -176,11 +178,13 @@ export async function provisionFreshAccountInTx(tx: Tx, prepared: PreparedFreshA
             }
         }
     }
-    if (prepared.directoryPreparation) {
-        await ensureSameServiceHomeEntryInTx(tx, {
+    const homeEntry = prepared.directoryPreparation
+        ? await ensureSameServiceHomeEntryInTx(tx, {
             accountId: account.id,
             preparation: prepared.directoryPreparation,
-        });
+        }) : null;
+    if (prepared.requireSameServiceHomeEntry && homeEntry?.status !== "ensured") {
+        abortFreshAccountProvision("not-eligible");
     }
     // Prepared identity presentation can also fill name/avatar/username. Return
     // the admitted row rather than the insertion's stale pre-connection value.

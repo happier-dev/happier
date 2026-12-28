@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
@@ -7,7 +8,7 @@ import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks }
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
-import { encodeBase64 } from '@/encryption/base64';
+import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { adoptHomeProfile, getActiveServerId, setActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -25,6 +26,7 @@ import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { getTempData, storeTempData } from '@/utils/sessions/tempDataStore';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
 import { buildNewSessionDraftContinueRoute } from '@/components/sessions/drafts/newSessionDraftNavigation';
 
 installTokenStorageWebPlatformMocks();
@@ -280,6 +282,119 @@ it.each(['enrolled_home', 'welcome_home', 'encryption_setup'] as const)(
         expect(fixture.state.calls.filter(({ path }) => path === '/v1/account-directory/homes')).toHaveLength(1);
     },
 );
+
+it.each([
+    { mode: 'plain', allowedModes: 'plain,e2ee', storagePolicy: 'optional', attemptMode: 'keyless' },
+    { mode: 'e2ee', allowedModes: 'plain,e2ee', storagePolicy: 'optional', attemptMode: 'keyless' },
+    { mode: 'cancel', allowedModes: 'plain,e2ee', storagePolicy: 'optional', attemptMode: 'keyless' },
+    { mode: 'e2ee', allowedModes: 'e2ee', storagePolicy: 'required_e2ee', attemptMode: 'keyed' },
+] as const)('handles same-service signup as $mode from $attemptMode with $storagePolicy', async ({ mode, allowedModes, storagePolicy, attemptMode }) => {
+    restoreBrowser = (await installBrowserRuntimeForTests({ url: 'https://app.happier.dev/' })).restore;
+    let fixture = createDirectoryHttpFixture({ sameServiceHome: true });
+    const { endpointUrl, serverIdentityId, canonicalServerUrl } = fixture.service;
+    const target = { endpoint: endpointUrl, serverIdentityId };
+    const intent = { kind: 'enroll', homeServerIdentityId: serverIdentityId } as const;
+    const returnTo = '/homes/sign-in';
+    const accountEntryReturnTo = '/setup/wizard';
+    expect(await TokenStorage.setPendingAccountDirectoryAuth({
+        ...target, canonicalServerUrl, provider: 'github', mode: attemptMode,
+        ...(attemptMode === 'keyless' ? { proof: 'test-proof' } : { secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') }),
+        purpose: 'account_directory', credentialTarget: 'account_directory',
+        entryIntent: intent, returnTo, accountEntryReturnTo,
+        createdAt: Date.now(), expiresAt: Date.now() + 60_000,
+    })).toBe(true);
+    boundary.entryParams = {
+        provider: 'github', flow: 'auth', mode: attemptMode, pending: 'provider-handle',
+        purpose: 'account_directory', credentialTarget: 'account_directory', endpointUrl,
+        endpointServerIdentityId: serverIdentityId, canonicalServerUrl,
+        storagePolicy, provisioning: 'required', provisioningModes: allowedModes,
+    };
+    const finalized = vi.fn();
+    let contentPublicKey: string | undefined;
+    let signingPublicKey: string | undefined;
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/challenge') {
+            return Response.json({
+                challengeId: 'oauth-proof', nonce: 'cHJvb2Y', issuedAt: new Date().toISOString(),
+                expiresAt: new Date(Date.now() + 60_000).toISOString(),
+                audience: { origin: canonicalServerUrl, serverIdentityId },
+            });
+        }
+        if (path === '/v1/auth') {
+            const body = JSON.parse(String(init?.body));
+            if (body.proofSuite === 'ml-dsa-65') return Response.json({ error: 'Invalid signature' }, { status: 401 });
+            expect(body).toMatchObject({ publicKey: signingPublicKey, contentPublicKey, expectedAccountId: fixture.state.me.accountId });
+            return Response.json({ success: true, token: fixture.token });
+        }
+        if (path.startsWith('/v1/auth/external/github/finalize')) {
+            const body = JSON.parse(String(init?.body));
+            finalized(path, body);
+            expect(body.pending).toBe('provider-handle');
+            if (attemptMode === 'keyless') expect(body.proof).toBe('test-proof');
+            if (path.endsWith('/finalize-keyless') && body.provisionPlain !== true) {
+                return Response.json({ error: 'keyed-authentication-required' }, { status: 403 });
+            }
+            if (!body.termsAcceptance) {
+                return Response.json({ error: 'terms_acceptance_required' }, { status: 403 });
+            }
+            expect(body.termsAcceptance).toEqual({ version: HAPPIER_CLOUD_TERMS_VERSION });
+            expect(path).toBe(mode === 'plain' ? '/v1/auth/external/github/finalize-keyless' : '/v1/auth/external/github/finalize');
+            if (mode === 'e2ee') {
+                expect(body).toMatchObject({ contentPublicKey: expect.any(String), contentPublicKeySig: expect.any(String) });
+                signingPublicKey = body.publicKey;
+                contentPublicKey = body.contentPublicKey;
+                fixture = createDirectoryHttpFixture({
+                    sameServiceHome: true, freshDirectoryBinding: {
+                        signingPublicKey: decodeBase64(body.publicKey), contentPublicKey: decodeBase64(body.contentPublicKey),
+                    },
+                });
+                fixture.state.mode = 'e2ee';
+            }
+            fixture.state.approval = 'approved';
+            return Response.json({ success: true, token: fixture.directoryToken, ...(mode === 'e2ee' ? { accountCreated: true } : {}) });
+        }
+        if (path === '/v1/auth/ping') return Response.json({});
+        if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+        if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+        return fixture.request(endpoint, path, init);
+    });
+
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthProviderReturn /></AuthProvider>);
+    if (storagePolicy === 'optional') {
+        await vi.waitFor(() => {
+            expect(screen?.findByTestId('oauth-provisioning-choice-plain')).toBeTruthy();
+            expect(screen?.findByTestId('oauth-provisioning-choice-e2ee')).toBeTruthy();
+        });
+        expect(finalized).not.toHaveBeenCalled();
+    }
+    if (mode === 'cancel') {
+        await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
+        await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(accountEntryReturnTo));
+        expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
+        expect(finalized).not.toHaveBeenCalled();
+        return;
+    }
+    if (storagePolicy === 'optional') await screen.pressByTestIdAsync(`oauth-provisioning-choice-${mode}`);
+    await vi.waitFor(() => expect(screen?.findByTestId('oauth-account-directory-terms')).toBeTruthy());
+    if (storagePolicy === 'required_e2ee') expect(screen.findByTestId('oauth-provisioning-choice-e2ee')).toBeFalsy();
+    await screen.pressByTestIdAsync('oauth-account-directory-terms-accept');
+    await screen.pressByTestIdAsync('oauth-account-directory-terms-continue');
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(expect.objectContaining({
+        pathname: returnTo, params: expect.objectContaining({ accountServiceReturn: '1' }),
+    })));
+    const destination = vi.mocked(router.replace).mock.calls.at(-1)?.[0];
+    if (!destination || typeof destination === 'string' || !destination.params) throw new Error('Expected the provider return destination');
+    await screen.unmount();
+    boundary.entryParams = destination.params as Record<string, string>;
+    expect(JSON.parse(boundary.entryParams.accountIntent)).toEqual(intent);
+    vi.mocked(router.replace).mockClear();
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><HomesSignInRoute /></AuthProvider>);
+    await vi.waitFor(() => expect(screen?.findByTestId('account-service-continuation-home_enrolled-action'),
+        screen?.getTextContent()).toBeTruthy());
+    await screen.pressByTestIdAsync('account-service-continuation-home_enrolled-action');
+    await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(accountEntryReturnTo));
+    expect(getServerProfileById(getActiveServerId())?.serverIdentityId).toBe(serverIdentityId);
+});
 
 async function mountTeamEntry() {
     const fixture = createDirectoryHttpFixture();

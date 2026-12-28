@@ -23,6 +23,7 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
 import { finalizeKeyedExternalOAuth } from '@/auth/flows/finalizeKeyedExternalOAuth';
+import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import { canonicalizeKeyChallengeV2AudienceOrigin } from '@happier-dev/protocol/auth/keyChallenge';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { createAccountServiceReturn } from './accountDirectoryNavigation';
@@ -114,6 +115,7 @@ export type AccountDirectoryOAuthExchangeInput = Readonly<{
     mode: string | null;
     pending: PendingAccountDirectoryAuth | null;
     username?: string;
+    provisioningMode?: 'plain' | 'e2ee';
     termsAcceptance?: { version: typeof HAPPIER_CLOUD_TERMS_VERSION };
     /** Non-secret presentation boundary: cancellation is no longer clean once credential persistence starts. */
     onCredentialCommitStarted?: () => void;
@@ -180,7 +182,14 @@ export type AccountServiceEmailPasswordExecution = Readonly<{
 function selectAccountServiceAuthenticationActions(
     actions: readonly HomeAuthenticationAction[],
     snapshot: ServerFeaturesSnapshot & { status: 'ready' },
+    sameServiceHome = false,
 ): readonly AccountDirectoryAuthenticationAction[] {
+    // When the Home advertises both signup actions, the keyless return can
+    // finish either one after the callback applies the Home policy.
+    const providersWithKeylessSignup = new Set(sameServiceHome ? actions.flatMap(({ action, execution }) => (
+        action.id === 'provision' && execution.kind === 'oauth' && execution.mode === 'keyless'
+            ? [execution.providerId] : []
+    )) : []);
     return actions.flatMap(({ method, action, execution }): AccountDirectoryAuthenticationAction[] => {
         if (execution.kind === 'generated_key' || execution.kind === 'key_entry') {
             return snapshot.features.capabilities.auth.keyChallenge.v2 === true
@@ -192,6 +201,7 @@ function selectAccountServiceAuthenticationActions(
             return [{ method, action, execution: { ...execution, action: execution.action } }];
         }
         if (execution.kind !== 'oauth') return [];
+        if (action.id === 'provision' && execution.mode === 'keyed' && providersWithKeylessSignup.has(execution.providerId)) return [];
         return [{ method, action, execution }];
     });
 }
@@ -332,7 +342,9 @@ function buildSupportedDiscoveryFromAuthEntry(
     );
     if (!serverIdentityId || !canonicalServerUrl) return null;
     const projected = projectAuthEntryMethodCapabilities(projection);
-    const authenticationActions = selectAccountServiceAuthenticationActions(projected.authenticationActions, snapshot);
+    const authenticationActions = selectAccountServiceAuthenticationActions(
+        projected.authenticationActions, snapshot, projection.signInService?.mode === 'self',
+    );
     const oauthProviderIds = [...new Set(authenticationActions.flatMap(({ execution }) => (
         execution.kind === 'oauth' ? [execution.providerId] : []
     )))];
@@ -820,34 +832,45 @@ export const accountDirectoryAuthClient = {
                 ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                 ...(transport.certificateEndpoint ? { certificateEndpoint: transport.certificateEndpoint } : {}),
             });
+            const finalizePending = {
+                pending: input.pendingKey,
+                ...(pending.proof ? { proof: pending.proof } : {}),
+                ...(input.username ? { username: input.username } : {}),
+                ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}),
+            };
+            const provisionsE2ee = input.provisioningMode === 'e2ee';
+            const generatesSignupKey = pending.mode === 'keyless' && provisionsE2ee;
+            if (pending.mode === 'keyless' && !pending.proof) return failed('invalid-pending');
             let response: Response;
-            if (pending.mode === 'keyless') {
-                if (!pending.proof) return failed('invalid-pending');
+            let issuedSecret = pending.secret;
+            if (pending.mode === 'keyless' && !generatesSignupKey) {
                 response = await request(
                     `/v1/auth/external/${encodeURIComponent(input.providerId)}/finalize-keyless`,
                     { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ pending: input.pendingKey, proof: pending.proof,
-                            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) }), signal: input.signal },
+                        body: JSON.stringify({ ...finalizePending,
+                            ...(input.provisioningMode === 'plain' ? { provisionPlain: true } : {}) }), signal: input.signal },
                     { includeAuth: false, retry: 'none' },
                 );
             } else {
                 const origin = canonicalizeKeyChallengeV2AudienceOrigin(canonicalServerUrl);
-                if (!origin || !pending.secret) return failed('invalid-pending');
-                const secret = decodeBase64(pending.secret, 'base64url');
+                if (!origin) return failed('invalid-pending');
+                const secret = generatesSignupKey ? await getRandomBytesAsync(32)
+                    : pending.secret ? decodeBase64(pending.secret, 'base64url') : null;
+                if (!secret) return failed('invalid-pending');
                 try {
                     if (secret.length !== 32) return failed('invalid-pending');
-                    // Directory OAuth start creates an attempt-local key. Existing enrolled
-                    // Accounts use the Directory recovery-key sign-in with their actual key.
                     response = await finalizeKeyedExternalOAuth({
                         providerId: input.providerId,
-                        pending: { pending: input.pendingKey, ...(pending.proof ? { proof: pending.proof } : {}),
-                            ...(input.username ? { username: input.username } : {}),
-                            ...(input.termsAcceptance ? { termsAcceptance: input.termsAcceptance } : {}) },
+                        pending: {
+                            ...finalizePending,
+                            ...(provisionsE2ee ? await buildContentKeyBinding(secret) : {}),
+                        },
                         secret,
                         expectedAudience: { origin, serverIdentityId: pending.serverIdentityId },
                         credentialKind: 'account_directory', bootstrapping: true,
                         request, ownsCustody, signal: input.signal,
                     });
+                    if (generatesSignupKey && response.ok) issuedSecret = encodeBase64(secret, 'base64url');
                 } finally {
                     secret.fill(0);
                 }
@@ -866,8 +889,8 @@ export const accountDirectoryAuthClient = {
                 return failed('invalid-response');
             }
             const token = body.token.trim();
-            const createdAccountSecret = pending.mode === 'keyed' && 'accountCreated' in body && body.accountCreated === true
-                ? pending.secret
+            const createdAccountSecret = 'accountCreated' in body && body.accountCreated === true
+                ? issuedSecret
                 : undefined;
             input.signal?.throwIfAborted();
             input.onCredentialCommitStarted?.();
