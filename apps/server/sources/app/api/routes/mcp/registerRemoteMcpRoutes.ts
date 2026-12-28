@@ -26,7 +26,7 @@ import {
     listActionSpecMcpToolBindings,
     resolveActionExecutionPlacementForInput,
 } from "@happier-dev/protocol/actions/actionSpecs";
-import { isHomeDomainActionIdV1, isHomeDomainActionInputV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
+import { canMachineRunHomeActionV1, isHomeDomainActionIdV1, isHomeDomainActionInputV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
@@ -395,6 +395,8 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     machineId?: string;
     projectTarget?: WorkflowProjectTargetV1;
     generic?: true;
+    /** Already read by the first admission of this call. */
+    accountState?: HeadlessActionAccountState;
     dispatch: ExternalActionDaemonDispatcher | undefined;
     signal: AbortSignal;
 }>) {
@@ -448,7 +450,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     // The Home doesn't list computers itself. One of those given to a limited connection answers for all of them.
     const listsGivenMachines = actionId === MACHINE_LIST_ACTION_ID_V1 && grantedMachineIds !== undefined;
     let ownMachineId: string | undefined;
-    let accountState: HeadlessActionAccountState | null | undefined;
+    let accountState: HeadlessActionAccountState | null | undefined = params.accountState;
     if (accountPlaced && !homeDomain && !workflowRunCancel && !inputTarget && accountRead?.content !== "clear"
         && (consented || listsGivenMachines || (machineSelectable && grantedMachineIds?.length === 1))) {
         // A connection that was given no computer has none to answer for it.
@@ -502,9 +504,9 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         if (admission.errorCode === "approval_required") {
             if (admission.encryptionMode !== "plain") {
                 // Home answers this Action itself but can't ask about it. The person's own Machine can.
-                const askingMachineId = consented && homeDomain && machineSelectable && target === undefined
+                const askingMachineId = consented && homeDomain && canMachineRunHomeActionV1(spec) && target === undefined
                     ? await findOwnMachineId() : null;
-                if (askingMachineId) return await executeRemoteMcpToolCall({ ...params, machineId: askingMachineId });
+                if (askingMachineId) return await executeRemoteMcpToolCall({ ...params, machineId: askingMachineId, accountState: admission.accountState });
                 return formatMcpToolError("e2ee_machine_required", {
                     ...OWN_CONFIRMATION_REQUIRED,
                     ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),

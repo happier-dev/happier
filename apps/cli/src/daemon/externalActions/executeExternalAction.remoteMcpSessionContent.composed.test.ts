@@ -1122,6 +1122,25 @@ it('lists the documents for a remote assistant that was given List artifacts by 
   });
 }, 90_000);
 
+it('changes Follow defaults and Session tags for a remote assistant on the first call, and still asks where the person wants it', async () => {
+  await withRemoteAssistantHome(async ({ accountId, token, sessionId, connect, requireApproval }) => {
+    const call = await connect(token, true);
+    const defaults = { assigned: true, direct: true, team: false, group: false };
+    const saved = await call('follow.preferences.set', defaults, {});
+    expect.soft(JSON.parse(saved).result.isError, saved).toBeFalsy();
+    const tagged = await call('session.tags.set', { sessionIds: [sessionId], tagIds: [] }, {});
+    expect.soft(JSON.parse(tagged).result.isError, tagged).toBeFalsy();
+    expect.soft(await call('follow.preferences.get', {}, {})).toContain('\\"team\\":false');
+    await requireApproval('follow.preferences.set');
+    const before = await readApprovals(accountId);
+    const held = await call('follow.preferences.set', { ...defaults, direct: false }, {});
+    const asked = (await readApprovals(accountId)).filter(id => !before.includes(id));
+    expect(asked).toHaveLength(1);
+    expect(held).toContain(asked[0]);
+    expect(await call('follow.preferences.get', {}, {})).toContain('\\"direct\\":true');
+  });
+}, 90_000);
+
 it('gives a limited remote assistant none of the lists that answer for the whole Account', async () => {
   await withRemoteAssistantHome(async ({ token, machineId, artifactId, connect, saveWorkflow, seedSavedSecret }) => {
     const [automationId, { resourceId: secretId }] = [await saveWorkflow(), await seedSavedSecret()];

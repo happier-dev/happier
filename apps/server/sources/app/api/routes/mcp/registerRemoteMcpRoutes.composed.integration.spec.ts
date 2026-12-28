@@ -1268,19 +1268,30 @@ describe("registerRemoteMcpRoutes (integration)", () => {
             expect(received.at(-1)).toMatchObject({ actionId: "follow.set", executionAuthorization: { binding: {
                 accountId, custodianAccountId: accountId, machineId: machine.id, homeMcp: true,
             } } });
+            // So do Follow defaults and a Session's tags, on the first call.
+            const defaults = (bearer: string) => call(bearer, false, { actionId: "follow.preferences.set",
+                input: { assigned: true, direct: true, team: false, group: false } });
+            const tag = (bearer: string) => call(bearer, false, { actionId: "session.tags.set", input: { sessionIds: [followed.id], tagIds: [] } });
+            for (const change of [defaults, tag]) expect.soft(await change(consented)).toEqual({ isError: undefined, payload: { admittedTargetConfirmed: true } });
+            // The computer can't carry this one to Home, so it isn't sent there.
+            expect.soft(await call(consented, false, { actionId: "account.machineDriveReach.set", input: { rule: null } }))
+                .toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            expect.soft(received.slice(10).map(({ actionId: sent }) => sent)).toEqual(["follow.preferences.set", "session.tags.set"]);
             // A connection limited to another Machine doesn't reach Home either.
             expect.soft(await follow(elsewhere)).toMatchObject({ isError: true, payload: { errorCode: "credential_scope_denied" } });
             for (const bearer of [guestConsented, await oauthToken(accountId)]) {
                 expect.soft(await follow(bearer)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             }
-            expect(received).toHaveLength(10);
+            expect(received).toHaveLength(12);
             daemon.disconnect();
             await disconnected;
             await db.machine.update({ where: { id: machine.id }, data: { active: false } });
             expect(await call(token)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
             expect(await listArtifacts(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(await follow(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
-            expect(received).toHaveLength(10);
+            for (const change of [follow, defaults, tag]) {
+                expect(await change(consented)).toMatchObject({ isError: true, payload: { errorCode: "e2ee_machine_required" } });
+            }
+            expect(received).toHaveLength(12);
         } finally {
             daemon?.disconnect();
             await new Promise<void>(resolve => io.close(() => resolve()));

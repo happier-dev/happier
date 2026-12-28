@@ -83,6 +83,7 @@ export async function admitHeadlessAction(input: Readonly<{
             context,
             encryptionMode: encryption.mode,
             approval,
+            accountState: account,
         } as const;
     }
 

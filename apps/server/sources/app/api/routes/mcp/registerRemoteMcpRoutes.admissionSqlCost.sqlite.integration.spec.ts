@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { createHash, randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { API_TOKEN_FULL_GRANT_V1 } from "@happier-dev/protocol";
@@ -264,6 +264,26 @@ describe("Remote MCP & headless admission SQL cost contracts (SQLite integration
         } finally {
             await app.close();
         }
+    });
+
+    it("reads the Account once when a person's own Machine takes a change Home can't ask about", async () => {
+        const dispatch = vi.fn<ExternalActionDaemonDispatcher>(async (request) => ({ kind: "response", prepared: prepareExternalActionResponseEnvelopeV1({
+            v: 1, actionId: request.actionId, requestId: request.envelope.requestId, execution: { ok: true, result: {} } }) }));
+        const app = createMcpTestApp(dispatch);
+        try {
+            const { accountId } = await createRotatedE2eeAccount({ seed: 72 });
+            await db.account.update({ where: { id: accountId }, data: { settings: "opaque-e2ee-settings" } });
+            await db.machine.create({ data: { id: randomUUID(), accountId, installationId: randomUUID(), metadata: "opaque", active: true,
+                operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+            const token = await mintOAuthToken(app, accountId, API_TOKEN_FULL_GRANT_V1, "via_home");
+            const { result, statements } = await captureSql(() => app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp",
+                headers: { authorization: `Bearer ${token}` }, payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "action_execute",
+                    arguments: { actionId: "follow.preferences.set", input: { assigned: true, direct: true, team: false, group: false } } } } })));
+            expect.soft(result.json().result.isError, result.body).toBeUndefined();
+            expect.soft(dispatch).toHaveBeenCalledOnce();
+            expect.soft(statements.filter(sql => sql.includes("encryptedSettings"))).toHaveLength(1);
+        } finally { await app.close(); }
     });
 
     it("guards Account.settings behind plain-only SQL CASE in admitHeadlessAction while preserving Plain policy enforcement", async () => {

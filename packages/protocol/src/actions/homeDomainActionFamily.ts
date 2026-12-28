@@ -185,6 +185,19 @@ export function isHomeDomainActionInputV1(id: string, input: unknown): boolean {
   return mute.success && mute.data.receiver.kind === 'account';
 }
 
+/** Home takes these only from a person's own App, or a Machine's Action host has no route for them. */
+const HOME_ACTION_IDS_WITHOUT_MACHINE_V1: ReadonlySet<string> = new Set([
+  MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
+  ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
+  'home.mtls.test',
+  ...ACTION_ID_FAMILIES_V1.collection_space_membership,
+]);
+
+/** Whether a person's Machine can carry this Home Action to Home for a remote caller. */
+export function canMachineRunHomeActionV1(spec: Readonly<{ id: string; surfaces: Readonly<{ api: boolean }> }>): boolean {
+  return spec.surfaces.api && !HOME_ACTION_IDS_WITHOUT_MACHINE_V1.has(spec.id);
+}
+
 /** Home-domain writes whose input carries no E2EE content. */
 const HOME_CLEAR_INPUT_WRITE_ACTION_IDS_V1: ReadonlySet<string> = new Set([
   SESSION_RETENTION_LEAVING_KEEP_ACTION_ID_V1,
