@@ -336,7 +336,7 @@ const { DestinationInstanceHost } =
   await import('@/components/appShell/workspace/DestinationInstanceHost');
 const { resetMcpServerCatalogEngineForTests, refreshMcpServerCatalog } =
   await import('@/sync/engine/settings/mcpServerCatalogEngine');
-const { resetMcpServerCatalogSnapshotsForTests } =
+const { getMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } =
   await import('@/sync/store/settings/mcpServerCatalogSnapshot');
 const { resetSavedSecretCatalogEngineForTests } =
   await import('@/sync/engine/settings/savedSecretCatalogEngine');
@@ -3544,6 +3544,47 @@ describe('McpServerEditorScreen', () => {
     await leaveConfig(screen, 'mcp.server.editor.command');
     expect(rowMutationRequests).toHaveLength(0);
     expect(navigationPreventRemove.enabled).toBe(false);
+  });
+
+  it.each(['blur', 'leave-page Save', 'revert and edit a header'] as const)('preserves or replaces a templated address via %s', async (save) => {
+    const remote = {
+      url: 'https://old.example.test/mcp',
+      urlTemplate: { t: 'template' as const, template: 'https://{region}.example.test/mcp', vars: { region: { t: 'literal' as const, v: 'old' } } },
+      headers: { 'X-Region': { t: 'literal' as const, v: 'eu' } },
+      auth: { kind: 'oauth' as const },
+    };
+    const catalog = McpServersSettingsV1Schema.parse(liveMcpSettings);
+    const { stdio: _stdio, ...server } = catalog.servers[0]!;
+    liveMcpSettings = { ...catalog, servers: [{ ...server, transport: 'http', remote }] };
+    unsavedChangesDecision = 'save';
+    const screen = await renderEditorScreen();
+
+    await typeConfig(screen, 'mcp.server.editor.url', 'https://new.example.test/mcp');
+    if (save === 'revert and edit a header') {
+      await typeConfig(screen, 'mcp.server.editor.url', remote.url);
+      await leaveConfig(screen, 'mcp.server.editor.url');
+      expect(rowMutationRequests).toHaveLength(0);
+      expect(navigationPreventRemove.enabled).toBe(false);
+      const header = 'mcp.server.headers.row.0.value';
+      await typeConfig(screen, header, 'updated-region');
+      await leaveConfig(screen, header);
+      await vi.waitFor(() => expect(catalogRevision).toBe(4));
+      expect(McpServersSettingsV1Schema.parse(liveMcpSettings).servers[0]?.remote)
+        .toEqual({ ...remote, headers: { 'X-Region': { t: 'literal', v: 'updated-region' } } });
+      return;
+    }
+    if (save === 'blur') {
+      await leaveConfig(screen, 'mcp.server.editor.url');
+    } else {
+      await act(async () => {
+        navigationPreventRemove.callback?.({ data: { action: { type: 'GO_BACK' } } });
+        await flushHookEffects({ cycles: 1, turns: 3 });
+      });
+    }
+    await vi.waitFor(() => expect(catalogRevision).toBe(4));
+    await act(async () => { await refreshMcpServerCatalog(accountScope!); });
+    const saved = getMcpServerCatalogSnapshot(accountScope!).value?.servers[0]?.remote;
+    expect(saved).toEqual({ url: 'https://new.example.test/mcp', headers: remote.headers, auth: remote.auth });
   });
 
   it('names the missing page when another browser deletes the last server', async () => {

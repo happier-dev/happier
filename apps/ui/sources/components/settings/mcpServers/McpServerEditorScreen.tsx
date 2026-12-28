@@ -6,6 +6,8 @@ import {
     type McpServerCatalogEntryV1,
 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
+import { applyMcpServerConfigOverrideV1 } from '@happier-dev/protocol/mcp/servers/resolveMcpServerConfigForContextV1';
+
 import { McpServerDetailPage } from '@/components/settings/mcpServers/detail/McpServerDetailPage';
 import type { McpConfigurationSaveState } from '@/components/settings/mcpServers/McpServerConfigurationSection';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
@@ -109,9 +111,16 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
     const liveDraftRef = React.useRef({ server: draftServer });
     liveDraftRef.current = { server: draftServer };
     const changeDraftServer = React.useCallback((updater: (current: McpServerCatalogEntryV1) => McpServerCatalogEntryV1) => {
-        const next = updater(liveDraftRef.current.server);
-        liveDraftRef.current = { server: next };
+        const current = liveDraftRef.current.server;
         const base = draftBaseRef.current?.server;
+        let next = updater(current);
+        const remote = next.remote;
+        if (remote && remote.url !== current.remote?.url && base?.remote?.urlTemplate) {
+            next = remote.url.trim() === base.remote.url
+                ? { ...next, remote: { ...remote, urlTemplate: base.remote.urlTemplate } }
+                : applyMcpServerConfigOverrideV1(next, { remote: { url: remote.url } });
+        }
+        liveDraftRef.current = { server: next };
         const dirty = !base || !sameServerFields(next, base);
         dirtyFields.current = { server: dirty };
         setIsDirty(dirty);
