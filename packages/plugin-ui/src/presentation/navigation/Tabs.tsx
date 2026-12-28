@@ -217,6 +217,7 @@ function HappierTabPanel(props: Readonly<{
   /** Absent when the strip naming this panel lives in another surface. */
   nativeID?: string;
   labelledBy?: string;
+  accessibilityLabel?: string;
   /**
    * Whether focus is inside this panel's own subtree.
    *
@@ -240,9 +241,10 @@ function HappierTabPanel(props: Readonly<{
     readers: new Set<HappierRetainedScrollAnchorReaderInternal>(),
   } : null, [retainedScroll]);
   const panelRef = useRef<View>(null);
+  const named = props.labelledBy !== undefined || props.accessibilityLabel !== undefined;
   useLayoutEffect(() => {
     const panel: unknown = panelRef.current;
-    if (Platform.OS !== 'web' || !active || props.labelledBy === undefined
+    if (Platform.OS !== 'web' || !active || !named
       || typeof HTMLElement === 'undefined' || !(panel instanceof HTMLElement)) return;
     const updateTabStop = (): void => {
       const tabIndex = hasWebFocusableElement(panel) ? null : '0';
@@ -257,7 +259,7 @@ function HappierTabPanel(props: Readonly<{
     observer.observe(panel, { childList: true, subtree: true, attributes: true,
       attributeFilter: ['tabindex', 'disabled', 'aria-disabled', 'hidden', 'aria-hidden', 'inert', 'href', 'type', 'contenteditable', 'style', 'class'] });
     return () => { observer.disconnect(); panel.removeAttribute('tabindex'); };
-  }, [active, props.labelledBy]);
+  }, [active, named]);
   const [openInterval, setOpenInterval] = useState(() => new AbortController());
   let controller = openInterval;
   if (active && controller.signal.aborted) {
@@ -295,7 +297,8 @@ function HappierTabPanel(props: Readonly<{
       <HappierUiAnimationActivityProviderInternal active={props.active}>
       <View
         ref={panelRef}
-        role={props.labelledBy === undefined ? undefined : 'tabpanel'}
+        role={named ? 'tabpanel' : undefined}
+        accessibilityLabel={props.accessibilityLabel}
         nativeID={props.nativeID}
         aria-labelledby={props.labelledBy}
         // A retained panel keeps its subtree but must not occupy layout or be
@@ -773,6 +776,12 @@ export function HappierTabs(props: Readonly<{
   const bandScroll = useOptionalPluginUiPresentationHost()?.paneHeaderScroll;
   const stripShaded = fill && !hideStrip && !headClaimed;
   const panelGap = props.theme.spacing.medium;
+  const panelName = (tab: HappierTabDescriptor, index: number) => {
+    if (hideStrip) return {};
+    return stripTabs.includes(tab)
+      ? { labelledBy: `${instanceId}-tab-${index}` }
+      : { accessibilityLabel: tab.title };
+  };
   const body = (
     <View testID={props.testID} style={fill ? { ...fillStyle, gap: panelGap } : { gap: panelGap }}>
       {headOffered && !headClaimed ? props.lead : null}
@@ -792,7 +801,7 @@ export function HappierTabs(props: Readonly<{
         <HappierTabPanel
           active
           nativeID={`${instanceId}-panel-${tabs.indexOf(selected)}`}
-          labelledBy={hideStrip ? undefined : `${instanceId}-tab-${tabs.indexOf(selected)}`}
+          {...panelName(selected, tabs.indexOf(selected))}
           onFocusWithinChange={(focused) => { recordFocusWithin(selected.value, focused); }}
           fill={fill}
         >
@@ -803,7 +812,7 @@ export function HappierTabs(props: Readonly<{
           key={tab.value}
           active={tab.value === selectedValue}
           nativeID={`${instanceId}-panel-${tabIndex}`}
-          labelledBy={hideStrip ? undefined : `${instanceId}-tab-${tabIndex}`}
+          {...panelName(tab, tabIndex)}
           onFocusWithinChange={(focused) => { recordFocusWithin(tab.value, focused); }}
           retainedScroll={props.tabList === 'host' && tab.retention === 'retain' ? enclosingScroll : null}
           fill={fill}
