@@ -409,11 +409,14 @@ const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter =
         if (input.scope.kind !== 'account' || input.target.kind !== 'account') {
             return unavailableScopedPluginSettingsWatch;
         }
-        if (input.accountLifetime) return watchRetainedAccountSettings({ ...input, target: input.target }, input.accountLifetime);
-        const context = captureActiveAccountRequestContext(input.target);
-        if (!context || typeof storage.subscribe !== 'function') {
+        const lifetime = input.accountLifetime ?? captureActiveAccountRequestContext(input.target)?.lifetime;
+        if (!lifetime?.isCurrent() || typeof storage.subscribe !== 'function'
+            || resolveScopedPluginSettingsServerIdentity(lifetime.scope.serverId) !== input.target.serverIdentityId) {
             return unavailableScopedPluginSettingsWatch;
         }
+        const retainedWatch = input.accountLifetime && lifetime !== captureActiveServerAccountScopeLifetime()
+            ? watchRetainedAccountSettings({ ...input, target: input.target }, lifetime)
+            : null;
         let disposed = false;
         let unsubscribe: (() => void) | null = null;
         let retirement: Readonly<{ dispose(): void }> | null = null;
@@ -422,14 +425,15 @@ const rawScopedPluginAccountSecretSettingsAdapter: ScopedPluginSettingsAdapter =
             disposed = true;
             unsubscribe?.();
             unsubscribe = null;
+            retainedWatch?.dispose();
             retirement?.dispose();
             retirement = null;
         };
-        retirement = context.lifetime.onRetire(dispose);
+        retirement = lifetime.onRetire(dispose);
         try {
             unsubscribe = storage.subscribe((next) => {
-                if (disposed || !isCurrent(context)) return;
-                if (!areAccountSettingsScopesEqual(next.settingsScope, context.lifetime.scope)) return;
+                if (disposed || !lifetime.isCurrent()) return;
+                if (!areAccountSettingsScopesEqual(next.settingsScope, lifetime.scope)) return;
                 try {
                     input.onInvalidated();
                 } catch {

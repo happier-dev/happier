@@ -226,6 +226,44 @@ describe('scopedPluginSettingsAdapter Account currentness', () => {
         }
     });
 
+    it('refreshes a mounted Account secret on a remote unlink while ignoring unrelated Settings', async () => {
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected the mounted Account');
+        const target = { pluginId: 'acme.settings', localId: 'token' };
+        const reference = formatSharedSavedSecretRefV1('bound-resource');
+        const before = storage.getState();
+        const version = before.settingsVersion ?? 0;
+        const boundSettings = settingsParse(applyAccountSettingsSavedSecretMutation(before.settings, {
+            kind: 'bindPluginSecret', target, secretId: reference, expectedSecretId: null, expectedSecretUpdatedAt: null,
+        }).settings);
+        before.applySettings(boundSettings, version + 1);
+        const fields = [{ key: target.localId, redacted: true }];
+        const hook = await renderHook(() => useScopedPluginSettingsProjection({
+            adapter: scopedPluginAccountSecretSettingsAdapter,
+            pluginId: target.pluginId, scope: { kind: 'account' }, target: ACCOUNT_TARGET,
+            fields, enabled: true, accountLifetime,
+        }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().state.secretStates.token).toBe('configured'));
+            const initial = hook.getCurrent().state;
+            await act(async () => {
+                const state = storage.getState();
+                state.applySettings({ ...state.settings, showLineNumbers: !state.settings.showLineNumbers }, version + 2);
+            });
+            expect(hook.getCurrent().state).toBe(initial);
+
+            await act(async () => {
+                const state = storage.getState();
+                state.applySettings(settingsParse(applyAccountSettingsSavedSecretMutation(state.settings, {
+                    kind: 'unbindPluginSecret', target, expectedSecretId: reference, expectedSecretUpdatedAt: null,
+                }).settings), version + 3);
+            });
+            await vi.waitFor(() => expect(hook.getCurrent().state.secretStates.token).toBe('missing'));
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it.each(['updated', 'conflict'] as const)('refreshes only the mounted plugin projection after a public Action receives %s', async status => {
         let revision = 4;
         let values: Readonly<Record<string, unknown>> = { endpoint: 'before' };
