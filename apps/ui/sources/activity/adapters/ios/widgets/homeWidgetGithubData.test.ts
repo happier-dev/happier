@@ -37,10 +37,15 @@ describe('Project-bound GitHub Home Screen widgets', () => {
         const headSha = 'a'.repeat(40);
         const run = { ref: { v: 1, repository, runId: '101' }, createdAtMs: 42,
             state: { phase: 'completed', outcome: 'failure', nativeLabel: 'failure', outcomeBucket: 'failed' } };
-        const page = { kind: 'value', value: { rows: [run], continuation: null, incomplete: null,
-            omittedRowCount: 0, projectionTruncated: false } };
-        const invoke = vi.fn(async (id: string, _input: unknown) => id === GITHUB_PROJECT_READ_ACTIONS_V1.resolveDefaultTarget
-            ? { kind: 'value', value: { repository, branch: 'main', headSha } } : page);
+        const recentRuns = Array.from({ length: 100 }, (_, index) => ({
+            ref: { v: 1, repository, runId: String(200 + index) }, createdAtMs: 200 - index,
+            state: { phase: 'completed', outcome: 'success', nativeLabel: 'success', outcomeBucket: 'passed' },
+        }));
+        const invoke = vi.fn(async (id: string, input: unknown) =>
+            id === GITHUB_PROJECT_READ_ACTIONS_V1.resolveDefaultTarget
+                ? { kind: 'value', value: { repository, branch: 'main', headSha } }
+                : { kind: 'value', value: { rows: (input as { filters?: { headSha?: string } }).filters?.headSha ? [run] : recentRuns, continuation: null,
+                    incomplete: null, omittedRowCount: 0, projectionTruncated: false } });
         const result = await readGithubHomeWidgetSnapshot(pin!, invoke);
         expect(invoke.mock.calls).toEqual([
             [GITHUB_PROJECT_READ_ACTIONS_V1.resolveDefaultTarget, { repository }],
@@ -48,7 +53,8 @@ describe('Project-bound GitHub Home Screen widgets', () => {
             [GITHUB_PROJECT_READ_ACTIONS_V1.listRuns, { repository, filters: { branch: 'main' } }],
         ]);
         expect(projectHomeWidgetSnapshot(result, false)).toMatchObject({
-            asOf: 42, state: 'ok', data: { status: 'failed', detail: 'main', history: [{ t: 42, state: 'failed' }] },
+            asOf: 42, state: 'ok', data: { status: 'failed', detail: 'main',
+                history: Array.from({ length: 90 }, (_, index) => ({ t: 111 + index, state: 'ok' })) },
         });
     });
 

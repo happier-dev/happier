@@ -97,7 +97,7 @@ export async function readGithubHomeWidgetSnapshot(pin: GithubPin, invoke: Invok
     const history = recent?.success && recent.data.kind === 'value' ? recent.data.value.rows.map(run => {
         const state = runStatus(run);
         return { t: runTime(run), state: state === 'ok' || state === 'failed' || state === 'running' ? state : 'none' as const };
-    }) : undefined;
+    }).reverse() : undefined;
     return { ...subject, state: runs.length > 0 ? 'ok' : complete ? 'empty' : 'stale', recency,
         ...(retry ? { actionOffers: [retry] } : {}),
         data: { ...statusData(status, recency, subject.privacy === 'status_only' ? '' : branch), history } };
