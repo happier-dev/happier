@@ -115,7 +115,6 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     const name = options.name ?? 'clip.mp4';
     const bytes = options.bytes ?? new Uint8Array([1, 2, 3]);
     const servedDownloadBytes = options.servedDownloadBytes ?? bytes;
-    const advertisedSizeBytes = options.advertisedDownloadSizeBytes ?? bytes.byteLength;
     const accountId = 'workspace-download-account';
     const homeId = 'srv_workspace_download';
     const homes = createHomeGovernanceHarness();
@@ -192,7 +191,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         const rangeHasher = createTransferManifestHasher();
         if (range) rangeHasher.update(range);
         const publication = { transferId, bytes: range ?? servedDownloadBytes, sourceSizeBytes: range?.byteLength ?? bytes.byteLength,
-            sizeBytes: range?.byteLength ?? advertisedSizeBytes, manifestHash: range ? rangeHasher.digestManifestHash() : manifestHash };
+            sizeBytes: options.advertisedDownloadSizeBytes ?? range?.byteLength ?? bytes.byteLength, manifestHash: range ? rangeHasher.digestManifestHash() : manifestHash };
         publications.set(encodedTransferId, publication);
         return { transferId, name, manifestHash: publication.manifestHash, sizeBytes: publication.sizeBytes, expiresAt: Date.now() + 60_000,
             endpointCandidates: (options.downloadEndpointPorts ?? [46001]).map(port => ({ kind: 'http' as const,
