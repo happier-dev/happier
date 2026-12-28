@@ -2,7 +2,7 @@ import { Session } from 'node:inspector/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TriageListInstancesResultV1Schema, TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { databaseActionLocalIdV1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { localCaptureBackground } from './background.js';
@@ -19,9 +19,18 @@ import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseQualifiedPluginActionId } from '@happier-dev/plugin-sdk/actions';
 import type { TelemetryKeyFlowMeasureV1 } from '@happier-dev/database-protocol';
-import { PUBLISH_COMPARISON_LOCAL_ID, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
+import { PUBLISH_COMPARISON_LOCAL_ID, SENTRY_ISSUE_STATUS_ACTION, SENTRY_LIST_INSTANCES_ACTION, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { resolveDeploymentRegression } from './regressionComparison.js';
 import { TELEMETRY_REGRESSION_WORKFLOW_V1 } from './regressionWorkflow.js';
+
+const notConnected = { kind: 'not_connected', summary: 'No Sentry account was chosen for issue status.' };
+const sentryBinding = { purpose: 'sentry-account-use', account: { service: { pluginId: 'happier.sentry', localId: 'sentry-account' }, accountId: 'primary' } };
+const discoveredSentry = TriageListInstancesResultV1Schema.parse({
+    kind: 'complete', failures: [], candidates: [{
+        v: 1, binding: sentryBinding, localInstanceKey: 'sentry-org', keyStability: 'stable',
+        configuration: { v: 1, token: 'opaque-config' }, locator: { v: 1, displayLabel: 'Sentry organization' },
+    }],
+});
 
 const collectorCompare = databaseActionLocalIdV1(TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1);
 const oldLabel = { kind: 'repository', sha: 'a'.repeat(40) } as const;
@@ -138,7 +147,7 @@ describe('retained regression Actions', () => {
         let settled = false;
         const execute = vi.fn(async (id: string | { pluginId: string; localId: string }, input: unknown) => {
             if (typeof id !== 'string') {
-                expect(id).toEqual({ pluginId: 'happier.sentry', localId: 'sentry/resolve-issue' });
+                expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
                 expect(settled).toBe(true);
                 expect(input).toEqual({ v: 1, issueId: '53', status: 'unresolved' });
                 throw new PluginError({ code: outcome });
@@ -211,9 +220,18 @@ describe('retained regression Actions', () => {
                 return { status: 'applied', todo: healthy };
             }
             if (typeof id !== 'string') {
-                expect(id).toEqual({ pluginId: 'happier.sentry', localId: 'sentry/resolve-issue' });
                 expect(healthy.state).toBe(target);
-                expect(input).toEqual({ v: 1, issueId: '53', status: issueStatus });
+                if (id.localId === SENTRY_LIST_INSTANCES_ACTION.localId) {
+                    expect(id).toEqual(SENTRY_LIST_INSTANCES_ACTION);
+                    return discoveredSentry;
+                }
+                expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
+                const status = { v: 1, issueId: '53', status: issueStatus };
+                if (!('instance' in (input as object))) {
+                    expect(input).toEqual(status);
+                    return notConnected;
+                }
+                expect(input).toEqual({ ...status, instance: { binding: sentryBinding } });
                 if (++sentryAttempts === 1) {
                     return { kind: 'failed', failure: { class: 'permission', code: 'sentry-insufficient-permission' } };
                 }
@@ -254,10 +272,19 @@ describe('retained regression Actions', () => {
         const approval = { kind: 'approval_request_created', actionId: 'action.invoke', artifactId: 'approval' };
         const execute = vi.fn(async (id: string | { pluginId: string; localId: string }, input: unknown) => {
             if (typeof id !== 'string') {
-                expect(id).toEqual({ pluginId: 'happier.sentry', localId: 'sentry/resolve-issue' });
-                expect(input).toMatchObject({ v: 1, status: 'resolved' });
-                return (input as { issueId: string }).issueId === '100' ? approval
-                    : { kind: 'not_connected', summary: 'No connected Sentry organization was available.' };
+                if (id.localId === SENTRY_LIST_INSTANCES_ACTION.localId) {
+                    expect(id).toEqual(SENTRY_LIST_INSTANCES_ACTION);
+                    expect(input).toEqual({ v: 1 });
+                    return discoveredSentry;
+                }
+                expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
+                if ((input as { issueId: string }).issueId === '100') {
+                    expect(input).toEqual({ v: 1, status: 'resolved', issueId: '100' });
+                    return approval;
+                }
+                if (!('instance' in (input as object))) return notConnected;
+                expect(input).toMatchObject({ v: 1, status: 'resolved', instance: { binding: sentryBinding } });
+                return { kind: 'not_connected', summary: 'The exact account did not have a connected organization.' };
             }
             if (id === 'tasks.internal.list') return { status: 'ok', todos: (input as { state: string }).state === 'ready_for_review' ? incidents : [] };
             if (id !== 'tasks.internal.transition') throw new Error(`Unexpected host Action ${id}`);
@@ -277,11 +304,99 @@ describe('retained regression Actions', () => {
             })).rejects.toMatchObject({ code: 'approval_required', retryable: true, details: {
                 incidents: incidents.map(({ id, handoff }) => ({
                     taskId: id, sentryIssueId: handoff.sentryIssueId, prRef: handoff.prRef,
-                    sentry: id === 'incident-0' ? approval : { kind: 'not_connected', summary: expect.any(String) },
+                    sentry: id === 'incident-0' ? approval
+                        : { kind: 'not_connected', summary: 'The exact account did not have a connected organization.' },
                 })),
             } });
             expect(concurrent).toBe(incidents.length);
+            expect(execute.mock.calls.filter(([id]) => typeof id !== 'string' && id.localId === SENTRY_LIST_INSTANCES_ACTION.localId))
+                .toHaveLength(1);
         } finally { await host.dispose(); }
+    });
+
+    it.each([
+        'no discovery selection', 'discovery disabled', 'a read-only discovery account covering more organizations',
+    ] as const)('uses the saved status account with %s', async discoveryCase => {
+        const prRef = { url: 'https://github.com/journey/app/pull/53' };
+        const task = { id: 'incident', handoff: { deploymentId: 'live', sentryIssueId: '53', prRef,
+            deployTo: { environmentId: 'env', projectSourceId: 'source' } } };
+        const applied = TriageTaskWriteResultV1Schema.parse({ kind: 'applied', observation: {
+            kind: 'present', localRef: { kindId: 'error-issue', collisionScope: 'sentry:example.test:1', entryId: '53' },
+            locator: { v: 1 }, viewer: { involvement: [] },
+            snapshot: { v: 1, title: 'Linked incident', scopeLabel: 'Example project',
+                state: { presentation: 'resolved', nativeLabel: 'resolved' }, facts: [] },
+        } });
+        const execute = vi.fn(async (id: string | { pluginId: string; localId: string }, input: unknown) => {
+            if (id === 'tasks.internal.list') return { status: 'ok', todos: (input as { state: string }).state === 'completed' ? [task] : [] };
+            if (typeof id !== 'string' && id.localId === SENTRY_LIST_INSTANCES_ACTION.localId) {
+                if (discoveryCase === 'discovery disabled') throw new PluginError({ code: 'plugin_action_unavailable' });
+                if (discoveryCase === 'no discovery selection') return { kind: 'complete', candidates: [], failures: [] };
+                const [candidate] = discoveredSentry.candidates;
+                return { ...discoveredSentry, candidates: [candidate, { ...candidate, localInstanceKey: 'second-org' }] };
+            }
+            expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
+            if ('instance' in (input as object)) {
+                return { kind: 'failed', failure: { class: 'permission', code: 'sentry-insufficient-permission' } };
+            }
+            return applied;
+        });
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+            services: { actions: { execute } as unknown as PluginServices['actions'] } });
+        try {
+            await expect(host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, {
+                environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'clean',
+            })).resolves.toEqual({ incidents: [{ taskId: task.id, sentryIssueId: '53', prRef, sentry: applied }] });
+            expect(execute.mock.calls.filter(([id]) => typeof id !== 'string').map(([id, input]) => [id, input])).toEqual([
+                [SENTRY_ISSUE_STATUS_ACTION, { v: 1, issueId: '53', status: 'resolved' }],
+            ]);
+        } finally { await host.dispose(); }
+    });
+
+    it.each(['failed', 'incomplete', 'partial', 'approval', 'empty', 'disabled', 'unavailable'] as const)(
+        'keeps the correct Sentry result when fallback discovery is %s', async kind => {
+            const failure = { class: 'permission', code: 'sentry-insufficient-permission' };
+            const prRef = { url: 'https://github.com/journey/app/pull/53' };
+            const task = { id: 'incident', handoff: { deploymentId: 'live', sentryIssueId: '53', prRef,
+                deployTo: { environmentId: 'env', projectSourceId: 'source' } } };
+            if (discoveredSentry.kind !== 'complete') throw new Error('Expected complete Sentry discovery fixture');
+            const approval = { kind: 'approval_request_created', actionId: 'action.invoke', artifactId: 'approval' };
+            const execute = vi.fn(async (id: string | { pluginId: string; localId: string }, input: unknown) => {
+                if (id === 'tasks.internal.list') return { status: 'ok', todos: (input as { state: string }).state === 'completed' ? [task] : [] };
+                if (typeof id !== 'string' && id.localId === SENTRY_ISSUE_STATUS_ACTION.localId) {
+                    expect(id).toEqual(SENTRY_ISSUE_STATUS_ACTION);
+                    expect(input).toEqual({ v: 1, issueId: '53', status: 'resolved' });
+                    return notConnected;
+                }
+                expect(id).toEqual(SENTRY_LIST_INSTANCES_ACTION);
+                switch (kind) {
+                    case 'failed': return { kind, failure };
+                    case 'incomplete': return { ...discoveredSentry, kind, failure };
+                    case 'partial': return { ...discoveredSentry, failures: [{ binding: sentryBinding, failure }] };
+                    case 'approval': return approval;
+                    case 'empty': return { kind: 'complete', candidates: [], failures: [] };
+                    case 'disabled': throw new PluginError({ code: 'plugin_disabled' });
+                    case 'unavailable': throw new PluginError({ code: 'plugin_action_unavailable' });
+                }
+            });
+            const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN,
+                services: { actions: { execute } as unknown as PluginServices['actions'] } });
+            try {
+                const result = host.invokeAction(SETTLE_INCIDENTS_LOCAL_ID, {
+                    environmentId: 'env', projectSourceId: 'source', deploymentId: 'live', comparison: 'clean',
+                });
+                const incident = { taskId: task.id, sentryIssueId: '53', prRef };
+                if (kind === 'empty' || kind === 'disabled' || kind === 'unavailable') {
+                    await expect(result).resolves.toEqual({ incidents: [{ ...incident, sentry: notConnected }] });
+                } else {
+                    const sentry = kind === 'approval' ? approval : { kind: kind === 'incomplete' ? 'uncertain' : 'failed', failure };
+                    await expect(result).rejects.toMatchObject({ code: kind === 'approval' ? 'approval_required' : failure.code,
+                        retryable: true, details: { incidents: [{ ...incident, sentry }] } });
+                }
+                expect(execute.mock.calls.filter(([id]) => typeof id !== 'string').map(([id, input]) => [id, input])).toEqual([
+                    [SENTRY_ISSUE_STATUS_ACTION, { v: 1, issueId: '53', status: 'resolved' }],
+                    [SENTRY_LIST_INSTANCES_ACTION, { v: 1 }],
+                ]);
+            } finally { await host.dispose(); }
     });
 
     it('schedules from the admitted input without parsing it again in the handler', async () => {

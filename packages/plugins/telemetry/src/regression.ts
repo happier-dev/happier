@@ -4,7 +4,10 @@ import { deploymentSettledReceiptStateV1, projectNativeJsonValueForTransport, ty
 import { TELEMETRY_KEY_FLOW_HEALTH_KIND_V1, TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1, TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, databaseActionMetadata, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
-import { TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import {
+    isTriageSourceConnectedAccountInstanceV1, triageSourceBindingComponentsV1, TriageListInstancesResultV1Schema,
+    TriageTaskWriteResultV1Schema, type TriageSourceConnectedAccountBindingV1,
+} from '@happier-dev/triage-protocol/v1';
 import { selectFunnel } from './analytics/funnels.js';
 import { telemetryPartition } from './telemetry/assignments.js';
 import { localCaptureBackground } from './background.js';
@@ -13,7 +16,7 @@ import { keyFlowConfigSchema } from './healthSchemas.js';
 import { regressionCompareInputSchema, regressionCompareResultSchema, regressionScheduleInputSchema,
     regressionScheduleResultSchema, publishComparisonInputSchema, publishComparisonResultSchema, settleIncidentsInputSchema, settleIncidentsResultSchema } from './regressionSchemas.js';
 import { compareProductRegression, compareWindows, inconclusiveRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from './regressionComparison.js';
-import { PUBLISH_COMPARISON_LOCAL_ID, SENTRY_ISSUE_STATUS_ACTION, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
+import { PUBLISH_COMPARISON_LOCAL_ID, SENTRY_ISSUE_STATUS_ACTION, SENTRY_LIST_INSTANCES_ACTION, SETTLE_INCIDENTS_LOCAL_ID } from './regressionActionIds.js';
 import { deploymentRegressionHistory } from './deploymentRegressionHistory.js';
 
 function metadata(id: typeof TELEMETRY_REGRESSIONS_COMPARE_COLLECTOR_ACTION_ID_V1 | typeof TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1) {
@@ -40,6 +43,39 @@ async function namedComparison(input: ComparisonInput, context: PluginInvocation
 }
 function isAnalyticsComparison(input: NamedComparison): input is Extract<NamedComparison, { measure: { kind: AnalyticsMeasure } }> {
     return input.measure.kind === 'events' || input.measure.kind === 'funnelConversion' || input.measure.kind === 'product';
+}
+
+async function discoverSentrySettlementBinding(context: PluginInvocationContext, options: { signal: AbortSignal }) {
+    const result = await context.services.actions.execute(SENTRY_LIST_INSTANCES_ACTION, { v: 1 }, options);
+    if (isPluginActionApprovalRequestCreated(result)) return result;
+
+    const listing = TriageListInstancesResultV1Schema.parse(result);
+    if (listing.kind === 'failed') return listing;
+    if (listing.kind === 'incomplete') {
+        const failure = listing.failure ?? listing.failures[0]?.failure;
+        return { kind: 'uncertain' as const, ...(failure ? { failure } : {}) };
+    }
+    const firstFailure = listing.failures[0]?.failure;
+    if (firstFailure) return { kind: 'failed' as const, failure: firstFailure };
+    if (!listing.candidates.length) return;
+
+    // The numeric write can establish uniqueness only within the exact account it receives.
+    const organizations = new Set(listing.candidates.map(candidate => candidate.localInstanceKey));
+    const accounts = new Map<string, { binding: TriageSourceConnectedAccountBindingV1; organizations: Set<string> }>();
+    for (const candidate of listing.candidates) {
+        if (!isTriageSourceConnectedAccountInstanceV1(candidate)) continue;
+        const key = JSON.stringify(triageSourceBindingComponentsV1(candidate.binding));
+        let account = accounts.get(key);
+        if (!account) {
+            account = { binding: candidate.binding, organizations: new Set() };
+            accounts.set(key, account);
+        }
+        account.organizations.add(candidate.localInstanceKey);
+    }
+    for (const account of accounts.values()) {
+        if (account.organizations.size === organizations.size) return { kind: 'selected' as const, binding: account.binding };
+    }
+    return { kind: 'uncertain' as const };
 }
 
 /** What a person reads in the alert's title. */
@@ -135,21 +171,39 @@ export const telemetryRegressionActions = {
             }
             const updatedIncidents: Array<ProtocolSchemaOutput<typeof settleIncidentsResultSchema>['incidents'][number]> = [];
             let retryCode: string | undefined;
+            function sentryActionFailure(error: unknown) {
+                if (context.signal.aborted || !isPluginError(error)) throw error;
+                if (error.code === 'plugin_disabled' || error.code === 'plugin_action_unavailable'
+                    || error.code === 'contributed_action_unavailable') {
+                    return;
+                }
+                retryCode ??= error.code;
+                return { kind: 'failed' as const, failure: { code: error.code } };
+            }
+            const discover = () => discoverSentrySettlementBinding(context, options).catch(sentryActionFailure);
+            let discovery: ReturnType<typeof discover> | undefined;
             for (const incident of incidents) {
-                let sentry;
+                const input = {
+                    v: 1, issueId: incident.sentryIssueId, status: comparison === 'clean' ? 'resolved' : 'unresolved',
+                };
+                let sentry: unknown;
                 try {
-                    sentry = await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, {
-                        v: 1, issueId: incident.sentryIssueId, status: comparison === 'clean' ? 'resolved' : 'unresolved',
-                    }, options);
-                } catch (error) {
-                    if (context.signal.aborted || !isPluginError(error)) throw error;
-                    if (error.code === 'plugin_disabled' || error.code === 'plugin_action_unavailable'
-                        || error.code === 'contributed_action_unavailable') {
-                        sentry = { kind: 'not_connected', summary: 'Sentry is not connected because the Sentry Action is unavailable.' };
-                    } else {
-                        retryCode ??= error.code;
-                        sentry = { kind: 'failed', failure: { code: error.code } };
+                    sentry = await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, input, options);
+                    if (sentry && typeof sentry === 'object' && 'kind' in sentry && sentry.kind === 'not_connected') {
+                        discovery ??= discover();
+                        const fallback = await discovery;
+                        if (fallback?.kind === 'selected') {
+                            sentry = await context.services.actions.execute(SENTRY_ISSUE_STATUS_ACTION, {
+                                ...input, instance: { binding: fallback.binding },
+                            }, options);
+                        } else {
+                            sentry = fallback ?? sentry;
+                        }
                     }
+                } catch (error) {
+                    sentry = sentryActionFailure(error) ?? {
+                        kind: 'not_connected', summary: 'Sentry is not connected because the Sentry Action is unavailable.',
+                    };
                 }
                 if (isPluginActionApprovalRequestCreated(sentry)) {
                     retryCode ??= 'approval_required';
