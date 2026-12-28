@@ -614,11 +614,23 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 document: { artifactId, header, body, revision } };
         }
         const openedReceipt = { deployment: receipt.deployment, content: content.content };
+        const { operation, state, promotedFromDeploymentId } = receipt.deployment;
+        let promotionSourceEnvironmentId: string | undefined;
+        if (operation === 'promote' && state === 'failed' && !content.content.platform && promotedFromDeploymentId) {
+            // The source receipt gives us its Environment even after it has left the Environment list.
+            const source = DeploymentReceiptGetResultV1Schema.safeParse(await execute('deployments.receipts.get',
+                { ...home, deploymentId: promotedFromDeploymentId }, { signal: options.signal }).catch(() => undefined));
+            if (source.success && source.data.ok && source.data.deployment.id === promotedFromDeploymentId
+                && source.data.deployment.environmentId !== environmentId) {
+                promotionSourceEnvironmentId = source.data.deployment.environmentId;
+            }
+        }
         const presentation = readDeploymentReceiptArtifactHeaderV1(receipt.deployment, artifact ?? null);
         const cancellationConsequence = projectDeploymentCancellationConsequenceV1(openedReceipt);
         const cancellable = projectDeploymentReceiptCancellableV1(openedReceipt, receipt.cancellable);
         const cancellation = projectNativeDeploymentCancellationV1(openedReceipt);
         return { ok: true, value: { ...openedReceipt,
+            ...(promotionSourceEnvironmentId === undefined ? {} : { promotionSourceEnvironmentId }),
             ...(presentation.ok ? { collectionReceipt: projectCollectionReceipt(receipt.deployment, presentation, content.content) } : {}),
             ...(cancellable === undefined ? {} : { cancellable }),
             ...(cancellationConsequence ? { cancellationConsequence } : {}),

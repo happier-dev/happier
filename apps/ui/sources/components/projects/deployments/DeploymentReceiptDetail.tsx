@@ -108,7 +108,7 @@ import { hasDeploymentPressAttention, useDeploymentPress, type DeploymentRecover
 import { describeDeploymentCleanupWarnings } from './deploymentCleanupWarnings';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
 import type { createDeploymentActions } from './deploymentActions';
-import { useDeploymentEnvironmentDomains, useDeploymentHistory, useDeploymentReceipt } from './useDeploymentReads';
+import { useDeploymentEnvironmentDomains, useDeploymentEnvironmentRecord, useDeploymentHistory, useDeploymentReceipt } from './useDeploymentReads';
 import { DeploymentStepLogs } from './DeploymentStepLogs';
 import { DeploymentLiveAddressActions } from './deploymentLiveAddress';
 import { deploymentAddressExpected, deploymentLiveAddressDemand, formatDeploymentLiveAddress, resolveDeploymentLiveAddress, type DeploymentLiveAddress } from './deploymentLiveAddressFacts';
@@ -200,6 +200,9 @@ export const DeploymentReceiptDetail = React.memo(
     const value = receipt.snapshot.value;
     const age = useRelativeTime(value ? deploymentReceiptAtMs(value.deployment) : 0);
     const opened = value?.content ? value : null;
+    const promotionSource = useDeploymentEnvironmentRecord(
+      props.controller, opened?.promotionSourceEnvironmentId ?? null, props.demand,
+    ).snapshot.value;
     const runtime = environmentValue?.runtimeTargetLink;
     const platformRef = runtime?.source.kind === 'plugin' && opened?.deployment.targetLinkId === runtime.id
       ? runtime.source.contribution : null;
@@ -469,7 +472,13 @@ export const DeploymentReceiptDetail = React.memo(
       void rollbackPress.press(() => rollback({ environmentId, deploymentId,
         ...(reviewed ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation), { controlKey });
     };
-    // Deploy again builds this receipt's own source through the Environment's runtime link, as "Redeploy" does.
+    const failedNativePromotion = deployment.operation === 'promote' && deployment.state === 'failed' && !platform;
+    const removedPromotionSource = failedNativePromotion && promotionSource?.environment.deletedAtMs != null;
+    const removedSourceName = removedPromotionSource ? promotionSource.content?.name : undefined;
+    // Promotion reopens the pinned version under its own source Environment. Ordinary Deploy admits the destination's definition.
+    const retryPromotion = failedNativePromotion && promote && opened.promotionSourceEnvironmentId && deployment.promotedFromDeploymentId
+      ? { promote, sourceEnvironmentId: opened.promotionSourceEnvironmentId, sourceDeploymentId: deployment.promotedFromDeploymentId }
+      : null;
     const availability = environmentValue ? deploymentDeployAvailability(environmentValue) : null;
     const hostedSource = hosted ? readHostedDeploymentSource(content.sourceIntent) : null;
     const againSha = content.sourceIntent?.kind === 'repository' ? content.sourceIntent.sha : null;
@@ -480,8 +489,9 @@ export const DeploymentReceiptDetail = React.memo(
     const retryTeardown = deployment.operation === 'teardown'
       && (deployment.state === 'failed' || deployment.state === 'outcome_unknown')
       && teardown != null && content.teardown !== undefined;
-    const againTarget = deployment.operation !== 'teardown' && (deployment.state === 'failed' || releasePruned) && deploy !== null
-      && (hosted ? hostedSource !== null : againSha !== null || againSourceIntent !== null)
+    const againTarget = deployment.operation !== 'teardown' && !removedPromotionSource
+      && (deployment.state === 'failed' || releasePruned)
+      && (retryPromotion || (deploy && (hosted ? hostedSource !== null : againSha !== null || againSourceIntent !== null)))
       && availability?.kind === 'ready' ? availability.targetLinkId : null;
     const pressAgain = () => {
       if (retryTeardown && teardown && content.teardown) {
@@ -491,16 +501,20 @@ export const DeploymentReceiptDetail = React.memo(
           requestKey: deployment.requestKey, reason }, { confirmed: true }));
         return;
       }
-      if (!deploy || !againTarget) return;
+      if (!againTarget) return;
       setLatestPress('deploy');
       const requestKey = randomUUID();
       const answer = new AbortController();
       if (!againPress.running) setStartedAgain({ requestKey, answer });
       const options = { signal: answer.signal };
-      if (hosted && hostedSource) {
+      if (retryPromotion) {
+        const { promote, sourceEnvironmentId, sourceDeploymentId } = retryPromotion;
+        void againPress.press(() => promote({ environmentId, sourceEnvironmentId, sourceDeploymentId,
+          artifact: 'image', requestKey }, options), options);
+      } else if (deploy && hosted && hostedSource) {
         const reviewed = readHostedDeploymentTarget(environmentValue, againTarget, { operation: 'vercel.deploy', ...hostedSource });
         void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource, requestKey }), options);
-      } else if (!hosted) {
+      } else if (deploy && !hosted) {
         const retry = { environmentId, targetLinkId: againTarget, retryDeploymentId: deployment.id, requestKey,
           ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}),
           ...('onFailure' in content ? { onFailure: content.onFailure } : {}),
@@ -833,7 +847,9 @@ export const DeploymentReceiptDetail = React.memo(
                   !laterReleaseServes && !automaticRecovery && facts.failure?.code === 'deployment_migration_failed'
                     ? t('projects.deployments.failureMigrationKeepsChanges') : null,
                   recoveryDataLine, recoveryCodeLine,
-                  causeFromLog === null ? recovery?.remedy : null, rollbackUnavailable,
+                  removedSourceName ? t('projects.deployments.receipt.promotionSourceRemoved', { name: removedSourceName }) : null,
+                  removedPromotionSource ? t('projects.deployments.receipt.promoteOrDeployAnotherVersion')
+                    : causeFromLog === null ? recovery?.remedy : null, rollbackUnavailable,
                   missingRecoveryBackup && codeTarget ? t('projects.deployments.review.rollbackKeepsData', { machine: null }) : null]
                   .filter((line, index, lines) => Boolean(line) && lines.indexOf(line) === index).join('\n')}
                 // The row's place is settled from first paint: the banner's own buttons are known then, beside the agent control.

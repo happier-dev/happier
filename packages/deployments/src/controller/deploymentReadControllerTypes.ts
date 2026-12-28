@@ -160,11 +160,12 @@ export type DeploymentEnvironmentReadCollectionV1 = Omit<DeploymentEnvironmentCo
 export type DeploymentCollectionReceiptV1 = NonNullable<DeploymentEnvironmentCollectionV1['items'][number]['currentDeployment']>;
 export type DeploymentObservedReceiptV1 = DeploymentReceiptPresentationV1 & Readonly<{
     collectionReceipt?: DeploymentCollectionReceiptV1;
+    promotionSourceEnvironmentId?: string;
 }>;
 export type DeploymentReceiptReadDetailV1 = (
     | (Extract<DeploymentReceiptPresentationV1, { content: null }> & Readonly<{ facts: null }>)
     | (Exclude<DeploymentReceiptPresentationV1, { content: null }> & Readonly<{ facts: DeploymentReceiptFactsV1 }>)
-) & Readonly<{ chip: DeploymentChipV1 }>;
+) & Readonly<{ chip: DeploymentChipV1 }> & Pick<DeploymentObservedReceiptV1, 'promotionSourceEnvironmentId'>;
 export type DeploymentHistoryPageV1 = Omit<DeploymentReceiptHistoryV1, 'nextCursor'> & DeploymentReadPageFactsV1;
 export type DeploymentRetainedHistoryContextV1 = Omit<DeploymentReceiptRetainedHistoryV1, 'items' | 'complete'>;
 export type DeploymentRetainedHistoryFactsV1 = ReturnType<typeof selectDeploymentReceiptRetainedHistoryV1>;

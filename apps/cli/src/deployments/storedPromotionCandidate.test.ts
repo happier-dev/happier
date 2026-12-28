@@ -4,6 +4,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } 
 import { createStoredPromotionReceiptContentForHost, prepareStoredPromotionCandidate, readPromotionSelectionForHost, readStoredPromotionCandidateForHost, usesCapturedPromotionImages, usesCapturedPromotionSource } from './storedPromotionCandidate';
 import { projectDeploymentFailure } from './deploymentFailure';
 import { preparePromotionForHost } from './preparePromotionForHost';
+import { readDeploymentSourceIntentForHost } from './readDeploymentSourceIntentForHost';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { environmentSecretMarkFixture } from './secrets/machineSecretGrant.testkit';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
@@ -157,6 +158,40 @@ describe('stored promotion destination candidate', () => {
         await expect(readStoredPromotionCandidateForHost(request, { ...readers,
             async readEnvironmentMetadata() { return { ...sourceEnvironment, projectSourceId: 'different-app' }; },
         })).rejects.toMatchObject({ code: 'target_mismatch' });
+    });
+
+    it('admits retry through Promote when the present source version differs from the Production Compose definition', async () => {
+        const source = createDeploymentReceiptDetailV1();
+        source.content.sourceIntent = definition('{"services":{"app":{"image":"app:source"}}}', 1);
+        const destination = createDeploymentEnvironmentDetailV1();
+        destination.environment.id = 'production';
+        destination.environment.protection = 'production';
+        destination.environment.runtimeTargetLinkId = destination.targetLinks[0].targetLink.id;
+        destination.targetLinks[0].targetLink.environmentId = destination.environment.id;
+        destination.content.definition = definition('{"services":{"app":{"image":"app:destination"}}}', 2);
+        const sourceEnvironment = { ...destination.environment, id: source.deployment.environmentId, protection: 'nonProduction' as const };
+        const intent = { serverId: destination.environment.serverId, environmentId: destination.environment.id,
+            sourceEnvironmentId: sourceEnvironment.id, sourceDeploymentId: source.deployment.id, artifact: 'image' as const };
+        const readers = {
+            async readEnvironmentMetadata() { return sourceEnvironment; },
+            async readEnvironment() { return destination; },
+            async readReceipt() { return source; },
+        };
+        const first = await readStoredPromotionCandidateForHost({ input: intent, context: {} }, readers);
+        const failed = { ...createStoredPromotionReceiptContentForHost(first, 'rollbackAll'),
+            failure: { code: 'native_health_check_failed', phase: 'observe' } };
+        const host = { credentials: { token: 'fixture', encryption: null }, serverId: 'home',
+            serverHttpBaseUrl: 'https://home.test', machineId: 'controller', async assertAuthority() {},
+            async resolveRequesterIdentity(): Promise<never> { throw new Error('Stored source needs no workspace'); } };
+
+        await expect(readDeploymentSourceIntentForHost({ host, request: {
+            environment: destination, sourceIntent: failed.sourceIntent, actionId: 'deployments.deploy', context: {},
+        } })).rejects.toMatchObject({ code: 'deployment_conflict' });
+        const retry = await readStoredPromotionCandidateForHost({ input: { ...intent, requestKey: 'retry' }, context: {} }, readers);
+        expect(createStoredPromotionReceiptContentForHost(retry, 'rollbackAll')).toMatchObject({
+            sourceIntent: failed.sourceIntent, images: source.content.images,
+        });
+        expect(retry.candidateEnvironmentContent.definition).toEqual(destination.content.definition);
     });
 
     it('admits explicitly reviewed exact-definition rebuild promotion without rejecting before reading Environments', async () => {

@@ -728,6 +728,106 @@ describe('failed deployment migration recovery', () => {
     }
   });
 
+  it.each([
+    { sourceRead: 'removed' },
+    { sourceRead: 'present' },
+    { sourceRead: 'denied' },
+    { sourceRead: 'failed' },
+  ] as const)('offers promotion retry unless its source is known to be removed ($sourceRead)', async ({ sourceRead }) => {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+    const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
+      DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+    const homeId = `srv_${'e'.repeat(32)}`;
+    const accountId = 'account-owner';
+    const serverId = await homes.addHome({ name: 'Promotion history', serverUrl: 'https://receipt-promotion.test',
+      serverIdentityId: homeId, accountId, accountEncryptionMode: 'plain', currentAccount: true });
+    const target = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId, protection: 'production' }),
+    });
+    const source = createDeploymentEnvironmentHeaderV1({ ...target.environment, protection: 'nonProduction', id: 'preview-source',
+      contentArtifactId: 'artifact-preview-source', runtimeTargetLinkId: undefined, ...(sourceRead === 'removed' ? { deletedAtMs: 3000 } : {}) });
+    const original = createDeploymentReceiptHeaderV1({ id: 'source-version', environmentId: source.id });
+    const base = createDeploymentReceiptDetailV1();
+    const receipt = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ environmentId: target.environment.id, operation: 'promote',
+        state: 'failed', settledAtMs: 2000, promotedFromDeploymentId: original.id }),
+      content: DeploymentOwnServerContentV1Schema.parse({
+        ...base.content,
+        failure: { code: 'native_health_check_failed', phase: 'observe' },
+      }),
+    });
+    const runtime = target.targetLinks[0]!;
+    const account = await captureLazyActionAccountContext(serverId);
+    const scope = { ...account.accountLifetime.scope, projectSourceId: target.environment.projectSourceId };
+    const controller = createDeploymentReadControllerV1({ scope, transport: createDeploymentReadTransport(account.accountLifetime) });
+    try {
+      for (const [artifactId, kind, body] of [
+        [target.environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, target.content],
+        [source.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { ...target.content, name: 'Review preview' }],
+        [runtime.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, runtime.content],
+        [receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content],
+      ] as const) {
+        await account.createArtifactDocument({ artifactId: artifactId!, header: { kind, title: 'Promotion history' },
+          body: JSON.stringify(body) });
+      }
+      const root = '/v1/deployments/environments';
+      homes.answer(serverId, `${root}/${target.environment.id}`, { body: { ok: true, environment: target.environment,
+        targetLinks: [runtime.targetLink] } });
+      homes.answer(serverId, `${root}/${source.id}`, sourceRead === 'failed'
+        ? { status: 503, body: { ok: false, error: 'unavailable' } }
+        : { body: { ok: true, environment: source, targetLinks: [] } });
+      homes.answer(serverId, `${root}/${target.environment.id}/deployments`, { body: { ok: true, items: [receipt.deployment], nextCursor: null } });
+      homes.answer(serverId, `/v1/deployments/receipts/${receipt.deployment.id}`, { body: { ok: true, deployment: receipt.deployment } });
+      homes.answer(serverId, `/v1/deployments/receipts/${original.id}`, sourceRead !== 'denied'
+        ? { body: { ok: true, deployment: original } }
+        : { status: 403, body: { ok: false, error: 'deployment_access_denied' } });
+
+      const deploy = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['deploy']>>()
+        .mockResolvedValue({ ok: false, error: 'deployment_conflict' });
+      const promote = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentReceiptDetail>['promote']>>()
+        .mockResolvedValue({ ok: true, environmentId: target.environment.id, revision: 1,
+          deploymentId: 'promotion-retry', deploymentRevision: 1, state: 'succeeded' });
+      const onOpenReceipt = vi.fn();
+      const screen = await renderScreen(<DeploymentReceiptDetail controller={controller} environmentId={target.environment.id}
+        deploymentId={receipt.deployment.id} environmentName="Production" demand={{ mounted: true, visible: true, focused: true }}
+        accountId={accountId} serverId={serverId} readLogs={null} onBack={() => {}} rollback={null}
+        cancel={null} deploy={deploy} promote={promote} phone={false}
+        linkPath={null} review={{ pendingId: null, request() {}, open() {} }} onOpenReceipt={onOpenReceipt} />);
+      try {
+        await vi.waitFor(() => {
+          expect(screen.findByTestId('project-deployments.receipt.outcome.failed')).not.toBeNull();
+          expect(screen.findByTestId('project-deployments.receipt.header')).not.toBeNull();
+          if (sourceRead === 'removed') {
+            expect(screen.getTextContent()).not.toContain(t('projects.deployments.deployAgain'));
+            expect(screen.getTextContent()).toContain('This version came from Review preview, which was removed.');
+            expect(screen.getTextContent()).toContain('Promote or deploy another version.');
+          } else {
+            expect(screen.getTextContent()).toContain(t('projects.deployments.deployAgain'));
+            expect(screen.getTextContent()).not.toContain('Promote or deploy another version.');
+          }
+        });
+        if (sourceRead === 'present' || sourceRead === 'failed') {
+          await screen.pressByTestIdAsync('project-deployments.receipt.outcome.failed.action');
+          expect(promote).toHaveBeenCalledExactlyOnceWith({
+            environmentId: target.environment.id,
+            sourceEnvironmentId: source.id,
+            sourceDeploymentId: original.id,
+            artifact: 'image',
+            requestKey: expect.any(String),
+          }, { signal: expect.any(AbortSignal) });
+          expect(deploy).not.toHaveBeenCalled();
+          expect(onOpenReceipt).toHaveBeenCalledWith('promotion-retry');
+        }
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      controller.retire();
+      account.dispose();
+    }
+  });
+
   it('omits Deploy again for a settled failed stored Compose receipt when the viewer lacks deploy capability', async () => {
     const { t } = await import('@/text');
     const homeId = `srv_${'d'.repeat(32)}`;
