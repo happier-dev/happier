@@ -979,6 +979,55 @@ describe('activate', () => {
     });
   });
 
+  it('preserves coverage and native keys on the failed OpenAI audit', async () => {
+    const fixture = createRuntimeContext({
+      async run(request) {
+        if (request.args?.[0] === 'process') {
+          const files = join(request.env!.DEEPSEC_DATA_ROOT!, 'happier-review', 'files');
+          await mkdir(files, { recursive: true });
+          await writeFile(join(files, 'skipped.json'), JSON.stringify({
+            filePath: 'src/skipped.ts', status: 'error',
+            analysisHistory: [{ phase: 'process', refusal: { refused: true, skipped: [{ filePath: 'src/skipped.ts' }] } }],
+          }));
+          return {
+            ...processResult(1),
+            stdout: new TextEncoder().encode('Batch 1/2 failed: Network error (1 in flight, 1/2 done)\n'
+              + 'Batch 2/2 failed: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. (0 in flight, 2/2 done)\n'),
+          };
+        }
+        if (request.args?.[0] === 'export') {
+          const outPath = request.args[request.args.indexOf('--out') + 1];
+          await writeFile(outPath, JSON.stringify([{
+            title: 'Validate redirect destinations', description: 'Validate redirect destinations before use.',
+            severity: 'MEDIUM', metadata: { filePath: 'src/redirect.ts', lineNumbers: [2], vulnSlug: 'input-check' },
+          }]), 'utf8');
+        }
+        return processResult();
+      },
+    });
+    const { runtime } = await createNativeDeepSecRuntime();
+    const opened = await runtime.executionRuns?.open(createOpenRequest({
+      runId: 'run-blocked-audit',
+      profileLocalId: 'repository-security-audit',
+      includeExplicitMode: false,
+      confirmedCostWarning: true,
+    }), fixture.context);
+    if (!opened) throw new Error('Expected native DeepSec execution run');
+
+    const events = await watchToTerminal(opened);
+    await opened.dispose();
+    expect(events.at(-1)).toMatchObject({
+      kind: 'run-failed',
+      diagnostic: { code: 'deepsec_openai_security_refusal', remediation: { kind: 'openUrl' } },
+    });
+    expect(readStructuredOutput(events)).toMatchObject({
+      reviewOutcome: 'failed',
+      error: { code: 'deepsec_openai_security_refusal' },
+      overviewMarkdown: expect.stringMatching(/Retrying won't lift this[\s\S]*src\/skipped.ts/),
+      findings: [expect.objectContaining({ filePath: 'src/redirect.ts' })],
+    });
+  });
+
   it('publishes the files DeepSec could not fully review even when the export is empty', async () => {
     const fixture = createRuntimeContext({
       async run(request) {

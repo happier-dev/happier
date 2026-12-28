@@ -234,7 +234,8 @@ function createOutput(params: Readonly<{
   const failureDiagnostics = params.runResult.status === 'failed'
     ? [params.runResult.diagnostic]
     : undefined;
-  const overviewMarkdown = readiness
+  const failureMessage = failureDiagnostics?.[0]?.message;
+  const overviewMarkdown = failureMessage ?? (readiness
     ? readinessFailureText(readiness.missing, params.configuredAgentCli)
     : selectedScopeDiagnostics
       ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
@@ -242,7 +243,7 @@ function createOutput(params: Readonly<{
         ? `DeepSec reported ${findingCount(count)} before it stopped early.${partialDiagnostics[0]?.message ? ` ${partialDiagnostics[0].message}` : ''}`
         : count > 0
           ? `DeepSec reported ${findingCount(count)}.`
-          : 'DeepSec reported no findings.';
+          : 'DeepSec reported no findings.');
   const usageNotice = params.runResult.usageUnavailable === 'not_reported'
     ? 'DeepSec did not report usage for this review.'
     : params.runResult.usageUnavailable === 'unavailable' ? 'DeepSec usage was unavailable for this review.' : undefined;
@@ -261,13 +262,13 @@ function createOutput(params: Readonly<{
     },
     reviewOutcome: params.runResult.status === 'completed' ? (params.folder || incompletePaths || limitedCoverage ? 'partial' : 'complete')
       : params.runResult.status === 'partial' ? 'partial' : 'failed',
-    summary: readiness
+    summary: failureMessage ?? (readiness
       ? 'DeepSec review readiness failed.'
       : selectedScopeDiagnostics
         ? 'DeepSec selected-file scope validation failed.'
         : partialDiagnostics
           ? `DeepSec reported ${findingCount(count)} before it stopped early.`
-          : `DeepSec reported ${findingCount(count)}.`,
+          : `DeepSec reported ${findingCount(count)}.`),
     overviewMarkdown: [overviewMarkdown, limitedCoverageNotice, coverageNotice, usageNotice].filter(Boolean).join('\n\n'),
     findings: [...params.findings],
     questions: [],
@@ -469,7 +470,7 @@ function createRuntime(
         return { status: 'cancelled' };
       }
 
-      const findings = normalizeDeepSecFindings('exportedEntries' in runResult ? runResult.exportedEntries : []);
+      const findings = normalizeDeepSecFindings('exportedEntries' in runResult ? runResult.exportedEntries ?? [] : []);
       emit({
         kind: 'output-delta',
         channel: 'assistant',

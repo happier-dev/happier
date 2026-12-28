@@ -64,6 +64,7 @@ export type DeepSecReviewRunResult = Readonly<{
     }>
   | Readonly<{
       status: 'failed';
+      exportedEntries?: readonly DeepSecExportFinding[];
       diagnostic: PluginDiagnosticData;
       result: PluginProcessResult;
     }>
@@ -154,6 +155,8 @@ function readMeasuredTokens(value: unknown): number | null {
 
 const PROCESS_PROJECT = /^(?:Direct process|Processing) project ([A-Za-z0-9][A-Za-z0-9._-]{0,63})\r?$/mu;
 const PROCESS_RUN = /^Processing complete\. Run: (\d{14}-[a-f0-9]{16})\r?$/mu;
+const OPENAI_SECURITY_REFUSAL_TEXT = 'This content was flagged for possible cybersecurity risk.';
+
 const BATCH_FAILURE = /^[ \t]*Batch \d+\/\d+ failed: (.+)$/mu;
 const DIRECT_FINDING_EXIT = /^\d+ new finding\(s\) \u2014 exiting 1\r?$/mu;
 
@@ -381,6 +384,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       let projectId: string | undefined;
       let runId: string | undefined;
       let batchFailure: string | undefined;
+      let openAiSecurityRefusal = false;
       let directFindingExit = false;
       const consume = (text: string) => {
         pending += text;
@@ -390,7 +394,9 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
           pending = pending.slice(end + 1);
           projectId ??= PROCESS_PROJECT.exec(line)?.[1];
           runId ??= PROCESS_RUN.exec(line)?.[1];
-          batchFailure ??= BATCH_FAILURE.exec(line)?.[1]?.trim();
+          const failure = BATCH_FAILURE.exec(line)?.[1]?.trim();
+          batchFailure ??= failure;
+          openAiSecurityRefusal ||= failure?.includes(OPENAI_SECURITY_REFUSAL_TEXT) === true;
           directFindingExit ||= DIRECT_FINDING_EXIT.test(line);
           const batch = /^Batch \d+\/\d+(?=:)/u.exec(line)?.[0];
           if (batch) params.onProgress?.(batch);
@@ -412,14 +418,17 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       // Capture can restore an early line, while streaming retains the final Run ID.
       const nativeExit = result.termination.observed;
       const possibleFindingExit = params.mode !== 'repository_security_audit' && nativeExit.kind === 'exit' && nativeExit.exitCode === 1;
-      if (!projectId || !runId || (possibleFindingExit && !directFindingExit && !result.stdoutTruncated)) {
-        const captured = stripVTControlCharacters(decoder.decode(result.stdout));
+      const captured = !projectId || !runId || possibleFindingExit || !openAiSecurityRefusal
+        ? stripVTControlCharacters(decoder.decode(result.stdout)) : '';
+      if (captured) {
         projectId ??= PROCESS_PROJECT.exec(captured)?.[1];
         runId ??= PROCESS_RUN.exec(captured)?.[1];
         directFindingExit ||= !result.stdoutTruncated && DIRECT_FINDING_EXIT.test(captured);
+        openAiSecurityRefusal ||= captured.split('\n').some(line =>
+          BATCH_FAILURE.exec(line)?.[1]?.includes(OPENAI_SECURITY_REFUSAL_TEXT));
       }
       const usage = await readProcessUsage(projectId, runId, dataEnvironment.DEEPSEC_DATA_ROOT, params.tempFiles.readText);
-      const observation = { result, batchFailure, directFindingExit };
+      const observation = { result, batchFailure, directFindingExit, openAiSecurityRefusal };
       if (typeof usage === 'string') return { ...observation, usageUnavailable: usage };
       params.observeUsage?.(usage);
       return { ...observation, usageUnavailable: undefined };
@@ -432,7 +441,7 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
       }
       await work?.markPrepared();
     }
-    const { result: processResult, usageUnavailable, batchFailure, directFindingExit } = await runProcess(buildDeepSecCommand({
+    const { result: processResult, usageUnavailable, batchFailure, directFindingExit, openAiSecurityRefusal } = await runProcess(buildDeepSecCommand({
       mode: audit ? 'repository_security_audit_process' : params.mode,
       filesFromPath,
       provider: params.provider,
@@ -454,16 +463,35 @@ export async function runDeepSecReview(params: RunDeepSecReviewParams): Promise<
     // failures. It prints this line only after its quota and batch error checks.
     const processFailed = commandFailed(processResult, !audit && directFindingExit);
     const exportResult = await run(buildDeepSecCommand({ mode: 'export', exportPath }));
-    if (commandFailed(exportResult)) {
+    const blockedByOpenAi = openAiSecurityRefusal && processResult.termination.observed.kind === 'exit';
+    if (!blockedByOpenAi && commandFailed(exportResult)) {
       return processFailed
         ? { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable }
         : { status: 'failed', diagnostic: processFailureDiagnostic(exportResult, 'export'), result: exportResult, usageUnavailable };
     }
-    const exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath));
-    const coverage = await readDeepSecCoverage(
+    let exportedEntries: readonly DeepSecExportFinding[] = [];
+    if (!commandFailed(exportResult)) {
+      try { exportedEntries = parseDeepSecExport(await params.tempFiles.readText(exportPath)); }
+      catch (error) {
+        if (!blockedByOpenAi) throw error;
+      }
+    }
+    const coverageRead = readDeepSecCoverage(
       join(dataEnvironment.DEEPSEC_DATA_ROOT, DEEPSEC_REVIEW_PROJECT_ID, 'files'),
       audit && params.limit !== undefined ? { folder: params.folder } : undefined,
     );
+    if (blockedByOpenAi) {
+      const diagnostic = {
+        code: 'deepsec_openai_security_refusal',
+        severity: 'error' as const,
+        message: "The review was blocked by OpenAI’s safety check for security work. Retrying won't lift this. Check whether your OpenAI account has approved Daybreak access.",
+        remediation: { kind: 'openUrl' as const, url: 'https://help.openai.com/en/articles/20001259-daybreak-trusted-access-troubleshooting' },
+      };
+      // Optional coverage must not replace the typed refusal.
+      const coverage = await coverageRead.catch(() => ({}));
+      return { status: 'failed', diagnostic, result: processResult, exportedEntries, usageUnavailable, ...coverage };
+    }
+    const coverage = await coverageRead;
     if (processFailed) {
       if (!audit && exportedEntries.length === 0) {
         return { status: 'failed', diagnostic: processFailureDiagnostic(processResult, 'process', 'error', batchFailure), result: processResult, usageUnavailable };
