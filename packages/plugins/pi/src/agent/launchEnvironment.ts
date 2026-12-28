@@ -17,9 +17,13 @@ export const PI_DIRECT_AUTH_ENV_KEYS = Object.freeze([...new Set([
   ...PI_NATIVE_PROVIDER_AUTH_ENV_KEYS,
 ])]);
 
-// A project, place or address belongs to a sign-in but signs nobody in alone.
-const PI_SIGN_IN_SETTING_ENV_KEYS: readonly string[] = [KIMI_CODE_API_BASE_ENV,
-  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.projectEnvironmentKey, GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.locationEnvironmentKey];
+// Provider settings are passed to Pi separately from the evidence of a sign-in.
+const PI_SIGN_IN_SETTING_ENV_KEYS: readonly string[] = [
+  KIMI_CODE_API_BASE_ENV,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.vertexEnvironmentKey,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.projectEnvironmentKey,
+  GEMINI_SERVICE_ACCOUNT_MATERIALIZATION_V1.locationEnvironmentKey,
+];
 export const PI_CREDENTIAL_ENV_KEYS = Object.freeze(PI_DIRECT_AUTH_ENV_KEYS.filter(name => !PI_SIGN_IN_SETTING_ENV_KEYS.includes(name)));
 
 const PI_INTERNAL_LAUNCH_ENV_KEYS = Object.freeze([
