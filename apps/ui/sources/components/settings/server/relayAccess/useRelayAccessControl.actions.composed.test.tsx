@@ -1,4 +1,5 @@
 import { createdSshHomeDescriptor } from '@/dev/testkit/harness/personalHomeOverSshHost';
+import type { LocalRelayAccessConfig } from '@happier-dev/cli-common/relayAccess';
 import { createBuiltinRelayAccessSelection as relaySelection } from '@happier-dev/cli-common/relayAccess/catalog';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -758,7 +759,11 @@ it('a terminal relay status Action observation consumes the real credential-free
     // native task producer, UI runner and Action result validation all remain real.
     bridge.statusRunner = createSystemTasksRunner({ kinds: {
         'relay.access.status.v1': createRelayAccessStatusTaskKind({
-            readConfig: async () => (relaySelection('lan', { url: 'https://user:password@relay.example.test:8443/relay?token=relay-query-secret#relay-fragment-secret' })),
+            readConfig: async () => ({
+                selection: relaySelection('lan', {
+                    url: 'https://user:password@relay.example.test:8443/relay?token=relay-query-secret#relay-fragment-secret',
+                }),
+            }),
             getProvider: getRelayAccessProvider,
             createExecutionContext: () => ({ env: { NODE_ENV: 'test' }, upstreamUrl: null }),
         }),
@@ -788,7 +793,9 @@ it('preserves native operator refusal in a terminal Action and presents its loca
         import('@happier-dev/cli-common/relayAccess'), import('@happier-dev/cli-common/tailscale'), import('@/text'),
     ]);
     let nativeCommands = 0;
-    let persistedConfig: unknown = relaySelection('tailscaleServe');
+    const savedConfig = { selection: relaySelection('tailscaleServe') };
+    let persistedConfig: LocalRelayAccessConfig | null = savedConfig;
+    const readConfig = async () => persistedConfig;
     const createExecutionContext = () => ({ env: {}, upstreamUrl: null,
         resolveCommandOnPath: () => '/fixture/tailscale',
         runCommand: async ({ command, args }: import('@happier-dev/cli-common/relayAccess').RelayAccessCommandRequest) => {
@@ -801,13 +808,13 @@ it('preserves native operator refusal in a terminal Action and presents its loca
     // command classifier, provider, task runner, Action and UI presenter are real.
     bridge.statusRunner = createSystemTasksRunner({ kinds: {
         'relay.access.status.v1': createRelayAccessStatusTaskKind({
-            readConfig: async () => (relaySelection('tailscaleServe')),
+            readConfig,
             getProvider: getRelayAccessProvider,
             createExecutionContext,
         }),
         'relay.access.disable.v1': createRelayAccessDisableTaskKind({
-            readConfig: async () => (relaySelection('tailscaleServe')),
-            writeConfig: async ({ config }) => { persistedConfig = config; },
+            readConfig,
+            writeConfig: async ({ config }) => { persistedConfig = config ? { selection: config } : null; },
             getProvider: getRelayAccessProvider,
             createExecutionContext,
         }),
@@ -829,7 +836,7 @@ it('preserves native operator refusal in a terminal Action and presents its loca
     expect(disabled).toMatchObject({ ok: true, result: { status: 'completed', result: { ok: false,
         error: { code: 'tailscale_operator_authorization_refused' },
     } } });
-    expect(persistedConfig).toEqual(relaySelection('tailscaleServe'));
+    expect(persistedConfig).toEqual(savedConfig);
     expect(JSON.stringify(disabled)).not.toContain('/private/operator/path');
     expect(JSON.stringify(disabled)).not.toContain('private-token');
     expect(nativeCommands).toBe(3);
