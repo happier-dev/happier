@@ -10,7 +10,7 @@ import { SessionApprovalProfilePolicyV1Schema, type SessionApprovalProfilePolicy
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { HostedWorkerSecretPinV1Schema } from '../account/settings/savedSecretResourceContentV1.js';
-import { SessionAgentSpawnPolicyV1StrictSchema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
+import { SessionAgentSpawnPolicyV1StrictSchema, WorkDepthLimitV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/sessionAgentStartAllowListsV1.js';
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { deriveArmedActionKeyV1, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '../crypto/keyDerivation.js';
@@ -78,7 +78,7 @@ export type ArmedWorkflowProjectFilesCopySourceRecipientV1 = z.infer<typeof Arme
 
 export const WorkflowMaterializationLaunchFactsSchema = lazyZodSchema(() => z.strictObject({
   policy: requireCompleteSettingsObject(SessionAgentSpawnPolicyV1StrictSchema),
-  workDepthLimit: z.number().check(z.int(), z.nonnegative()),
+  workDepthLimit: WorkDepthLimitV1Schema,
   allowLists: requireCompleteSettingsObject(SessionAgentStartAllowListsV1StrictSchema),
   memoryUseInNewBots: z.optional(z.boolean()),
   /**

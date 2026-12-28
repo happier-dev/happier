@@ -72,7 +72,7 @@ type CrewEditorProps = Readonly<{
     scope?: ServerAccountScope | null;
     mode?: 'default-subagents';
     api: Pick<CrewEditorActions, 'get' | 'create' | 'update' | 'remove'>;
-    depthLimit: number;
+    depthLimit: number | null;
     roleEntries: readonly RoleCatalogEntry[];
     /** Once `ready`, a Role the catalog does not list is really gone. */
     rolesStatus: RoleCatalogState['status'];
@@ -229,7 +229,7 @@ export function CrewEditor(props: CrewEditorProps) {
                 })}
                 onOpenRole={roleId => props.onOpenRole?.(roleId)}
                 onAddUnder={as => {
-                    if (depth >= props.depthLimit) { setMoveError(t('crews.depthExceeded')); return; }
+                    if (props.depthLimit !== null && depth >= props.depthLimit) { setMoveError(t('crews.depthExceeded')); return; }
                     setExpanded(previous => new Set([...previous, row.rowId]));
                     startAdding({ kind: 'member', as, parentRowId: row.rowId });
                 }}

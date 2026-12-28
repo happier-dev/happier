@@ -539,8 +539,21 @@ describe('admitAgentStartV1', () => {
     expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...baseline, caller: { kind: 'session', sessionId: 'lead', starterDepth: 4, turnDepth: 0 } })).toMatchObject({ ok: false, refusal: { code: 'work_depth_exceeded' } });
   });
 
-  it('defaults work depth to four and retains user-selected nonnegative limits', () => {
-    expect(accountSettingsParse({}).workDepthLimit).toBe(4);
+  it('admits deep starts and trigger writes until the person sets a depth limit', () => {
+    const caller = { kind: 'originless', runId: 'run', runDepth: 8 } as const;
+    const requests = [spawn({ agentTarget: target }), { kind: 'workflow_run_leaf', leaf: leaf() },
+      { kind: 'trigger_write', permissionCeiling: 'default', scope: 'workflow', leaves: [] }] satisfies AgentStartRequestV1[];
+    for (const workDepthLimit of [accountSettingsParse({}).workDepthLimit, accountSettingsParse({ workDepthLimit: null }).workDepthLimit]) {
+      for (const request of requests) {
+        expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...baseline, caller, workDepthLimit }))
+          .toMatchObject({ ok: true, stamped: { workDepth: 9 } });
+      }
+    }
+    const workDepthLimit = accountSettingsParse({ workDepthLimit: 4 }).workDepthLimit;
+    for (const request of requests) {
+      expect(admitAgentStartV1(DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, request, { ...baseline, caller, workDepthLimit }))
+        .toMatchObject({ ok: false, refusal: { code: 'work_depth_exceeded' } });
+    }
     expect(accountSettingsParse({ workDepthLimit: 0 }).workDepthLimit).toBe(0);
     expect(accountSettingsParse({ workDepthLimit: 8 }).workDepthLimit).toBe(8);
   });

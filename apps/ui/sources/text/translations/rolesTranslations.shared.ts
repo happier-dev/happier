@@ -97,6 +97,7 @@ export type RolesTranslations = Readonly<{
         depthTitle: string;
         depthDescription: string;
         depthSetting: string;
+        depthUnlimited: string;
         depthSettingDescription: (params: Readonly<{ count: number }>) => string;
         ladderRoot: string;
         ladderRootDetail: string;
@@ -161,7 +162,8 @@ export type RolesTranslations = Readonly<{
 }>;
 
 
-export const rolesTranslationsEnglish = { en: {
+export function createRolesTranslationsEnglish(depthUnlimited: string) {
+    return { en: {
         rail: {
             chooseEngine: 'Choose an engine',
             unavailableRole: 'No longer available',
@@ -273,8 +275,9 @@ export const rolesTranslationsEnglish = { en: {
             approvalReviewer: 'Approval reviewer',
             approvalReviewerDescription: 'Review low-risk requests automatically, once only. Sensitive actions still need you. Applies in Default and Accept edits modes.',
             approvedByReviewer: 'Allowed once by Approval reviewer',
-            depthDescription: 'Sessions, background runs and workflows that agents start can start more. This limit stops runaway chains. Anything you start yourself is never limited.',
+            depthDescription: 'Sessions, background runs and workflows that agents start can start more. You can set a depth limit. Anything you start yourself is never limited.',
             depthSetting: 'How far agents can hand off work',
+            depthUnlimited,
             depthSettingDescription: ({ count }) => (count === 1
                 ? 'One level. Past that, the agent is told to do the work itself.'
                 : `${count} levels. Past that, the agent is told to do the work itself.`),
@@ -338,3 +341,4 @@ export const rolesTranslationsEnglish = { en: {
             shareAwaitingApproval: 'Publishing this preset is waiting for approval. Once it’s approved, choose Share… again.',
         },
     } } as const satisfies Pick<Record<string, RolesTranslations>, "en">;
+}

@@ -160,7 +160,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       ...(configuration ? { configuration } : {}) },
     ledSubtreeSessionIds: [], roles, rolesLeftOut: input.rolesLeftOut ?? listRolesLeftOutV1(input.roleSourceInventory), crew: sessionRoles?.crew, callerPermissionCeiling: ceiling,
     availableAgentTargetKeys: input.availableAgentTargetKeys,
-    workDepthLimit: input.settings?.workDepthLimit ?? 4,
+    workDepthLimit: input.settings?.workDepthLimit ?? null,
     allowLists: input.settings?.sessionAgentStartAllowListsV1,
   };
 }

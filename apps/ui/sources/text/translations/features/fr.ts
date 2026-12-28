@@ -16785,8 +16785,9 @@ const rolesTranslations = { fr: {
             approvalReviewer: 'Réviseur des autorisations',
             approvalReviewerDescription: 'Examiner automatiquement les demandes à faible risque, une seule fois. Les actions sensibles exigent ton accord. Modes Par défaut et Accepter les modifications uniquement.',
             approvedByReviewer: 'Autorisé une fois par le réviseur',
-            depthDescription: 'Les sessions, tâches de fond et workflows lancés par des agents peuvent en lancer d’autres. Cette limite arrête les chaînes incontrôlées. Ce que tu lances toi-même n’est jamais limité.',
+            depthDescription: 'Les sessions, tâches de fond et workflows lancés par des agents peuvent en lancer d’autres. Tu peux limiter la profondeur. Ce que tu lances toi-même n’est jamais limité.',
             depthSetting: 'Jusqu’où les agents peuvent déléguer',
+            depthUnlimited: 'Sans limite',
             depthSettingDescription: ({ count }) => (count === 1
                 ? 'Un niveau. Au-delà, l’agent doit faire le travail lui-même.'
                 : `${count} niveaux. Au-delà, l’agent doit faire le travail lui-même.`),

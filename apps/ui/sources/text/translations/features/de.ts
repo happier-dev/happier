@@ -16750,8 +16750,9 @@ const rolesTranslations = { de: {
             approvalReviewer: 'Freigabeprüfer',
             approvalReviewerDescription: 'Risikoarme Anfragen automatisch einmalig freigeben. Sensible Aktionen brauchen weiterhin dich. Gilt in Standard und Änderungen akzeptieren.',
             approvedByReviewer: 'Einmalig vom Freigabeprüfer erlaubt',
-            depthDescription: 'Sessions, Hintergrundläufe und Workflows, die Agenten starten, können weitere starten. Dieses Limit stoppt ausufernde Ketten. Was du selbst startest, ist nie begrenzt.',
+            depthDescription: 'Sessions, Hintergrundläufe und Workflows, die Agenten starten, können weitere starten. Du kannst die Tiefe begrenzen. Was du selbst startest, ist nie begrenzt.',
             depthSetting: 'Wie weit Agenten Arbeit weitergeben dürfen',
+            depthUnlimited: 'Kein Limit',
             depthSettingDescription: ({ count }) => (count === 1
                 ? 'Eine Ebene. Danach soll der Agent die Arbeit selbst erledigen.'
                 : `${count} Ebenen. Danach soll der Agent die Arbeit selbst erledigen.`),

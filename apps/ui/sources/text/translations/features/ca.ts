@@ -16749,8 +16749,9 @@ const rolesTranslations = { ca: {
             approvalReviewer: 'Revisor de permisos',
             approvalReviewerDescription: 'Revisa automàticament les peticions de baix risc, una sola vegada. Les accions sensibles necessiten el teu acord. Només en modes Predeterminat i Acceptar canvis.',
             approvedByReviewer: 'Permès una vegada pel revisor',
-            depthDescription: 'Les sessions, execucions en segon pla i fluxos que inicien els agents en poden iniciar més. Aquest límit atura cadenes descontrolades. El que inicies tu no té mai límit.',
+            depthDescription: 'Les sessions, execucions en segon pla i fluxos que inicien els agents en poden iniciar més. Pots establir un límit de profunditat. El que inicies tu no té mai límit.',
             depthSetting: 'Fins on poden delegar els agents',
+            depthUnlimited: 'Sense límit',
             depthSettingDescription: ({ count }) => (count === 1
                 ? 'Un nivell. Després, l’agent ha de fer la feina ell mateix.'
                 : `${count} nivells. Després, l’agent ha de fer la feina ell mateix.`),

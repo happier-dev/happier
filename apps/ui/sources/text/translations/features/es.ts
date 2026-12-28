@@ -16648,8 +16648,9 @@ const rolesTranslations = { es: {
             approvalReviewer: 'Revisor de permisos',
             approvalReviewerDescription: 'Revisar automáticamente las solicitudes de bajo riesgo, una sola vez. Las acciones sensibles requieren tu aprobación. Solo en modos Predeterminado y Aceptar cambios.',
             approvedByReviewer: 'Permitido una vez por el revisor',
-            depthDescription: 'Las sesiones, ejecuciones en segundo plano y flujos que inician los agentes pueden iniciar más. Este límite detiene cadenas descontroladas. Lo que inicias tú nunca está limitado.',
+            depthDescription: 'Las sesiones, ejecuciones en segundo plano y flujos que inician los agentes pueden iniciar más. Puedes limitar la profundidad. Lo que inicias tú nunca está limitado.',
             depthSetting: 'Hasta dónde pueden delegar los agentes',
+            depthUnlimited: 'Sin límite',
             depthSettingDescription: ({ count }) => (count === 1
                 ? 'Un nivel. Después, el agente debe hacer el trabajo él mismo.'
                 : `${count} niveles. Después, el agente debe hacer el trabajo él mismo.`),

@@ -150,7 +150,7 @@ export type AgentStartContextV1 = Readonly<{
   ledSubtreeSessionIds: readonly string[];
   /** Host-only: reads the Sessions this Run works in from its own finished steps. Without it there are none. */
   readRunWorkSessionIds?: () => Promise<readonly string[]>;
-  workDepthLimit: number;
+  workDepthLimit: number | null;
   /** Current branch roster supplied by the same Session metadata read as its baseline. */
   crew?: import('../../prompts/roles/sessionRolesSnapshot.js').SessionCrewRosterV1;
   /** The started Crew row names no Agent, so it runs like the calling Session: on its model and accounts. */
@@ -416,7 +416,7 @@ export function admitAgentStartV1(
   };
 
   if (request.kind === 'definition_write' || request.kind === 'trigger_write') {
-    if (request.kind === 'trigger_write' && workDepth > context.workDepthLimit) return refuse({ code: 'work_depth_exceeded' });
+    if (request.kind === 'trigger_write' && context.workDepthLimit !== null && workDepth > context.workDepthLimit) return refuse({ code: 'work_depth_exceeded' });
     const ceiling = checkSelection({ permissionMode: request.permissionCeiling }, undefined, undefined, [], undefined, undefined, false, false);
     if (!ceiling.ok) return refuse({ code: 'definition_exceeds_authority', cause: ceiling.refusal });
     for (const leaf of request.leaves) {
@@ -435,5 +435,5 @@ export function admitAgentStartV1(
   // already that frozen Run. Keep the Run stamp distinct from leaf admission.
   const startedWorkDepth = request.kind === 'workflow_run_leaf' && request.selection !== 'deferred' && context.caller.kind === 'session'
     ? workDepth + 1 : workDepth;
-  return context.initiator !== 'user' && startedWorkDepth > context.workDepthLimit ? refuse({ code: 'work_depth_exceeded' }) : admission;
+  return context.initiator !== 'user' && context.workDepthLimit !== null && startedWorkDepth > context.workDepthLimit ? refuse({ code: 'work_depth_exceeded' }) : admission;
 }

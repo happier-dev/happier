@@ -396,7 +396,7 @@ export default {
       title: 'Questions about agent swarms',
       items: [
         ['What’s the difference between a swarm, a crew and a subagent?', 'A swarm is agents working together on one job, right now. A crew is the team behind it, saved so you can start it again: who leads, who works for whom, and how each one is set up. A subagent takes one task from a session, reports back and finishes.'],
-        ['How deep can the tree go?', 'By default, agents can hand work down four levels below the lead you start. You can change that in Settings, under Subagents. An agent that would go deeper is refused, and you see it in the tree.'],
+        ['How deep can the tree go?', 'By default, there is no limit on how far agents can hand work down. Set or clear a limit in Settings, under Subagents. With a limit set, an agent that would go deeper is refused, and you see it in the tree.'],
         ['Can workers use different agents, models and accounts?', 'Yes. Each one can have its own agent, model, account and computer, so a Claude Code lead can hand the build to Codex on another machine. <a href="/features/agents">See which agents work with Happier</a>.'],
         ['Who answers when a worker has a question?', 'Its lead, for the routine questions you let it answer. Anything it can’t settle goes up to the next lead and then to you. Lasting decisions always come to you, and tool approvals follow <a href="/features/actions">your approval settings</a>.'],
         ['Can I stop one branch and keep the rest running?', 'Yes. Stop names what will stop before you confirm, and shows which agents have confirmed it. You can also hold new work and let the current work finish. A teammate’s session is theirs to stop, so there you ask.'],

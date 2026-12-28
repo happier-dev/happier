@@ -24,7 +24,7 @@ export type CrewRowDragContext = Readonly<{
     scope: EntityDragScopeV1 | null;
     editorId: string;
     rows: CrewRows;
-    depthLimit: number;
+    depthLimit: number | null;
     drop: (rowId: string, instruction: MoveInstruction) => Promise<CrewActionFailure | null>;
 }>;
 

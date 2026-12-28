@@ -16,10 +16,11 @@ import { t } from '@/text';
 
 /** The depths offered side by side; a stored value outside them joins the set so it stays visible. */
 const OFFERED_DEPTH_LIMITS = [2, 3, 4, 6] as const;
+const NO_DEPTH_LIMIT = 'unlimited';
 
-export function resolveDepthLimitChoices(current: number): readonly number[] {
+export function resolveDepthLimitChoices(current: number | null): readonly number[] {
     const choices = new Set<number>(OFFERED_DEPTH_LIMITS);
-    choices.add(current);
+    if (current !== null) choices.add(current);
     return [...choices].sort((a, b) => a - b);
 }
 
@@ -31,10 +32,11 @@ export function resolveDepthLimitChoices(current: number): readonly number[] {
  */
 export const SubAgentWorkDepthSection = React.memo(function SubAgentWorkDepthSection() {
     const [limit, setWorkDepthLimit] = useSettingMutable('workDepthLimit');
-    const options = React.useMemo(() => resolveDepthLimitChoices(limit).map((value) => ({
-        id: String(value),
-        label: String(value),
-    })), [limit]);
+    const unlimitedLabel = t('roles.delegation.depthUnlimited');
+    const options = React.useMemo(() => [
+        { id: NO_DEPTH_LIMIT, label: unlimitedLabel },
+        ...resolveDepthLimitChoices(limit).map((value) => ({ id: String(value), label: String(value) })),
+    ], [limit, unlimitedLabel]);
 
     return (
         <SettingSection section={SUB_AGENT_SETTINGS.sectionRefs.workDepth}>
@@ -43,20 +45,22 @@ export const SubAgentWorkDepthSection = React.memo(function SubAgentWorkDepthSec
                     <SegmentedChoiceItem<string>
                         testIDPrefix="settings.subAgent.workDepthLimit"
                         title={t(SUB_AGENT_SETTINGS.settings.workDepthLimit.titleKey)}
-                        subtitle={t('roles.delegation.depthSettingDescription', { count: limit })}
+                        subtitle={limit === null ? undefined : t('roles.delegation.depthSettingDescription', { count: limit })}
                         subtitleLines={0}
                         options={options}
-                        value={String(limit)}
-                        onChange={(next) => setWorkDepthLimit(Number(next))}
+                        value={limit === null ? NO_DEPTH_LIMIT : String(limit)}
+                        onChange={(next) => setWorkDepthLimit(next === NO_DEPTH_LIMIT ? null : Number(next))}
                     />
                 </SettingAnchor>
             </ItemGroup>
             {/* The levels are cards of their own, so they stand on the page under the choice, never inside its sheet. */}
-            <ItemGroup surface="none">
-                <View testID="settings.subAgent.ladder">
-                    <DepthLadder limit={limit} />
-                </View>
-            </ItemGroup>
+            {limit !== null && (
+                <ItemGroup surface="none">
+                    <View testID="settings.subAgent.ladder">
+                        <DepthLadder limit={limit} />
+                    </View>
+                </ItemGroup>
+            )}
         </SettingSection>
     );
 });

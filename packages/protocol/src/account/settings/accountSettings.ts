@@ -57,6 +57,7 @@ import {
   DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
   SessionAgentSpawnPolicyV1Schema,
   SessionAgentSpawnPolicyV1StrictSchema,
+  WorkDepthLimitV1Schema,
   type SessionAgentSpawnPolicyV1,
 } from './sessionAgentSpawnPolicyV1.js';
 export {
@@ -2443,7 +2444,7 @@ const ACCOUNT_SETTING_CANDIDATES = {
     coordinationCoordinatorSuggestProjectRule: accountPreference(z.boolean(), true, 'new coordinator project rule suggestion'),
     coordinationCoordinatorSuggestHomeRule: accountPreference(z.boolean(), true, 'new coordinator Home rule suggestion'),
     coordinationCoordinatorAnswersWorkerQuestions: accountPreference(z.boolean(), true, 'new coordinator worker questions'),
-    workDepthLimit: accountCatalogDefinition(z.catch(z._default(z.number().check(z.int(), z.nonnegative()), 4), 4), 4, { semanticDomain: 'agent delegation depth', classification: 'policy', maximumSerializedValueBytes: 64 }),
+    workDepthLimit: accountCatalogDefinition(WorkDepthLimitV1Schema, null, { semanticDomain: 'agent delegation depth', classification: 'policy', maximumSerializedValueBytes: 64 }),
     multiProviderPoolsV1: accountPreference(MultiProviderPoolsV1Schema, [], 'multi-provider pool definitions', 64 * 1024),
     defaultMultiProviderPoolIdV1: accountPreference(z.nullable(MultiProviderPoolIdV1Schema), null, 'default multi-provider pool'),
     connectedServicesProviderStateSharingSettingsV1: withAccountSettingAnalytics(accountCatalogDefinition(z._default(ConnectedServicesProviderStateSharingSettingsV1Schema, DEFAULT_CONNECTED_SERVICES_PROVIDER_STATE_SHARING_SETTINGS_V1), DEFAULT_CONNECTED_SERVICES_PROVIDER_STATE_SHARING_SETTINGS_V1, { semanticDomain: 'connected service state sharing', classification: 'policy', maximumSerializedValueBytes: 16 * 1024 }), {

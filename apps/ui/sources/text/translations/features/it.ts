@@ -16757,8 +16757,9 @@ const rolesTranslations = { it: {
             approvalReviewer: 'Revisore dei permessi',
             approvalReviewerDescription: 'Esamina automaticamente le richieste a basso rischio, una sola volta. Le azioni sensibili richiedono il tuo consenso. Solo nelle modalità Predefinita e Accetta modifiche.',
             approvedByReviewer: 'Consentito una volta dal revisore',
-            depthDescription: 'Sessioni, esecuzioni in background e workflow avviati dagli agenti possono avviarne altri. Questo limite ferma le catene fuori controllo. Ciò che avvii tu non è mai limitato.',
+            depthDescription: 'Sessioni, esecuzioni in background e workflow avviati dagli agenti possono avviarne altri. Puoi limitare la profondità. Ciò che avvii tu non è mai limitato.',
             depthSetting: 'Fin dove gli agenti possono delegare',
+            depthUnlimited: 'Nessun limite',
             depthSettingDescription: ({ count }) => (count === 1
                 ? 'Un livello. Oltre, l’agente deve fare il lavoro da solo.'
                 : `${count} livelli. Oltre, l’agente deve fare il lavoro da solo.`),
