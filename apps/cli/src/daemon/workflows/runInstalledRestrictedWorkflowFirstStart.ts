@@ -272,7 +272,7 @@ export function createInstalledRestrictedWorkflowFirstStartWorker(input:
     announcedInFlight = false;
     inFlight = Promise.resolve().then(async () => {
       if (!await input.canStart()) {
-        // Nothing else looks again once the Home answers or runs Workflows again.
+        // The current Machine connection can become available without another Run announcement.
         cancelRetry?.();
         if (!signal.aborted) cancelRetry = armDeadlineTimer(Date.now() + input.leaseDurationMs, start);
         return;

@@ -314,7 +314,7 @@ it.each(['renewal', 'kilo', 'acp', 'acp-failure', 'external', 'foreign'] as cons
     loadLocalSessionMetadataForHandoff: async () => null, beforeShutdown: async () => {}, requestShutdown() {},
     directPeerServerLifecycle: null, directTransferRegistryHost: {} as never, daemonServerWorkScheduler: {} as never,
     setDaemonServerWorkOnline() {}, onMachineConnectionOnline: async () => {}, reconcileConnectedServicesProjection: async () => {},
-    isShuttingDown: () => false, isWorkflowFeatureEnabled: () => true,
+    isShuttingDown: () => false,
     async createWorkflowRunCoordinatorForMachine(input) {
       coordinatorOpened = true;
       const authorizationCurrentness = createCredentialedWorkflowAcceptedAuthorizationCurrentness({ credentials, accountId });

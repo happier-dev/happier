@@ -233,7 +233,6 @@ import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLi
 import { createRequesterAccountOperationContext } from './externalActions/executionAdmission';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
-import { isWorkflowRuntimeEnabled } from './automation/workflowFeatureGate';
 import type { ProductionDaemonWorkspaceSyncRuntime } from './startup/createProductionDaemonWorkspaceSyncRuntime';
 import { createDaemonWorkspaceSyncRuntimeCustody } from './startup/daemonWorkspaceSyncRuntimeCustody';
 import { createProjectWorkerAdmission } from '@/workspaces/execution/projectWorkerAdmission';
@@ -5108,10 +5107,6 @@ export async function startDaemon(
         },
         ...(getWorkflowRuntime
           ? {
-              isWorkflowFeatureEnabled: () => isWorkflowRuntimeEnabled(
-                process.env,
-                serverFeaturesSnapshotStore.getSnapshot(),
-              ),
               createScheduledProjectWorkspaceCopy: (input) => {
                 if (!machineIrohRuntime) return undefined;
                 const openTunnel = createWorkspaceMachineCarrierTunnelOpen({

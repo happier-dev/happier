@@ -170,7 +170,7 @@ it('takes the Run again by itself after a lost connection', async () => {
   expect(failRun).not.toHaveBeenCalled();
 });
 
-it('starts the Run later when this computer couldn\'t start one at first, also after Workflows were off on the Home', async () => {
+it('starts the Run when this computer becomes current without a new announcement', async () => {
   let ready = false;
   const { home, results } = await createComputer(async () => ({ state: 'succeeded' }), () => ready);
   expect(home.state).toBe('queued');

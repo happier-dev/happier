@@ -1705,13 +1705,13 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     expect(runtime.reconcileConnectedServicesProjection).toBe(reconcileConnectedServicesProjection);
   });
 
-  it('keeps disabled Workflow recovery cold and uses the existing lifecycle boundary after enabling', async () => {
-    let enabled = false;
+  it('reads admitted Workflow recovery on startup and later lifecycle events while Workflows is off', async () => {
     let constructions = 0;
     let assignmentReads = 0;
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       api: { machineSyncClient: vi.fn(() => ({})) } as never,
-      isWorkflowFeatureEnabled: () => enabled,
+      getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated',
+        features: { features: { workflows: { enabled: false } }, capabilities: {} } }),
       createWorkflowRecoveryForMachine: async ({ machineId }) => {
         constructions++;
         return createWorkflowRunRecoveryReader({ accountId: 'account', machineId,
@@ -1730,19 +1730,15 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     await runtime.createConnectedApiMachine({ id: 'machine_1', encryptionKey: new Uint8Array(32),
       encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
     await runtime.recoverWorkflowRuns?.('startup');
-    expect({ constructions, assignmentReads }).toEqual({ constructions: 0, assignmentReads: 0 });
-    enabled = true;
-    await runtime.recoverWorkflowRuns?.('control');
     expect({ constructions, assignmentReads }).toEqual({ constructions: 1, assignmentReads: 1 });
     await runtime.recoverWorkflowRuns?.('reconnect');
     expect({ constructions, assignmentReads }).toEqual({ constructions: 1, assignmentReads: 2 });
-    enabled = false;
     await runtime.recoverWorkflowRuns?.('resume');
-    expect({ constructions, assignmentReads }).toEqual({ constructions: 1, assignmentReads: 2 });
+    expect({ constructions, assignmentReads }).toEqual({ constructions: 1, assignmentReads: 3 });
   });
 
-  it('has a computer made for one Run take it once the Home runs Workflows again, without a reconnect', async () => {
-    const home = await mkdtemp(join(tmpdir(), 'workflows-back-on-'));
+  it('claims admitted work and keeps its child admission current on a restricted computer with Workflows off', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'workflows-off-restricted-'));
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_AUTOMATION_LEASE_MS']);
     env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_AUTOMATION_LEASE_MS: '5000' });
     reloadConfiguration();
@@ -1766,7 +1762,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     await updateMachineRegistration(current => ({ ...current, machineId: 'machine_1', accountId: 'account', confirmedByServer: true, restrictedRunGrant: {
       v: 1, homeId, accountId: 'account', machineId: 'machine_1', installationId, managedId: 'managed', runId: 'run', automationRunId: 'run', automationId: 'automation',
       templateVersion: 1, armingGrantId: 'arming', sealedContent: 'sealed', originProof: { v: 1, accountSignature: Buffer.alloc(3309).toString('base64url') } } }));
-    let enabled = false;
+    let shuttingDown = false;
     const firstStart = vi.spyOn(restrictedFirstStart, 'createInstalledRestrictedWorkflowFirstStartWorker');
     const createCoordinator = vi.fn((_input: { enrolledRunAdmission?: { verifyMachineAdmissionCurrent: () => Promise<boolean> } }) =>
       async () => ({ state: 'succeeded' as const }));
@@ -1774,7 +1770,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       credentials: { token: `e30.${Buffer.from(JSON.stringify(claimsOfToken)).toString('base64url')}.fixture`, encryption: null },
       api: { machineSyncClient: () => ({}) } as never, resolveCurrentServerIdentityId: () => homeId,
       // The Home answered, and said no.
-      getServerFeaturesSnapshot: () => ({ status: 'ready' }) as never, isWorkflowFeatureEnabled: () => enabled,
+      getServerFeaturesSnapshot: () => ({ status: 'ready', provenance: 'authenticated', features: { features: { workflows: { enabled: false } }, capabilities: {} } }),
+      isShuttingDown: () => shuttingDown,
       createWorkflowRunCoordinatorForMachine: createCoordinator,
     }));
     await runtime.createConnectedApiMachine({ id: 'machine_1', encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
@@ -1782,9 +1779,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     if (!worker) throw new Error('Expected the worker of a computer made for one Run');
     await worker.catchUp();
     await worker.liveWorkProducer?.read();
-    expect(claims).not.toHaveBeenCalled();
-    enabled = true;
-    await vi.waitFor(() => expect(claims).toHaveBeenCalled(), { timeout: 15_000, interval: 100 });
+    expect(claims).toHaveBeenCalled();
     // The Run's steps get this computer's own admission for this Account, as long as the computer may work.
     await firstStart.mock.calls[0]![0].coordinate({ runId: 'run', accountCurrentness: { mode: 'e2ee' } } as never,
       { runDataKey: new Uint8Array(32), recipientKeyEnvelopes: [{ encryptedDataKey: 'key' }], ownerWriteRecipient: { publicKey: 'AA==' }, launchFacts: {} } as never);
@@ -1792,7 +1787,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     expect(enrolledRunAdmission).toMatchObject({ machineAdmission: { actorAccountId: 'account', custodianAccountId: 'account',
       machineId: 'machine_1', installationId, encryptionMode: 'e2ee' } });
     expect(await enrolledRunAdmission!.verifyMachineAdmissionCurrent()).toBe(true);
-    enabled = false;
+    shuttingDown = true;
     expect(await enrolledRunAdmission!.verifyMachineAdmissionCurrent()).toBe(false);
   }, 30_000);
 
@@ -1803,7 +1798,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     let receivedSignal: AbortSignal | undefined;
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       api: { machineSyncClient: () => ({ enqueueSessionPendingByMachine: async () => {} }) } as never,
-      isWorkflowFeatureEnabled: () => true,
       createWorkflowRecoveryForMachine: ({ machineId }) => createWorkflowRunRecoveryReader({ accountId: 'account', machineId,
         resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
         reconcileInvocation: async () => { throw new Error('No invocation was loaded'); },
@@ -1835,7 +1829,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       api: {
         machineSyncClient: vi.fn(() => ({ enqueueSessionPendingByMachine })),
       } as never,
-      isWorkflowFeatureEnabled: () => true,
       createWorkflowRecoveryForMachine,
     }));
     const machine = {
@@ -2007,7 +2000,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         } });
       const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
         api: await ApiClient.create(credentials), credentials, workspaceSyncHandoffAdapter: undefined,
-        isWorkflowFeatureEnabled: () => true,
         createWorkflowRecoveryForMachine: () => createWorkflowRunRecoveryReader({ accountId, machineId,
           storage: { execute: async (operation, options) => {
             if (operation.operation === 'recovery.list') {
@@ -2263,7 +2255,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
         api: { machineSyncClient: () => ({}) } as never, credentials,
         resolveCurrentServerIdentityId: () => homeId,
-        isWorkflowFeatureEnabled: () => true,
         createWorkflowRunCoordinatorForMachine: () => {
           const coordinate = createProductionWorkflowRunCoordinator({
             token: credentials.token, accountId, machineId, storage,
@@ -2426,7 +2417,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       await readOrCreateInstallationIdentity();
       const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
         credentials, requesterServerId: serverId, api: { machineSyncClient: () => ({}) } as never,
-        resolveCurrentServerIdentityId: () => homeId, isWorkflowFeatureEnabled: () => true,
+        resolveCurrentServerIdentityId: () => homeId,
         // The real Machine transport must open the signed Home Settings before
         // the Run can hand off to its coordinator. The receiver records that handoff.
         createWorkflowRunCoordinatorForMachine: ({ savedSecretOperationContext }) => async claim => {
@@ -2493,7 +2484,6 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     });
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       api: { machineSyncClient: vi.fn(() => apiMachine) } as never,
-      isWorkflowFeatureEnabled: () => true,
       createWorkflowRunCoordinatorForMachine,
     }));
 
@@ -2557,7 +2547,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     const homeId = 'srv_retained_schedule';
     const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
       api: { machineSyncClient: vi.fn(() => ({ enqueueSessionPendingByMachine: vi.fn(), dispatchSessionServerStart: vi.fn() })) } as never,
-      isWorkflowFeatureEnabled: () => true, resolveCurrentServerIdentityId: () => homeId, createWorkflowRunCoordinatorForMachine,
+      resolveCurrentServerIdentityId: () => homeId, createWorkflowRunCoordinatorForMachine,
     }));
     await runtime.createConnectedApiMachine({ id: 'machine_1' } as never);
     await runtime.startAutomationWorkerForMachine('machine_1');
@@ -2576,7 +2566,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       credentials: expect.objectContaining({ token: 'guest-token', encryption: null, accountXWingPublicKey }) }) }));
   });
 
-  it('coordinates an admitted Workflow after the server disables new Workflow claims', async () => {
+  it('coordinates and recovers an admitted Workflow after the Home switches Workflows off', async () => {
     const home = await mkdtemp(join(tmpdir(), 'workflow-admitted-feature-'));
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
     envScope.patch({ HAPPIER_HOME_DIR: home });
@@ -2624,7 +2614,8 @@ describe('createDaemonMachineBootstrapRuntime', () => {
           dispatchSessionServerStart: vi.fn(),
         })),
       } as never,
-      isWorkflowFeatureEnabled: () => isWorkflowRuntimeEnabled({}, featureStore.getSnapshot()),
+
+      getServerFeaturesSnapshot: featureStore.getSnapshot,
       createWorkflowRunCoordinatorForMachine: vi.fn(() => coordinateWorkflowRun),
       createWorkflowRecoveryForMachine: vi.fn(() => recoverWorkflowRuns),
     }));
@@ -2646,7 +2637,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       .resolves.toEqual(coordinatedOutcome);
     await runtime.recoverWorkflowRuns?.('reconnect');
     expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
-    expect(recoverWorkflowRuns).toHaveBeenCalledOnce();
+    expect(recoverWorkflowRuns).toHaveBeenCalledTimes(2);
   });
 
   it('wires the production peer-mediation live-stream capture adapter into machine bootstrap config', () => {

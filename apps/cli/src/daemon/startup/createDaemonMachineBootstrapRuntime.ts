@@ -339,7 +339,6 @@ export function createDaemonMachineBootstrapRuntime(
     /** The Machine's role set (P03-ROLES-POLICY). Missing = every core role (today). */
     machineRoles?: BootstrapRuntime['machineRoles'];
     /** Live canonical Workflow feature decision. Missing/unknown remains disabled. */
-    isWorkflowFeatureEnabled?: () => boolean;
     prepareApiMachineForSessions?: (apiMachine: ApiMachineClient) => void;
     persistedTakeoverAdmissionWaiter?: PersistedTakeoverAdmissionWaiter;
     attachPersistedTakeoverAdmissionOwner?: (
@@ -750,7 +749,6 @@ export function createDaemonMachineBootstrapRuntime(
       let recoverWorkflowRuns: Promise<WorkflowRecovery> | undefined;
       workflowRecovery = createWorkflowRecovery && restrictedMachineScope === undefined
         ? async (trigger, signal, workflowRunId) => {
-            if (params.isWorkflowFeatureEnabled?.() !== true) return;
             const recover = await (recoverWorkflowRuns ??= (async () => {
               // Startup recovery reads this installed Account's storage. Carry
               // that same held identity into the host-private native reader.
@@ -892,12 +890,7 @@ export function createDaemonMachineBootstrapRuntime(
         ]);
         const isCurrent = () => !params.isShuttingDown() && connectedApiMachine === automationApiMachine
           && configuration.activeServerId === automationHomeId;
-        const canStart = async () => {
-          if (!isCurrent()) return false;
-          // Unknown, or off when this computer last asked. The Home may have changed since.
-          if (params.isWorkflowFeatureEnabled?.() !== true) await params.refreshServerFeaturesSnapshot?.();
-          return isCurrent() && params.isWorkflowFeatureEnabled?.() === true;
-        };
+        const verifyMachineAdmissionCurrent = async () => isCurrent();
         const confirmedInstallation = await readConfirmedRestrictedMachineInstallation({
           scope, token: params.credentials.token, serverId: automationHomeId,
         });
@@ -918,13 +911,13 @@ export function createDaemonMachineBootstrapRuntime(
             return await finishArmedCreationSetup({ ...setup, homeId: scope.homeId, machineId: scope.machineId,
               accountId: automationAccountId, installationId: scope.installationId, host: automationApiMachine });
           },
-          canStart,
+          canStart: isCurrent,
           coordinate: async (claim, start) => {
-            if (!await canStart()) throw new Error('restricted_run_placement_unavailable');
+            if (!isCurrent()) throw new Error('restricted_run_placement_unavailable');
             const requesterWorkAttributionV1 = Object.freeze({ serverId: automationHomeId, accountId: automationAccountId,
               machineId: runtimeMachineId, installationId: installation.installationId });
             const restrictedAdmission = { actorAccountId: automationAccountId, custodianAccountId: automationAccountId, machineId: runtimeMachineId, installationId: installation.installationId, role: 'manage' as const, encryptionMode: claim.accountCurrentness.mode };
-            const enrolledRunAdmission = { machineAdmission: restrictedAdmission, verifyMachineAdmissionCurrent: canStart };
+            const enrolledRunAdmission = { machineAdmission: restrictedAdmission, verifyMachineAdmissionCurrent };
             const runCredentials = { kind: 'requester' as const, attribution: requesterWorkAttributionV1,
               credentials: bindRestrictedStartToCredentials(params.credentials, claim.runId, start) };
             const copyScheduledProjectFiles = params.createScheduledProjectWorkspaceCopy?.({
