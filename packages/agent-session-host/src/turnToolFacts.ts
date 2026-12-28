@@ -1,7 +1,12 @@
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { AutomationSessionLifecyclePrAction } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
-export type PullRequestAction = AutomationSessionLifecyclePrAction;
+type PullRequestAction = AutomationSessionLifecyclePrAction;
+
+export type PullRequestObservation = Readonly<{
+    action: PullRequestAction;
+    identity?: string;
+}>;
 
 function maskShellArguments(command: string): string {
     const withoutHereDocuments = command.replace(
@@ -57,7 +62,12 @@ function isHelp(words: readonly string[]): boolean {
     return words.some(word => word === '--help' || word === '-h');
 }
 
-function readPullRequestCommand(words: readonly string[]): PullRequestAction | null {
+function readPullRequestAddress(address: string | undefined): string | undefined {
+    const match = /^https?:\/\/([\w.:-]+)(\/[^\s"'<>\\?#]+\/(?:pull|(?:-\/)?merge_requests)\/[1-9]\d*)\/?$/.exec(address ?? '');
+    return match ? match[1]!.toLowerCase() + match[2] : undefined;
+}
+
+function readPullRequestCommand(words: readonly string[]): PullRequestObservation | null {
     if ((words[0] !== 'gh' && words[0] !== 'glab') || isHelp(words)) return null;
     let noun = 1;
     while (words[noun]?.startsWith('-')) {
@@ -65,67 +75,88 @@ function readPullRequestCommand(words: readonly string[]): PullRequestAction | n
     }
     if (words[noun] !== (words[0] === 'gh' ? 'pr' : 'mr')) return null;
     const flags = words.slice(noun + 2).map(word => word.split('=', 1)[0]);
+    const identity = readPullRequestAddress(words[noun + 2]);
     switch (words[noun + 1]) {
-        case 'create': return flags.includes('--dry-run') ? null : 'opened';
-        case 'merge': return flags.includes('--auto') || flags.includes('--disable-auto') ? null : 'merged';
-        case 'edit': case 'update': case 'ready': case 'close': case 'reopen': case 'update-branch': return 'updated';
+        case 'create': return flags.includes('--dry-run') ? null : { action: 'opened' };
+        case 'merge': return flags.includes('--auto') || flags.includes('--disable-auto') ? null : { action: 'merged', identity };
+        case 'edit': case 'update': case 'ready': case 'close': case 'reopen': case 'update-branch': return { action: 'updated', identity };
         default: return null;
     }
 }
 
-/** Editing a PR after opening or merging it keeps the more specific transition. */
-export function projectPullRequestFacts(actions: ReadonlySet<PullRequestAction>) {
-    if (actions.has('merged')) {
-        return {
-            prAction: 'merged' as const,
-            ...(actions.has('opened') ? { prActions: ['opened', 'merged'] satisfies PullRequestAction[] } : {}),
-        };
-    }
-    if (actions.has('opened')) return { prAction: 'opened' as const };
-    if (actions.has('updated')) return { prAction: 'updated' as const };
-    return {};
+/** An open or merge supersedes an edit only when both refer to the same PR. */
+export function projectPullRequestFacts(observations: readonly PullRequestObservation[]) {
+    const transitioned = new Set(observations.flatMap(({ action, identity }) =>
+        action !== 'updated' && identity !== undefined ? [identity] : []));
+    const actions = new Set(observations.flatMap(({ action, identity }) =>
+        action === 'updated' && identity !== undefined && transitioned.has(identity) ? [] : [action]));
+    const prAction = actions.has('merged') ? 'merged' : actions.has('opened') ? 'opened' : actions.has('updated') ? 'updated' : undefined;
+    if (prAction === undefined) return {};
+    const prActions = (['opened', 'merged', 'updated'] as const).filter(action => actions.has(action));
+    return { prAction, ...(prActions.length > 1 ? { prActions } : {}) };
 }
 
 type PullRequestCallEvidence = Readonly<{
-    actions: readonly PullRequestAction[];
-    /** The command, when only a printed address can show that it opened a pull request. */
-    openedWithHiddenResult?: string;
+    onSuccess: readonly PullRequestObservation[];
+    printedAddress?: Readonly<{ command: string; observation: PullRequestObservation }>;
 }>;
 
 /** Read the success evidence that this hosting tool or shell call can provide. */
 export function readToolCallPullRequestEvidence(toolName: string, input: unknown): PullRequestCallEvidence | null {
     const tool = /(?:^|_)(create|merge|update)_pull_request$/.exec(toolName)?.[1];
-    if (tool) return { actions: [tool === 'create' ? 'opened' : tool === 'merge' ? 'merged' : 'updated'] };
+    if (tool) return { onSuccess: [{ action: tool === 'create' ? 'opened' : tool === 'merge' ? 'merged' : 'updated' }] };
     const command = extractShellCommand(input);
     if (!command || !/\b(?:gh|glab)\b/.test(command)) return null;
     const parts = readShellCommandParts(command);
-    const firstWithSuccess = firstCommandWithOwnSuccess(parts);
-    const outputOwner = readOutputOwner(parts, /^(?:cd\s|git push(?:\s|$))/);
-    const actions: PullRequestAction[] = [];
-    let openedWithHiddenResult = false;
-    for (const [index, { words }] of parts.entries()) {
-        const candidate = readPullRequestCommand(words);
-        if (!candidate) continue;
-        if (index >= firstWithSuccess) actions.push(candidate);
-        else if (index === outputOwner && candidate === 'opened') openedWithHiddenResult = true;
+    const candidates = parts.map(({ words }) => readPullRequestCommand(words));
+    const onSuccess = candidates.slice(firstCommandWithOwnSuccess(parts)).filter(candidate => candidate !== null);
+    const prelude = /^(?:cd\s|git push(?:\s|$))/;
+    let owner = readOutputOwner(parts, prelude);
+    // A create command can print its new address before the next, chained merge fails.
+    if (owner < 0 && candidates.at(-1)?.action === 'merged' && parts.at(-2)?.followedBy === '&&') {
+        const beforeMerge = readOutputOwner(parts.slice(0, -1), prelude);
+        if (beforeMerge === parts.length - 2 && candidates[beforeMerge]?.action === 'opened') owner = beforeMerge;
     }
-    return actions.length > 0 || openedWithHiddenResult ? { actions, ...(openedWithHiddenResult ? { openedWithHiddenResult: command } : {}) } : null;
+    const observation = candidates[owner];
+    const printedAddress = observation && (observation.action === 'opened' || onSuccess.includes(observation))
+        ? { command, observation } : undefined;
+    return onSuccess.length > 0 || printedAddress ? { onSuccess, printedAddress } : null;
+}
+
+function readToolExitCode(output: unknown): number | undefined {
+    if (typeof output === 'object' && output !== null && 'exitCode' in output && typeof output.exitCode === 'number') {
+        return output.exitCode;
+    }
+    return undefined;
 }
 
 export function resolvePullRequestCallResult(
-    evidence: PullRequestCallEvidence,
+    { onSuccess, printedAddress }: PullRequestCallEvidence,
     output: unknown,
-): readonly PullRequestAction[] {
-    const command = evidence.openedWithHiddenResult;
-    if (command === undefined) return evidence.actions;
+    isError: boolean,
+): readonly PullRequestObservation[] {
+    const exitCode = readToolExitCode(output);
+    const observations = isError || (exitCode !== undefined && exitCode !== 0) ? [] : onSuccess;
+    if (!printedAddress) return observations;
+    const { command, observation } = printedAddress;
+    if (observation.action !== 'opened' && !observations.includes(observation)) return observations;
     const stdout = typeof output === 'object' && output !== null && 'stdout' in output ? output.stdout : output;
-    if (typeof stdout !== 'string') return evidence.actions;
-    // A refusal can print the previous address. A push can mention an address in its diagnostics.
-    if (/\balready exists\b/i.test(typeof output === 'string' ? output : JSON.stringify(output) ?? '')) return evidence.actions;
-    const addresses = stdout.match(/^[ \t]*https?:\/\/[^\s"'<>\\]+\/(?:pull|(?:-\/)?merge_requests)\/[1-9]\d*[ \t]*\r?$/gm);
-    return addresses?.some(address => !command.includes(address.trim()))
-        ? [...evidence.actions, 'opened']
-        : evidence.actions;
+    if (typeof stdout !== 'string') return observations;
+    const stderr = typeof output === 'object' && output !== null && 'stderr' in output ? output.stderr : undefined;
+    // A refused create can print a previously opened PR.
+    if (observation.action === 'opened' && (/\balready exists\b/i.test(stdout)
+        || (typeof stderr === 'string' && /\balready exists\b/i.test(stderr)))) return observations;
+    const identities = new Set(stdout.split(/\r?\n/).flatMap(line => {
+        const address = line.trim();
+        const identity = readPullRequestAddress(address);
+        return identity && !command.includes(address) ? [identity] : [];
+    }));
+    if (identities.size !== 1) return observations;
+    const [identity] = identities;
+    if (observations.includes(observation)) {
+        return observations.map(current => current === observation ? { ...current, identity: current.identity ?? identity } : current);
+    }
+    return [...observations, { ...observation, identity }];
 }
 
 const launcherOptionsWithValue = new Set([
@@ -214,16 +245,9 @@ function isTestRun(words: readonly string[]): boolean {
                 const flag = afterOptions(words, index + 1, nodeOptionsWithValue, '--test');
                 return words[flag] === '--test' && words[flag - 1] !== '--';
             }
-            case 'pytest':
-                return !words.slice(index + 1).some(word =>
-                    /^--(?:collect-only|collectonly|co|fixtures|fixtures-per-test)$/.test(word));
-            case 'vitest':
-                return words[afterOptions(words, index + 1, launcherOptionsWithValue)] !== 'list';
             case 'playwright':
-                return words[index + 1] === 'test' && !words.includes('--list');
-            case 'jest':
-                return !words.some(word => /^--list(?:Tests|-tests)(?:=|$)/.test(word));
-            case 'mocha': case 'rspec': case 'phpunit':
+                return words[index + 1] === 'test';
+            case 'pytest': case 'vitest': case 'jest': case 'mocha': case 'rspec': case 'phpunit':
                 return true;
             // These take a list of targets, so a test target can follow others.
             case 'make': case 'rake': case 'mvn': case 'mvnw': case 'gradle': case 'gradlew':
@@ -251,16 +275,17 @@ export function readTestRunCallEvidence(input: unknown): TestRunCallEvidence | n
     const runners = parts.map(({ words }) => isTestRun(words));
     const runner = runners.lastIndexOf(true);
     if (runner < 0) return null;
-    const hasRunnerStatus = runner >= firstCommandWithOwnSuccess(parts);
-    const build = /^pnpm build(?:\s|$)/;
-    const outputOwner = readOutputOwner(parts, /^(?:cd\s|pnpm build(?:\s|$))/);
-    const hasBuildOutput = parts.slice(0, runner).some(({ words }) => build.test(words.join(' ')));
-    // In a chain made entirely of test runs, the output belongs to the runners
-    // that executed, including the first one that stopped the chain.
-    const runnerChain = firstCommandWithOwnSuccess(parts) === 0 && runners.every(Boolean);
-    const output = runnerChain || runner === outputOwner
-        ? hasBuildOutput ? 'runner-summary' : 'runner'
-        : 'none';
+    const firstWithSuccess = firstCommandWithOwnSuccess(parts);
+    const hasRunnerStatus = runner >= firstWithSuccess;
+    // In an all-test chain, even the runner that stopped the chain owns its output.
+    const runnerChain = firstWithSuccess === 0 && runners.every(Boolean);
+    const ownsOutput = runnerChain || runner === readOutputOwner(parts, /^cd\s/);
+    // A mixed && chain can still report a runner summary. Generic diagnostics
+    // and the aggregate failure status could have come from the prelude.
+    const output = ownsOutput ? 'runner'
+        : parts.slice(0, runner).every(part => part.followedBy === '&&')
+            && readOutputOwner(parts.slice(runner), /^$/) === 0
+            ? 'runner-summary' : 'none';
     return hasRunnerStatus || output !== 'none' ? { command, hasRunnerStatus, output } : null;
 }
 
@@ -269,13 +294,16 @@ export function resolveTestRunCallResult(
     { command, output: outputEvidence, hasRunnerStatus }: TestRunCallEvidence,
     output: unknown,
     isError: boolean,
+    failedTestCommand: string | undefined,
 ): boolean | undefined {
-    const exitCode = typeof output === 'object' && output !== null && 'exitCode' in output
-        ? output.exitCode : undefined;
-    const failed = isError || (typeof exitCode === 'number' && exitCode !== 0);
+    const exitCode = readToolExitCode(output);
+    const failed = isError || (exitCode !== undefined && exitCode !== 0);
     // Not every Agent reports how a command ended.
     const passed = !isError && exitCode === 0;
-    if (outputEvidence === 'none') return hasRunnerStatus && !failed ? false : undefined;
+    // Exit zero alone also describes discovery and compilation. It only clears
+    // a failure when the same command ran again and its own exit status is known.
+    const reranSuccessfully = hasRunnerStatus && !failed && command === failedTestCommand;
+    if (outputEvidence === 'none') return reranSuccessfully ? false : undefined;
     const text = (typeof output === 'string' ? output : (JSON.stringify(output) ?? '').replace(/\\[nrt]|":"/g, '\n').replace(/\\u001b/gi, '\u001b'))
         .replace(/\u001b\[[\d;]*m/g, '')
         .replace(/[^\r\n]+/g, line => {
@@ -284,17 +312,19 @@ export function resolveTestRunCallResult(
         });
     // Prefer the last runner summary to failure-shaped text earlier in the output.
     const summaries = text.matchAll(
-        /^[ \t]*(?:Tests(?::[ \t]*|[ \t]{2,})(?<js>[^\r\n]+)|(?:=+[ \t]*)?(?<pytest>\d+ (?:failed|passed)(?:, \d+ \w+)* in \d+(?:\.\d+)?s)|(?:# |\u2139 )fail (?<node>\d+))(?=[ \t=]*(?:\r?$|"))/gm,
+        /^[ \t]*(?:Tests(?::[ \t]*|[ \t]{2,})(?<js>[^\r\n]+)|(?:=+[ \t]*)?(?<pytest>\d+ (?:failed|passed)(?:, \d+ \w+)* in \d+(?:\.\d+)?s)|(?:(?:# |\u2139 )pass (?<nodePassed>\d+)\r?\n[ \t]*)?(?:# |\u2139 )fail (?<nodeFailed>\d+))(?=[ \t=]*(?:\r?$|"))/gm,
     );
-    let reportedFailure: boolean | undefined;
+    let reportedFailure: boolean | 'empty' | undefined;
     for (const { groups } of summaries) {
         const counts = groups?.js ?? groups?.pytest;
         if (counts && /\b[1-9]\d* (?:failed|passed)\b/.test(counts)) {
             reportedFailure = /\b[1-9]\d* failed\b/.test(counts);
-        } else if (groups?.node !== undefined) {
-            reportedFailure = Number(groups.node) > 0;
+        } else if (groups?.nodeFailed !== undefined) {
+            reportedFailure = Number(groups.nodeFailed) > 0 ? true
+                : Number(groups.nodePassed) > 0 ? false : 'empty';
         }
     }
+    if (reportedFailure === 'empty') return undefined;
     if (reportedFailure !== undefined) {
         return hasRunnerStatus && (reportedFailure ? passed : failed) ? undefined : reportedFailure;
     }
@@ -305,6 +335,6 @@ export function resolveTestRunCallResult(
             || /^[^\w\n]*(?:--- FAIL: |FAIL\t)/m.test(text)
             || /^[^\w\n]*(?:fail [1-9]\d*|failing tests:)$/m.test(text))) return true;
     if (failed) return undefined;
-    return hasRunnerStatus || (outputEvidence === 'runner'
+    return reranSuccessfully || (outputEvidence === 'runner'
         && /\b[1-9]\d*\s+(?:tests?\s+)?passed\b(?=\s*(?:[,;|("]|in\b|$))/im.test(text)) ? false : undefined;
 }

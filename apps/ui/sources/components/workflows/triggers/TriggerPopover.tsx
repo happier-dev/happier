@@ -781,10 +781,13 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     if (kind !== undefined) changeWhenKind(kind);
                                 }}
                             />}
-                            {displayedTrigger?.kind === 'sessionLifecycle' && displayedTrigger.policy.kind === 'currentTurn' ? <Item
-                                testID={`${props.testID}-current-turn`}
+                            {displayedTrigger?.kind === 'sessionLifecycle'
+                                && (displayedTrigger.policy.kind === 'currentTurn' || displayedTrigger.policy.kind === 'firstMatch') ? <Item
+                                testID={`${props.testID}-${displayedTrigger.policy.kind === 'currentTurn' ? 'current-turn' : 'next-time'}`}
                                 mode="info" title={t('workflows.triggers.card.howOften')}
-                                detail={t('workflows.triggers.card.howOftenKind.thisTurn')} showChevron={false} /> : null}
+                                detail={t(displayedTrigger.policy.kind === 'currentTurn'
+                                    ? 'workflows.triggers.card.howOftenKind.thisTurn' : 'workflows.triggers.card.howOftenKind.nextTime')}
+                                showChevron={false} /> : null}
                             {!props.manual && displayedWhen.kind === 'schedule' ? <ScheduleRows testID={props.testID}
                                 currentUiContextCommandScope={commandScope} when={displayedWhen} cronError={cronError}
                                 recurringTimezoneFixed={props.recurringScheduleTimezone !== undefined}

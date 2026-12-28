@@ -276,7 +276,7 @@ describe('createSessionTurnLifecycle', () => {
             ['existing-pr', { contextUsagePercent: 85 }],
             ['opened-and-merged', expect.objectContaining({ contextUsagePercent: 85, prAction: 'merged' })],
             ['opened-and-merged-in-one-call', expect.objectContaining({ contextUsagePercent: 85, prAction: 'merged' })],
-            ['merged', { contextUsagePercent: 85, prAction: 'merged' }],
+            ['merged', { contextUsagePercent: 85, prAction: 'merged', prActions: ['merged', 'updated'] }],
             ['tool', { contextUsagePercent: 85, prAction: 'updated' }],
         ]);
         for (const turnId of ['opened-and-merged', 'opened-and-merged-in-one-call']) {
@@ -289,6 +289,77 @@ describe('createSessionTurnLifecycle', () => {
                     terminal.automationLifecycleFacts,
                 ), `${turnId}: ${action}`).toBe(true);
             }
+        }
+    });
+
+    const pullRequestA = 'https://github.com/team/repo/pull/41';
+    const pullRequestB = 'https://github.com/team/repo/pull/42';
+    const openA = { command: 'gh pr create --fill', stdout: pullRequestA };
+    const editA = { command: `gh pr edit ${pullRequestA} --add-label ready` };
+    const editB = { command: `gh pr edit ${pullRequestB} --add-label ready` };
+    const mergeA = { command: `gh pr merge ${pullRequestA} --squash` };
+    const openThenMerge = 'gh pr create --fill && gh pr merge 41 --squash';
+    type PullRequestStep = {
+        command: string;
+        stdout?: string;
+        stderr?: string;
+        exitCode?: number;
+        isError?: boolean;
+    };
+
+    it.each<{ scenario: string; steps: PullRequestStep[]; actions: string[] }>([
+        { scenario: 'opening A then editing B', steps: [openA, editB], actions: ['opened', 'updated'] },
+        { scenario: 'editing B then opening A', steps: [editB, openA], actions: ['opened', 'updated'] },
+        { scenario: 'opening A then editing A', steps: [openA, editA], actions: ['opened'] },
+        { scenario: 'editing A with a reported address then opening A', steps: [
+            { command: 'gh pr edit 41 --add-label ready', stdout: pullRequestA }, openA,
+        ], actions: ['opened'] },
+        { scenario: 'opening A then editing an unknown PR', steps: [openA, { command: 'gh pr edit 41 --add-label ready' }], actions: ['opened', 'updated'] },
+        { scenario: 'merging A then editing A', steps: [mergeA, editA], actions: ['merged'] },
+        { scenario: 'merging A then editing B', steps: [mergeA, editB], actions: ['merged', 'updated'] },
+        { scenario: 'opening and merging A and editing B', steps: [openA, mergeA, editB], actions: ['opened', 'merged', 'updated'] },
+        { scenario: 'opening A before the merge fails', steps: [{
+            command: openThenMerge, stdout: pullRequestA, stderr: 'Pull request is not mergeable', exitCode: 1, isError: true,
+        }], actions: ['opened'] },
+        { scenario: 'creating a PR that already exists', steps: [{
+            command: openThenMerge, stdout: pullRequestA, stderr: 'a pull request for this branch already exists', exitCode: 1, isError: true,
+        }], actions: [] },
+        { scenario: 'a failed chain with no observed PR', steps: [{
+            command: openThenMerge, stderr: 'Network error', exitCode: 1,
+        }], actions: [] },
+    ])('publishes the observed PR actions after $scenario', async ({ steps, actions }) => {
+        const sessionId = 'pull-request-facts-session';
+        const turnId = 'pull-request-facts-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(SessionTurnMutationV1Schema.parse(mutation)); },
+        } });
+        let at = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
+        try {
+            observe({ kind: 'turn-start' });
+            for (const [index, { command, stdout = '', stderr = '', exitCode = 0, isError }] of steps.entries()) {
+                const toolCallId = `pr-step-${index}`;
+                observe({ kind: 'tool-call', toolName: 'Bash', toolCallId, input: { command } });
+                observe({ kind: 'tool-result', toolCallId, output: { stdout, stderr, exitCode }, isError });
+            }
+            observe({ kind: 'turn-complete' });
+            await lifecycle.drainAcceptedLifecycle();
+        } finally {
+            lifecycle.dispose();
+        }
+
+        const terminal = mutations.find(mutation => mutation.action === 'complete');
+        expect(terminal?.automationLifecycleFacts).toEqual(actions.length === 0 ? undefined : {
+            prAction: actions.includes('merged') ? 'merged' : actions[0],
+            ...(actions.length > 1 ? { prActions: actions } : {}),
+        });
+        for (const action of ['opened', 'merged', 'updated'] as const) {
+            expect(matchesAutomationSessionLifecycleFilter(
+                { v: 1, all: [{ field: '/prAction', op: 'eq', value: action }] },
+                terminal?.automationLifecycleFacts,
+            )).toBe(actions.includes(action));
         }
     });
 
@@ -441,16 +512,22 @@ describe('createSessionTurnLifecycle', () => {
             turn(`passes: ${command}`, [command, '1 failed', true], [command, '1 passed']);
         }
 
+        const discovery = [
+            ['pytest --fixtures', 'cache -- .../_pytest/cacheprovider.py:558'],
+            ['pnpm exec playwright test --list', 'Listing tests:\n  sample.spec.ts:1:1 \u203a sample\nTotal: 1 test in 1 file'],
+            ['pnpm exec jest --listTests', '/src/sample.test.js'],
+            ['pytest --collect-only', '1 test collected in 0.01s'],
+            ['pnpm exec vitest list', 'sample.test.ts > sample'],
+        ] as const;
+        for (const [command, stdout] of discovery) {
+            turn(`failure before ${command}`, ['pytest -q', '1 failed', true], [command, { stdout, exitCode: 0 }]);
+            turn(command, [command, { stdout, exitCode: 0 }]);
+        }
         const nonRunningCommands = [
-            'pytest --fixtures',
-            'pnpm exec playwright test --list',
-            'pnpm exec jest --listTests',
             'node scripts/build.mjs --test',
             'go run ./cmd/report test',
             'cargo build --profile test',
-            'pytest --collect-only',
             'pytest --version',
-            'pnpm exec vitest list',
             'pnpm add test',
             'pnpm install test',
             'pnpm run build --mode test',
@@ -484,7 +561,7 @@ describe('createSessionTurnLifecycle', () => {
         lifecycle.dispose();
 
         const terminal = mutations.filter(mutation => mutation.action === 'complete');
-        for (const command of nonRunningCommands) {
+        for (const command of [...discovery.map(([command]) => command), ...nonRunningCommands]) {
             expect.soft(terminal.find(mutation => mutation.turnId === command)?.automationLifecycleFacts?.testsFailed).toBeUndefined();
         }
         for (const command of runningCommands) {
@@ -493,7 +570,7 @@ describe('createSessionTurnLifecycle', () => {
             expect.soft(terminal.find(mutation => mutation.turnId === `passes: ${command}`)?.automationLifecycleFacts?.testsFailed,
                 command).toBeUndefined();
         }
-        const expected = ['piped', 'structured', 'cut off', 'failed test chain', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before an echoed status', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', ...runningCommands.map(command => `fails: ${command}`), ...nonRunningCommands.map(command => `failure before ${command}`),
+        const expected = ['piped', 'structured', 'cut off', 'failed test chain', 'failure before skipped rerun', 'failure before a commented rerun', 'failure before a chain succeeds', 'failure before an echoed status', 'first runner failure', 'skipped rerun', 'built first', 'failure before help', ...runningCommands.map(command => `fails: ${command}`), ...[...discovery.map(([command]) => command), ...nonRunningCommands].map(command => `failure before ${command}`),
             ...runnerFailures.flatMap(([command]) => [`reported by ${command}`, `reported without a status by ${command}`]),
             'summary without a status', 'refused rerun'];
         expect.soft(terminal.filter(mutation => mutation.automationLifecycleFacts?.testsFailed).map(mutation => mutation.turnId))
@@ -502,6 +579,73 @@ describe('createSessionTurnLifecycle', () => {
             { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
             mutation.automationLifecycleFacts,
         )).map(mutation => mutation.turnId)).toEqual(expected);
+    });
+
+    it.each([
+        { name: 'Go listing', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test -list .', 'TestSum\nok  example.com/sum  0.003s', 0],
+        ], failed: true },
+        { name: 'Cargo compile only', calls: [
+            ['cargo test', 'test result: FAILED. 0 passed; 1 failed; 0 ignored', 101],
+            ['cargo test --no-run', 'Finished test profile [unoptimized + debuginfo] target(s) in 0.01s', 0],
+        ], failed: true },
+        { name: 'pytest setup only', calls: [
+            ['pytest -q', '1 failed, 2 passed in 0.10s', 1],
+            ['pytest --setup-only', 'SETUP S tmp_path_factory\nTEARDOWN S tmp_path_factory\nno tests ran in 0.01s', 0],
+        ], failed: true },
+        { name: 'pytest version query', calls: [
+            ['pytest -q', '1 failed, 2 passed in 0.10s', 1],
+            ['pytest --version', 'pytest 8.3.4', 0],
+        ], failed: true },
+        { name: 'Node selects no tests', calls: [
+            ['node --test sample.test.cjs', '# tests 1\n# pass 0\n# fail 1', 1],
+            ['node --test --test-name-pattern=missing sample.test.cjs', '# tests 0\n# pass 0\n# fail 0', 0],
+        ], failed: true },
+        { name: 'lint then failed tests', calls: [
+            ['pnpm lint && pnpm test', 'Tests: 1 failed, 2 passed, 3 total', 1],
+        ], failed: true },
+        { name: 'failed lint prevents tests from running', calls: [
+            ['pnpm lint && pnpm test', '1 error and 2 warnings', 1],
+        ], failed: false },
+        { name: 'successful rerun with a summary', calls: [
+            ['pytest -q', '1 failed, 2 passed in 0.10s', 1],
+            ['pytest -q', '3 passed in 0.10s', 0],
+        ], failed: false },
+        { name: 'successful rerun without a recognized summary', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test ./...', 'ok  example.com/sum  0.003s', 0],
+        ], failed: false },
+        { name: 'successful rerun from an Agent that marks only errors', calls: [
+            ['go test ./...', '--- FAIL: TestSum (0.00s)\nFAIL\texample.com/sum\t0.1s', 1],
+            ['go test ./...', 'ok  example.com/sum  0.003s', undefined],
+        ], failed: false },
+    ] as const)('matches a Tests fail trigger after $name', async ({ calls, failed }) => {
+        const sessionId = 'tests-session';
+        const turnId = 'test-turn';
+        const mutations: SessionTurnMutationV1[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: mutation => { mutations.push(mutation); } },
+        });
+        let at = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(
+            canonicalRuntimeEvent({ sessionId, turnId, emittedAtMs: ++at, ...event }));
+        observe({ kind: 'turn-start' });
+        for (const [index, [command, stdout, exitCode]] of calls.entries()) {
+            const toolCallId = `test-${index}`;
+            observe({ kind: 'tool-call', toolName: 'Bash', toolCallId, input: { command } });
+            observe({ kind: 'tool-result', toolCallId, output: exitCode === undefined ? stdout : { stdout, exitCode }, isError: (exitCode ?? 0) !== 0 });
+        }
+        observe({ kind: 'turn-complete' });
+        await lifecycle.drainAcceptedLifecycle();
+        lifecycle.dispose();
+
+        const terminal = mutations.find(mutation => mutation.action === 'complete');
+        expect(terminal).toBeDefined();
+        expect(matchesAutomationSessionLifecycleFilter(
+            { v: 1, all: [{ field: '/testsFailed', op: 'eq', value: true }] },
+            terminal?.automationLifecycleFacts,
+        )).toBe(failed);
     });
 
     it.each([

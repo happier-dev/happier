@@ -301,7 +301,10 @@ describe('Run a workflow trigger inputs', () => {
         await screen.unmount();
     });
 
-    it('shows the saved exact-turn policy in the Session attachment editor and preserves it on save', async () => {
+    it.each([
+        { kind: 'needsYou', detail: 'thisTurn', event: 'userActionRequired', keepsTurn: true },
+        { kind: 'sessionArchived', detail: 'nextTime', event: 'sessionArchived', keepsTurn: false },
+    ] as const)('shows and saves the frequency after changing This turn to $kind', async ({ kind, detail, event, keepsTurn }) => {
         const { readTriggerWhen } = await import('./sessionTriggerForm');
         const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
         const subject = { kind: 'session', serverId: 'portable-home', sessionId: 'session-one' } as const;
@@ -319,12 +322,16 @@ describe('Run a workflow trigger inputs', () => {
         if (!when) throw new Error('Exact-turn definition did not reopen');
         const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
         const screen = await renderScreen(<TriggerPopover testID="saved-turn" anchorRef={React.createRef()}
-            onRequestClose={vi.fn()} whenKinds={['turnEnds']} sessionId={subject.sessionId} showThen={false}
+            onRequestClose={vi.fn()} whenKinds={['turnEnds', 'needsYou', 'sessionArchived']} sessionId={subject.sessionId} showThen={false}
             initial={{ when, enabled: true, then: { kind: 'runWorkflow', ref: 'workflow-one', inputs: {} } }}
             workflowOptions={[]} onSubmit={submit} />);
         expect(screen.getTextContent()).toContain('workflows.triggers.card.howOftenKind.thisTurn');
+        await screen.pressByTestIdAsync(`saved-turn-when:${kind}`);
+        expect(screen.getTextContent()).toContain(`workflows.triggers.card.howOftenKind.${detail}`);
         await screen.pressByTestIdAsync('saved-turn-submit');
-        expect(submit.mock.calls[0]?.[1].trigger).toMatchObject({ kind: 'sessionLifecycle', subject, policy });
+        expect(submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'sessionLifecycle', subject, events: [event], policy: keepsTurn ? policy : { kind: 'firstMatch' },
+        });
     });
 
     it('saves one local date/time or a relative delay as one absolute occurrence and reopens it unchanged', async () => {

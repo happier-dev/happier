@@ -190,7 +190,7 @@ describe('Session turn outbox → real HTTP admission', () => {
             sessionId: session.id, getSocket: () => null, requestReconnect: () => undefined });
         const cases = [
             { changedFiles: true, launchProfileId: 'a'.repeat(64) },
-            { changedFiles: false },
+            { changedFiles: false, prAction: 'merged' as const, prActions: ['opened' as const, 'merged' as const, 'updated' as const] },
             { changedFiles: null },
             {},
             undefined,

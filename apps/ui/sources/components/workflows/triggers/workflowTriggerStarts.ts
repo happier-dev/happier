@@ -8,6 +8,7 @@ import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/d
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { findWorkflowActionSpec, isActionOperandSubject, type WorkflowActionSpec } from '../presentation/workflowActionCatalog';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
@@ -340,13 +341,23 @@ export function createWorkflowTriggerStartWhen(id: string, previous?: TriggerWhe
         if (kept?.kind === kind) return kept;
         const initial = createDefaultWhen(kind);
         if (!isSessionLifecycleWhen(initial)) return initial;
+        const sourceTurnId = kept?.sourceTurnId;
+        const frequency = sourceTurnId === undefined
+            ? {
+                ...(kept?.nextTimeOnly === undefined ? {} : { nextTimeOnly: kept.nextTimeOnly }),
+                ...(kept?.policy === undefined ? {} : { policy: kept.policy }),
+                ...(kept?.policyCountDraft === undefined ? {} : { policyCountDraft: kept.policyCountDraft }),
+            }
+            : AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1[kind].some(event =>
+                AutomationSessionLifecycleOccurrenceEvidenceV1Schema._zod.def.options.some(option =>
+                    'sourceTurnId' in option.shape && option.shape.event.safeParse(event).success))
+                ? { sourceTurnId }
+                : { nextTimeOnly: true as const };
         return {
             ...initial,
             ...(kept === null ? context?.session === undefined ? {} : { subject: context.session.subject }
                 : kept.subject === undefined ? {} : { subject: kept.subject }),
-            ...(kept?.nextTimeOnly === undefined ? {} : { nextTimeOnly: kept.nextTimeOnly }),
-            ...(kept?.policy === undefined ? {} : { policy: kept.policy }),
-            ...(kept?.policyCountDraft === undefined ? {} : { policyCountDraft: kept.policyCountDraft }),
+            ...frequency,
         };
     }
     if (context?.session !== undefined) {

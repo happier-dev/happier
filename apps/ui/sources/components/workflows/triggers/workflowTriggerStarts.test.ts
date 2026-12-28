@@ -8,12 +8,13 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { FOLDER_FILE_ARRIVED_EVENT_REF_V1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 import { readBundledTriggerEvent } from '@/dev/testkit/fixtures/bundledTriggerEvent';
-import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { WorkflowTriggerSetV1Schema, WorkflowTriggerUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 
 import {
   EMPTY_WORKFLOW_TRIGGER_DRAFT,
   editWorkflowTriggerDraft,
+  saveWorkflowTriggerDraft,
 } from './workflowTriggerDraft';
 import {
   buildResourceWorkflowTriggerStartOptions,
@@ -381,6 +382,42 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     const previous = { kind: 'turnEnds', sourceTurnId: 'turn-a', events: ['parentTurnCancelled'],
       subject: { kind: 'session', serverId: 'home', sessionId: 'session-a' } } as const;
     expect(start('session:turnEnds', previous)).toEqual(previous);
+  });
+
+  it.each([
+    { target: 'needsYou', event: 'userActionRequired', policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } },
+    { target: 'sessionArchived', event: 'sessionArchived', policy: { kind: 'firstMatch' } },
+  ] as const)('saves and reopens the frequency shown when changing When to $target', async ({ target, event, policy }) => {
+    const subject = { kind: 'session', serverId: 'home', sessionId: 'session-a' } as const;
+    const set = WorkflowTriggerSetV1Schema.parse({
+      automationId: 'set-1', revision: 1, enabled: true, health: 'available',
+      triggers: [{ id: savedId, revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+        kind: 'sessionLifecycle', subject, events: ['parentTurnCompleted'],
+        remainingOccurrences: 1, status: { state: 'waiting', runId: null }, triggerDefinitionEnvelope: 'stored-definition',
+        policy: { kind: 'currentTurn', sourceTurnId: 'turn-7' } }],
+    });
+    const first = set.triggers[0]!;
+    const when = start(`session:${target}`, readTriggerWhen(first) ?? undefined);
+    const draft = commitWorkflowTriggerWhen({
+      draft: EMPTY_WORKFLOW_TRIGGER_DRAFT, row: { kind: 'saved', triggerId: savedId }, when, enabled: true,
+    });
+    if (draft === null) throw new Error('Expected a complete trigger');
+    const saved = await saveWorkflowTriggerDraft({
+      workflow: 'review', project: null, set, draft,
+      writer: {
+        add: async () => { throw new Error('Unexpected trigger add'); },
+        remove: async () => { throw new Error('Unexpected trigger remove'); },
+        update: async request => {
+          const { patch } = WorkflowTriggerUpdateRequestV1Schema.parse(request);
+          return { set: WorkflowTriggerSetV1Schema.parse({ ...set, revision: 2,
+            triggers: [{ ...first, ...patch.trigger, revision: 2 }] }) };
+        },
+      },
+    });
+    expect(saved.kind).toBe('saved');
+    const trigger = saved.set?.triggers[0];
+    expect(trigger).toMatchObject({ kind: 'sessionLifecycle', subject, events: [event], policy });
+    expect(readTriggerWhen(trigger!)).toEqual(when);
   });
 
   it('How often "Next time" writes the first-match policy and reads back as it was written', () => {

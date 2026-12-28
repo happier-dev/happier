@@ -60,6 +60,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         originRunId?: string;
         accountId?: string;
         projectKey?: string;
+        turnId?: string;
     }> = {}) {
         const suffix = randomUUID();
         const account = params.accountId ? { id: params.accountId } : await db.account.create({
@@ -70,7 +71,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             data: { accountId: account.id, tag: `u2-source-${suffix}`, encryptionMode: "plain", metadata: "{}", projectKey: params.projectKey },
             select: { id: true, accountId: true, projectKey: true, runtimeMachineTarget: true, launchProfileDigest: true },
         });
-        const turnId = `turn-${suffix}`;
+        const turnId = params.turnId ?? `turn-${suffix}`;
         await applySessionTurnMutation({
             actorUserId: account.id,
             authentication,
@@ -98,10 +99,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         events: AutomationSessionLifecycleEvent[];
         filter?: AutomationSessionLifecycleTrigger["filter"];
         subject?: AutomationSessionLifecycleTrigger["subject"];
-        policy?:
-            | { kind: "firstMatch" }
-            | { kind: "nextMatches"; count: number }
-            | { kind: "everyMatch" };
+        policy?: AutomationSessionLifecycleTrigger["policy"];
     }>) {
         const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1({
             v: 1,
@@ -393,13 +391,44 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
             ...current, events: ["sessionPrUpdated"],
             filter: { v: 1, all: [{ field: "/prAction", op: "eq", value: "merged" }] },
         });
+        const updated = await createLifecycleTrigger({
+            ...current, events: ["sessionPrUpdated"],
+            filter: { v: 1, all: [{ field: "/prAction", op: "eq", value: "updated" }] },
+        });
         await finishTurn(current, current.turnId, { prAction: "opened" });
         await finishTurn(current, "turn-quiet", { contextUsagePercent: 20 });
         await finishTurn(current, "turn-merged", { prAction: "merged" });
         await finishTurn(current, "turn-opened-and-merged", { prAction: "merged", prActions: ["opened", "merged"] });
-        expect(await readFiredTurnIds(any.id)).toEqual([current.turnId, "turn-merged", "turn-opened-and-merged"]);
-        expect(await readFiredTurnIds(opened.id)).toEqual([current.turnId, "turn-opened-and-merged"]);
+
+        const turnId = "turn-opened-a-updated-b";
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId: current.sessionId,
+            enqueueSessionTurnMutation: async (mutation) => {
+                const result = await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+                expect.soft(result.ok).toBe(true);
+            },
+        } });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+            sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+        }));
+        try {
+            observe({ kind: "turn-start", startedBy: "host" });
+            observe({ kind: "tool-call", toolName: "Bash", toolCallId: "open-a", input: { command: "gh pr create --fill" } });
+            observe({ kind: "tool-result", toolCallId: "open-a", output: { stdout: "https://github.com/team/repo/pull/41", exitCode: 0 } });
+            observe({ kind: "tool-call", toolName: "Bash", toolCallId: "edit-b", input: {
+                command: "gh pr edit https://github.com/team/repo/pull/42 --add-label ready",
+            } });
+            observe({ kind: "tool-result", toolCallId: "edit-b", output: { stdout: "", exitCode: 0 } });
+            observe({ kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+        } finally {
+            lifecycle.dispose();
+        }
+        expect(await readFiredTurnIds(any.id)).toEqual([current.turnId, "turn-merged", "turn-opened-and-merged", turnId]);
+        expect(await readFiredTurnIds(opened.id)).toEqual([current.turnId, "turn-opened-and-merged", turnId]);
         expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged", "turn-opened-and-merged"]);
+        expect(await readFiredTurnIds(updated.id)).toEqual([turnId]);
     });
 
     it("starts for a finished turn whose tests failed", async () => {
@@ -458,7 +487,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
 
             const failedTurnId = "turn-failed-tests";
             await writeFile(join(directory, "build.cjs"), 'console.log("build complete");\n');
-            await runTurn(failedTurnId, [[runner, 1], [`false && ${runner}; echo done`, 0], ["node --version --test", 0], ["node build.cjs --test", 0]]);
+            await runTurn(failedTurnId, [[`echo lint-ok && ${runner}`, 1], [`false && ${runner}; echo done`, 0], ["node --version --test", 0], ["node build.cjs --test", 0]]);
             expect.soft(await readFiredTurnIds(trigger.id)).toEqual([failedTurnId]);
 
             await writeFile(join(directory, "passing.test.cjs"),
@@ -488,6 +517,37 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         }
         expect(await readFiredTurnIds(plan.id)).toEqual([current.turnId]);
         expect(await readFiredTurnIds(needsYou.id)).toEqual([current.turnId, current.turnId]);
+    });
+
+    it.each([
+        { turnId: "turn-7", admitted: ["turn-7"] },
+        { turnId: "turn-8", admitted: [] },
+    ])("admits a Needs you trigger bound to turn 7 when the source is $turnId only if it matches", async ({ turnId, admitted }) => {
+        const current = await createSourceSession({ turnId });
+        const policy = { kind: "currentTurn", sourceTurnId: "turn-7" } as const;
+        const events = ["userActionRequired"] as const;
+        const exactTurn = await createLifecycleTrigger({
+            ...current, events: turnId === policy.sourceTurnId ? ["parentTurnCompleted"] : [...events], policy,
+        });
+        if (turnId === policy.sourceTurnId) {
+            const saved = await updateAutomationTrigger({
+                accountId: current.accountId, automationId: exactTurn.automationId, triggerId: exactTurn.id,
+                expectedRevision: exactTurn.revision,
+                trigger: { kind: "sessionLifecycle", subject: { kind: "session", serverId, sessionId: current.sessionId },
+                    events: [...events], policy },
+            });
+            expect(saved?.triggers[0]).toMatchObject({ sessionLifecyclePolicyKind: "currentTurn", sourceTurnId: "turn-7" });
+        }
+        const recurring = await createLifecycleTrigger({ ...current, events: ["userActionRequired"] });
+
+        await expect(updateSessionAgentState({
+            actorUserId: current.accountId, sessionId: current.sessionId, expectedVersion: 0,
+            agentStateCiphertext: "{}",
+            userActionRequiredOccurrences: [{ requestId: "write", requestKind: "permission", sourceTurnId: turnId, occurredAt: Date.now() }],
+        })).resolves.toMatchObject({ ok: true });
+
+        expect(await readFiredTurnIds(exactTurn.id)).toEqual(admitted);
+        expect(await readFiredTurnIds(recurring.id)).toEqual([turnId]);
     });
 
     it("starts once when recorded usage takes a Session's cost to the chosen amount", async () => {

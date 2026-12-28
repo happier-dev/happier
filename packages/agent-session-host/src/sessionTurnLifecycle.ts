@@ -9,7 +9,7 @@ import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
     readTestRunCallEvidence, readToolCallPullRequestEvidence, resolvePullRequestCallResult, resolveTestRunCallResult,
-    projectPullRequestFacts, type PullRequestAction,
+    projectPullRequestFacts, type PullRequestObservation,
 } from './turnToolFacts.js';
 
 export type SessionTurnLifecycleMutationPort = Readonly<{
@@ -119,11 +119,11 @@ function buildMutationBase(params: Readonly<{
 export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): SessionTurnLifecycle {
     /** Kept across turns: an Agent need not report its context again in a short turn. */
     let contextUsagePercent: number | undefined;
-    const pullRequestActions = new Set<PullRequestAction>();
+    const pullRequestObservations: PullRequestObservation[] = [];
     /** Started tool calls that only count once they succeed. */
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
     /** The last attributable test outcome of the turn decides. */
-    let testsFailed = false;
+    let failedTestCommand: string | undefined;
     const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
     const readAutomationLifecycleFacts = (turnEnded: boolean) => {
         const metadata = params.session.getMetadataSnapshot?.();
@@ -131,8 +131,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             ...(metadata ? { launchProfileId: typeof metadata.profileId === 'string'
                 ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : {}),
             ...(turnEnded && contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
-            ...(turnEnded ? projectPullRequestFacts(pullRequestActions) : {}),
-            ...(turnEnded && testsFailed ? { testsFailed: true as const } : {}),
+            ...(turnEnded ? projectPullRequestFacts(pullRequestObservations) : {}),
+            ...(turnEnded && failedTestCommand !== undefined ? { testsFailed: true as const } : {}),
         };
         return Object.keys(facts).length > 0 ? facts : undefined;
     };
@@ -405,9 +405,9 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     // A provider-started or continued turn can include earlier, unobserved tool activity.
                     toolsRan = event.startedBy === 'host' && !event.continuationId ? false : undefined;
                     providerAnswered = false;
-                    pullRequestActions.clear();
+                    pullRequestObservations.length = 0;
                     pendingPullRequestCalls.clear();
-                    testsFailed = false;
+                    failedTestCommand = undefined;
                     pendingTestRunCalls.clear();
                 }
                 activeTurnId = event.turnId;
@@ -473,16 +473,16 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 const testRun = readTestRunCallEvidence(event.input);
                 if (testRun) pendingTestRunCalls.set(event.toolCallId, testRun);
             }
-            if (event.kind === 'tool-result' && event.isError !== true) {
+            if (event.kind === 'tool-result') {
                 const evidence = pendingPullRequestCalls.get(event.toolCallId);
                 if (evidence) {
-                    for (const action of resolvePullRequestCallResult(evidence, event.output)) pullRequestActions.add(action);
+                    pullRequestObservations.push(...resolvePullRequestCallResult(evidence, event.output, event.isError === true));
                 }
-            }
-
-            if (event.kind === 'tool-result') {
                 const testRun = pendingTestRunCalls.get(event.toolCallId);
-                if (testRun) testsFailed = resolveTestRunCallResult(testRun, event.output, event.isError === true) ?? testsFailed;
+                if (testRun) {
+                    const failed = resolveTestRunCallResult(testRun, event.output, event.isError === true, failedTestCommand);
+                    if (failed !== undefined) failedTestCommand = failed ? testRun.command : undefined;
+                }
             }
 
             if (event.kind === 'usage-observed' && event.context?.windowTokens) {
