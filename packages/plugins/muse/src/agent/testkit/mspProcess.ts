@@ -135,7 +135,7 @@ export type MuseMspProcessAudit = Readonly<{
     /** Fixture-only native inputs, never a production diagnostic/log carrier. */
     turnInputs: readonly (readonly JsonValue[])[];
     commandTargets: readonly Readonly<{ method: string; commandId: string; sessionId?: string; providerId?: string;
-        modelId?: string; approvalMode?: string; mode?: string; permissionProfile?: string; profileId?: string; reasoningEffort?: string; turnId?: string; expectedTurnId?: string; lastTurnId?: string }>[];
+        modelId?: string; approvalMode?: string; mode?: string; permissionProfile?: string; profileId?: string; reasoningEffort?: string; turnId?: string; expectedTurnId?: string; lastTurnId?: string; choiceId?: string }>[];
     modelSelections: readonly Readonly<{ providerId?: string | null; modelId?: string }>[];
     modelListSessionIds: readonly (string | null)[];
     viewPages: readonly Readonly<{ sessionId: string | null; cursor: string | null }>[];
@@ -383,7 +383,7 @@ function handleMessage(message) {
         if (message.params?.commandId) {
             commands.push(message.params.commandId);
             const target = { method: message.method, commandId: message.params.commandId };
-            for (const key of ['sessionId', 'providerId', 'modelId', 'approvalMode', 'mode', 'permissionProfile', 'profileId', 'reasoningEffort', 'turnId', 'expectedTurnId']) {
+            for (const key of ['sessionId', 'providerId', 'modelId', 'approvalMode', 'mode', 'permissionProfile', 'profileId', 'reasoningEffort', 'turnId', 'expectedTurnId', 'choiceId']) {
                 if (typeof message.params[key] === 'string') target[key] = message.params[key];
             }
             if (typeof message.params.model?.modelId === 'string') target.modelId = message.params.model.modelId;
