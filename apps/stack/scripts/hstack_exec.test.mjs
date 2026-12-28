@@ -1273,7 +1273,7 @@ test('a worker installs again only for what an installation reads, and keeps the
     assert.equal(result.status, 0, result.stderr);
     return [/installing dependencies/.test(result.stderr), JSON.parse(result.stdout)];
   };
-  const versions = ['one', 'two', 'three', 'four'];
+  const versions = ['one', 'two', 'three', 'five', 'six', 'seven', 'eight', 'four'];
   for (const keywords of versions) { manifest({ keywords: [keywords] }); assert.equal(installs()[0], true); }
   for (const keywords of versions) { manifest({ keywords: [keywords] }); assert.equal(installs()[0], false, keywords); }
   manifest({ keywords: ['four'], scripts: { check: 'true' }, exports: { './*': './src/*' } });
@@ -1382,7 +1382,7 @@ test('runs with an installed copy do not wait for the installation of another ru
   assert.deepEqual(places, [], 'the lists of the files are gone');
 });
 
-test('runs send each content once, side by side, and unused contents go when the disk is short', { skip, timeout: 90_000 }, async t => {
+test('runs send each content once, side by side', { skip, timeout: 90_000 }, async t => {
   const { base, run, write, worker } = checkout(t);
   const files = join(worker, '.happier-stack/run/files');
   const count = () => readdirSync(files, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).length;
@@ -1403,6 +1403,22 @@ test('runs send each content once, side by side, and unused contents go when the
   assert.equal(damaged.stdout, '');
   rmSync(join(base, 'bin/git'));
   assert.equal(show(), 'other');
+});
+
+test('a worker whose disk gets short removes the contents that no run used for hours', { skip }, async t => {
+  const { base, repo, run, write, worker } = checkout(t);
+  write('gone.txt', 'used once');
+  const id = execFileSync('git', ['hash-object', join(repo, 'gone.txt')], { encoding: 'utf8' }).trim();
+  const kept = join(worker, '.happier-stack/run/files', id.slice(0, 2), id);
+  assert.equal(run('--target=w', '--', 'true').status, 0);
+  assert.ok(existsSync(kept));
+  write('gone.txt', 'something else');
+  // The time of the last use can't be set, so the look for it is turned around: what was used within 6 hours goes.
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 50000000 0% /\n', { mode: 0o755 });
+  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nPATH="${PATH#*:}"\ncase "$*" in "files -type f -cmin +360 -delete") exec find files -type f -cmin -360 -delete ;; esac\nexec find "$@"\n', { mode: 0o755 });
+  const { status, stderr } = run('--target=w', '--', 'true'); assert.equal(status, 0, stderr);
+  for (let tries = 0; tries < 50 && existsSync(kept); tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(!existsSync(kept));
 });
 
 test('runs that come together to a worker without the files receive each content once', { skip, timeout: 90_000 }, async t => {

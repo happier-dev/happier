@@ -538,8 +538,11 @@ serve() { # checkout-id folder wait size places needs command...
   for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
   touch "$mirror/used"
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
-  # What a run uses it holds by links of its own, so a kept file can go at any time.
-  [ "$(free_disk_mb "$base")" -ge 30000 ] || find files -type f -cmin +1440 -delete
+  # What a run uses it holds by links of its own, so a kept file can go at any time. Beside the run and every ten minutes:
+  # on 28 December 2026 looking took 6 seconds on a full worker, and deleting the 16 GB that no run had used for 6 hours 90.
+  if [ "$(free_disk_mb "$base")" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
+    touch trimmed-files; nice find files -type f -cmin +360 -delete </dev/null >/dev/null 2>&1 &
+  fi
   # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
   trim_cache trimmed-cache 12e9 cache
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
@@ -609,8 +612,9 @@ serve() { # checkout-id folder wait size places needs command...
       }'
   } | cksum | tr ' ' -)
   installed=$mirror/installed-$state
-  # The five used last stay: checkouts of other versions take turns. Each takes 0.5 GB, the rest are links to pnpm's store.
-  for old in $(ls -t "$mirror"/installed-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +5); do
+  # The ten used last stay: checkouts of other versions take turns, 13 of them in one hour on 28 December 2026. Each takes
+  # 0.8 GB, the rest are links to pnpm's store; a new one took 2 to 5 minutes on a busy worker.
+  for old in $(ls -t "$mirror"/installed-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +10); do
     old=${old%.ok}; (lock -n 7 && rm -rf "$old.ok" "$old") 7>"$old.lock"
   done
   # An installation that was broken off has no mark, and nobody holds its lock.
