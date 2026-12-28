@@ -76,8 +76,8 @@ export type DeploymentRestoreSheetInput = Readonly<{
   ) => Promise<DeploymentBackupRestoreResultV1>;
   /** A held approval continues on the page's one approval handle. */
   onApproval: (artifactId: string) => void;
-  /** Existing destinations for registry and backup settings. */
-  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup' | 'logs') => void;
+  /** Existing destinations for registry and backup settings, the logs and Deploy. */
+  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup' | 'logs' | 'deploy') => void;
   onRestoreInCopy?: (service: string, snapshotId?: string) => (() => void) | null;
   onOpenServiceLogs?: (service: string) => void;
   /**
@@ -463,11 +463,11 @@ function DeploymentRestoreSheet(
     const { destination, label } = recovery.nextAction;
     const { onOpenRecovery, onOpenServiceLogs } = props;
     const open = destination === 'restoreInCopy' ? restoreInCopy
-      : (destination === 'registryCredentials' || destination === 'backupSetup') && onOpenRecovery
+      : (destination === 'registryCredentials' || destination === 'backupSetup' || destination === 'deploy') && onOpenRecovery
         ? () => onOpenRecovery(destination)
         : destination === 'logs' && service && onOpenServiceLogs
           ? () => onOpenServiceLogs(service) : null;
-    if (destination !== 'registryCredentials' && destination !== 'backupSetup'
+    if (destination !== 'registryCredentials' && destination !== 'backupSetup' && destination !== 'deploy'
       && !databaseDown) return null;
     return { remedy: recovery.remedy, action: open
       ? { label, onPress: () => { onClose(); open(); } } : undefined };

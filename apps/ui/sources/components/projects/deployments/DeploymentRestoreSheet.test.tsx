@@ -1127,6 +1127,26 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
+  it('leads to Deploy when the saved changes have to be deployed before a restore', async () => {
+    const recovery = vi.fn();
+    const view = await renderRestore(() => ({ ok: false, errorCode: 'required_fact_unavailable',
+      details: { requiredFact: 'servingReleaseVariables' } }), 'postgres', recovery);
+    try {
+      await view.until(restoreOpener);
+      await view.screen.pressByTestIdAsync(restoreOpener);
+      const choice = `project-deployments.restore.choice.${snapshotId}`;
+      await view.until(choice);
+      await view.screen.pressByTestIdAsync(choice);
+      await view.until('project-deployments.restore.check');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.check');
+      await view.until('project-deployments.restore.refused');
+      expect(view.screen.getTextContent()).toContain('Deploy the saved changes first.');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.refused-action');
+      expect(recovery).toHaveBeenCalledWith('deploy');
+      expect(view.screen.findByTestId('project-deployments.restore.refused')).toBeNull();
+    } finally { view.dispose(); }
+  });
+
   it('explains why the database cannot be backed up first and opens the existing copy flow', async () => {
     const copyLatestBackup = vi.fn();
     const view = await renderRestore(() => ({ ok: false, errorCode: 'restore_destination_not_running' }),
