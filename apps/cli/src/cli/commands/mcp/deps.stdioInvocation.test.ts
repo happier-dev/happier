@@ -38,12 +38,12 @@ describe('mcp serve stdio connection', () => {
       ],
     }));
     // Dispatch admits the token, starts the server, and returns; stdin events arrive later.
-    await withCliApiToken(credential, async () => {
-      await connectMcpStdioTransport(
-        () => server,
-        new StdioServerTransport(stdin, stdout),
-      );
-    });
+    let closed = false;
+    const connected = await withCliApiToken(credential, async () => await connectMcpStdioTransport(
+      () => server,
+      new StdioServerTransport(stdin, stdout),
+    ));
+    void connected.closed.then(() => { closed = true; });
     const readBuffer = new ReadBuffer();
     const client = new Client({
       name: 'invocation-probe-client',
@@ -71,6 +71,10 @@ describe('mcp serve stdio connection', () => {
       await client.connect(transport);
       const result = await client.callTool({ name: 'probe', arguments: {} });
       expect(result.content).toEqual([{ type: 'text', text: 'compound' }]);
+      // The Home connection is held until the other program ends the stream.
+      expect(closed).toBe(false);
+      stdin.end();
+      await connected.closed;
     } finally {
       await client.close();
       await server.close();

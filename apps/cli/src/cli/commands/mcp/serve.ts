@@ -2,7 +2,7 @@ import { assertResolvedHomeTargetIdentity } from '@happier-dev/cli-common/homeTa
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 
 import { argvBeforeOptionTerminator, hasFlagValue, readFlagValue } from '@/cli/commands/shared/argvFlags';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { observeServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { enableMcpStdioConsolePatch } from '@/mcp/server/mcpStdioConsolePatch';
@@ -41,10 +41,22 @@ export async function runMcpServeCommand(
     }
     serverSelection = { ...resolved.selection, application: resolved.selection.application };
   }
+  if (serverSelection) await applyResolvedServerSelection(serverSelection);
+  const serve = async () => await serveSelectedHome(options, deps, serverSelection);
+  // Dispatch leaves this command out: only here is its Home known, and it needs the connection as long as it serves.
+  if (!configuration.apiServerUrl.startsWith('http://')) return await serve();
+  const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
+  await runWithTypedCommandHomeTransport(serve);
+}
+
+async function serveSelectedHome(
+  options: readonly string[],
+  deps: McpCommandDeps,
+  serverSelection: EphemeralResolvedServerSelection | undefined,
+): Promise<void> {
   let observedPublicFeaturesSnapshot: CliServerFeaturesSnapshot | undefined;
   if (serverSelection) {
     const target = serverSelection.homeTarget;
-    await applyResolvedServerSelection(serverSelection);
     if (target.homeServerIdentityId) {
       const snapshot = await (deps.observeServerFeaturesSnapshot ?? observeServerFeaturesSnapshot)({
         serverUrl: resolveServerHttpBaseUrl(),

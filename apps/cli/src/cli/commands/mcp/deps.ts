@@ -23,6 +23,7 @@ export type McpCommandDeps = Readonly<{
   resolveLiveDaemonControlTargetForServer?: typeof resolveLiveDaemonControlTargetForServer;
   fetchServerFeaturesSnapshot?: typeof fetchServerFeaturesSnapshot;
   observeServerFeaturesSnapshot?: typeof observeServerFeaturesSnapshot;
+  /** Settles when the client has closed the stream. */
   connectMcpStdio: (factory: McpServerFactory) => Promise<void>;
 }>;
 
@@ -56,14 +57,14 @@ export function resolveMcpCommandDeps(overrides?: Partial<McpCommandDeps>): McpC
         await import('@/features/serverFeaturesClient')
       ).observeServerFeaturesSnapshot(...args)),
     connectMcpStdio: overrides?.connectMcpStdio
-      ?? (async (factory) => await connectMcpStdioTransport(factory, new StdioServerTransport())),
+      ?? (async (factory) => await (await connectMcpStdioTransport(factory, new StdioServerTransport())).closed),
   };
 }
 
 export async function connectMcpStdioTransport(
   factory: McpServerFactory,
   transport: StdioServerTransport,
-): Promise<void> {
+): Promise<Readonly<{ closed: Promise<void> }>> {
   // Native entry starts the wire synchronously; bind delivery to the invocation
   // that admitted this command, including its API Token and local secret.
   const start = transport.start.bind(transport);
@@ -71,5 +72,10 @@ export async function connectMcpStdioTransport(
     if (transport.onmessage) transport.onmessage = AsyncLocalStorage.bind(transport.onmessage);
     await start();
   };
+  const close = transport.close.bind(transport);
+  const closed = new Promise<void>((resolve) => {
+    transport.close = async () => { await close(); resolve(); };
+  });
   serveMcpStdio(factory, { transport });
+  return { closed };
 }

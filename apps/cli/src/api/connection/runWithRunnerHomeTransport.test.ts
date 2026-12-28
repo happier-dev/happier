@@ -239,8 +239,6 @@ describe('runWithRunnerHomeTransport', () => {
       };
 
       await type('server', 'list', '--json');
-      // It selects its own Home, so the Home named by this environment must never carry its sign-in.
-      await type('mcp', 'serve', '--json');
       expect(boundary.openedTunnels()).toBe(0);
       await type('machines', 'list', '--json');
       expect(read.filter(path => path.startsWith('/v1/machines'))).not.toEqual([]);
@@ -263,6 +261,59 @@ describe('runWithRunnerHomeTransport', () => {
         process.exitCode = exitCode;
         output.restore();
       }
+    }, 60_000);
+
+    it('serves other programs from the focused Home, never through the Home of the environment', async () => {
+      const away = await listenAsHome('srv_other_home');
+      await away.close();
+      await saveHomeAt(away.origin);
+      const focused = await listenAsHome('srv_focused_home');
+      await seedTestServerProfile({ id: 'focused-home', homeId: 'srv_focused_home', serverUrl: focused.origin });
+      await updateSettings(settings => ({ ...settings, activeServerId: 'focused-home' }));
+      reloadConfiguration();
+      await writeCredentialsTokenOnlyForServerId('focused-home', { token: 'fixture-focused' });
+      const { dispatchCli } = await import('@/cli/dispatch');
+      const { disableMcpStdioConsolePatch } = await import('@/mcp/server/mcpStdioConsolePatch');
+      const ended = Object.getOwnPropertyDescriptor(process.stdin, 'readableEnded');
+      const exitCode = process.exitCode;
+      // The other program has already closed the stream, so the command ends after its first reads.
+      Object.defineProperty(process.stdin, 'readableEnded', { configurable: true, value: true });
+      try {
+        await dispatchCli({ args: ['mcp', 'serve'], rawArgv: ['happier', 'mcp', 'serve'], terminalRuntime: null });
+        expect(focused.requests).not.toEqual([]);
+        expect(boundary.openedTunnels()).toBe(0);
+      } finally {
+        if (ended) Object.defineProperty(process.stdin, 'readableEnded', ended);
+        else Reflect.deleteProperty(process.stdin, 'readableEnded');
+        process.exitCode = exitCode;
+        disableMcpStdioConsolePatch();
+        await focused.close();
+      }
+    }, 60_000);
+
+    it('serves other programs over the private connection until they close the stream', async () => {
+      const listener = await listenAsHome('srv_other_home');
+      await listener.close();
+      await saveHomeAt(listener.origin);
+      await writeCredentialsTokenOnlyForServerId(SERVER_ID, { token: 'fixture-typed-command' });
+      const { handleMcpCommand } = await import('@/cli/commands/mcp');
+      const { disableMcpStdioConsolePatch } = await import('@/mcp/server/mcpStdioConsolePatch');
+      const served: string[] = [];
+      try {
+        await handleMcpCommand(['serve'], {
+          bootstrapAccountSettingsContext: vi.fn(async () => ({ settings: {} }) as any),
+          ensureMachineIdForCredentials: async () => ({ machineId: 'machine-1' }),
+          connectMcpStdio: async () => {
+            const features = await (await fetchWithConfiguredHomeTransport(`${resolveServerHttpBaseUrl()}/v1/features`)).json() as {
+              capabilities: { serverIdentity: { serverIdentityId: string } } };
+            served.push(features.capabilities.serverIdentity.serverIdentityId);
+          },
+        });
+      } finally {
+        disableMcpStdioConsolePatch();
+      }
+      expect(served).toEqual([DESCRIPTOR.homeServerIdentityId]);
+      expect(boundary.endpoints.size).toBe(0);
     }, 60_000);
 
     it('stays at the Home’s own address on the Home’s own computer', async () => {
