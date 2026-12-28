@@ -325,6 +325,8 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   readReplaySource?: true;
   /** For work that starts without a person: only a key made with the Account's own secret opens the Run. */
   accountMadeOnly?: true;
+  /** The authenticated writer of this Run's content, when resolving a write. */
+  writeAsAccountId?: string;
 }>): Promise<Readonly<{ kind: 'available'; encryption: WorkflowRunEncryptionV1 }>
   | Readonly<{ kind: 'unavailable'; reason: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys' }>> {
   const { census } = params;
@@ -333,7 +335,9 @@ export async function resolveWorkflowRunDataKeyV1(params: Readonly<{
   }
   if (census.encryptionMode === 'plain') {
     if ('heldRun' in params.encryption) return { kind: 'unavailable', reason: 'waiting_for_keys' };
-    if (params.accountMadeOnly && params.encryption.witness.mode !== 'plain') return { kind: 'unavailable', reason: 'waiting_for_keys' };
+    if (params.encryption.witness.mode === 'e2ee' && (params.accountMadeOnly || params.writeAsAccountId === census.ownerAccountId)) {
+      return { kind: 'unavailable', reason: 'waiting_for_keys' };
+    }
     return { kind: 'available', encryption: { witness: census.ownerAccountCurrentness, runCrypto: { mode: 'plain' } } };
   }
   // An erased owner's receipt has no owner envelope. A member who already holds one still opens it.

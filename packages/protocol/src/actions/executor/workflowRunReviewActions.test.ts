@@ -43,6 +43,7 @@ function harness(options: Readonly<{
   loseResponse?: boolean;
   canContinue?: boolean;
   e2ee?: boolean;
+  encryptedCaller?: boolean;
   unavailableKeyReason?: 'history_not_readable' | 'encryption_setup_required' | 'waiting_for_keys';
   materializedLeaves?: WorkflowMaterializedLeafV1[];
   access?: 'view' | 'edit';
@@ -53,7 +54,7 @@ function harness(options: Readonly<{
 }> = {}) {
   const runDataKey = options.e2ee ? randomBytes(32) : undefined;
   const ownerMachineKey = options.e2ee ? randomBytes(32) : undefined;
-  const callerMachineKey = options.e2ee ? randomBytes(32) : undefined;
+  const callerMachineKey = options.e2ee || options.encryptedCaller ? randomBytes(32) : undefined;
   const ownerMaterial = ownerMachineKey && createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
     material: { type: 'dataKey', machineKey: ownerMachineKey }, dataKeyPublicKey: x25519.getPublicKey(ownerMachineKey) });
   const callerMaterial = callerMachineKey && createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
@@ -186,7 +187,7 @@ function harness(options: Readonly<{
 }
 
 describe('Account review Actions', () => {
-  const richWait = () => harness({
+  const richWait = (options?: Parameters<typeof harness>[0]) => harness({
     definition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'wait', id: 'release',
       document: { text: 'Ready to deploy?', references: [], attachments: [] },
       waitKind: 'Deployment approval',
@@ -196,6 +197,7 @@ describe('Account review Actions', () => {
     }] }),
     callerAccountId: 'editor', e2ee: true,
     progress: { timing: { startedAt: timestamp }, result: 'hold', review: { resultSource: { kind: 'published', by: 'agent' } } },
+    ...options,
   });
 
   it('requires an authored reason and stamps the authenticated rich answer once', async () => {
@@ -226,6 +228,17 @@ describe('Account review Actions', () => {
     } });
     await expect(finish()).resolves.toMatchObject({ invocation: { lifecycle: 'completed' } });
     expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(1);
+  });
+
+  it('reads an old plain Run but sends no answer with the owning Account in encrypted mode', async () => {
+    const h = richWait({ e2ee: false, encryptedCaller: true, callerAccountId: 'owner' });
+    await expect(h.owner.execute({ actionId: 'workflow.run.invocations.get',
+      input: { runId, invocationId: heldId }, context: actor }))
+      .resolves.toMatchObject({ invocation: { index: { lifecycle: 'waiting_for_review' } } });
+    await expect.soft(h.owner.execute({ actionId: 'workflow.run.invocations.complete_review',
+      input: { ...target, mode: 'use_result', value: 'hold', note: 'Waiting for the preview' }, context: actor }))
+      .rejects.toMatchObject({ code: 'waiting_for_keys' });
+    expect(h.operations.filter(row => row.operation === 'invocations.complete_review')).toHaveLength(0);
   });
 
   it('does not take a withdrawal as the yes that opens a pull request after a second opinion disagreed', async () => {

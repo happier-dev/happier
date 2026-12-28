@@ -1323,19 +1323,28 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   const readSealedTeamId = async (runId: string, enc: WorkflowRunEncryptionV1, accountId: string, signal?: AbortSignal) =>
     openWorkflowRunSealedTeamIdV1({ runCrypto: enc.runCrypto, accountId, runId,
       acceptedEnvelope: (await getSnapshot(runId, signal)).acceptedEnvelope });
+  const resolveRunContentKey = async (
+    census: WorkflowRunRecipientCensusResponseV1,
+    caller: WorkflowRunReadEncryptionV1,
+    signal?: AbortSignal,
+    options?: Readonly<{ accountMadeOnly?: true; readReplaySource?: true; write?: true }>,
+  ) => {
+    const writeAsAccountId = options?.write && census.encryptionMode === 'plain' && 'witness' in caller && caller.witness.mode === 'e2ee'
+      ? await deps.resolveAccountId(signal) : undefined;
+    return resolveWorkflowRunDataKeyV1({ encryption: caller, census,
+      accountMadeOnly: options?.accountMadeOnly, readReplaySource: options?.readReplaySource, writeAsAccountId });
+  };
   const readAcceptedContent = async (
     runId: string,
     signal?: AbortSignal,
     publisherMachineId?: string,
     suppliedSnapshot?: ReturnType<typeof parseSnapshot>,
-    options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true; readReplaySource?: true }>,
+    options?: Readonly<{ includeUsage?: boolean; projectionOnly?: true; accountMadeOnly?: true; readReplaySource?: true; write?: true }>,
   ) => {
     const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId, options);
     const accountId = snapshot.keyCensus.ownerAccountId;
     const resolveCallerEncryption = options?.projectionOnly ? readEncryption : encryption;
-    const resolved = await resolveWorkflowRunDataKeyV1({ encryption: await resolveCallerEncryption(signal), census: snapshot.keyCensus,
-      ...(options?.accountMadeOnly ? { accountMadeOnly: true } : {}),
-      ...(options?.readReplaySource ? { readReplaySource: true } : {}) });
+    const resolved = await resolveRunContentKey(snapshot.keyCensus, await resolveCallerEncryption(signal), signal, options);
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
     const enc = resolved.encryption;
     return { accountId, enc, snapshot, accepted: readStoredAcceptedContent(runId, snapshot, enc) };
@@ -2652,7 +2661,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     };
   };
 
-  const readAdmissionReview = async (runId: string, invocationId: string, signal?: AbortSignal) => {
+  const readAdmissionReview = async (runId: string, invocationId: string, signal?: AbortSignal, write?: true) => {
     let raw: unknown;
     try {
       raw = await deps.storage.execute({ operation: 'invocations.get', runId, invocationId }, signal ? { signal } : {});
@@ -2665,7 +2674,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const index = WorkflowRunInvocationIndexV1Schema.parse(exact.index);
     if (census.runId !== runId || index.id !== invocationId || index.runId !== runId || typeof exact.contentEnvelope !== 'string')
       throw workflowError('content_unavailable');
-    const key = await resolveWorkflowRunDataKeyV1({ encryption: await readEncryption(signal), census });
+    const key = await resolveRunContentKey(census, await (write ? encryption : readEncryption)(signal), signal, { write });
     if (key.kind !== 'available') throw workflowError(key.reason);
     const owner = { accountId: census.ownerAccountId, enc: key.encryption };
     const progress = openProgress(runId, index, exact.contentEnvelope, owner);
@@ -3961,7 +3970,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       if (args.actionId !== 'workflow.run.invocations.complete_review') throw workflowError('ineligible_state');
       if (args.input.mode !== 'use_result' || args.input.value !== undefined || args.input.note !== undefined
         || args.input.followUp !== undefined) throw workflowError('invalid_input');
-      const prior = await readAdmissionReview(input.runId, input.invocation.recordId, signal);
+      const prior = await readAdmissionReview(input.runId, input.invocation.recordId, signal, true);
       const progress = applyWorkflowInvocationFactV1({ ...prior.progress, review: { ...prior.progress.review,
         decision: { kind: 'use_result', requestedFromContentRevision: input.expectedContentRevision } } }, {}, {
         previousLifecycle: prior.index.lifecycle, lifecycle: 'completed', observedAtMs: Date.now(),
@@ -3979,7 +3988,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       return WorkflowActionOutputSchemasV1[args.actionId].parse({ run: result.run,
         invocation: record(result.invocation).index, disposition: result.disposition });
     }
-    const opened = await openAccepted(input.runId, signal);
+    const opened = await openAccepted(input.runId, signal, undefined, undefined, { write: true });
     const prior = await readPriorProgress(input.runId, input.invocation.recordId, opened, signal);
     if (prior.index.runId !== input.runId || prior.index.id !== input.invocation.recordId) throw workflowError('content_unavailable');
     if (isWorkflowActionApprovalInvocationV1(prior.index)) return await reviewActionStep(args, opened, prior);
@@ -4540,7 +4549,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         && args.context.externalActionTarget?.kind === 'machine'
         ? args.context.externalActionTarget.machineId
         : undefined;
-      const opened = await openAccepted(args.input.runId, args.context.signal, restorePublisherMachineId);
+      const opened = await openAccepted(args.input.runId, args.context.signal, restorePublisherMachineId, undefined, { write: true });
       if (args.input.mode === 'recover') {
         return await recoverContinuations(args, opened, ingressContext);
       }
@@ -4916,7 +4925,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       });
     }
     if (args.actionId === 'workflow.run.invocations.retry') {
-      const opened = await openAccepted(args.input.runId, args.context.signal);
+      const opened = await openAccepted(args.input.runId, args.context.signal, undefined, undefined, { write: true });
       return await retryInvocation(
         args,
         opened,
