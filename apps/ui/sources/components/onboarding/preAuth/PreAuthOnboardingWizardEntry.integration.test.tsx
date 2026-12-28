@@ -42,6 +42,7 @@ const authMock = vi.hoisted(() => ({
 }));
 
 const serverFetchMock = vi.hoisted(() => vi.fn());
+const homeLocation = vi.hoisted(() => ({ url: 'https://relay.example.test', explicit: false }));
 const modalAlertMock = vi.hoisted(() => vi.fn());
 const modalAlertAsyncMock = vi.hoisted(() => vi.fn<IModal['alertAsync']>(async () => {}));
 const modalShowMock = vi.hoisted(() => vi.fn<IModal['show']>(() => 'modal-id'));
@@ -55,7 +56,7 @@ function buildWelcomeFeaturesResponse() {
         ...response,
         capabilities: {
             ...response.capabilities,
-            server: { canonicalServerUrl: 'https://relay.example.test' },
+            server: { canonicalServerUrl: homeLocation.url },
             serverIdentity: { serverIdentityId: 'srv_home_a' },
             auth: {
                 ...response.capabilities.auth,
@@ -278,7 +279,8 @@ vi.mock('@/sync/domains/pending/pendingSetupIntent', () => ({
 vi.mock('@/sync/domains/server/serverRuntime', () => ({
     getActiveServerSnapshot: () => ({
         serverId: 'server-a',
-        serverUrl: 'https://relay.example.test',
+        serverUrl: homeLocation.url,
+        isSelectionExplicit: homeLocation.explicit,
         generation: 1,
     }),
     getActiveServerHomeCarrier: () => null,
@@ -293,8 +295,8 @@ vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => {
         getServerProfileById: (serverId: string) => serverId === 'server-a' ? {
             id: 'server-a',
             name: 'Example Home',
-            serverUrl: 'https://relay.example.test',
-            canonicalServerUrl: 'https://relay.example.test',
+            serverUrl: homeLocation.url,
+            canonicalServerUrl: homeLocation.url,
             serverIdentityId: 'srv_home_a',
         } : null,
     };
@@ -330,6 +332,8 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
 
     beforeEach(async () => {
         routerMocks.params = {};
+        homeLocation.url = 'https://relay.example.test';
+        homeLocation.explicit = false;
         previousAuthHistory = onboardingAuthHistoryState.read('completed');
         // This suite exercises the returning-user shell; first-time entry belongs to the Journey host suite.
         onboardingAuthHistoryState.set('completed', true);
@@ -383,6 +387,56 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
         const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
         expect(screen.findByTestId('unauth-shell-route-setup-pre-auth')).toBeTruthy();
         expect(screen.findByTestId('relay-select-route-content')).toBeTruthy();
+    });
+
+    it('offers direct Home sign-in when a private HTTP Home advertises self mode', async () => {
+        homeLocation.url = 'http://10.200.95.2:3005';
+        homeLocation.explicit = true;
+        serverFetchMock.mockImplementation(async (path: string) => path === '/v1/features'
+            ? Response.json({ ...buildWelcomeFeaturesResponse(), signInService: { v: 1, mode: 'self' } })
+            : new Response(null, { status: 404 }));
+
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        await vi.waitFor(() => expect(
+            screen.findByTestId('welcome-primary-start') ?? screen.findByTestId('restore-new-account'),
+        ).not.toBeNull());
+        // The service is checked after the Home answered, so its refusal would appear a moment later.
+        await expect(vi.waitFor(() => expect(screen.getTextContent()).toContain('welcome.signInServiceUnavailableTitle'), { timeout: 1_500 }))
+            .rejects.toThrow();
+        expect(screen.findByTestId('welcome-account-service-retry')).toBeNull();
+    });
+
+    it('retries an external HTTPS sign-in service after a temporary outage', async () => {
+        homeLocation.explicit = true;
+        const { createDirectoryHttpFixture } = await import('@/sync/ops/accountDirectory/accountDirectoryTestFixtures');
+        const directory = createDirectoryHttpFixture();
+        const serviceUrl = directory.service.endpointUrl;
+        let reachable = false;
+        serverFetchMock.mockImplementation(async (path: string) => path === '/v1/features'
+            ? Response.json({ ...buildWelcomeFeaturesResponse(), signInService: { v: 1, mode: 'external', endpoint: serviceUrl } })
+            : new Response(null, { status: 404 }));
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.origin !== serviceUrl) return serverFetchMock(url.pathname, init);
+            if (!reachable) throw new TypeError('Failed to fetch');
+            return directory.request(url.origin, url.pathname, init);
+        });
+
+        const { PreAuthOnboardingWizardEntry } = await import('./PreAuthOnboardingWizardEntry');
+        const screen = await renderScreen(<PreAuthOnboardingWizardEntry />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('welcome.signInServiceUnavailableTitle'));
+        const retry = screen.findByTestId('welcome-account-service-retry');
+        expect(retry).not.toBeNull();
+        reachable = true;
+        await act(async () => { retry!.props.onPress(); });
+        await vi.waitFor(() => {
+            expect(directory.state.calls).toEqual(expect.arrayContaining([
+                expect.objectContaining({ endpoint: serviceUrl, path: '/v1/auth/entry' }),
+            ]));
+            expect(Boolean(screen.findByTestId('welcome-account-service-recovery'))).toBe(false);
+        });
+        expect(screen.getTextContent()).not.toContain('welcome.signInServiceUnavailableTitle');
     });
 
     it('holds the real Welcome E2EE provision destination behind the canonical recovery-key decision and skips it for Plain', async () => {

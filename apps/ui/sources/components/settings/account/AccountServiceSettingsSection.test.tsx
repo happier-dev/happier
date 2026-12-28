@@ -30,11 +30,14 @@ import {
     getActiveServerSnapshot,
     listServerProfiles,
     removeServerProfile,
+    resolveServerProfileScopeId,
     resolveSelectedAccountServiceEndpoint,
     setAccountServiceEndpoint,
+    setActiveServerId,
     setServerProfileIdentityForUrl,
     upsertServerProfile,
 } from '@/sync/domains/server/serverProfiles';
+import { readKnownServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { t } from '@/text';
 import { Modal } from '@/modal';
@@ -263,6 +266,43 @@ describe('Account Service settings continuation composition', () => {
 
         await act(async () => { await setAccountServiceEndpoint({ ...endpoint, source: 'user' }); });
         await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-notice')).not.toBeNull());
+        expect(screen.getTextContent()).toContain(t('welcome.signInServiceUnavailableTitle'));
+        boundary.request.mockImplementation(fixture.request);
+        await act(async () => { screen!.findByTestId('settings-account-service-retry')!.props.onPress(); });
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-method-key_challenge-login-keyed')).not.toBeNull());
+        expect(screen.findByTestId('settings-account-service-notice')).toBeNull();
+    });
+
+    it('shows ordinary Home settings when a private HTTP Home advertises self mode', async () => {
+        const homeUrl = 'http://10.200.95.2:3005';
+        const endpoint = { url: fixture.service.endpointUrl, serverIdentityId: fixture.service.serverIdentityId };
+        await TokenStorage.accountDirectoryAuthCredentials.logout({ endpoint: endpoint.url, serverIdentityId: endpoint.serverIdentityId });
+        await setAccountServiceEndpoint({ ...endpoint, source: 'default' });
+        const profile = await upsertServerProfile({ serverUrl: homeUrl, name: 'Local Home' });
+        await setActiveServerId(profile.id);
+        boundary.request.mockImplementation(async (origin: string, path: string) => {
+            if (origin === homeUrl && path === '/v1/features') {
+                return Response.json({
+                    ...createRootLayoutFeaturesResponse({ capabilities: {
+                        serverIdentity: { serverIdentityId: 'srv_local_home' },
+                        server: { canonicalServerUrl: homeUrl },
+                    } }),
+                    signInService: { v: 1, mode: 'self' },
+                });
+            }
+            throw new TypeError('Failed to fetch');
+        });
+
+        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+        await loadSyncSingletonForTests();
+        const { WorkspaceRouteBody: AccountSettingsPage } = await import('@/app/(app)/settings/account');
+        screen = await renderScreen(<ListPresentationProvider value="page"><AccountSettingsPage /></ListPresentationProvider>);
+        await vi.waitFor(() => expect(readKnownServerFeaturesSnapshot({ serverId: resolveServerProfileScopeId(profile) }))
+            .toMatchObject({ status: 'ready', features: { signInService: { mode: 'self' } } }));
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-service-methods-loading')).toBeNull());
+        expect(Boolean(screen.findByTestId('settings-account-service-notice'))).toBe(false);
+        expect(Boolean(screen.findByTestId('settings-account-service-retry'))).toBe(false);
+        expect(screen.findByTestId('settings-account-service-change-service')).not.toBeNull();
     });
 
     it('keeps checking a slow service instead of calling it unreachable', async () => {

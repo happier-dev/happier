@@ -70,7 +70,9 @@ export function resolveAccountServiceEntryProbeTarget(input: Readonly<{
     deviceSelection: AccountServiceEndpointV1;
 }>): Readonly<{ effective: EffectiveSignInService; probe: AccountServiceEntryProbeTarget | null }> {
     const effective = resolveEffectiveSignInService({
-        targetContext: input.targetContext,
+        targetContext: input.targetContext.kind === 'home'
+            ? { ...input.targetContext, selfEndpoint: input.targetContext.selfService?.endpointUrl }
+            : input.targetContext,
         deviceSelection: input.targetContext.kind === 'none' && input.deviceSelection.url
             ? {
                 endpoint: input.deviceSelection.url,

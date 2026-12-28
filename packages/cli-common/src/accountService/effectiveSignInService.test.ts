@@ -17,9 +17,11 @@ describe('resolveEffectiveSignInService', () => {
   });
 
   it('retains the exact target for self and the identity pin for external', () => {
-    expect(resolveEffectiveSignInService({
-      targetContext: { kind: 'home', target, policy: { v: 1, mode: 'self' } },
-    })).toEqual({ kind: 'self', target });
+    for (const selfEndpoint of [undefined, target.url, 'http://127.0.0.1:3005']) {
+      expect(resolveEffectiveSignInService({
+        targetContext: { kind: 'home', target, selfEndpoint, policy: { v: 1, mode: 'self' } },
+      })).toEqual({ kind: 'self', target });
+    }
     expect(resolveEffectiveSignInService({
       targetContext: {
         kind: 'home',
