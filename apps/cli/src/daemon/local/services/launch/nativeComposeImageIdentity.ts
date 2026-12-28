@@ -10,7 +10,8 @@ import type { MachineNativeEffectContext } from './machineNativeEffectAdmission'
 import { MachineNativeEffectAdmissionError } from './machineNativeEffectAdmission';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readPluginActionError, readPluginActionFailureAuthorPayload } from '@happier-dev/protocol/plugins/actions/invocation';
-import { NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE, readNativeComposeRegistryHost, readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
+import { readDeploymentImageRegistryHostV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE, readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
 import { logger } from '@/ui/logger';
 
 /** Host-only custody from the containing native admission, never receipt data. */
@@ -74,7 +75,7 @@ export type NativeComposeImageAcquisition = Readonly<{
 
 export function resolveNativeComposeRegistryForReference<T extends Pick<NativeComposeRegistryAcquisition, 'origin' | 'access'>>(
     reference: string, registries: readonly T[] | undefined) {
-    const registryHost = readNativeComposeRegistryHost(reference);
+    const registryHost = readDeploymentImageRegistryHostV1(reference);
     const matching = (registries ?? []).filter(candidate => {
         const host = new URL(candidate.origin).host;
         return (host === 'index.docker.io' ? 'docker.io' : host) === registryHost;

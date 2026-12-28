@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "Bei {host} anmelden",
+ registrySecretFormat: "Speichere das Secret als Benutzername:Zugriffstoken. Zum Beispiel: octocat:dein Token.",
  imageNamed: "Image {image} für Dienst {service}",
  imageUnnamed: "Image für Dienst {service}",
  folderFilesOnlyOn: "Die Dateien dieser App liegen nur auf {machine}.",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "Ein Container hat seinen Health-Check nicht bestanden. Lies die Dienstprotokolle und prüfe Health-Befehl, Port und nötige Abhängigkeiten, bevor du erneut bereitstellst.",
   deployment_migration_failed: "Die Migration ist fehlgeschlagen, deshalb wurde die neue Version nicht gestartet. Lies das Protokoll, behebe die Ursache und stelle dann erneut bereit.",
   deployment_port_in_use: "Ein in Compose angeforderter Host-Port ist bereits belegt. Prüfe die veröffentlichten Ports und den Dienst, der den Port nutzt. Ändere dann die Definition oder stoppe den anderen Dienst über seine eigene Steuerung.",
-  deployment_image_pull_denied: "Die Image-Registry hat den Zugriff auf ein nötiges Image verweigert. Prüfe den Image-Namen und das verbundene Registry-Konto dieser Umgebung und dann das Deployment erneut.",
+  deployment_image_pull_denied: "Für das Image ist möglicherweise eine Anmeldung nötig, oder es existiert nicht. Prüfe den Image-Namen und die Registry-Zugangsdaten für diese Umgebung.",
+  deployment_registry_secret_invalid: "Dieses gespeicherte Secret hat kein gültiges Format für die Registry-Anmeldung. Aktualisiere es oder wähle ein anderes gespeichertes Secret.",
   deployment_image_not_found: "Die Registry konnte das Manifest eines nötigen Images nicht finden. Prüfe Name, Tag oder Digest in Compose oder Dockerfile und stelle eine Revision mit verfügbarem Image bereit.",
   deployment_image_rate_limited: "Die Registry begrenzt gerade die Image-Abrufe. Versuche es später erneut oder füge Registry-Zugangsdaten hinzu.",
   deployment_network_address_pool_exhausted: "Docker hat kein freies Subnetz für dieses Deployment. Entferne ungenutzte Docker-Netzwerke auf dem ausführenden Rechner und versuche es dann erneut.",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "In dieser Revision fehlt {path}. Füge die Datei zum Branch hinzu oder wähle eine Revision, die sie enthält.",
   source_file_unreadable: "Happier konnte {path} in dieser Revision nicht lesen. Prüfe die Datei im Repository oder wähle eine andere Revision.",
   image_not_found: "Die Registry hat nichts gefunden: {subject}. Prüfe den Image-Verweis in der Compose-Datei.",
-  image_pull_denied: "Die Registry hat den Zugriff verweigert: {subject}. Prüfe die Registry-Zugangsdaten für dieses Image.",
+  image_pull_denied: "Die Registry konnte {subject} nicht lesen, weil möglicherweise eine Anmeldung nötig ist oder das Image nicht existiert.",
   image_network_unavailable: "Ein Netzwerkfehler hat den Abruf verhindert: {subject}. Prüfe den Image-Verweis in der Compose-Datei.",
   image_command_failed: "Docker konnte das Image nicht aus seiner Registry auflösen: {subject}. Prüfe den Image-Verweis in der Compose-Datei.",
   service_exited: "Dienst {service} wurde gleich nach dem Start mit Code {exitStatus} beendet. Der Grund steht in seinem Protokoll.",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "Migrationsprotokoll öffnen",
   deployment_port_in_use: "Veröffentlichte Ports prüfen",
   deployment_image_pull_denied: "Registry-Zugriff prüfen",
+  deployment_registry_secret_invalid: "Registry-Zugriff prüfen",
   deployment_image_not_found: "Image-Verweis prüfen",
   deployment_image_rate_limited: "Container-Registrys",
   deployment_network_address_pool_exhausted: "Netzwerke des Rechners prüfen",

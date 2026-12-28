@@ -8,6 +8,8 @@ export type DeploymentRecoveryCopy = Readonly<{
     /** What "{subject}" says in the image sentences, with and without the image's own name. */
     imageNamed: string;
     imageUnnamed: string;
+    registrySignIn: string;
+    registrySecretFormat: string;
     folderFilesOnlyOn: string;
     backupBusy: string;
     backupBusyUnnamed: string;
@@ -23,6 +25,8 @@ export function createDeploymentRecoveryTranslations(copy: DeploymentRecoveryCop
     const { remedy } = copy;
     return {
         deploymentRecovery: {
+            registrySignIn: fillTranslation<{ host: string }>(copy.registrySignIn),
+            registrySecretFormat: copy.registrySecretFormat,
             folderFilesOnlyOn: fillTranslation<{ machine: string }>(copy.folderFilesOnlyOn),
             backupBusy: fillTranslation<{ operation: string }>(copy.backupBusy),
             backupBusyUnnamed: copy.backupBusyUnnamed,

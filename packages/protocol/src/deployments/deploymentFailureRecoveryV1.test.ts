@@ -148,7 +148,8 @@ const reachableFailures = [
     ['deployment_env_var_missing', 'variables'],
     ['deployment_health_check_failed', 'logs'],
     ['deployment_port_in_use', 'source'],
-    ['deployment_image_pull_denied', 'connectedAccounts'],
+    ['deployment_image_pull_denied', 'registryCredentials'],
+    ['deployment_registry_secret_invalid', 'registryCredentials'],
     ['deployment_image_not_found', 'source'],
     ['deployment_image_rate_limited', 'registryCredentials'],
     ['deployment_network_unavailable', 'machines'],
@@ -298,6 +299,23 @@ const reachableFailures = [
     ['machine_carrier_unavailable', 'machines'],
     ['private_service_container_bridge_unavailable', 'machines'],
 ] as const;
+
+it('opens registry settings for a typed pull denial on the Environment and receipt', () => {
+    const code = 'deployment_image_pull_denied';
+    const image = { kind: 'deploymentImageResolutionFailure', service: 'web', reference: 'ghcr.io/acme/web:2', reason: code };
+    expect(readDeploymentRefusalRecoveryV1('native_failed', image)?.nextAction.destination).toBe('registryCredentials');
+    const failure = DeploymentReceiptFailureV1Schema.parse({ code, phase: 'admission' });
+    expect(readDeploymentFailureRecoveryV1('deployment_failed', { failure })
+        .nextAction.destination).toBe('registryCredentials');
+});
+
+it('explains an unusable registry secret on a refusal and a retained receipt', () => {
+    const code = 'deployment_registry_secret_invalid';
+    const refusal = readDeploymentRefusalRecoveryV1(code);
+    expect(refusal?.nextAction.destination).toBe('registryCredentials');
+    const failure = DeploymentReceiptFailureV1Schema.parse({ code, phase: 'admission' });
+    expect(readDeploymentFailureRecoveryV1('deployment_failed', { failure })).toEqual(refusal);
+});
 
 describe('deployment failure recovery', () => {
     it.each(reachableFailures)('gives %s its own remedy and an existing recovery destination', (code, destination) => {

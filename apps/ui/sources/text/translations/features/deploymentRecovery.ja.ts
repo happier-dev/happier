@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "{host} にサインイン",
+ registrySecretFormat: "ユーザー名:アクセストークンの形式で保存してください。例: octocat:あなたのトークン。",
  imageNamed: "サービス {service} のイメージ {image}",
  imageUnnamed: "サービス {service} のイメージ",
  folderFilesOnlyOn: "このアプリのファイルは {machine} にのみあります。",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "コンテナのヘルスチェックに失敗しました。サービスのログを読み、コマンド、待ち受けポート、依存関係を確認してから、もう一度デプロイしてください。",
   deployment_migration_failed: "マイグレーションに失敗したため、新しいバージョンは起動していません。ログを読んで原因を直し、もう一度デプロイしてください。",
   deployment_port_in_use: "Compose で指定されたホストポートはすでに使われています。公開ポートとそのポートを使っているサービスを確認し、定義を変えるか、そのサービスを専用の操作で停止してください。",
-  deployment_image_pull_denied: "レジストリが必要なイメージへのアクセスを拒否しました。イメージ名と、この環境のレジストリアカウントを確認してから、デプロイをもう一度確認してください。",
+  deployment_image_pull_denied: "イメージへのアクセスにサインインが必要か、イメージが存在しない可能性があります。イメージ名と、この環境のレジストリ認証情報を確認してください。",
+  deployment_registry_secret_invalid: "この保存済みシークレットはレジストリへのサインインに使える形式ではありません。更新するか、別の保存済みシークレットを選んでください。",
   deployment_image_not_found: "レジストリに必要なイメージのマニフェストがありませんでした。Compose または Dockerfile のイメージ名、タグ、ダイジェストを確認し、利用できるイメージのリビジョンをデプロイしてください。",
   deployment_image_rate_limited: "レジストリがイメージの取得を制限しています。あとでもう一度試すか、レジストリの認証情報を追加してください。",
   deployment_network_address_pool_exhausted: "このデプロイに使える空きサブネットが Docker にありません。実行マシンの使っていない Docker ネットワークを削除して、もう一度お試しください。",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "このリビジョンには {path} がありません。ブランチに追加するか、このファイルを含むリビジョンを選んでください。",
   source_file_unreadable: "このリビジョンの {path} を読み取れませんでした。リポジトリのファイルを確認するか、別のリビジョンを選んでください。",
   image_not_found: "{subject}がレジストリに見つかりませんでした。Compose ファイルのイメージの参照を確認してください。",
-  image_pull_denied: "{subject}へのアクセスをレジストリが拒否しました。このイメージに使うレジストリの認証情報を確認してください。",
+  image_pull_denied: "サインインが必要か、イメージが存在しないため、レジストリが{subject}を読み取れなかった可能性があります。",
   image_network_unavailable: "ネットワークエラーのため、{subject}を取得できませんでした。Compose ファイルのイメージの参照を確認してください。",
   image_command_failed: "Docker がレジストリから{subject}を取得できませんでした。Compose ファイルのイメージの参照を確認してください。",
   service_exited: "サービス {service} は起動直後にコード {exitStatus} で終了しました。理由はログに記録されています。",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "マイグレーションのログを開く",
   deployment_port_in_use: "公開ポートを確認",
   deployment_image_pull_denied: "レジストリのアクセスを確認",
+  deployment_registry_secret_invalid: "レジストリのアクセスを確認",
   deployment_image_not_found: "イメージの参照を確認",
   deployment_image_rate_limited: "コンテナレジストリ",
   deployment_network_address_pool_exhausted: "マシンのネットワークを確認",

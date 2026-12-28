@@ -3,6 +3,8 @@ import { redactBugReportSensitiveText, trimBugReportTextToMaxBytes } from '@happ
 import type { ActionExecuteFailure, ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectDeploymentFailureRecoveryV1, type DeploymentNativeComposeFailureV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 
+import { readDeploymentImageRegistryHostV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+
 import { MAX_BUFFERED_PLUGIN_PROCESS_OUTPUT_BYTES } from '@/plugins/runtime/exec/processSupervisor';
 
 export const NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE = 'deployment.native.image.registry';
@@ -80,18 +82,11 @@ export function classifyNativeComposeFailure(output: string, registryReference?:
         ? 'deployment_image_not_found' : null;
 }
 
-export function readNativeComposeRegistryHost(reference: string): string {
-    const repository = reference.split('@', 1)[0]!;
-    const first = repository.split('/', 1)[0]!;
-    return repository.includes('/') && (first.includes('.') || first.includes(':') || first === 'localhost')
-        ? first : 'docker.io';
-}
-
 export function readNativeComposeRegistryRateLimit(reference: string, output: string): ActionFailureCauseV1 | undefined {
     // Buildx's manifest HEAD may preserve the HTTP status alone.
     const throttledStatus = /\b429 Too Many Requests\b/iu.test(output);
     if (!throttledStatus && classifyNativeComposeFailure(output) !== 'deployment_image_rate_limited') return undefined;
-    const registry = readNativeComposeRegistryHost(reference).toLowerCase();
+    const registry = readDeploymentImageRegistryHostV1(reference).toLowerCase();
     return {
         phase: `${NATIVE_COMPOSE_REGISTRY_INSPECT_PHASE}.deployment_image_rate_limited`,
         errorClass: 'Error',

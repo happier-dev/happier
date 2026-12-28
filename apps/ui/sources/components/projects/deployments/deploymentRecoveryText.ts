@@ -11,13 +11,26 @@ export function readDeploymentFailureRecoveryText(...args: RecoveryArgs): Deploy
 }
 
 /** Null when that owner has no recovery for the code, so the caller keeps its own sentence. */
-export function readDeploymentRefusalRecoveryText(...args: RecoveryArgs): DeploymentFailureRecoveryPresentationV1 | null {
+export function readDeploymentRefusalRecoveryText(
+  errorCode: RecoveryArgs[0], details?: RecoveryArgs[1], request?: RecoveryArgs[2], cause?: RecoveryArgs[3],
+  context?: { machine?: string | null },
+): DeploymentFailureRecoveryPresentationV1 | null {
+  const args: RecoveryArgs = [errorCode, details, request, cause];
   const recovery = readDeploymentRefusalRecoveryV1(...args);
-  return recovery && say(recovery, args);
+  return recovery && say(recovery, args, context);
 }
 
-function say(recovery: DeploymentFailureRecoveryPresentationV1, args: RecoveryArgs): DeploymentFailureRecoveryPresentationV1 {
+function say(recovery: DeploymentFailureRecoveryPresentationV1, args: RecoveryArgs,
+  context?: { machine?: string | null }): DeploymentFailureRecoveryPresentationV1 {
   const { remedy, action } = readDeploymentFailureRecoverySentencesV1(...args);
+  if (context && action?.id === 'deployment_image_rate_limited') {
+    const cause = args[3];
+    const registry = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'docker_hub'
+      ? 'Docker Hub' : t('projects.deployments.settingsSections.registryGenericName');
+    return { ...recovery, remedy: t('projects.deployments.settingsSections.registryRateLimited', {
+      registry, machine: context.machine ?? t('machine.thisMachineInSentence'),
+    }), nextAction: { ...recovery.nextAction, label: t('projects.deployments.settingsSections.registryTitle') } };
+  }
   return { ...recovery,
     // Without an identity the text was written elsewhere (a provider, an older Machine): it is the detail, shown as it is.
     remedy: remedy ? remedyText(remedy) : recovery.remedy,

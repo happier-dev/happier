@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "Zaloguj się do {host}",
+ registrySecretFormat: "Zapisz sekret w formacie nazwa użytkownika:token dostępu. Na przykład octocat:twój token.",
  imageNamed: "obraz {image}, usługa {service}",
  imageUnnamed: "obraz usługi {service}",
  folderFilesOnlyOn: "Pliki tej aplikacji są tylko na komputerze {machine}.",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "Kontener nie przeszedł kontroli stanu. Przeczytaj logi usługi i sprawdź polecenie, port oraz zależności, zanim wdrożysz ponownie.",
   deployment_migration_failed: "Migracja nie powiodła się, dlatego nowa wersja nie została uruchomiona. Przeczytaj jej log, usuń przyczynę i wdróż ponownie.",
   deployment_port_in_use: "Port hosta wymagany przez Compose jest już zajęty. Sprawdź opublikowane porty i usługę, która go używa, a potem zmień definicję albo zatrzymaj tę usługę jej własnymi kontrolkami.",
-  deployment_image_pull_denied: "Rejestr obrazów odmówił dostępu do wymaganego obrazu. Sprawdź nazwę obrazu i połączone konto rejestru tego środowiska, a potem sprawdź wdrożenie ponownie.",
+  deployment_image_pull_denied: "Dostęp do obrazu może wymagać zalogowania lub obraz może nie istnieć. Sprawdź nazwę obrazu i dane logowania do rejestru dla tego środowiska.",
+  deployment_registry_secret_invalid: "Ten zapisany sekret ma nieprawidłowy format logowania do rejestru. Zaktualizuj go lub wybierz inny zapisany sekret.",
   deployment_image_not_found: "Rejestr nie znalazł manifestu wymaganego obrazu. Sprawdź nazwę, tag lub digest w Compose albo Dockerfile i wdróż rewizję z dostępnym obrazem.",
   deployment_image_rate_limited: "Rejestr ogranicza pobieranie obrazów. Spróbuj później albo dodaj dane logowania do rejestru.",
   deployment_network_address_pool_exhausted: "Docker nie ma wolnej podsieci dla tego wdrożenia. Usuń nieużywane sieci Dockera na maszynie wykonującej i spróbuj ponownie.",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "W tej rewizji brakuje {path}. Dodaj plik do gałęzi albo wybierz rewizję, która go zawiera.",
   source_file_unreadable: "Happier nie mógł odczytać {path} w tej rewizji. Sprawdź plik w repozytorium albo wybierz inną rewizję.",
   image_not_found: "Rejestr nie znalazł: {subject}. Sprawdź odwołanie do obrazu w pliku Compose.",
-  image_pull_denied: "Rejestr odmówił dostępu: {subject}. Sprawdź dane logowania do rejestru używane dla tego obrazu.",
+  image_pull_denied: "Rejestr nie mógł odczytać {subject}, ponieważ dostęp może wymagać zalogowania lub obraz może nie istnieć.",
   image_network_unavailable: "Błąd sieci uniemożliwił pobranie: {subject}. Sprawdź odwołanie do obrazu w pliku Compose.",
   image_command_failed: "Docker nie znalazł w swoim rejestrze: {subject}. Sprawdź odwołanie do obrazu w pliku Compose.",
   service_exited: "Usługa {service} zakończyła się kodem {exitStatus} zaraz po uruchomieniu. Powód jest w jej logu.",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "Otwórz log migracji",
   deployment_port_in_use: "Sprawdź opublikowane porty",
   deployment_image_pull_denied: "Sprawdź dostęp do rejestru",
+  deployment_registry_secret_invalid: "Sprawdź dostęp do rejestru",
   deployment_image_not_found: "Sprawdź odwołanie do obrazu",
   deployment_image_rate_limited: "Rejestry kontenerów",
   deployment_network_address_pool_exhausted: "Sprawdź sieci maszyny",

@@ -71,7 +71,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
     readRuntimeProjection(input?: NativeBuildRuntimeSelection): Promise<NativeComposeProjectRender>;
     withApprovedImages(images: readonly DeploymentImageV1[], visit: (project: NativeComposeEnvironmentProject) => Promise<void>): Promise<void>;
 }>) => Promise<void>, options?: Readonly<{ environmentInstanceId?: string; secretArgument?: boolean; corruptArchive?: boolean; dynamicSecretName?: boolean;
-    prebuilt?: boolean; prebuiltIndex?: boolean; preapprovalIndex?: boolean; extensionSecret?: boolean; selectedSubset?: boolean;
+    prebuilt?: boolean; prebuiltIndex?: boolean; invalidRegistrySecret?: boolean; preapprovalIndex?: boolean; extensionSecret?: boolean; selectedSubset?: boolean;
     missingBuildx?: boolean; subdirectoryCompose?: boolean;
     railpack?: Readonly<{ root?: string; framework?: string; start?: string; port?: number }>;
     railpackMissingStart?: boolean;
@@ -219,7 +219,7 @@ export async function withNativeComposeBuildFixture(run: (fixture: Readonly<{
             source: { kind: 'value', value: 'tcp://approved-engine:2375' } }));
         const registryResource = { ...resource, resourceId: 'registry-secret', displayName: 'Registry secret', revision: 1,
             storedContent: { t: 'plain' as const, v: { v: 1 as const, name: 'Registry secret', kind: 'password' as const,
-                value: JSON.stringify({ username: 'native-registry-user', password: 'native-registry-sentinel' }) } } };
+                value: options?.invalidRegistrySecret ? 'unusable-registry-fixture' : JSON.stringify({ username: 'native-registry-user', password: 'native-registry-sentinel' }) } } };
         const runtimeResource = { ...resource, resourceId: 'runtime-secret', displayName: 'Runtime secret',
             storedContent: { t: 'plain' as const, v: { v: 1 as const, name: 'Runtime secret', kind: 'password' as const, value: runtimeSecret } } };
         const hasRegistry = options?.prebuiltIndex || options?.publication;

@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "登录 {host}",
+ registrySecretFormat: "请按用户名:访问令牌的格式保存。例如，octocat:你的令牌。",
  imageNamed: "服务 {service} 的镜像 {image}",
  imageUnnamed: "服务 {service} 的镜像",
  folderFilesOnlyOn: "此应用的文件只在 {machine} 上。",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "容器未通过健康检查。请阅读服务日志，检查命令、监听端口和所需依赖，然后重新部署。",
   deployment_migration_failed: "迁移失败，因此未启动新版本。请阅读其日志，修复原因，然后重新部署。",
   deployment_port_in_use: "Compose 请求的主机端口已被占用。请检查已发布的端口和占用该端口的服务，然后修改定义，或通过该服务自己的控件将其停止。",
-  deployment_image_pull_denied: "镜像仓库拒绝访问所需镜像。请检查镜像名称和此环境使用的已连接仓库账户，然后重新检查部署。",
+  deployment_image_pull_denied: "访问此镜像可能需要登录，也可能是镜像不存在。请检查镜像名称和此环境的镜像仓库凭据。",
+  deployment_registry_secret_invalid: "此已保存密钥的格式无法用于登录镜像仓库。请更新密钥或选择其他已保存的密钥。",
   deployment_image_not_found: "镜像仓库找不到所需镜像的清单。请检查 Compose 或 Dockerfile 中的镜像名称、标签或摘要，并部署镜像可用的修订版。",
   deployment_image_rate_limited: "镜像仓库正在限制拉取。请稍后重试，或添加仓库凭据。",
   deployment_network_address_pool_exhausted: "Docker 没有可用于此部署的空闲子网。请清理执行机器上未使用的 Docker 网络，然后重试。",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "此修订版缺少 {path}。请将其添加到分支，或选择包含该文件的修订版。",
   source_file_unreadable: "Happier 无法读取此修订版中的 {path}。请检查仓库中的文件，或选择其他修订版。",
   image_not_found: "镜像仓库中找不到{subject}。请检查 Compose 文件中的镜像引用。",
-  image_pull_denied: "镜像仓库拒绝访问{subject}。请检查此镜像使用的仓库凭据。",
+  image_pull_denied: "镜像仓库无法读取{subject}，可能是因为需要登录，也可能是镜像不存在。",
   image_network_unavailable: "网络错误导致无法获取{subject}。请检查 Compose 文件中的镜像引用。",
   image_command_failed: "Docker 无法从镜像仓库获取{subject}。请检查 Compose 文件中的镜像引用。",
   service_exited: "服务 {service} 启动后立即退出，代码为 {exitStatus}。原因见其日志。",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "打开迁移日志",
   deployment_port_in_use: "检查已发布的端口",
   deployment_image_pull_denied: "检查仓库访问权限",
+  deployment_registry_secret_invalid: "检查仓库访问权限",
   deployment_image_not_found: "检查镜像引用",
   deployment_image_rate_limited: "容器仓库",
   deployment_network_address_pool_exhausted: "检查机器网络",

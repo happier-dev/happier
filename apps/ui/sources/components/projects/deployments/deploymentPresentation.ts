@@ -845,14 +845,7 @@ export function readDeploymentRefusalRecovery(
   const detailsCause = isRecord(details) ? details.failureCause : undefined;
   const cause = context?.failureCause ?? (detailsCause === undefined ? undefined : ActionFailureCauseV1Schema.safeParse(detailsCause).data);
   const recovery = readDeploymentRefusalRecoveryText(cause?.errorCode === 'deployment_image_rate_limited'
-    ? cause.errorCode : errorCode, details, request, cause);
-  if (recovery?.nextAction.destination === 'registryCredentials') {
-    const registry = cause && 'nativeErrorReason' in cause && cause.nativeErrorReason === 'docker_hub'
-      ? 'Docker Hub' : t('projects.deployments.settingsSections.registryGenericName');
-    return { ...recovery, remedy: t('projects.deployments.settingsSections.registryRateLimited', {
-      registry, machine: context?.machine ?? t('machine.thisMachineInSentence'),
-    }), nextAction: { ...recovery.nextAction, label: t('projects.deployments.settingsSections.registryTitle') } };
-  }
+    ? cause.errorCode : errorCode, details, request, cause, { machine: context?.machine });
   if (!recovery) return null;
   const { destination, machineId } = recovery.nextAction;
   const reason = destination === 'machineAdminAccess' && machineId && causeCode

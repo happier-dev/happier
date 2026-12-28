@@ -28,7 +28,7 @@ import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/con
 import type { DeploymentEnvironmentCopyChoicesV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCopyV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
-import { environmentSecretBindingIdentityV1, projectEnvironmentSecretBindingIdentityV1, type DeploymentNewProjectV1, type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
+import { environmentSecretBindingIdentityV1, projectEnvironmentSecretBindingIdentityV1, readDeploymentImageRegistryHostV1, type DeploymentNewProjectV1, type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { Platform, View } from 'react-native';
 import { usePopoverScrollSourceRef } from '@/components/ui/popover/PopoverScrollSource';
@@ -109,6 +109,8 @@ import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLin
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker';
+import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { DeploymentImageResolutionFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, privateDeploymentReview, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
@@ -193,9 +195,16 @@ type SavedDraft = Readonly<{ saved: SavedEnvironment & Readonly<{ projectSourceI
   /** Its place, once linked, and the platform choice it was linked with. */
   link: Readonly<{ id: string; revision?: number; provider: PreparedPlatformTargetLink | null }> | null;
   /** A deploy of it has a receipt, so the next one's card tells the two apart. */
-  attempted?: true }>;
+  attempted?: true;
+  registrySignIn?: Readonly<{ host: string; selection: SharedSavedSecretReferenceSelectionV1 }> }>;
+type RegistrySignInRetry = Readonly<{
+  draft: SavedDraft & { link: NonNullable<SavedDraft['link']> };
+  host: string;
+  selection: SharedSavedSecretReferenceSelectionV1;
+}>;
 type DraftOutcome = DeploymentActionOutcome & Readonly<{
   retryLink?: PlatformLinkRetry; discard?: SavedDiscard; enrollment?: InstalledVercelEnrollmentRefusal;
+  registryWriteFailure?: Extract<DeploymentActionOutcome, { kind: 'refused' }>;
 }>;
 
 function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment,
@@ -1075,7 +1084,7 @@ export const DeploymentEnvironmentDraft = React.memo(
 
     // Save is explicit creation intent; the host prepares omitted defaults and
     // retains the exact operands. Create runs that retained invocation, never a second preparation.
-    const save = async (retryLink?: PlatformLinkRetry) => {
+    const save = async (retryLink?: PlatformLinkRetry, registrySignIn?: RegistrySignInRetry) => {
       if (copyRestore) return;
       if (stepReview) {
         answerStepConfirmation(true);
@@ -1085,7 +1094,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         checkCreatedEnvironment();
         return;
       }
-      if (!retryLink && partialEnvironment && partial) {
+      if (!retryLink && !registrySignIn && partialEnvironment && partial) {
         if (openDataAdoption) await openDataAdoption();
         else if (openPlatformRecovery) openPlatformRecovery();
         else if (recoveryEnvironmentId) openSavedEnvironment(recoveryEnvironmentId, recoveryProjectSourceId, deploymentPartialRecoveryTab(partial));
@@ -1099,15 +1108,15 @@ export const DeploymentEnvironmentDraft = React.memo(
       setSaving(true);
       // Always-On first (lab f-d3/f-d5): a plan checkout, an added server or the enrollment; nothing is created when
       // it stops, and its typed outcome is said under the field.
-      if (!retryLink && !revising && !await alwaysOn.apply(props.lifetime.scope)) {
+      if (!retryLink && !registrySignIn && !revising && !await alwaysOn.apply(props.lifetime.scope)) {
         setSaving(false);
         return;
       }
-      if (!retryLink) setRefusal(null);
+      if (!retryLink && !registrySignIn) setRefusal(null);
       setNameConflict(null);
       if (revising) setDeployAsk(null);
-      let createdEnvironment: SavedEnvironment | null = retryLink?.saved ?? revising?.saved ?? null;
-      const earlier = retryLink ? savedDraft : revising;
+      let createdEnvironment: SavedEnvironment | null = registrySignIn?.draft.saved ?? retryLink?.saved ?? revising?.saved ?? null;
+      const earlier = registrySignIn?.draft ?? (retryLink ? savedDraft : revising);
       let createdNewProject = earlier?.createdProject ?? prepared?.createsProject ?? false;
       let attemptedLink: PlatformLinkInput | undefined;
       let run = prepared?.run ?? null;
@@ -1140,7 +1149,28 @@ export const DeploymentEnvironmentDraft = React.memo(
       });
       let authored = earlier?.authored ?? null;
       try {
-        if (revising && !retryLink) {
+        if (registrySignIn) {
+          const { draft, host, selection } = registrySignIn;
+          const result = await actions.setBindings({ environmentId: draft.saved.environmentId,
+            expectedRevision: draft.saved.revision, remove: [], set: [{ purpose: 'registry', targetLinkId: draft.link.id,
+              registryOrigin: `https://${host}`, access: 'pull',
+              source: { kind: 'secret', ref: selection.ref, resourceRevision: selection.resourceRevision } }],
+          }, { signal: wizardAbort.signal }).catch(readDeploymentActionError);
+          if (wizardAbort.signal.aborted) return;
+          if (!('ok' in result) || !result.ok) {
+            const outcome = 'ok' in result ? readDeploymentActionResult(result, 'refused') : result;
+            if (outcome.kind === 'refused') {
+              setRefusal(current => current?.kind === 'refused' ? { ...current, registryWriteFailure: outcome } : current);
+            } else if (outcome.kind === 'approval') {
+              onApprovalRequested(outcome.artifactId);
+            }
+            return;
+          }
+          const saved = { ...draft.saved, revision: result.revision };
+          createdEnvironment = saved;
+          setSavedDraft({ ...draft, saved, registrySignIn: { host, selection } });
+          setRefusal(null);
+        } else if (revising && !retryLink) {
           // Only what the person changed on Setup is written to the Environment the earlier press saved.
           const next = authorEnvironment(await authorDefinition());
           const patch = Object.fromEntries(Object.entries(next).filter(([key, value]) =>
@@ -1260,8 +1290,9 @@ export const DeploymentEnvironmentDraft = React.memo(
           run = next.run;
           }
         }
-        let runtimeTargetLinkId: string | null = revising?.link?.id ?? null;
-        let runtimeTargetLinkRevision: number | undefined = revising?.link?.revision;
+        const savedLink = registrySignIn?.draft.link ?? revising?.link;
+        let runtimeTargetLinkId: string | null = savedLink?.id ?? null;
+        let runtimeTargetLinkRevision: number | undefined = savedLink?.revision;
         // What the press saved, for Back after its first deploy fails; the place it chose stays the Environment's.
         const keepSavedDraft = (environment: SavedEnvironment, link: SavedDraft['link']) => {
           const { projectSourceId } = environment;
@@ -1313,7 +1344,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           }
           return;
         }
-        if (platformTarget && platformProvider && !revising?.link) {
+        if (platformTarget && platformProvider && !savedLink) {
           // An existing resource links as reviewed; Create new makes it now, through the editor's own create intent.
           const environment = { id: createdEnvironment.environmentId, revision: createdEnvironment.revision };
           const linkInput = retryLink?.input ?? (platformProvider.kind === 'existing'
@@ -1448,7 +1479,11 @@ export const DeploymentEnvironmentDraft = React.memo(
         // Declining the controller's review in this step is the person's answer, not a failure.
         if (isActionApprovalDeclinedErrorCode((error as { code?: unknown } | null)?.code)) return;
         const outcome = readDeploymentActionError(error);
-        if (revising && !attemptedLink && outcome.kind === 'refused') { setRefusal(refusedDeploy(outcome, revising.saved)); return; }
+        const redeployEnvironment = registrySignIn ? createdEnvironment : revising?.saved;
+        if (redeployEnvironment && !attemptedLink && outcome.kind === 'refused') {
+          setRefusal(refusedDeploy(outcome, redeployEnvironment));
+          return;
+        }
         if (props.catalogApp && outcome.kind === 'refused' && outcome.code === 'template_variable_required') {
           setPrepared(null);
           setFormStep('configure');
@@ -2053,6 +2088,38 @@ export const DeploymentEnvironmentDraft = React.memo(
       ? <DeploymentPartialProgress testID="project-deployments.draft.progress" progress={partial} failure={refusal.failure} framedInModal={stepped}
         remedy={missingCompose ?? undefined}
         environmentTitle={name.trim() || t('projects.deployments.newEnvironment')} /> : null;
+    const deployRefusal = partialProgress && partial?.phase === 'deploy' && partial.environmentId === savedDraft?.saved.environmentId
+      && refusal?.kind === 'refused' ? refusal : undefined;
+    const imageRefusal = deployRefusal ? DeploymentImageResolutionFailureV1Schema.safeParse(deployRefusal.failure?.details).data : undefined;
+    const registryHost = deployRefusal?.code === 'deployment_registry_secret_invalid' ? savedDraft?.registrySignIn?.host
+      : imageRefusal?.reason === 'deployment_image_pull_denied' && savedDraft?.authored.definition?.from === 'image'
+        ? readDeploymentImageRegistryHostV1(imageRefusal.reference ?? savedDraft.authored.definition.image) : null;
+    const registryWriteFailure = refusal?.registryWriteFailure;
+    const chooseRegistrySecret = async () => {
+      if (!registryHost || !savedDraft?.link || !props.lifetime || saving) return;
+      const draft = { ...savedDraft, link: savedDraft.link };
+      const lifetime = props.lifetime;
+      wizardAbortRef.current?.abort();
+      const picker = new AbortController();
+      wizardAbortRef.current = picker;
+      const selection = await presentSavedSecretReferencePicker({ accountLifetime: lifetime, signal: picker.signal,
+        title: t('deploymentRecovery.registrySignIn', { host: registryHost }), isCurrent: lifetime.isCurrent,
+        selected: draft.registrySignIn?.host === registryHost ? draft.registrySignIn.selection : undefined });
+      if (selection && !picker.signal.aborted && lifetime.isCurrent()) await save(undefined, { draft, host: registryHost, selection });
+    };
+    const registrySignInRow = registryHost && savedDraft?.link ? <>
+      <SurfaceStateCard testID="project-deployments.draft.registrySignIn" size="line" kind="warning"
+        title={t('deploymentRecovery.registrySignIn', { host: registryHost })}
+        reason={t('deploymentRecovery.registrySecretFormat')}
+        action={{ label: savedDraft.registrySignIn?.host === registryHost ? t('common.change') : t('connectedServicesSettings.manualUseSavedSecret'),
+          testID: 'project-deployments.draft.registrySignIn.choose', onPress: chooseRegistrySecret, disabled: saving }} />
+      {registryWriteFailure ? <SurfaceStateCard testID="project-deployments.draft.registrySignIn.failed" size="line" kind="error"
+        title={t('projects.deployments.settingChangeFailedTitle')}
+        reason={readDeploymentRefusalRecovery(registryWriteFailure.code, registryWriteFailure.failure?.details,
+          registryWriteFailure.request, registryWriteFailure.failure?.failureCause?.errorCode,
+          { failureCause: registryWriteFailure.failure?.failureCause })?.remedy ?? deploymentActionRefusalRemedy(registryWriteFailure.code, definition)}
+        diagnosticCode={registryWriteFailure.code} /> : null}
+    </> : null;
     // One notice per cause: a chosen Machine that stopped answering is said once, by its own notice, in place of the
     // target refusal and the setup failure that both come from it (journey-deploy revFail).
     const awayMachine = chosenPresence === 'offline' ? chosen : null;
@@ -3102,7 +3169,7 @@ export const DeploymentEnvironmentDraft = React.memo(
         {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
             the refusal; a Machine that stopped answering is said by its own notice. */}
         {/* Its stop lines stand on the dialog's text edge, as a section's lines do (R6 D10). */}
-        {partialProgress ? <ItemGroup surface="none" header="none">{partialProgress}</ItemGroup> : (machineAwayNotice || refusalBanner ? <ItemGroup surface="none" header="none">
+        {partialProgress ? <ItemGroup surface="none" header="none">{partialProgress}{registrySignInRow}</ItemGroup> : (machineAwayNotice || refusalBanner ? <ItemGroup surface="none" header="none">
           {machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>}
         </ItemGroup> : null)}
         {/* Once the press made something and then was refused, the hand-off replaces Setup (lab dt10): the route line

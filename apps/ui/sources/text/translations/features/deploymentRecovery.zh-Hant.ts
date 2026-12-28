@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "登入 {host}",
+ registrySecretFormat: "請以使用者名稱:存取權杖的格式儲存。例如，octocat:你的權杖。",
  imageNamed: "服務 {service} 的映像檔 {image}",
  imageUnnamed: "服務 {service} 的映像檔",
  folderFilesOnlyOn: "此應用程式的檔案只在 {machine} 上。",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "容器未通過健康狀態檢查。請閱讀服務日誌，檢查命令、監聽連接埠和所需相依套件，然後重新部署。",
   deployment_migration_failed: "遷移失敗，因此未啟動新版本。請閱讀其日誌，修正原因，然後重新部署。",
   deployment_port_in_use: "Compose 請求的主機連接埠已被佔用。請檢查已發布的連接埠和佔用該連接埠的服務，然後修改定義，或透過該服務自己的控制項將其停止。",
-  deployment_image_pull_denied: "映像檔登錄庫拒絕存取所需映像檔。請檢查映像檔名稱和此環境使用的已連接登錄庫帳戶，然後重新檢查部署。",
+  deployment_image_pull_denied: "存取這個映像可能需要登入，也可能是映像不存在。請檢查映像名稱及這個環境的映像倉庫憑證。",
+  deployment_registry_secret_invalid: "此已儲存密鑰的格式無法用於登入映像倉庫。請更新密鑰或選擇其他已儲存的密鑰。",
   deployment_image_not_found: "映像檔登錄庫找不到所需映像檔的清單。請檢查 Compose 或 Dockerfile 中的映像檔名稱、標籤或摘要，並部署映像檔可用的修訂版。",
   deployment_image_rate_limited: "映像檔登錄庫正在限制拉取。請稍後重試，或新增登錄庫憑證。",
   deployment_network_address_pool_exhausted: "Docker 沒有可用於此部署的空閒子網路。請清理執行機器上未使用的 Docker 網路，然後重試。",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "此修訂版缺少 {path}。請將其新增到分支，或選擇包含該檔案的修訂版。",
   source_file_unreadable: "Happier 無法讀取此修訂版中的 {path}。請檢查儲存庫中的檔案，或選擇其他修訂版。",
   image_not_found: "映像檔登錄庫中找不到{subject}。請檢查 Compose 檔案中的映像檔參照。",
-  image_pull_denied: "映像檔登錄庫拒絕存取{subject}。請檢查此映像檔使用的登錄庫憑證。",
+  image_pull_denied: "映像倉庫無法讀取{subject}，可能是因為需要登入，也可能是映像不存在。",
   image_network_unavailable: "網路錯誤導致無法取得{subject}。請檢查 Compose 檔案中的映像檔參照。",
   image_command_failed: "Docker 無法從映像檔登錄庫取得{subject}。請檢查 Compose 檔案中的映像檔參照。",
   service_exited: "服務 {service} 啟動後立即結束，代碼為 {exitStatus}。原因請見其日誌。",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "開啟遷移日誌",
   deployment_port_in_use: "檢查已發布的連接埠",
   deployment_image_pull_denied: "檢查登錄庫存取權限",
+  deployment_registry_secret_invalid: "檢查登錄庫存取權限",
   deployment_image_not_found: "檢查映像檔參照",
   deployment_image_rate_limited: "容器登錄庫",
   deployment_network_address_pool_exhausted: "檢查機器網路",

@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "Inicia sessió a {host}",
+ registrySecretFormat: "Desa’l amb el format nom d’usuari:testimoni d’accés. Per exemple, octocat:el teu testimoni.",
  imageNamed: "imatge {image} del servei {service}",
  imageUnnamed: "imatge del servei {service}",
  folderFilesOnlyOn: "Els fitxers d’aquesta aplicació només són a {machine}.",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "Un contenidor no ha superat la comprovació d’estat. Llegeix els registres del servei i revisa l’ordre, el port i les dependències abans de tornar a desplegar.",
   deployment_migration_failed: "La migració ha fallat, i per això la nova versió no s’ha iniciat. Llegeix-ne el registre, corregeix la causa i torna a desplegar.",
   deployment_port_in_use: "Un port de l’amfitrió que demana Compose ja està en ús. Revisa els ports publicats i el servei que l’ocupa; després canvia la definició o atura l’altre servei des dels seus controls.",
-  deployment_image_pull_denied: "El registre d’imatges ha denegat l’accés a una imatge necessària. Revisa el nom de la imatge i el compte de registre connectat d’aquest entorn, i torna a revisar el desplegament.",
+  deployment_image_pull_denied: "Pot ser que calgui iniciar sessió per accedir a la imatge o que la imatge no existeixi. Comprova el nom de la imatge i les credencials del registre per a aquest entorn.",
+  deployment_registry_secret_invalid: "Aquest secret desat no té un format vàlid per iniciar sessió al registre. Actualitza’l o tria un altre secret desat.",
   deployment_image_not_found: "El registre no ha trobat el manifest d’una imatge necessària. Revisa’n el nom, l’etiqueta o el digest a Compose o al Dockerfile i desplega una revisió amb una imatge disponible.",
   deployment_image_rate_limited: "El registre limita les baixades d’imatges. Torna-ho a provar més tard o afegeix credencials del registre.",
   deployment_network_address_pool_exhausted: "Docker no té cap subxarxa lliure per a aquest desplegament. Elimina xarxes de Docker sense ús a la màquina d’execució i torna-ho a provar.",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "En aquesta revisió hi falta {path}. Afegeix el fitxer a la branca o tria una revisió que el contingui.",
   source_file_unreadable: "Happier no ha pogut llegir {path} en aquesta revisió. Revisa el fitxer al repositori o tria una altra revisió.",
   image_not_found: "El registre no l’ha trobada: {subject}. Revisa la referència de la imatge al fitxer Compose.",
-  image_pull_denied: "El registre ha denegat l’accés: {subject}. Revisa la credencial del registre d’aquesta imatge.",
+  image_pull_denied: "El registre no ha pogut llegir {subject}: pot ser que calgui iniciar sessió o que la imatge no existeixi.",
   image_network_unavailable: "Un error de xarxa ha impedit obtenir-la: {subject}. Revisa la referència de la imatge al fitxer Compose.",
   image_command_failed: "Docker no l’ha pogut trobar al seu registre: {subject}. Revisa la referència de la imatge al fitxer Compose.",
   service_exited: "El servei {service} ha acabat amb el codi {exitStatus} just després d’iniciar-se. El motiu és al seu registre.",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "Obre el registre de la migració",
   deployment_port_in_use: "Revisa els ports publicats",
   deployment_image_pull_denied: "Revisa l’accés al registre",
+  deployment_registry_secret_invalid: "Revisa l’accés al registre",
   deployment_image_not_found: "Comprova la referència de la imatge",
   deployment_image_rate_limited: "Registres de contenidors",
   deployment_network_address_pool_exhausted: "Revisa les xarxes de la màquina",

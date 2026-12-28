@@ -186,6 +186,14 @@ export const DeploymentComposeDefinitionInputV1Schema = lazyZodSchema(() => z.st
     from: z.literal('compose'), ...z.pick(DeploymentStoredDefinitionV1Schema, { document: true, publicFiles: true }).shape,
     ...DeploymentComposeSelectorsV1Schema.shape,
 }));
+/** The Docker registry named by an image reference (Docker Hub when omitted). */
+export function readDeploymentImageRegistryHostV1(reference: string): string {
+    const repository = reference.split('@', 1)[0]!;
+    const first = repository.split('/', 1)[0]!;
+    return repository.includes('/') && (first.includes('.') || first.includes(':') || first === 'localhost')
+        ? first : 'docker.io';
+}
+
 export const DeploymentImageDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
     from: z.literal('image'), image: DeploymentTextV1Schema,
     port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),

@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "Sign in to {host}",
+ registrySecretFormat: "Save it as user name:access token. For example, octocat:your token.",
  imageNamed: "image {image} for service {service}",
  imageUnnamed: "the image for service {service}",
  folderFilesOnlyOn: "This app’s files are only on {machine}.",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "A container failed its health check. Read its service logs and check the health command, listening port and required dependencies before deploying again.",
   deployment_migration_failed: "The migration failed, so the new version was not started. Read its log, fix the cause, then deploy again.",
   deployment_port_in_use: "A host port requested by the Compose definition is already in use. Review its published ports and the service using that port, then change the definition or stop the conflicting service through its reviewed controls.",
-  deployment_image_pull_denied: "The image registry refused access to a required image. Check the image name and the connected registry account used by this Environment, then review the deployment again.",
+  deployment_image_pull_denied: "The image may need a sign-in or may not exist. Check the image name and the registry credentials for this Environment.",
+  deployment_registry_secret_invalid: "This saved secret is not in a usable registry sign-in format. Update it or choose a different saved secret.",
   deployment_image_not_found: "The registry could not find a required image manifest. Check the image name, tag or digest in the Compose definition or Dockerfile and deploy a revision with an available image.",
   deployment_image_rate_limited: "The registry is limiting image pulls. Try again later or add registry credentials.",
   deployment_network_address_pool_exhausted: "Docker has no free subnet for this deployment. Free unused Docker networks on the executing Machine, then try again.",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "This revision is missing {path}. Add it to the branch, or choose a revision that contains it.",
   source_file_unreadable: "Happier could not read {path} in this revision. Check the file in the repository, or choose another revision.",
   image_not_found: "The registry could not find {subject}. Check the image reference in the Compose file.",
-  image_pull_denied: "The registry denied access to {subject}. Check the registry credential used for this image.",
+  image_pull_denied: "The registry could not read {subject}, which may need a sign-in or may not exist.",
   image_network_unavailable: "A network error prevented resolving {subject}. Check the image reference in the Compose file.",
   image_command_failed: "Docker could not resolve {subject} from its registry. Check the image reference in the Compose file.",
   service_exited: "Service {service} stopped with code {exitStatus} right after it started. Its log shows why.",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "Open migration log",
   deployment_port_in_use: "Review published ports",
   deployment_image_pull_denied: "Review registry access",
+  deployment_registry_secret_invalid: "Review registry access",
   deployment_image_not_found: "Check image reference",
   deployment_image_rate_limited: "Container registries",
   deployment_network_address_pool_exhausted: "Review Machine networks",

@@ -6,6 +6,7 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { createDeploymentReadControllerV1, selectDeploymentRuntimeTargetLinkV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -18,9 +19,24 @@ vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/r
 
 // Source graph loading belongs to suite setup, outside the test timeout.
 const { DeploymentEnvironmentSettingsPanel } = await import('./DeploymentEnvironmentSettingsPanel');
+const { DeploymentRegistryCredentials } = await import('./DeploymentRegistryCredentials');
 
 afterEach(() => {
   standardCleanup();
+});
+
+it('explains the saved secret format in Container registries', async () => {
+  const base = createDeploymentEnvironmentDetailV1();
+  const detail: DeploymentEnvironmentReadDetailV1 = { ...base,
+    runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(base) ?? null,
+    memberVersions: {}, secretRevisions: [], builtInUrls: [],
+  };
+  const screen = await renderScreen(<ListPresentationProvider value="page">
+    <DeploymentRegistryCredentials detail={detail} editing={null} lifetime={null} controllerMachineName={null} />
+  </ListPresentationProvider>);
+  try {
+    expect(screen.getTextContent()).toContain(t('deploymentRecovery.registrySecretFormat'));
+  } finally { await screen.unmount(); }
 });
 
 it('hides the Previews settings section for platform targets that do not support PR previews while keeping it for own-server targets', async () => {

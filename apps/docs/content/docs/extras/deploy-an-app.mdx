@@ -84,6 +84,15 @@ Environment and does not create a second one. Its name and its place stay as the
 If the repository has no Compose file, choose **Build it automatically**: Happier
 switches the saved Environment to automatic building and deploys it.
 
+For an **Image** app, the registry may give the same answer when it needs a
+sign-in and when the image does not exist. If you see **Sign in to** followed
+by the registry host, choose **Use a saved secret**. Save the secret as
+`user name:access token`, for example `octocat:your token`. You can also use
+a JSON object with `username` and `password` fields. Happier saves pull access
+for that registry on the Environment and retries the deployment.
+You can also manage the sign-in under **Container registries** in the
+Environment's settings.
+
 Setup cards, **Where it runs**, and Review show each platform's declared plans:
 the plan's price, its other facts, and the provider page and date they were
 checked. When a connected Vercel or Cloudflare account reports a plan that matches

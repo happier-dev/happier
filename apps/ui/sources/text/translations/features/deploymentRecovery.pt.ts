@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "Iniciar sessão em {host}",
+ registrySecretFormat: "Guarde-o no formato nome de utilizador:token de acesso. Por exemplo, octocat:o seu token.",
  imageNamed: "imagem {image} do serviço {service}",
  imageUnnamed: "imagem do serviço {service}",
  folderFilesOnlyOn: "Os ficheiros desta aplicação só estão em {machine}.",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "Um contentor falhou a verificação de estado. Leia os registos do serviço e verifique o comando, a porta e as dependências antes de implantar novamente.",
   deployment_migration_failed: "A migração falhou, por isso a nova versão não foi iniciada. Leia o registo, corrija a causa e implemente novamente.",
   deployment_port_in_use: "Uma porta do host pedida pelo Compose já está em uso. Reveja as portas publicadas e o serviço que a usa; depois altere a definição ou pare o outro serviço pelos seus próprios controlos.",
-  deployment_image_pull_denied: "O registo de imagens recusou o acesso a uma imagem necessária. Verifique o nome da imagem e a conta de registo ligada a este ambiente e reveja novamente a implantação.",
+  deployment_image_pull_denied: "Pode ser necessário iniciar sessão para aceder à imagem, ou a imagem pode não existir. Verifique o nome da imagem e as credenciais do registo para este ambiente.",
+  deployment_registry_secret_invalid: "Este segredo guardado não tem um formato válido para iniciar sessão no registo. Atualize-o ou escolha outro segredo guardado.",
   deployment_image_not_found: "O registo não encontrou o manifesto de uma imagem necessária. Verifique o nome, a etiqueta ou o digest no Compose ou no Dockerfile e implante uma revisão com uma imagem disponível.",
   deployment_image_rate_limited: "O registo está a limitar as transferências de imagens. Tente mais tarde ou adicione credenciais do registo.",
   deployment_network_address_pool_exhausted: "O Docker não tem nenhuma sub-rede livre para esta implantação. Remova redes Docker não usadas na máquina de execução e tente novamente.",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "Falta {path} nesta revisão. Adicione o ficheiro ao ramo ou escolha uma revisão que o contenha.",
   source_file_unreadable: "O Happier não conseguiu ler {path} nesta revisão. Verifique o ficheiro no repositório ou escolha outra revisão.",
   image_not_found: "O registo não a encontrou: {subject}. Verifique a referência da imagem no ficheiro Compose.",
-  image_pull_denied: "O registo recusou o acesso: {subject}. Verifique a credencial de registo usada para esta imagem.",
+  image_pull_denied: "O registo não conseguiu ler {subject}: pode ser necessário iniciar sessão, ou a imagem pode não existir.",
   image_network_unavailable: "Um erro de rede impediu obtê-la: {subject}. Verifique a referência da imagem no ficheiro Compose.",
   image_command_failed: "O Docker não conseguiu encontrá-la no registo: {subject}. Verifique a referência da imagem no ficheiro Compose.",
   service_exited: "O serviço {service} terminou com o código {exitStatus} logo após iniciar. O motivo está no registo dele.",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "Abrir o registo da migração",
   deployment_port_in_use: "Rever as portas publicadas",
   deployment_image_pull_denied: "Rever o acesso ao registo",
+  deployment_registry_secret_invalid: "Rever o acesso ao registo",
   deployment_image_not_found: "Verificar a referência da imagem",
   deployment_image_rate_limited: "Registos de contentores",
   deployment_network_address_pool_exhausted: "Rever as redes da máquina",

@@ -82,8 +82,8 @@ it.each([
         name: 'publishes the reviewed configure binding child with its distinct admitted artifact identity' },
     { placementChange: false, mode: 'plain' as const, external: false, preTarget: true, replay: true, configureChild: true, templateChild: true,
         name: 'publishes the reviewed template binding child with its distinct admitted artifact identity' },
-    { placementChange: false, mode: 'plain' as const, external: false, name: 'prepares plain authored and prepared bindings through the default daemon factory' },
-    { placementChange: false, mode: 'e2ee' as const, external: false, name: 'prepares E2EE authored and prepared bindings through the default daemon factory' },
+    { placementChange: false, mode: 'plain' as const, external: false, registrySignIn: true, name: 'prepares plain authored and prepared bindings through the default daemon factory' },
+    { placementChange: false, mode: 'e2ee' as const, external: false, registrySignIn: true, name: 'prepares E2EE authored and prepared bindings through the default daemon factory' },
     { placementChange: false, mode: 'plain' as const, external: false, replay: true, name: 'uses the reacquired root requester custody for approved copy bindings' },
     { placementChange: false, mode: 'e2ee' as const, external: false, replay: true, name: 'uses the reacquired E2EE root requester custody for approved copy bindings' },
     { placementChange: false, mode: 'plain' as const, external: false, replay: true, missingCustody: true,
@@ -112,7 +112,7 @@ it.each([
     { placementChange: true, mode: 'plain' as const, external: true, name: 'acquires one selected vault field for build and runtime through real deployment preparation' },
     { placementChange: false, mode: 'plain' as const, external: true, name: 'refreshes a linked vault value only on an explicit same-revision variable save' },
     { placementChange: false, mode: 'e2ee' as const, external: true, name: 'keeps encrypted grants during a vault outage and reseals earlier grants on Variables save' },
-])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback }) => {
+])('$name', async ({ placementChange, mode, external, replay, atomicMove, preTarget, preTargetWithBuilder, configureChild, templateChild, missingCustody, managedDataRole, replaceManagedDataRole, readAccessChild, ownDataRole, removeOwnDataRole, unregisteredCli, uncodedReadFailure, providerRuntime, metadataRollback, registrySignIn }) => {
     const linkedDeploy = external && !placementChange;
     const detail = createDeploymentEnvironmentDetailV1();
     if (ownDataRole) delete detail.targetLinks[0]!.targetLink.activeDeploymentId;
@@ -904,6 +904,23 @@ it.each([
             copied.dispose();
             expect(materialReads).toBe(beforeIncomplete);
             expect(JSON.stringify(authoredResult)).not.toContain('private-runtime-value');
+            if (registrySignIn) {
+                const targetLinkId = environment.runtimeTargetLinkId;
+                if (!targetLinkId) throw new Error('Expected the saved runtime link');
+                const registry = { purpose: 'registry', targetLinkId, registryOrigin: 'https://ghcr.io', access: 'pull',
+                    source: { kind: 'secret', ref, resourceRevision: 1 } } as const;
+                const written = await prepare({ input: { serverId, environmentId: environment.id,
+                    expectedRevision: environment.revision, set: [registry], remove: [] }, context: {} });
+                if ('errorCode' in written) throw new Error(`${written.errorCode} (${written.failureCause?.phase ?? 'no phase'})`);
+                const artifact = await createCredentialedAccountArtifactStore(credentials).read(written.contentArtifactId,
+                    { prepareRecipients: false, includeSharedAudience: false });
+                expect(readDeploymentEnvironmentArtifactV1(written, artifact)).toMatchObject({
+                    ok: true, content: { bindings: expect.arrayContaining([registry]) },
+                });
+                expect(documents.get(written.contentArtifactId)).toMatchObject({ encryptionMode: mode,
+                    dataEncryptionKey: encrypted ? expect.not.stringMatching(ARTIFACT_PLAIN_DATA_KEY_MARKER) : ARTIFACT_PLAIN_DATA_KEY_MARKER });
+                expect(JSON.stringify(written)).not.toContain('private-runtime-value');
+            }
             const beforeRefusal = { artifacts: artifactWrites.length, writes: writes.length, materials: materialReads };
             expect(await prepare({ input: { ...exact, expectedRevision: environment.revision + 1 }, context: {} }))
                 .toMatchObject({ ok: false, errorCode: 'deployment_conflict' });

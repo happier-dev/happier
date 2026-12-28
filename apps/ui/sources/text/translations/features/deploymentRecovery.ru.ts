@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "Войти в {host}",
+ registrySecretFormat: "Сохраните секрет в формате имя пользователя:токен доступа. Например, octocat:ваш токен.",
  imageNamed: "образ {image}, сервис {service}",
  imageUnnamed: "образ сервиса {service}",
  folderFilesOnlyOn: "Файлы этого приложения есть только на компьютере {machine}.",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "Контейнер не прошёл проверку состояния. Прочитайте логи сервиса и проверьте команду, порт и зависимости, прежде чем развёртывать снова.",
   deployment_migration_failed: "Миграция не удалась, поэтому новая версия не запущена. Прочитайте её лог, устраните причину и разверните снова.",
   deployment_port_in_use: "Порт хоста из Compose уже занят. Проверьте опубликованные порты и сервис, который его использует, затем измените определение или остановите тот сервис его собственными средствами.",
-  deployment_image_pull_denied: "Реестр образов отказал в доступе к нужному образу. Проверьте имя образа и подключённый аккаунт реестра этого окружения, затем снова проверьте развёртывание.",
+  deployment_image_pull_denied: "Для доступа к образу может потребоваться вход, или образа может не быть. Проверьте имя образа и учётные данные реестра для этой среды.",
+  deployment_registry_secret_invalid: "Формат сохранённого секрета не подходит для входа в реестр. Обновите секрет или выберите другой сохранённый секрет.",
   deployment_image_not_found: "Реестр не нашёл манифест нужного образа. Проверьте имя, тег или digest в Compose или Dockerfile и разверните ревизию с доступным образом.",
   deployment_image_rate_limited: "Реестр ограничивает загрузку образов. Повторите позже или добавьте учётные данные реестра.",
   deployment_network_address_pool_exhausted: "У Docker нет свободной подсети для этого развёртывания. Удалите неиспользуемые сети Docker на исполняющем компьютере и повторите попытку.",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "В этой ревизии нет файла {path}. Добавьте его в ветку или выберите ревизию, в которой он есть.",
   source_file_unreadable: "Happier не смог прочитать {path} в этой ревизии. Проверьте файл в репозитории или выберите другую ревизию.",
   image_not_found: "Не найдено в реестре: {subject}. Проверьте ссылку на образ в файле Compose.",
-  image_pull_denied: "Реестр отказал в доступе: {subject}. Проверьте учётные данные реестра для этого образа.",
+  image_pull_denied: "Реестр не смог прочитать {subject}: возможно, нужно войти в реестр или образа не существует.",
   image_network_unavailable: "Ошибка сети помешала получить {subject}. Проверьте ссылку на образ в файле Compose.",
   image_command_failed: "Docker не смог найти в своём реестре: {subject}. Проверьте ссылку на образ в файле Compose.",
   service_exited: "Сервис {service} завершился с кодом {exitStatus} сразу после запуска. Причина указана в его логе.",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "Открыть лог миграции",
   deployment_port_in_use: "Проверить опубликованные порты",
   deployment_image_pull_denied: "Проверить доступ к реестру",
+  deployment_registry_secret_invalid: "Проверить доступ к реестру",
   deployment_image_not_found: "Проверить ссылку на образ",
   deployment_image_rate_limited: "Реестры контейнеров",
   deployment_network_address_pool_exhausted: "Проверить сети компьютера",

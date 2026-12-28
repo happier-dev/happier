@@ -67,7 +67,7 @@ export function DeploymentRegistryCredentials(props: Readonly<{
       expectedRevision: props.detail.environment.revision, set: [], remove: [projectEnvironmentSecretBindingIdentityV1(selected)] }));
   };
   return <><ItemGroup testID={id} title={t('projects.deployments.settingsSections.registryTitle')}
-    description={t('projects.deployments.settingsSections.registryBody')}
+    description={t('projects.deployments.settingsSections.registryBody', { format: t('deploymentRecovery.registrySecretFormat') })}
     action={editable && !draft && props.detail.runtimeTargetLink ? <SectionActionButton testID={`${id}.add`} icon="plus"
       title={t('common.add')} onPress={() => open(null)} disabled={change.running} /> : undefined}>
     {draft ? <>

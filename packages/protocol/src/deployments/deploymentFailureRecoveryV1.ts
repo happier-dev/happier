@@ -39,7 +39,7 @@ export function describeDeploymentImageResolutionFailureV1(failure: z.infer<type
     const image = failure.reference ? `image ${failure.reference} for service ${failure.service}` : `the image for service ${failure.service}`;
     switch (failure.reason) {
         case 'deployment_image_not_found': return `The registry could not find ${image}.`;
-        case 'deployment_image_pull_denied': return `The registry denied access to ${image}.`;
+        case 'deployment_image_pull_denied': return `The registry could not read ${image}, which may need a sign-in or may not exist.`;
         case 'deployment_image_rate_limited': return `The registry rate limit prevented resolving ${image}.`;
         case 'deployment_network_unavailable': return `A network error prevented resolving ${image}.`;
         case 'native_compose_command_failed': return `Docker could not resolve ${image} from its registry.`;
@@ -125,7 +125,8 @@ const recoveries = {
     deployment_health_check_failed: recovery('A container failed its health check. Read its service logs and check the health command, listening port and required dependencies before deploying again.', 'logs', 'Read health failure logs'),
     deployment_migration_failed: recovery('The migration failed, so the new version was not started. Read its log, fix the cause, then deploy again.', 'logs', 'Open migration log'),
     deployment_port_in_use: recovery('A host port requested by the Compose definition is already in use. Review its published ports and the service using that port, then change the definition or stop the conflicting service through its reviewed controls.', 'source', 'Review published ports'),
-    deployment_image_pull_denied: recovery('The image registry refused access to a required image. Check the image name and the connected registry account used by this Environment, then review the deployment again.', 'connectedAccounts', 'Review registry access'),
+    deployment_image_pull_denied: recovery('The image may need a sign-in or may not exist. Check the image name and the registry credentials for this Environment.', 'registryCredentials', 'Review registry access'),
+    deployment_registry_secret_invalid: recovery('This saved secret is not in a usable registry sign-in format. Update it or choose a different saved secret.', 'registryCredentials', 'Review registry access'),
     deployment_image_not_found: recovery('The registry could not find a required image manifest. Check the image name, tag or digest in the Compose definition or Dockerfile and deploy a revision with an available image.', 'source', 'Check image reference'),
     deployment_image_rate_limited: recovery('The registry is limiting image pulls. Try again later or add registry credentials.', 'registryCredentials', 'Container registries'),
     deployment_network_address_pool_exhausted: recovery('Docker has no free subnet for this deployment. Free unused Docker networks on the executing Machine, then try again.', 'machines', 'Review Machine networks'),
@@ -538,7 +539,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         const reason = describeDeploymentImageResolutionFailureV1(image);
         const values = { service: image.service, ...(image.reference ? { image: image.reference } : {}) };
         return image.reason === 'deployment_image_pull_denied'
-            ? namedRecovery({ id: 'image_pull_denied', values }, `${reason} Check the registry credential used for this image.`, 'connectedAccounts', 'Open registry credentials')
+            ? namedRecovery({ id: 'image_pull_denied', values }, reason, 'registryCredentials', 'Open registry credentials')
             : namedRecovery({ id: image.reason === 'deployment_image_not_found' ? 'image_not_found'
                 : image.reason === 'deployment_network_unavailable' ? 'image_network_unavailable' : 'image_command_failed', values },
             `${reason} Check the image reference in the Compose file.`, 'source', 'Open Compose source');

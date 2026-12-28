@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "Se connecter à {host}",
+ registrySecretFormat: "Enregistre le secret au format nom d’utilisateur:jeton d’accès. Par exemple, octocat:ton jeton.",
  imageNamed: "image {image} du service {service}",
  imageUnnamed: "image du service {service}",
  folderFilesOnlyOn: "Les fichiers de cette application se trouvent uniquement sur {machine}.",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "Un conteneur a échoué à son contrôle de santé. Lis les journaux du service et vérifie la commande de contrôle, le port d’écoute et les dépendances avant de redéployer.",
   deployment_migration_failed: "La migration a échoué, la nouvelle version n’a donc pas été démarrée. Lis son journal, corrige la cause, puis déploie à nouveau.",
   deployment_port_in_use: "Un port d’hôte demandé par Compose est déjà utilisé. Vérifie les ports publiés et le service qui occupe ce port, puis change la définition ou arrête l’autre service par ses propres commandes.",
-  deployment_image_pull_denied: "Le registre a refusé l’accès à une image requise. Vérifie le nom de l’image et le compte de registre connecté de cet environnement, puis vérifie de nouveau le déploiement.",
+  deployment_image_pull_denied: "Il faut peut-être se connecter pour accéder à l’image, ou l’image n’existe pas. Vérifie le nom de l’image et les identifiants du registre pour cet environnement.",
+  deployment_registry_secret_invalid: "Ce secret enregistré n’a pas un format utilisable pour se connecter au registre. Mets-le à jour ou choisis un autre secret enregistré.",
   deployment_image_not_found: "Le registre n’a pas trouvé le manifeste d’une image requise. Vérifie son nom, son tag ou son digest dans Compose ou le Dockerfile, et déploie une révision dont l’image est disponible.",
   deployment_image_rate_limited: "Le registre limite les téléchargements d’images. Réessaie plus tard ou ajoute des identifiants de registre.",
   deployment_network_address_pool_exhausted: "Docker n’a plus de sous-réseau libre pour ce déploiement. Supprime les réseaux Docker inutilisés sur la machine d’exécution, puis réessaie.",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "Il manque {path} dans cette révision. Ajoute le fichier à la branche ou choisis une révision qui le contient.",
   source_file_unreadable: "Happier n’a pas pu lire {path} dans cette révision. Vérifie le fichier dans le dépôt ou choisis une autre révision.",
   image_not_found: "Introuvable dans le registre : {subject}. Vérifie la référence de l’image dans le fichier Compose.",
-  image_pull_denied: "Le registre a refusé l’accès : {subject}. Vérifie l’identifiant de registre utilisé pour cette image.",
+  image_pull_denied: "Le registre n’a pas pu lire {subject} : il faut peut-être se connecter, ou l’image n’existe pas.",
   image_network_unavailable: "Une erreur réseau a empêché de récupérer l’image : {subject}. Vérifie la référence de l’image dans le fichier Compose.",
   image_command_failed: "Docker n’a pas pu trouver l’image dans son registre : {subject}. Vérifie la référence de l’image dans le fichier Compose.",
   service_exited: "Le service {service} s’est arrêté avec le code {exitStatus} juste après son démarrage. La raison est dans son journal.",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "Ouvrir le journal de migration",
   deployment_port_in_use: "Vérifier les ports publiés",
   deployment_image_pull_denied: "Vérifier l’accès au registre",
+  deployment_registry_secret_invalid: "Vérifier l’accès au registre",
   deployment_image_not_found: "Vérifier la référence d’image",
   deployment_image_rate_limited: "Registres de conteneurs",
   deployment_network_address_pool_exhausted: "Vérifier les réseaux de la machine",

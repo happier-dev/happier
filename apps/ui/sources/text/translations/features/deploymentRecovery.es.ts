@@ -1,6 +1,8 @@
 import { createDeploymentRecoveryTranslations } from '../deploymentRecoveryTranslations.shared';
 
 export const deploymentRecovery = createDeploymentRecoveryTranslations({
+ registrySignIn: "Iniciar sesión en {host}",
+ registrySecretFormat: "Guárdalo con el formato nombre de usuario:token de acceso. Por ejemplo, octocat:tu token.",
  imageNamed: "imagen {image} del servicio {service}",
  imageUnnamed: "imagen del servicio {service}",
  folderFilesOnlyOn: "Los archivos de esta aplicación solo están en {machine}.",
@@ -31,7 +33,8 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_health_check_failed: "Un contenedor no superó su comprobación de estado. Lee los registros del servicio y revisa el comando, el puerto y las dependencias antes de volver a desplegar.",
   deployment_migration_failed: "La migración falló, así que la nueva versión no se inició. Lee su registro, corrige la causa y vuelve a desplegar.",
   deployment_port_in_use: "Un puerto del host que pide Compose ya está en uso. Revisa los puertos publicados y el servicio que lo usa; después cambia la definición o detén el otro servicio con sus propios controles.",
-  deployment_image_pull_denied: "El registro de imágenes denegó el acceso a una imagen necesaria. Revisa el nombre de la imagen y la cuenta de registro conectada de este entorno, y revisa de nuevo el despliegue.",
+  deployment_image_pull_denied: "Puede que tengas que iniciar sesión para acceder a la imagen o que la imagen no exista. Comprueba el nombre de la imagen y las credenciales del registro para este entorno.",
+  deployment_registry_secret_invalid: "Este secreto guardado no tiene un formato válido para iniciar sesión en el registro. Actualízalo o elige otro secreto guardado.",
   deployment_image_not_found: "El registro no encontró el manifiesto de una imagen necesaria. Revisa su nombre, etiqueta o digest en Compose o el Dockerfile y despliega una revisión con una imagen disponible.",
   deployment_image_rate_limited: "El registro está limitando las descargas de imágenes. Vuelve a intentarlo más tarde o añade credenciales del registro.",
   deployment_network_address_pool_exhausted: "Docker no tiene ninguna subred libre para este despliegue. Elimina redes de Docker sin usar en la máquina de ejecución y vuelve a intentarlo.",
@@ -265,7 +268,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   source_file_missing: "A esta revisión le falta {path}. Añade el archivo a la rama o elige una revisión que lo contenga.",
   source_file_unreadable: "Happier no pudo leer {path} en esta revisión. Revisa el archivo en el repositorio o elige otra revisión.",
   image_not_found: "El registro no la encontró: {subject}. Revisa la referencia de la imagen en el archivo Compose.",
-  image_pull_denied: "El registro denegó el acceso: {subject}. Revisa la credencial de registro de esta imagen.",
+  image_pull_denied: "El registro no ha podido leer {subject}: puede que tengas que iniciar sesión o que la imagen no exista.",
   image_network_unavailable: "Un error de red impidió obtenerla: {subject}. Revisa la referencia de la imagen en el archivo Compose.",
   image_command_failed: "Docker no pudo encontrarla en su registro: {subject}. Revisa la referencia de la imagen en el archivo Compose.",
   service_exited: "El servicio {service} terminó con el código {exitStatus} justo después de iniciarse. El motivo está en su registro.",
@@ -298,6 +301,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   deployment_migration_failed: "Abrir el registro de la migración",
   deployment_port_in_use: "Revisar los puertos publicados",
   deployment_image_pull_denied: "Revisar el acceso al registro",
+  deployment_registry_secret_invalid: "Revisar el acceso al registro",
   deployment_image_not_found: "Revisar la referencia de imagen",
   deployment_image_rate_limited: "Registros de contenedores",
   deployment_network_address_pool_exhausted: "Revisar las redes de la máquina",
