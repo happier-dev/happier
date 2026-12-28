@@ -8352,6 +8352,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             newDividerA11y: "新訊息",
             workedFor: ({ duration }: { duration: string }) => `用時 ${duration}`,
             stoppedAfter: ({ duration }: { duration: string }) => `停止前用時 ${duration}`,
+            failedAfter: ({ duration }: { duration: string }) => `失敗前用時 ${duration}`,
             cutOff: "由於工作階段意外停止，這則回答中途斷了。",
             cloudDisconnected: ({ agent }: { agent?: string }) => `Happier 已中斷連線，但 ${agent ?? "雲端服務"} 可能仍在處理這一輪。請重新開啟此工作階段，以查看可用的回答。`,
           },

@@ -1253,27 +1253,31 @@ describe('OptionPickerOverlay', () => {
     );
   });
 
-  it('gives a failed probe one voice with its Retry in the popover too, never a bare note', async () => {
+  it('shows only the failure and Retry while another source is loading, with usable rows', async () => {
     const { OptionPickerOverlay } = await import('./OptionPickerOverlay');
     const { mergeOptionPickerProbes } = await import('./mergeOptionPickerProbes');
     const onRefresh = vi.fn();
+    const onSelect = vi.fn();
     const screen = await renderScreen(
       <OptionPickerOverlay
         title="Model"
-        options={[{ value: 'default', label: 'Default' }]}
+        options={[{ value: 'known-model', label: 'Known model' }]}
         selectedValue="default"
         emptyText="empty"
         canEnterCustomValue={false}
-        probe={mergeOptionPickerProbes([{
+        probe={mergeOptionPickerProbes([{ phase: 'loading' }, {
           phase: 'idle', failed: true, refreshErrorMessage: 'Codex could not list models', onRefresh,
           failureCause: {
             phase: 'client_start', failureReason: 'unknown',
             actionCause: { phase: 'codex.models.list', errorClass: 'TypeError', errorCode: null, httpStatus: 429 },
           },
         }])}
-        onSelect={() => {}}
+        onSelect={onSelect}
       />,
     );
+    expect(screen.getTextContent()).not.toContain('modelPickerOverlay.loadingModelsA11y');
+    await screen.pressByTestIdAsync('model-picker-overlay-option:known-model');
+    expect(onSelect).toHaveBeenCalledWith('known-model');
     const retry = screen.findAll(node => node.props.accessibilityLabel === 'common.retry'
       && typeof node.props.onPress === 'function')[0];
     expect(retry).toBeDefined();

@@ -29,7 +29,7 @@ export type TranscriptMarker =
     | Readonly<{ type: 'screen-changed'; from: string; to: string }>
     | Readonly<{ type: 'machine-ready'; operationId: string; firstTurnLocalId: string; machineName: string; durationMs: number }>
     /** `joinsChanges`: the line sits directly above its turn's changes card, as one turn-end block. */
-    | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped'; durationMs: number; joinsChanges: boolean }>
+    | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped' | 'failed'; durationMs: number; joinsChanges: boolean }>
     /** The turn's host died mid-answer and could write nothing itself. */
     | Readonly<{ type: 'turn-cut-off'; issue: SessionRuntimeIssueV1 }>;
 

@@ -86,7 +86,9 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
   const text =
     marker.outcome === 'worked'
       ? t('session.transcriptTurnEnd.workedFor', { duration })
-      : t('session.transcriptTurnEnd.stoppedAfter', { duration });
+      : marker.outcome === 'failed'
+        ? t('session.transcriptTurnEnd.failedAfter', { duration })
+        : t('session.transcriptTurnEnd.stoppedAfter', { duration });
   return (
     <View style={[styles.column, columnStyle]}>
       <Text

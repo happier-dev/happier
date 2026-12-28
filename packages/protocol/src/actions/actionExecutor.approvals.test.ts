@@ -3338,7 +3338,9 @@ describe('createActionExecutor (approvals)', () => {
           approve: true, origins: [], models: null, permissionModes: null, create: null },
       },
     });
-    expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      error: 'The token does not allow access to this target.',
+      details: { reason: 'target_not_granted' } });
     expect(approvalsUpdate).not.toHaveBeenCalled();
   });
 

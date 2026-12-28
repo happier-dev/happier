@@ -167,6 +167,7 @@ describe('ActionExecutor API token grant admission', () => {
     await run('own', 'second');
     expect(calls).toHaveLength(1);
     expect(await run('own', 'other')).toMatchObject({ ok: false, errorCode: 'credential_scope_denied',
+      error: 'The token does not allow access to this target.',
       details: { reason: 'target_not_granted', actionId } });
     expect(calls).toHaveLength(1);
   });

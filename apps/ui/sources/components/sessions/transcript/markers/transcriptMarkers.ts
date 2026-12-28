@@ -15,20 +15,20 @@ import { isScreenReadCall, readTranscriptScreen, type TranscriptScreenRead } fro
 
 /**
  * A settled turn's end, placed by its recorded transcript anchors: how long it ran from its recorded start to its
- * recorded end, and whether it finished or was stopped. A settled turn can be known before its closing
+ * recorded end, and how it ended. A settled turn can be known before its closing
  * row is available.
  */
 export type TranscriptTurnEndFact = Readonly<{
   turnId: string;
   startSeq: number | null;
   endSeq: number | null;
-  /** The final reply, or a stopped turn's last prompt when it never answered: stands for a range end on an omitted row. */
+  /** The final reply, or an unsuccessful turn's last prompt when it never answered: stands for a range end on an omitted row. */
   lastOwnRowSeq?: number;
   promptSeqs: readonly number[];
   lastAcceptedPromptSeq?: number;
   /** Where the next turn starts; rows between this turn's end anchor and it (its error, late tool rows) are still this turn's. */
   nextTurnStartSeq: number | null;
-  outcome: 'worked' | 'stopped';
+  outcome: Extract<TranscriptMarker, { type: 'turn-end' }>['outcome'];
   /** The turn's host died mid-answer; `endSeq` is then its last prompt, the latest row known to be its own. */
   cutOff?: SessionRuntimeIssueV1;
   durationMs: number;
@@ -126,9 +126,9 @@ export function projectTranscriptTurnEnds(
     const outcome =
       turn.status === 'completed'
         ? 'worked'
-        : turn.status === 'cancelled' || turn.status === 'failed'
+        : turn.status === 'cancelled'
           ? 'stopped'
-          : null;
+          : turn.status === 'failed' ? 'failed' : null;
     if (!outcome || typeof turn.terminalAt !== 'number') continue;
     const durationMs = turn.terminalAt - turn.startedAt;
     if (!Number.isFinite(durationMs) || durationMs < 0) continue;
@@ -144,7 +144,7 @@ export function projectTranscriptTurnEnds(
       : otherPromptSeqs.length > 0 ? otherPromptSeqs
       : startSeq !== null ? [startSeq] : [];
     const lastAcceptedPromptSeq = turn.status === 'cancelled' ? readSeq(anchors?.userMessageSeqs?.at(-1)) : null;
-    const lastOwnRowSeq = finalAssistantSeq ?? (outcome === 'stopped' ? readSeq(promptSeqs.at(-1)) : null);
+    const lastOwnRowSeq = finalAssistantSeq ?? (outcome !== 'worked' ? readSeq(promptSeqs.at(-1)) : null);
     const fact: TurnEnd = {
       turnId: turn.turnId,
       startSeq,
@@ -258,7 +258,7 @@ function lastRowsOfTurnsByTime(
     const ofTurn = (row: (typeof rows)[number] | undefined) => row !== undefined
       && (row.at >= fact.endedAtMs - fact.durationMs || (row.prompt && row.at > after));
     let row = findLast(rows, ({ at }) => at <= fact.endedAtMs);
-    if (fact.outcome === 'stopped') {
+    if (fact.outcome !== 'worked') {
       while (row?.prompt && ofTurn(rows[rows.indexOf(row) - 1])) row = rows[rows.indexOf(row) - 1];
     }
     if (row && ofTurn(row)) closed.push({ index: row.index, fact });
@@ -269,18 +269,18 @@ function lastRowsOfTurnsByTime(
 
 const isStopRecord = (message: Message) => message.kind === 'agent-event' && message.event.type === 'task-lifecycle';
 
-/** The stop records whose turn `lines` already ends with "Stopped after". Both lists are in time order. */
+/** The task end records already represented by a turn's duration line. Both lists are in time order. */
 function stopRecordsToldByLine(
   records: readonly { index: number; at: number }[],
   turnEnds: readonly TranscriptTurnEndFact[],
   lines: ReadonlySet<string>,
 ): ReadonlySet<number> {
   const told = new Set<number>();
-  const stopped = turnEnds.filter((fact) => fact.outcome === 'stopped').sort((left, right) => left.endedAtMs - right.endedAtMs);
+  const unfinished = turnEnds.filter((fact) => fact.outcome !== 'worked').sort((left, right) => left.endedAtMs - right.endedAtMs);
   let nearest = 0;
   for (const { index, at } of records) {
-    while (stopped[nearest + 1] && Math.abs(stopped[nearest + 1]!.endedAtMs - at) <= Math.abs(stopped[nearest]!.endedAtMs - at)) nearest += 1;
-    const turn = stopped[nearest];
+    while (unfinished[nearest + 1] && Math.abs(unfinished[nearest + 1]!.endedAtMs - at) <= Math.abs(unfinished[nearest]!.endedAtMs - at)) nearest += 1;
+    const turn = unfinished[nearest];
     // A record from before the turn began belongs to a turn the Home never recorded.
     if (turn && at >= turn.endedAtMs - turn.durationMs && lines.has(turn.turnId)) told.add(index);
   }

@@ -638,12 +638,13 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
         props.selectedOptionControlsSurface]);
 
     const probe = props.probe;
-    const shouldRenderProbeControl = probe ? typeof probe.onRefresh === 'function' || probe.phase !== 'idle' : false;
+    const probePhase = probeFailureMessage !== null ? 'idle' : probe?.phase ?? 'idle';
+    const shouldRenderProbeControl = typeof probe?.onRefresh === 'function' || probePhase !== 'idle';
     const refreshAccessibilityLabel = probe?.refreshAccessibilityLabel ?? t('modelPickerOverlay.refreshModelsA11y');
-    const probeInFlightLabel = probe?.phase === 'loading'
-        ? (probe.loadingAccessibilityLabel ?? t('modelPickerOverlay.loadingModelsA11y'))
-        : probe?.phase === 'refreshing'
-            ? (probe.refreshingAccessibilityLabel ?? t('modelPickerOverlay.refreshingModelsA11y'))
+    const probeInFlightLabel = probePhase === 'loading'
+        ? (probe?.loadingAccessibilityLabel ?? t('modelPickerOverlay.loadingModelsA11y'))
+        : probePhase === 'refreshing'
+            ? (probe?.refreshingAccessibilityLabel ?? t('modelPickerOverlay.refreshingModelsA11y'))
             : null;
     const refreshControlLabel = probeInFlightLabel ?? refreshAccessibilityLabel;
     const probeHintText = probeInFlightLabel && totalOptionCount <= 1 && !props.canEnterCustomValue
@@ -689,7 +690,7 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
                     iconSize={HEADER_GLYPH_SIZE_PX}
                     interactiveTargetGapPx={TITLE_ROW_ACTION_GAP_PX}
                     // Press, the loader takes the glyph's place, and it settles back.
-                    busy={probe.phase !== 'idle'}
+                    busy={probePhase !== 'idle'}
                     onPress={() => probe.onRefresh?.()}
                 />
             ) : null}

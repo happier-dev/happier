@@ -101,6 +101,7 @@ it.each([
     { kind: 'native', source: 'agent', selected: true, signedOut: true, expected: 'Sign in natively' },
     { kind: 'native', source: 'agent', selected: true, updateNeeded: true, expected: 'Update the Agent' },
     { kind: 'native', source: 'agent', selected: false, expected: 'Native ready' },
+    { kind: 'credential', source: 'agent', selected: false, expected: t('connectedServices.purposeTargets.requiredPrompt') },
     { kind: 'native', source: 'missing', selected: false, expected: 'Credential unavailable' },
     { kind: 'native', source: 'ambiguous', selected: true, expected: 'Credential unavailable' },
 ] as const)('reads $source Cloud purpose for $kind Where (selected=$selected)', async (scenario) => {

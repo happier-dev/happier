@@ -10402,6 +10402,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       newDividerA11y: "Новые сообщения",
       workedFor: ({ duration }: { duration: string }) => `Работал ${duration}`,
       stoppedAfter: ({ duration }: { duration: string }) => `Остановлено через ${duration}`,
+      failedAfter: ({ duration }: { duration: string }) => `Сбой через ${duration}`,
       cutOff: "Этот ответ оборвался, потому что сессия неожиданно остановилась.",
       cloudDisconnected: ({ agent }: { agent?: string }) => `Happier отключился, но ${agent ?? "облачный сервис"}, возможно, ещё работает над этим запросом. Откройте сеанс снова, чтобы увидеть ответ, когда он будет готов.`,
     },

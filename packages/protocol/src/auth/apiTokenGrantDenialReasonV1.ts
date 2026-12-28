@@ -21,6 +21,7 @@ export const ApiTokenGrantDenialReasonV1Schema = z.enum([
 export type ApiTokenGrantDenialReasonV1 = z.infer<typeof ApiTokenGrantDenialReasonV1Schema>;
 
 export function readApiTokenGrantDenialMessageV1(reason: ApiTokenGrantDenialReasonV1, actionId: string | undefined): string | undefined {
+  if (reason === 'target_not_granted') return 'The token does not allow access to this target.';
   return reason === 'action_not_granted' && actionId
     ? `The token does not allow ${actionId}, so create a token that allows it or start as yourself.`
     : undefined;

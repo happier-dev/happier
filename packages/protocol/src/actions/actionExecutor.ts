@@ -10495,7 +10495,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ?? (origin?.sessionId ? { kind: 'session' as const, sessionId: origin.sessionId } : null)
           ?? (origin?.machineId ? { kind: 'machine' as const, machineId: origin.machineId } : null);
         if (callerGrant && !isApiTokenGrantTargetMemberV1(callerGrant, originTarget, origin?.machineId)) {
-          return { ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason: 'target_not_granted' } };
+          return { ok: false, errorCode: 'credential_scope_denied',
+            error: readApiTokenGrantDenialMessageV1('target_not_granted', actionId) ?? 'credential_scope_denied',
+            details: { reason: 'target_not_granted' } };
         }
         // Answering a shared check records its consent before any separate Action approval.
         const spendsApproval = decision === 'approve' && !triggerConsent;

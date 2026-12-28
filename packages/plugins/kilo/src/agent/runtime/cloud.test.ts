@@ -290,6 +290,32 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     await activation.dispose();
   });
 
+  it('replaces a sign-in refusal when the next retained transcript read gets a vendor error', async () => {
+    const { activation, sessions, context, run } = await fixture();
+    const runtimeDescriptorV1 = sessions.resolveCloudSourceDescriptor?.({ kind: 'resume', providerSessionId: taskId });
+    assert.ok(runtimeDescriptorV1);
+    const session = await sessions.open({ ...request, kind: 'resume', providerSessionId: taskId, runtimeDescriptorV1 }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => events.push(event));
+    const failedResult = (message: string) => ({
+      ...cliOutput({}, 1), stderr: new TextEncoder().encode(`Error: ${message}\n`),
+    });
+    try {
+      run.mockResolvedValueOnce(cliOutput({ cloudAgentSessionId: taskId, messageId, status: 'started' }))
+        .mockResolvedValueOnce(failedResult('Sign in to Kilo to use hosted sessions'))
+        .mockResolvedValueOnce(failedResult('Cloud Agent is temporarily unavailable (HTTP 503): service unavailable'));
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      const read = () => session.readCloudTranscript!({ after: null, signal: context.signal });
+      await expect(read()).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'provider_endpoint_auth_required' } });
+      expect(events.at(-1)).toMatchObject({ kind: 'turn-progress', retry: { reason: 'authentication_required' } });
+      await expect(read()).resolves.toMatchObject({ status: 'unavailable' });
+      expect(events.at(-1)).toMatchObject({ kind: 'turn-progress', retry: { reason: 'server_error' } });
+    } finally {
+      await session.dispose();
+      await activation.dispose();
+    }
+  });
+
   it('continues a retained task and ends its turn with the exact result while nobody looks', async () => {
     const { activation, sessions, context, run, spawn } = await fixture();
     const receipt = { cloudAgentSessionId: taskId, messageId };

@@ -121,7 +121,12 @@ function agentText(seq: number, text: string) {
 
 function markerTurn(id: string): SessionTurnV1 {
     return { turnId: 'settled', status: id === failedId ? 'failed' : 'completed', startedAt: 1, terminalAt: 4001, updatedAt: 4001,
-        transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 3 } };
+        transcriptAnchors: { startUserMessageSeq: 1, endSeqInclusive: 3 },
+        ...(id === failedId ? { lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+            code: 'usage_limit', occurredAt: 4001,
+            failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'billing_error' },
+        } } : {}) };
 }
 const machineRequests: string[] = [];
 const socketRequests: string[] = [];
@@ -760,13 +765,14 @@ it('shows a duration in a jumped historical window only when its closing anchor 
     }
 });
 
-it('shows Stopped after on a cold open when the failed terminal row was absorbed by the reducer', async () => {
+it('shows a usage-limited turn’s failure duration on cold open when the terminal row was absorbed by the reducer', async () => {
     legendViewport.renderAllRows = true;
     const screen = await renderScreen(coldMarkerTab(failedId, 3), { wrapper: runtime.Wrapper });
     try {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Marker reply'));
         expect(storage.getState().sessionMessages[failedId]?.latestNonRenderableMessageSeq).toBe(3);
-        expect(screen.getTextContent()).toContain('Stopped after');
+        expect(screen.getTextContent()).toContain('Failed after 4s');
+        expect(screen.getTextContent()).not.toContain('Stopped after');
     } finally {
         await screen.unmount();
         legendViewport.renderAllRows = false;
