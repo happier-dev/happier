@@ -651,6 +651,8 @@ export const bundledContentJa = {
                 excludeFoldersDescription: "リポジトリ内のフォルダーを1行に1つ入力します。空欄の場合は通常の除外設定が適用されます。",
                 sliceLimit: "最初のN個のスライス",
                 sliceLimitDescription: "上限を設定すると、待ち時間が最も長いスライスからレビューします。空欄の場合は対象をすべてレビューします。",
+                countSlices: "スライスを数える",
+                countSlicesDescription: "有料レビューの前に、このハントで選択されたスライスを数えます。",
                 allEligibleSlices: "すべての対象スライス",
                 slice: "スライス",
                 parallelSlices: "並列スライス数",

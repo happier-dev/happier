@@ -651,6 +651,8 @@ export const bundledContentZhHant = {
                 excludeFoldersDescription: "每行輸入一個儲存庫資料夾。留空時使用一般排除規則。",
                 sliceLimit: "前 N 個切片",
                 sliceLimitDescription: "設定上限後，優先審查等待最久的切片。留空時審查所有符合條件的切片。",
+                countSlices: "統計切片",
+                countSlicesDescription: "在付費審查之前統計這次巡檢選取的切片。",
                 allEligibleSlices: "所有符合條件的切片",
                 slice: "切片",
                 parallelSlices: "平行切片數",

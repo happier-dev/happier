@@ -651,6 +651,8 @@ export const bundledContentCa = {
                 excludeFoldersDescription: "Escriu una carpeta del repositori per línia. Si ho deixes en blanc, s’apliquen les exclusions habituals.",
                 sliceLimit: "Primers N segments",
                 sliceLimitDescription: "Si limites la cacera, es revisen primer els segments que fa més temps que esperen. Deixa-ho en blanc per revisar-los tots.",
+                countSlices: "Compta els segments",
+                countSlicesDescription: "Compta els segments seleccionats per a aquesta cacera abans de qualsevol revisió de pagament.",
                 allEligibleSlices: "Tots els segments disponibles",
                 slice: "Segment",
                 parallelSlices: "Segments en paral·lel",

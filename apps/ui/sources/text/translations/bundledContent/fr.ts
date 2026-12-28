@@ -651,6 +651,8 @@ export const bundledContentFr = {
                 excludeFoldersDescription: "Saisissez un dossier du dépôt par ligne. Laissez vide pour appliquer les exclusions habituelles.",
                 sliceLimit: "N premières tranches",
                 sliceLimitDescription: "Avec une limite, la traque commence par les tranches qui attendent depuis le plus longtemps. Laissez vide pour toutes les examiner.",
+                countSlices: "Compter les tranches",
+                countSlicesDescription: "Compte les tranches sélectionnées pour cette traque avant toute revue payante.",
                 allEligibleSlices: "Toutes les tranches admissibles",
                 slice: "Tranche",
                 parallelSlices: "Tranches en parallèle",

@@ -1,6 +1,8 @@
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import { CLAWPATCH_COUNT_ACTION, countClawpatchReview } from './agent/reviews/countAction.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { CLAWPATCH_RUNNER_AGENTS, createClawpatchExecutionRunFactory } from './agent/reviews/execution.js';
 import { reviewPresentationResource } from './ui/reviewPresentation.js';
@@ -10,6 +12,20 @@ function optionText(name: string, fallback: string) {
 }
 
 const createRuntime: AgentRuntimeFactory = () => Object.freeze({ executionRuns: createClawpatchExecutionRunFactory() });
+
+const reviewOptionsSchema = { type: 'object', additionalProperties: false, properties: {
+      mode: { type: 'string', title: 'Kind of Hunt', enum: ['default', 'deslopify'] },
+      provider: { type: 'string', title: 'Native provider' },
+      model: { type: 'string', title: 'Model' },
+      jobs: { type: 'integer', minimum: 1, title: 'Parallel slices' },
+      folder: { type: 'string', minLength: 1, title: 'Folder' },
+      changedSince: { type: 'string', minLength: 1, title: 'Changed since' },
+      includeDirty: { type: 'boolean', title: 'Also uncommitted changes' },
+      excludeFolders: { type: 'array', title: 'Folders to leave out', items: { type: 'string', minLength: 1 } },
+      limit: { type: 'integer', minimum: 1, title: 'First N slices' },
+      reviewAll: { type: 'boolean', title: 'Review all slices again' },
+      featureIds: { type: 'array', title: 'Selected slice IDs', items: { type: 'string' } },
+    } } satisfies PluginJsonSchema;
 
 export const CLAWPATCH_PLUGIN = definePlugin({
   id: 'happier.review.clawpatch', version: '0.0.0', displayName: 'clawpatch',
@@ -32,23 +48,36 @@ export const CLAWPATCH_PLUGIN = definePlugin({
       executionRuns: { open: ['create'], checkpoint: false, stop: true, workspaceWrites: 'deny' },
     }),
   }, factory: createRuntime } },
+  actions: {
+    [CLAWPATCH_COUNT_ACTION]: {
+      title: optionText('countSlices', 'Count slices'),
+      description: optionText('countSlicesDescription', 'Count slices selected for this Hunt before any paid review.'),
+      scopes: ['machine'], surfaces: ['ui', 'plugin'], dangerLevel: 'safe', readOnly: true,
+      hostAccess: ['clawpatch-workspace', 'clawpatch-process'],
+      operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation: 'supported', presentation: { onStart: 'current' } },
+      inputSchema: {
+        type: 'object', additionalProperties: false, required: ['cwd', 'options'],
+        properties: {
+          cwd: { type: 'string', minLength: 1 }, options: reviewOptionsSchema,
+          reviewer: { type: 'object', additionalProperties: false, properties: {
+            agentId: { type: 'string', minLength: 1 }, modelId: { type: 'string', minLength: 1 },
+          } },
+        },
+      },
+      resultSchema: {
+        type: 'object', additionalProperties: false, required: ['count', 'unit'],
+        properties: { count: { type: 'integer', minimum: 0 }, unit: { type: 'string', const: 'slices' } },
+      },
+      run: countClawpatchReview,
+    },
+  },
   executionRunProfiles: { review: {
     id: 'review', intent: 'review', title: 'clawpatch', description: { key: 'bundledPlugins.reviewSlices.text.huntForDefectsAcrossRepositorySlices', fallback: 'Hunt for defects across repository slices.' },
     promptAsset: 'review-prompt', compatibleAgents: ['clawpatch'],
     defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
-    optionsSchema: { type: 'object', additionalProperties: false, properties: {
-      mode: { type: 'string', title: 'Kind of Hunt', enum: ['default', 'deslopify'] },
-      provider: { type: 'string', title: 'Native provider' },
-      model: { type: 'string', title: 'Model' },
-      jobs: { type: 'integer', minimum: 1, title: 'Parallel slices' },
-      folder: { type: 'string', minLength: 1, title: 'Folder' },
-      changedSince: { type: 'string', minLength: 1, title: 'Changed since' },
-      includeDirty: { type: 'boolean', title: 'Also uncommitted changes' },
-      excludeFolders: { type: 'array', title: 'Folders to leave out', items: { type: 'string', minLength: 1 } },
-      limit: { type: 'integer', minimum: 1, title: 'First N slices' },
-      reviewAll: { type: 'boolean', title: 'Review all slices again' },
-      featureIds: { type: 'array', title: 'Selected slice IDs', items: { type: 'string' } },
-    } },
+    optionsSchema: reviewOptionsSchema,
+    actions: [{ kind: 'contributionAction', action: CLAWPATCH_COUNT_ACTION }],
+    estimateAction: CLAWPATCH_COUNT_ACTION,
     optionsInputHints: { fields: [
       { path: 'mode', title: optionText('huntKind', "Kind of Hunt"), description: optionText('huntKindDescription', "Look for defects or for duplicate and unnecessary code. Leave empty to look for defects."),
         widget: 'select', unsetLabel: optionText('findDefects', "Find defects"), options: [

@@ -651,6 +651,8 @@ export const bundledContentZhHans = {
                 excludeFoldersDescription: "每行输入一个仓库文件夹。留空时使用常规排除规则。",
                 sliceLimit: "前 N 个切片",
                 sliceLimitDescription: "设置上限后，优先审查等待最久的切片。留空时审查所有符合条件的切片。",
+                countSlices: "统计切片",
+                countSlicesDescription: "在付费审查之前统计本次巡检选中的切片。",
                 allEligibleSlices: "所有符合条件的切片",
                 slice: "切片",
                 parallelSlices: "并行切片数",

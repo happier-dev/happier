@@ -651,6 +651,8 @@ export const bundledContentPt = {
                 excludeFoldersDescription: "Insira uma pasta do repositório por linha. Deixe em branco para usar as exclusões padrão.",
                 sliceLimit: "Primeiros N segmentos",
                 sliceLimitDescription: "Revise apenas os segmentos que esperam há mais tempo. Deixe em branco para revisar todos os segmentos elegíveis.",
+                countSlices: "Contar segmentos",
+                countSlicesDescription: "Conte os segmentos selecionados para esta caçada antes de qualquer revisão paga.",
                 allEligibleSlices: "Todos os segmentos elegíveis",
                 slice: "Segmento",
                 parallelSlices: "Segmentos em paralelo",

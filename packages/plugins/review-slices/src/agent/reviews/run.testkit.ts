@@ -93,7 +93,7 @@ export async function createClawpatchProcessFixture(mode: 'success' | 'counts-on
     expect(request.executable).toEqual({ kind: 'managedDependency', id: 'review-executable' });
     expect(options?.signal?.aborted).toBe(false);
     const state = args[args.indexOf('--state-dir') + 1]!;
-    expect(args.slice(-5)).toEqual(['--root', directory, '--state-dir', stateDirectory, '--json']);
+    expect(args.slice(-5)).toEqual(['--root', directory, '--state-dir', expect.any(String), '--json']);
     if (args[0] === 'init') {
       await mkdir(join(state, 'runs'), { recursive: true });
       await writeFile(join(state, 'project.json'), '{}');

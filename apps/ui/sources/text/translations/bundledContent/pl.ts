@@ -651,6 +651,8 @@ export const bundledContentPl = {
                 excludeFoldersDescription: "Wpisz po jednym folderze z repozytorium w każdym wierszu. Puste pole zachowuje standardowe wykluczenia.",
                 sliceLimit: "Pierwsze N fragmentów",
                 sliceLimitDescription: "Przy ustawionym limicie polowanie obejmuje najpierw najdłużej oczekujące fragmenty. Zostaw puste pole, aby sprawdzić wszystkie.",
+                countSlices: "Policz fragmenty",
+                countSlicesDescription: "Policz fragmenty wybrane do tego polowania przed rozpoczęciem płatnego przeglądu.",
                 allEligibleSlices: "Wszystkie kwalifikujące się fragmenty",
                 slice: "Fragment",
                 parallelSlices: "Równoległe fragmenty",

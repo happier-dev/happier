@@ -1,4 +1,4 @@
-import { computeCanonicalDomainSeparatedDigest, isPluginError, projectPluginFailureText, type JsonValue } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, computeCanonicalDomainSeparatedDigest, isPluginError, PluginError, projectPluginFailureText, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createFiniteExecutionRunHostRuntime, type AgentExecutionRunRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ReviewFindingsV2, ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import { readReviewEngineOptionsV1 } from '@happier-dev/plugin-sdk/reviews';
@@ -17,9 +17,29 @@ const CLAWPATCH_RUNNERS = [
 }[];
 
 export const CLAWPATCH_RUNNER_AGENTS = CLAWPATCH_RUNNERS.map(runner => runner.declaration);
-const runnerNames = new Map(CLAWPATCH_RUNNERS.map(runner => [buildAgentTargetKeyV2(runner.declaration.agentTarget), runner.nativeName]));
+const runnerNames = new Map(CLAWPATCH_RUNNERS.flatMap(({ declaration: { agentTarget }, nativeName }) => {
+  const identity = agentTarget.identity;
+  return [buildAgentTargetKeyV2(agentTarget), buildQualifiedPluginContributionKey(identity), identity.localId]
+    .map(id => [id, nativeName] as const);
+}));
 
 export type ClawpatchReviewOptions = Pick<RunClawpatchReviewInput, 'provider' | 'model' | 'featureIds' | 'reviewAll' | 'jobs' | 'folder' | 'changedSince' | 'mode' | 'includeDirty' | 'excludeFolders' | 'limit'>;
+
+export function resolveClawpatchReviewSelection(cwd: string, options: ClawpatchReviewOptions,
+    reviewer?: Readonly<{ agentId?: string; modelId?: string }>) {
+  const { featureIds, ...nativeOptions } = options;
+  const provider = reviewer?.agentId === undefined ? options.provider : runnerNames.get(reviewer.agentId);
+  if (reviewer?.agentId !== undefined && !provider) throw new PluginError({
+    code: 'clawpatch_runner_unsupported', message: 'The selected runner is not supported by clawpatch.',
+  });
+  const model = reviewer?.modelId ?? options.model;
+  return {
+    cwd, ...nativeOptions, ...(featureIds?.length ? { featureIds } : {}), provider, model,
+    // This plugin owns the native state identity; the SDK owns its storage root.
+    stateRelativePath: `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v2',
+      [cwd, provider ?? '', model ?? '', ...(options.mode === 'deslopify' ? [options.mode] : [])])}`,
+  };
+}
 
 function isJsonArray(value: JsonValue): value is readonly JsonValue[] {
   return Array.isArray(value);
@@ -52,12 +72,12 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             return { status: 'failed', diagnostic: { code: 'clawpatch_scope_unsupported', severity: 'error', message: 'clawpatch requires an admitted repository scope.' } };
           }
           // Options have already crossed the host profile-schema boundary.
-          const { featureIds, ...options } = (readReviewEngineOptionsV1(review, context.agent.id) ?? {}) as ClawpatchReviewOptions;
-          const runnerKey = request.runnerAgentTarget ? buildAgentTargetKeyV2(request.runnerAgentTarget) : null;
-          const provider = runnerKey === null ? options.provider : runnerNames.get(runnerKey);
-          if (runnerKey !== null && !provider) return { status: 'failed', diagnostic: {
-            code: 'clawpatch_runner_unsupported', severity: 'error', message: 'The selected runner is not supported by clawpatch.',
-          } };
+          const options = (readReviewEngineOptionsV1(review, context.agent.id) ?? {}) as ClawpatchReviewOptions;
+          const selection = resolveClawpatchReviewSelection(scope.worktreeRoot, options, {
+            agentId: request.runnerAgentTarget ? buildAgentTargetKeyV2(request.runnerAgentTarget) : undefined,
+            modelId: request.providerBinding?.model.id ?? request.modelSelection?.modelId,
+          });
+          const { provider } = selection;
           const materialization = request.providerBinding?.materialization ?? request.runnerConnectedAccountMaterialization;
           if (request.runnerConnectedAccountPurposes?.length && !materialization) return { status: 'failed', diagnostic: {
             code: 'clawpatch_runner_account_unsupported', severity: 'error', message: 'clawpatch cannot preserve the selected runner account. Choose another model access route.',
@@ -66,14 +86,7 @@ export function createClawpatchExecutionRunFactory(): AgentExecutionRunRuntimeFa
             ? flattenCodexConfig({ model_provider: materialization.engineConfig.modelProvider!,
               ...materialization.engineConfig.config as Readonly<Record<string, JsonValue>> }) : undefined;
           const runner = await request.resolveRunnerExecutable?.(provider === 'codex' ? 'codex' : undefined);
-          const model = request.providerBinding?.model.id ?? request.modelSelection?.modelId ?? options.model;
-          const result = await runClawpatchReview({ exec: context.services.exec, fs: context.services.fs,
-            cwd: scope.worktreeRoot,
-            // This plugin owns the native state identity; the SDK owns its storage root.
-            stateRelativePath: `repositories/${computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v2',
-              [scope.worktreeRoot, provider ?? '', model ?? '', ...(options.mode === 'deslopify' ? [options.mode] : [])])}`,
-            ...options, ...(featureIds?.length ? { featureIds } : {}),
-            provider, model,
+          const result = await runClawpatchReview({ exec: context.services.exec, fs: context.services.fs, ...selection,
             reasoningEffort: readProviderReasoningEffortSelection(request.configuration?.options),
             codexConfig,
             instructions: review.instructions, signal,

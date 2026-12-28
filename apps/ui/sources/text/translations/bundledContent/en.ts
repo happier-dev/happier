@@ -655,6 +655,8 @@ export const bundledContentEn = {
                 excludeFoldersDescription: "Enter one repository folder per line. Leave blank to use the usual exclusions.",
                 sliceLimit: "First N slices",
                 sliceLimitDescription: "If you set a limit, review the longest-waiting slices first. Leave blank to review all eligible slices.",
+                countSlices: "Count slices",
+                countSlicesDescription: "Count slices selected for this Hunt before any paid review.",
                 allEligibleSlices: "All eligible slices",
                 slice: "Slice",
                 parallelSlices: "Parallel slices",

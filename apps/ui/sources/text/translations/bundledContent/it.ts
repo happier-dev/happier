@@ -651,6 +651,8 @@ export const bundledContentIt = {
                 excludeFoldersDescription: "Inserisci una cartella del repository per riga. Lascia vuoto per usare le esclusioni abituali.",
                 sliceLimit: "Prime N sezioni",
                 sliceLimitDescription: "Con un limite, la caccia parte dalle sezioni in attesa da più tempo. Lascia vuoto per esaminarle tutte.",
+                countSlices: "Conta i segmenti",
+                countSlicesDescription: "Conta i segmenti selezionati per questa caccia prima di qualsiasi revisione a pagamento.",
                 allEligibleSlices: "Tutte le sezioni idonee",
                 slice: "Porzione",
                 parallelSlices: "Porzioni in parallelo",

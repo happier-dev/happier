@@ -651,6 +651,8 @@ export const bundledContentDe = {
                 excludeFoldersDescription: "Gib pro Zeile einen Ordner im Repository ein. Ohne Angabe gelten die üblichen Ausschlüsse.",
                 sliceLimit: "Erste N Abschnitte",
                 sliceLimitDescription: "Mit einem Limit kommen die Abschnitte zuerst dran, die am längsten warten. Ohne Angabe werden alle geprüft.",
+                countSlices: "Abschnitte zählen",
+                countSlicesDescription: "Zähle die für diese Suche ausgewählten Abschnitte vor einer kostenpflichtigen Prüfung.",
                 allEligibleSlices: "Alle infrage kommenden Abschnitte",
                 slice: "Abschnitt",
                 parallelSlices: "Parallele Abschnitte",

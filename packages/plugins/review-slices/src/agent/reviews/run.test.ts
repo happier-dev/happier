@@ -185,7 +185,7 @@ describe('native clawpatch review', () => {
     expect((await run()).overviewMarkdown).toMatch(/^Nothing new to review: /u);
   });
   it('reuses coverage for the same runner and model and gives other reviewers and hunt kinds fresh coverage', async () => {
-    const f = await fixture();
+    const f = await fixture('success', undefined, false, undefined, { 'slice-a': 'src/code/slice-a.ts' });
     const legacyKey = computeCanonicalDomainSeparatedDigest('review-clawpatch.repository.v1', [f.directory]);
     await runClawpatchReview({ exec: f.exec, fs: f.fs, cwd: f.directory, stateRelativePath: `repositories/${legacyKey}`,
       signal: f.controller.signal });
@@ -209,7 +209,46 @@ describe('native clawpatch review', () => {
         return ReviewFindingsV2Schema.parse(JSON.parse(output.join('')));
       } finally { await runtime.dispose(); }
     };
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    onTestFinished(() => kit.dispose());
+    const action = PLUGIN_MANIFEST.contributes.executionRunProfiles.find(profile => profile.id === 'review')?.estimateAction;
+    expect(action).toBe('count');
+    const beforeCount = f.commands.length;
+    const entries = await readdir(f.directory);
+    const count = (options = {}, reviewer?: { agentId?: string; modelId?: string }) =>
+      kit.invokeAction(action!, { cwd: f.directory, options, ...(reviewer ? { reviewer } : {}) },
+        { surface: 'plugin', signal: f.controller.signal, services: { exec: f.exec, fs: f.fs } });
+    const checkCount = async (n: number, options = {}, reviewer?: { agentId?: string; modelId?: string }) => {
+      const start = f.commands.length;
+      await expect(count(options, reviewer)).resolves.toEqual({ count: n, unit: 'slices' });
+      const native = f.commands.slice(start);
+      expect(native.some(args => args[0] === 'map')).toBe(true);
+      for (const args of native) {
+        if (args[0] === 'review') expect(args).toContain('--dry-run');
+        const directory = args[args.indexOf('--state-dir') + 1]!;
+        await expect(readdir(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+      expect(await readdir(f.directory)).toEqual(entries);
+    };
+    const reviewer = { agentId: 'codex', modelId: 'model-one' };
+    await checkCount(2, {}, reviewer);
+    expect(f.commands.slice(beforeCount).find(args => args[0] === 'review')).toEqual(expect.arrayContaining(['--dry-run', '--provider', 'codex', '--model', 'model-one']));
     expect((await run('first', codex!.agentTarget, 'model-one')).findings).toHaveLength(2);
+    const retained = join(f.state, 'runs', 'native-run.json');
+    const retainedBytes = await readFile(retained);
+    await checkCount(0, {}, reviewer);
+    await checkCount(2, {}, { ...reviewer, modelId: 'model-two' });
+    await checkCount(2, {}, { agentId: 'happier.agent.claude/claude', modelId: 'model-one' });
+    await checkCount(2);
+    await checkCount(2, { mode: 'deslopify' }, reviewer);
+    await checkCount(1, { limit: 1, reviewAll: true }, reviewer);
+    const sourceFile = join(f.directory, 'src/code/slice-a.ts');
+    const sourceBytes = await readFile(sourceFile);
+    await writeFile(sourceFile, 'export const value = 2;');
+    await checkCount(1, { changedSince: 'HEAD', includeDirty: true }, reviewer);
+    await checkCount(0, { changedSince: 'HEAD', includeDirty: true, excludeFolders: ['src/*'] }, reviewer);
+    await writeFile(sourceFile, sourceBytes);
+    expect(await readFile(retained)).toEqual(retainedBytes);
     expect((await run('repeat', codex!.agentTarget, 'model-one')).findings).toHaveLength(0);
     expect((await run('other-model', codex!.agentTarget, 'model-two')).findings).toHaveLength(2);
     expect((await run('other-runner', claude!.agentTarget, 'model-two')).findings).toHaveLength(2);
@@ -220,6 +259,33 @@ describe('native clawpatch review', () => {
     expect((await run('repeat-simplify', codex!.agentTarget, 'model-one', 'deslopify')).findings).toHaveLength(0);
     expect((await run('explicit-default', codex!.agentTarget, 'model-one', 'default')).findings).toHaveLength(0);
     expect(await readFile(legacyFeature)).toEqual(legacyBytes);
+  });
+  it('stops Count with its caller and removes the interrupted native state', async () => {
+    const f = await fixture();
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    onTestFinished(() => kit.dispose());
+    const action = PLUGIN_MANIFEST.contributes.executionRunProfiles.find(profile => profile.id === 'review')?.estimateAction;
+    expect(action).toBe('count');
+    let state: string | undefined;
+    const request = kit.invokeAction(action!, { cwd: f.directory, options: {} }, {
+      surface: 'plugin', signal: f.controller.signal, services: { fs: f.fs, exec: {
+        ...f.exec,
+        async run(request, options) {
+          if (request.args?.[0] !== 'map') return f.exec.run(request, options);
+          state = request.args[request.args.indexOf('--state-dir') + 1];
+          expect(options?.signal?.aborted).toBe(false);
+          const stopped = new Promise<void>(resolve => options?.signal?.addEventListener('abort', () => resolve(), { once: true }));
+          f.controller.abort();
+          await stopped;
+          return { termination: { observed: { kind: 'signal', signal: 'SIGTERM' }, requestedBy: { kind: 'abort' } },
+            stdout: new Uint8Array(), stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
+        },
+      } },
+    });
+    await expect(request).rejects.toMatchObject({ code: 'plugin_action_aborted' });
+    expect(state).toBeDefined();
+    await expect(readdir(state!)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await f.git('status', '--porcelain')).toBe('');
   });
   it('lets the native process release an abandoned slice after Stop and start', async () => {
     const f = await fixture();
