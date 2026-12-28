@@ -11406,8 +11406,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.due.overdue'
     | 'plugins.triage.tasks.due.today'
     | 'plugins.triage.tasks.edit'
+    | 'plugins.triage.tasks.editNotes'
     | 'plugins.triage.tasks.editShort'
     | 'plugins.triage.tasks.editText'
+    | 'plugins.triage.tasks.editTitle'
     | 'plugins.triage.tasks.editValuesUnavailable'
     | 'plugins.triage.tasks.empty.description'
     | 'plugins.triage.tasks.empty.pending'
@@ -11528,6 +11530,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.write.currentField'
     | 'plugins.triage.tasks.write.emptyField'
     | 'plugins.triage.tasks.write.failed'
+    | 'plugins.triage.tasks.write.jiraRichNotes'
     | 'plugins.triage.tasks.write.moving'
     | 'plugins.triage.tasks.write.openInSource'
     | 'plugins.triage.tasks.write.openSource'
@@ -23212,8 +23215,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.due.overdue",
   "plugins.triage.tasks.due.today",
   "plugins.triage.tasks.edit",
+  "plugins.triage.tasks.editNotes",
   "plugins.triage.tasks.editShort",
   "plugins.triage.tasks.editText",
+  "plugins.triage.tasks.editTitle",
   "plugins.triage.tasks.editValuesUnavailable",
   "plugins.triage.tasks.empty.description",
   "plugins.triage.tasks.empty.pending",
@@ -23334,6 +23339,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.write.currentField",
   "plugins.triage.tasks.write.emptyField",
   "plugins.triage.tasks.write.failed",
+  "plugins.triage.tasks.write.jiraRichNotes",
   "plugins.triage.tasks.write.moving",
   "plugins.triage.tasks.write.openInSource",
   "plugins.triage.tasks.write.openSource",
