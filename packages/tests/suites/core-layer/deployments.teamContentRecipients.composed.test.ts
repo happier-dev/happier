@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -26,7 +27,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { repoRootDir } from '../../src/testkit/paths';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 
-// CLI Action executor → real server on PostgreSQL → enrolled daemon. Nothing internal is mocked.
+// Signed-in App and CLI Actions → real server on PostgreSQL → enrolled daemon. Nothing internal is mocked.
 // A Source audience reads the Source's E2EE deployment content once the keyholder has delivered
 // recipient envelopes (docs/deployment.md "effective Source audience"). Exercise delivery on
 // Environment Permissions Save, a Source audience edit, and creation in an already shared Project.
@@ -90,18 +91,22 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
         throw new Error(`setup ${actionId} refused (${result.errorCode})`);
       return result.result;
     }
-    const sources = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[
-      'registries.sources.list'
-    ].parse(
-      await asPerson(owner, 'registries.sources.list', { kind: 'app' }),
-    ).sources;
-    const catalog = sources.find(
-      (source) =>
-        'packageContent' in source &&
-        source.origin.pluginId === 'happier.deployment.templates',
-    );
+    // A daemon that has just started lists the shipped app catalog once its plugins have loaded.
+    let listed;
+    let catalog;
+    for (const until = Date.now() + 60_000; !catalog && Date.now() < until;) {
+      listed = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.list'].parse(
+        await asPerson(owner, 'registries.sources.list', { kind: 'app' }),
+      );
+      catalog = listed.sources.find(
+        (source) =>
+          'packageContent' in source &&
+          source.origin.pluginId === 'happier.deployment.templates',
+      );
+      if (!catalog) await delay(1_000);
+    }
     if (!catalog)
-      throw new Error('setup daemon omitted the shipped app catalog');
+      throw new Error(`setup daemon omitted the shipped app catalog (${JSON.stringify(listed)})`);
     const item = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[
       'registries.items.read'
     ].parse(
@@ -197,9 +202,15 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
       throw new Error('setup Environment read failed');
     if (!initial.targetLinks.length)
       throw new Error('setup Environment omitted its own-server target link');
+    function requireContentArtifactId(contentArtifactId: string | null, kind: string): string {
+      if (contentArtifactId === null)
+        throw new Error(`setup ${kind} omitted its content Artifact`);
+      return contentArtifactId;
+    }
+    const environmentArtifactId = requireContentArtifactId(initial.environment.contentArtifactId, 'Environment');
     const contentArtifactIds = [
-      initial.environment.contentArtifactId,
-      ...initial.targetLinks.map((link) => link.contentArtifactId),
+      environmentArtifactId,
+      ...initial.targetLinks.map(link => requireContentArtifactId(link.contentArtifactId, 'target link')),
     ];
     step('environment created');
 
@@ -223,8 +234,8 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
         ),
       );
     }
-    async function createTeam(name: string, accountId: string) {
-      const team = TeamSummaryV1Schema.parse(
+    async function createTeam(name: string) {
+      return TeamSummaryV1Schema.parse(
         await invoke(owner, 'teams.create', {
           v: 1,
           name,
@@ -232,14 +243,15 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
           requestKey: randomUUID(),
         }),
       );
+    }
+    async function addTeamMember(teamId: string, accountId: string) {
       await invoke(owner, 'teams.members.add', {
         v: 1,
-        teamId: team.id,
+        teamId,
         accountId,
         role: 'member',
         historyAccess: 'all_existing',
       });
-      return team;
     }
     const sourceAddress = {
       serverId: fixture.serverId,
@@ -281,7 +293,10 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
       if (!afterOwner.ok || !('environment' in afterOwner) || afterOwner.targetLinks.length === 0)
         throw new Error('Expected the new Environment and its initial link');
       expect(await read(guest, after)).toMatchObject({ ok: true, environment: { capabilities: { deploy: false } } });
-      const newHeads = [afterOwner.environment.contentArtifactId, ...afterOwner.targetLinks.map(link => link.contentArtifactId)];
+      const newHeads = [
+        requireContentArtifactId(afterOwner.environment.contentArtifactId, 'Environment'),
+        ...afterOwner.targetLinks.map(link => requireContentArtifactId(link.contentArtifactId, 'target link')),
+      ];
       expect(await enveloped(guestId, newHeads)).toEqual(newHeads.map(() => true));
       expect(await read(outsider, after)).toMatchObject({ ok: false, errorCode: 'deployment_unavailable' });
       return;
@@ -292,29 +307,20 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
     const memberId = readAccountIdFromToken(member.credentials.token);
     const viewerId = readAccountIdFromToken(viewer.credentials.token);
     if (!memberId || !viewerId) throw new Error('Expected Team member Account IDs');
-    // An audience that predates delivery: written below every client, so no keyholder ran.
-    const deployers = await createTeam('Deployers', memberId);
+    // Record the owner's Project audience before the member joins, so the App's share
+    // delivers to the current Team without already provisioning the new member.
+    const deployers = await createTeam('Deployers');
     const deployerRef = { kind: 'team' as const, teamId: deployers.id };
     const before = await readSource();
-    const patched = await fetchJson(
-      `${fixture.server.baseUrl}/v1/projects/sources/${encodeURIComponent(sourceAddress.sourceId)}`,
-      {
-        method: 'PATCH',
-        headers: {
-          authorization: `Bearer ${owner.auth.token}`,
-          'content-type': 'application/json',
-        },
-        body: JSON.stringify({
-          ...sourceAddress,
-          expectedRevision: before.revision,
-          patch: { audience: [{ principal: deployerRef, level: 'view' }] },
-        }),
-      },
+    const shared = ProjectSourcesUpdateOutputV1Schema.parse(
+      await asPerson(owner, 'projects.sources.update', {
+        ...sourceAddress,
+        expectedRevision: before.revision,
+        patch: { audience: [{ principal: deployerRef, level: 'view' }] },
+      }),
     );
-    expect(
-      ProjectSourcesUpdateOutputV1Schema.parse(patched.data),
-      JSON.stringify(patched.data),
-    ).toMatchObject({ ok: true });
+    expect(shared).toMatchObject({ ok: true });
+    await addTeamMember(deployers.id, memberId);
     expect(await read(member)).toMatchObject({
       ok: false,
       errorCode: 'deployment_content_unavailable',
@@ -326,32 +332,19 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
 
     // Trigger 2: Environment Permissions Save, as the keyholding owner.
     const saved = DeploymentEnvironmentUpdateResultV1Schema.parse(
-      await (async () => {
-        const result = await owner.executeReviewed(
-          'deployments.environments.update',
-          {
-            ...address,
-            contentArtifactId: initial.environment.contentArtifactId,
-            contentHeaderVersion: initial.environment.contentHeaderVersion,
-            contentBodyVersion: initial.environment.contentBodyVersion,
-            expectedRevision: initial.environment.revision,
-            patch: {
-              deployerMode: 'chosen',
-              deployerPrincipals: [deployerRef],
-              dataEditorMode: 'chosen',
-              dataEditors: [deployerRef],
-            },
-          },
-          {
-            presentUserConfirmation: {
-              actionId: 'deployments.environments.update',
-            },
-          },
-        );
-        if (!result.ok)
-          throw new Error(`Permissions Save refused (${result.errorCode})`);
-        return result.result;
-      })(),
+      await asPerson(owner, 'deployments.environments.update', {
+        ...address,
+        contentArtifactId: environmentArtifactId,
+        contentHeaderVersion: initial.environment.contentHeaderVersion,
+        contentBodyVersion: initial.environment.contentBodyVersion,
+        expectedRevision: initial.environment.revision,
+        patch: {
+          deployerMode: 'chosen',
+          deployerPrincipals: [deployerRef],
+          dataEditorMode: 'chosen',
+          dataEditors: [deployerRef],
+        },
+      }),
     );
     expect(saved).toMatchObject({ ok: true });
     step('permissions saved');
@@ -368,10 +361,11 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
     });
 
     // Trigger 1: a Source audience edit through the client Action delivers to the new audience.
-    const readers = await createTeam('Readers', viewerId);
+    const readers = await createTeam('Readers');
+    await addTeamMember(readers.id, viewerId);
     const current = await readSource();
     const updated = ProjectSourcesUpdateOutputV1Schema.parse(
-      await invoke(owner, 'projects.sources.update', {
+      await asPerson(owner, 'projects.sources.update', {
         ...sourceAddress,
         expectedRevision: current.revision,
         patch: {
@@ -413,7 +407,7 @@ it.each(['Team audience', 'direct Can use grant'] as const)('E2EE deployment rec
         ).toBe(true);
     }
     const direct = await fetchJson(
-      `${fixture.server.baseUrl}/v1/artifacts/${encodeURIComponent(initial.environment.contentArtifactId)}`,
+      `${fixture.server.baseUrl}/v1/artifacts/${encodeURIComponent(environmentArtifactId)}`,
       { headers: { authorization: `Bearer ${outsider.auth.token}` } },
     );
     expect(direct.status).not.toBe(200);
