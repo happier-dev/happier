@@ -8,6 +8,7 @@ import {
   resolveRightSidebarTabSelection,
   resolveRightSidebarMobileSurface,
   resolveRightSidebarTabs,
+  resolveSessionRightSidebarTabs,
   resolveRightSidebarTabPlacement,
 } from './rightSidebarTabRegistry';
 import { resolveRightSidebarMobileProjection } from './rightSidebarMobileProjection';
@@ -16,7 +17,7 @@ import { createPluginProjectContextFixture } from '@/dev/testkit/fixtures/plugin
 
 describe('right-sidebar catalog defaults', () => {
   it('pins Resources after Terminal for a Session with a controlling Machine', () => {
-    const tabs = resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true, sessionResourcesAvailable: true });
+    const tabs = resolveSessionRightSidebarTabs({ terminalTabAvailable: true, sessionResourcesAvailable: true });
     const machineTabs = tabs.filter(tab => tab.railGroup === 'machine');
     expect(resolveNavigationPlacements(machineTabs).pinned.map(tab => tab.id)).toEqual(['terminal', 'resources']);
     expect(resolveRightSidebarTabs({ scope: 'session', terminalTabAvailable: true }).some(tab => tab.id === 'resources')).toBe(false);

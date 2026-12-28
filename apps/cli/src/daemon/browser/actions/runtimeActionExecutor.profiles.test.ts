@@ -489,7 +489,7 @@ it('offers only the retained page whose saved profile still exists after restart
   };
   const page = (profileId: string) => ({
     kind: 'openView', commandId: `open-${profileId}`, browserSessionId: `session-${profileId}`, viewId: 'view', profileId,
-    platform: 'web', target: { kind: 'externalUrl', targetId: profileId, url: `https://example.test/${profileId}` },
+    platform: 'web', focus: true, target: { kind: 'externalUrl', targetId: profileId, url: `https://example.test/${profileId}` },
   } as const);
   try {
     const originalStore = createStore();

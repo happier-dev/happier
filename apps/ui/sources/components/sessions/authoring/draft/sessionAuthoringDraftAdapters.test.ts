@@ -648,7 +648,13 @@ describe('sessionAuthoringDraftAdapters', () => {
         });
     });
 
-    it.each([
+    const startCases: Array<{
+        name: string;
+        picked: NonNullable<Parameters<typeof buildSessionSpawnNewInputV2FromAuthoringDraft>[0]['authoredConnectedServices']>['bindingsByServiceId'] | null | undefined;
+        sent: string[] | undefined;
+        team: string[] | undefined;
+        from?: 'session' | 'conversation';
+    }> = [
         { name: 'an ordinary retained request', picked: undefined, sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
         { name: 'nothing picked', picked: null, sent: undefined, team: undefined },
         { name: 'a personal account', picked: { 'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'picked-mailbox' } }, sent: ['acme.mail/mailbox'], team: undefined },
@@ -657,8 +663,8 @@ describe('sessionAuthoringDraftAdapters', () => {
         { name: 'nothing picked with an earlier Session', picked: null, from: 'session', sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
         { name: 'nothing picked with a conversation to resume', picked: null, from: 'conversation', sent: ['acme.models/account', 'acme.mail/mailbox'], team: ['studio-account'] },
         { name: 'a personal account with an earlier Session', picked: { 'acme.mail/mailbox': { source: 'connected', selection: 'profile', profileId: 'picked-mailbox' } }, from: 'session', sent: ['acme.mail/mailbox'], team: undefined },
-    ] as const)('builds a Session start request for $name', ({ picked, sent, team, ...start }) => {
-        const from = 'from' in start ? start.from : undefined;
+    ];
+    it.each(startCases)('builds a Session start request for $name', ({ picked, sent, team, from }) => {
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
         const authored = buildSessionAuthoringDraftFromServerStartSpawnDraftV1({
             spawn: { executionTarget: { serverId: 'server-1', machineId: 'machine-1' }, agentTarget, directory: { kind: 'managed' }, profileId: 'preset-1', permissionMode: 'default',

@@ -2910,11 +2910,13 @@ it.each([false, true])('reveals the original Session composer after a Discussion
     await act(async () => { storage.getState().applySessions([createSessionFixture({ id: 'origin-session', serverId })]); });
     const toolbar = () => screen.root.findByType(TranscriptSelectionToolbar);
     await vi.waitFor(() => expect(toolbar().props.sendToSessionEnabled).toBe(true));
-    const selected = toolbar().props.selectableMessagesInOrder.slice(0, 1);
-    await act(async () => { await toolbar().props.onSendToSession(selected); });
+    const { selectableMessagesInOrder, onSendToSession } = toolbar().props;
+    if (!onSendToSession) throw new Error('Expected the selection handoff');
+    const selected = selectableMessagesInOrder.slice(0, 1);
+    await act(async () => { await onSendToSession(selected); });
     const target = { kind: 'session' as const, sessionId: 'origin-session' };
-    expect(getSessionComposerDraftSnapshot(accountLifetime.scope, target).composer?.text.value).toContain('Root');
-    expect(readSessionDiscussionSelectionSourceFromDraft(getSessionDraftSnapshot(accountLifetime.scope, target).document)).toMatchObject({
+    expect(getSessionComposerDraftSnapshot(accountLifetime.scope, target)?.composer?.text.value).toContain('Root');
+    expect(readSessionDiscussionSelectionSourceFromDraft(getSessionDraftSnapshot(accountLifetime.scope, target)?.document)).toMatchObject({
         serverId, discussionId: 'committed-thread', messageIds: ['committed-root'],
     });
     if (standaloneSurface) expect(router.replace).toHaveBeenCalledWith(buildScopedSessionRouteHref({ serverId, sessionId: 'origin-session' }));
@@ -2930,9 +2932,9 @@ it('opens a Discussion selection conversation in its original Session and Home',
     const { serverId, accountLifetime } = await prepareLongDiscussion();
     const source = { kind: 'discussion' as const, serverId, discussionId: 'committed-thread',
         messageIds: ['selected-message'], draftCorrelationId: 'selection-draft' };
-    const draft = createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({ source, sessionId: 'origin-session', initialText: 'Investigate selected evidence' });
-    // A retained resource can already carry its Session: registration must consume it.
-    const tab = { ...draft, resource: { ...draft.resource, sessionId: 'origin-session' } };
+    const tab = createDiscussionSelectionInteractiveExecutionRunDraftDetailsTab({
+        source, sessionId: 'origin-session', initialText: 'Investigate selected evidence',
+    });
     const paneRef: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
     function ObservePane() {
         paneRef.current = useAppPaneScope('discussion:committed-thread');
@@ -3219,8 +3221,8 @@ it('replaces a dismissable refused Discussion post with the reviewed Workflow qu
 
 it('detail-navigation.T2 demands the real Discussion companion only while open and publishes no unrelated Discussion chrome commits', async () => {
     const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
-    let command: ReturnType<typeof useKeyboardCommand>;
-    function Commands() { command = useKeyboardCommand(); return null; }
+    const command: { current: ReturnType<typeof useKeyboardCommand> | null } = { current: null };
+    function Commands() { command.current = useKeyboardCommand(); return null; }
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
     const { serverId, accountLifetime, repository } = await prepareLongDiscussion();
@@ -3256,14 +3258,16 @@ it('detail-navigation.T2 demands the real Discussion companion only while open a
     expect(publication.current!.readColumn('main').openNavigationCustomizer).toBeTypeOf('function');
     expect(await invokeScopeAction('shell.column.get', { column: 'main' }, undefined, read('main')))
         .toMatchObject({ tabs: ['chat'], activeTab: 'chat' });
-    await act(async () => { expect(command('session.panel.discussionParticipants.open')).toBe(true); });
+    const invoke = command.current;
+    if (!invoke) throw new Error('Expected mounted keyboard commands');
+    await act(async () => { expect(invoke('session.panel.discussionParticipants.open')).toBe(true); });
     await vi.waitFor(() => expect(selected).toEqual(['participants']));
-    expect(command('session.panel.git.open')).toBe(false);
+    expect(invoke('session.panel.git.open')).toBe(false);
     expect(selected).toEqual(['participants']);
     expect(screen.findHostByTestId('discussion-participants-tab')).not.toBeNull();
     expect(screen.findHostByTestId('discussion-agents-tab')).toBeNull();
     expect(screen.root.findByType(AgentInput)).toBe(input);
-    await act(async () => { expect(command('session.panel.chat.open')).toBe(true); });
+    await act(async () => { expect(invoke('session.panel.chat.open')).toBe(true); });
     await vi.waitFor(() => expect(selected).toEqual(['participants', 'chat']));
     expect(screen.findHostByTestId('discussion-participants-tab')).toBeNull();
     expect(screen.root.findByType(AgentInput)).toBe(input);

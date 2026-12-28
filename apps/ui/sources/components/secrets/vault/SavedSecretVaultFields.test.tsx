@@ -83,9 +83,11 @@ describe('SavedSecretVaultFields', () => {
     }
     const screen = await renderScreen(<Refused />);
     const card = screen.root.findByType(SurfaceStateCard);
-    expect(card.props.action.label).toBe('settingsPlugins.genericSettingsTitle');
-    expect(card.props.secondaryAction.label).toBe('common.retry');
-    card.props.action.onPress();
+    const { action, secondaryAction } = card.props;
+    if (!action || !secondaryAction) throw new Error('Expected settings and retry actions');
+    expect(action.label).toBe('settingsPlugins.genericSettingsTitle');
+    expect(secondaryAction.label).toBe('common.retry');
+    action.onPress();
     expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({
       params: expect.objectContaining({ pluginId: 'happier.secret-source.onepassword' }),
     }));

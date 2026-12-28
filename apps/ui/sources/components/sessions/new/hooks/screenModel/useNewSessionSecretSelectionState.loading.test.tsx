@@ -45,8 +45,12 @@ it.each([
         return list === 'fails' ? Response.json({ error: 'temporarily_unavailable' }, { status: 503 }) : null;
     } });
     const { entry } = await home.addOwnerResource();
-    const stored = home.resources.find(row => row.entry.ref === entry.ref)!;
-    stored.entry = { ...stored.entry, audience: { accounts: [], groups: [], teams: shared ? [{ kind: 'team', teamId: 'team-a', name: 'Team A' }] : [] } };
+    const index = home.resources.findIndex(row => 'resourceId' in row && row.entry.ref === entry.ref);
+    const stored = home.resources[index];
+    if (!stored || !('resourceId' in stored)) throw new Error('Expected the saved secret resource');
+    home.resources[index] = { ...stored, entry: { ...stored.entry, audience: {
+        accounts: [], groups: [], teams: shared ? [{ kind: 'team', teamId: 'team-a', name: 'Team A' }] : [],
+    } } };
     const materialReads = () => home.request.mock.calls.filter(([url]) => String(url).includes(`${CATALOG}/materials`)).length;
     const openPrompt = vi.fn();
     dispose = () => home.dispose();

@@ -1821,17 +1821,19 @@ describe('local service preview routes', () => {
             return { status: reply.statusCode, forwarded: network.writes.length > before };
         };
         const other = 'https://preview-2.preview.usercontent.test';
-        for (const headers of [
+        const rejectedHeaders: Record<string, string>[] = [
             { origin: other, 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'empty' },
             { origin: 'null', 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'iframe' },
             { origin: other },
-        ]) expect(await send('POST', headers)).toEqual({ status: 403, forwarded: false });
-        for (const headers of [
+        ];
+        for (const headers of rejectedHeaders) expect(await send('POST', headers)).toEqual({ status: 403, forwarded: false });
+        const acceptedHeaders: Record<string, string>[] = [
             { origin: 'null', 'sec-fetch-site': 'same-origin', 'sec-fetch-dest': 'iframe' },
             { origin: other, 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'document' },
             { origin: `https://${HOST}` },
             {},
-        ]) expect(await send('POST', headers)).toMatchObject({ forwarded: true });
+        ];
+        for (const headers of acceptedHeaders) expect(await send('POST', headers)).toMatchObject({ forwarded: true });
         expect(await send('GET', { 'sec-fetch-site': 'same-site', 'sec-fetch-dest': 'empty' })).toMatchObject({ forwarded: true });
     });
 

@@ -1,5 +1,4 @@
-import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
-import { Item } from '@/components/ui/lists/Item';
+import { AgentInputSelectionListPopover, type AgentInputSelectionListPopoverProps } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
@@ -803,7 +802,7 @@ describe('mounted Session server-start recipe composer', () => {
             host: { machineId: 'machine-1', serverId, targetPluginId: requestSurface.pluginId, accountLifetime: lifetime },
             isCurrent: lifetime.isCurrent,
         });
-        const executeAction: PluginSurfaceHostApiMethodHandler = async (envelope) => {
+        const executeAction: PluginSurfaceHostApiMethodHandler = async (envelope): Promise<PluginUiJsonValueV1> => {
             const action = PluginUiExecuteActionRequestV1Schema.parse(envelope.payload);
             if (action.action === 'projects.list') return { items: [], truncated: false };
             if (action.action === TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) {
@@ -913,8 +912,8 @@ describe('mounted Session server-start recipe composer', () => {
     it('retains section, configuration and tool policy through save/reopen and refuses foreign same-id substitution', async () => {
         const draft = recipe();
         const mounted = await mount(draft);
-        await waitForHomeGovernance(() => expect(mounted.screen.findAllByType(AgentInputSelectionListPopover).some(node =>
-            node.props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
+        await waitForHomeGovernance(() => expect(mounted.screen.findAllByType(AgentInputSelectionListPopover).some(({ props }: { props: AgentInputSelectionListPopoverProps }) =>
+            props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
         expect(await mounted.submit()).toEqual(draft);
         await mounted.screen.unmount();
         const changed = await mount(draft);
@@ -948,8 +947,8 @@ describe('mounted Session server-start recipe composer', () => {
         });
         const otherHome = await mount(draft, { serverId: otherServerId, machineId: 'machine-1' });
         await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(SessionAuthoringControls).length).toBeGreaterThan(0));
-        await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(AgentInputSelectionListPopover).some(node =>
-            node.props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
+        await waitForHomeGovernance(() => expect(otherHome.screen.findAllByType(AgentInputSelectionListPopover).some(({ props }: { props: AgentInputSelectionListPopoverProps }) =>
+            props.rootStep.sections.some(section => section.kind === 'static' && section.options.some(item => item.id === 'intake')))).toBe(true));
         expect(otherHome.submitButton().props.disabled).toBe(true);
         await act(async () => {
             otherHome.screen.findAllByType(AgentInputSelectionListPopover).find(node => node.props.testID === 'server-start-draft-folder-options')!.props.onSelect('root');

@@ -68,7 +68,7 @@ import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier
 import { createBrowserAnnotationCaptureProvider } from '@/sync/domains/browser/context';
 import { setBrowserAnnotationDraftComment, startBrowserAnnotationDraft } from '@/sync/domains/browser/context/annotationDraft';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { DaemonLocalServicePreviewSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
+import { DaemonLocalServicePreviewSnapshotResponseV1Schema, type DaemonLocalServicePreviewSnapshotResponseV1 } from '@happier-dev/protocol/local/services/preview/v1';
 import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
 import type { ImageAnnotator } from '@/components/ui/media/annotation';
 import type { BrowserAnnotationCommitInput } from '@/components/sessions/browser/commitBrowserAnnotation';
@@ -1157,7 +1157,7 @@ describe('BrowserShell', () => {
     expect(locator).not.toBeNull();
     testState.routeParams = { ...locator! };
     const requesterSnapshot = { ...snapshot, previews: [{ ...preview, accessUrl: null, expiresAt: null }] };
-    let statusReply = createDeferred<{ protocolVersion: 1; snapshot: typeof requesterSnapshot }>();
+    let statusReply = createDeferred<DaemonLocalServicePreviewSnapshotResponseV1>();
     const machineRpc = testState.machineRpc.getMockImplementation()!;
     testState.machineRpc.mockImplementation(request => request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_PREVIEW_SNAPSHOT
       ? statusReply.promise : machineRpc(request));
@@ -1173,7 +1173,7 @@ describe('BrowserShell', () => {
       },
     }));
     let admissionCount = 0;
-    let runningPreviewId = preview.previewId;
+    let runningPreviewId: string = preview.previewId;
     const viewerAccess = vi.fn(() => Response.json({
       v: 1, kind: 'server_preview', previewId: runningPreviewId, machineId: target.machineId,
       accessUrl: `https://relay.example.test/welcome?previewToken=viewer-${++admissionCount}`,

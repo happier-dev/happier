@@ -308,7 +308,7 @@ describe('managed browser human interactions', () => {
       expect(BrowserInteractionStateV1Schema.safeParse(owner.getState(view)).success).toBe(true);
       emit('Page.fileChooserOpened', { backendNodeId: 46, mode: 'selectSingle' });
       emit('Page.javascriptDialogOpening', { type: 'alert', message: 'Previous page' });
-      expect(await result.adapter.dispatchCommand({ ...view, kind: 'openView', commandId: 'replace', platform: 'web',
+      expect(await result.adapter.dispatchCommand({ ...view, kind: 'openView', commandId: 'replace', platform: 'web', focus: true,
         target: { kind: 'externalUrl', targetId: 'replacement', url: 'https://example.test/replacement' } }))
         .toMatchObject({ status: 'dispatched' });
       expect.soft(owner.getState(view)).toMatchObject({ dialog: null, fileChooser: null });

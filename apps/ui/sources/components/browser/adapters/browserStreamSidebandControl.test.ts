@@ -29,7 +29,7 @@ describe('buildBrowserStreamSidebandControl', () => {
         const viewport = { width: 1200, height: 600 };
         const width = 1920 * (600 / 1080);
         const content = { x: (viewport.width - width) / 2, y: 0, width, height: 600 };
-        const held = { kind: 'pointer', orientation: 'landscape', viewport, content } as const;
+        const held = { kind: 'pointer', orientation: 'landscapeLeft', viewport, content } as const;
         const event = (phase: 'down' | 'up' | 'cancel', x: number) =>
             buildBrowserViewerInput({ ...held, phase, point: { x, y: 0.5 } });
         const edge = (content.x + width) / viewport.width;

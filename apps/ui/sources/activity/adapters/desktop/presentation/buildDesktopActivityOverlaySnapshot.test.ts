@@ -1203,8 +1203,11 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             JSON.stringify(['permission_request', 'perm-bash']),
         ));
 
-        expect(editCard?.subject).toMatchObject({ kind: 'edit', text: 'src/auth/middleware.ts' });
-        expect(bashCard?.subject).toMatchObject({ kind: 'command', text: 'git status --short' });
+        if (editCard?.kind !== 'permission_request' || bashCard?.kind !== 'permission_request') {
+            throw new Error('Expected permission request cards');
+        }
+        expect(editCard.subject).toMatchObject({ kind: 'edit', text: 'src/auth/middleware.ts' });
+        expect(bashCard.subject).toMatchObject({ kind: 'command', text: 'git status --short' });
         expect(editCard).not.toHaveProperty('risk');
         expect(bashCard).not.toHaveProperty('risk');
         expect(editCard).toEqual(expect.objectContaining({

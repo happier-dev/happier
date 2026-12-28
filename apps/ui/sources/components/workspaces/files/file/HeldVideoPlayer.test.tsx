@@ -90,7 +90,7 @@ it.each(['before', 'after'] as const)('shows the large player failure when the w
         ]} />);
         if (when === 'after') {
             await vi.waitFor(() => expect(screen.findByTestId('file-video-player')).not.toBeNull());
-            await act(async () => video.dispatchEvent(new Event('error')));
+            await act(async () => { video.dispatchEvent(new Event('error')); });
         }
         const { t } = await import('@/text');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('files.viewer.videoCantPlayTitle')));

@@ -208,7 +208,8 @@ describe('useNewSessionMachinePathState', () => {
             const { state, sessionPlacement } = hook.getCurrent();
             expect(state.directoryIntent).toEqual({ kind: 'path', path: directory });
             expect(sessionPlacement).toMatchObject({ kind: 'machine', target: { serverId, machineId } });
-            expect(sessionPlacement?.projectFiles).toEqual(projectFiles);
+            if (sessionPlacement?.kind !== 'machine') throw new Error('Expected Machine placement');
+            expect(sessionPlacement.projectFiles).toEqual(projectFiles);
         } finally { await hook.unmount(); }
     });
 

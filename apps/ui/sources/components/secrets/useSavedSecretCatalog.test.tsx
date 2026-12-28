@@ -919,7 +919,8 @@ describe('useSavedSecretCatalog resource authority', () => {
         expect(count() - before).toBe(0);
         await hook.rerender({ refs: [other.ref] });
         await vi.waitFor(() => expect(hook.getCurrent()[0]).toMatchObject({ status: 'ready', secret: { id: other.ref } }));
-        const resource = home.resources.find(row => row.entry.ref === other.ref)!;
+        const resource = home.resources.find(row => 'resourceId' in row && row.entry.ref === other.ref);
+        if (!resource || !('resourceId' in resource)) throw new Error('Expected the selected saved secret resource');
         resource.entry.name = 'Changed selected name';
         await act(async () => invalidateSavedSecretCatalogProjection(scope));
         expect(hook.getCurrent()[0]?.entry?.name).toBe('Changed selected name');

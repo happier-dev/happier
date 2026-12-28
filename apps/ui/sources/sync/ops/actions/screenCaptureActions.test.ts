@@ -41,7 +41,9 @@ describe('capture delivery disclosure', () => {
             kind: 'memory', bytes: prepared,
         } }] });
         if ('ok' in staged) throw new Error('Expected staged media');
-        expect(staged.items[0]?.source).not.toHaveProperty('savedFile');
+        const item = staged.items[0];
+        if (item?.kind !== 'image') throw new Error('Expected a staged image');
+        expect(item.source).not.toHaveProperty('savedFile');
     });
 
     it('admits a recording as metadata before any decoder, prepared-file or authoring initialization effect', async () => {

@@ -1919,7 +1919,7 @@ describe('injected browser diagnostics collector', () => {
         expect(preventDefault).not.toHaveBeenCalled();
         expect(stopPropagation).not.toHaveBeenCalled();
         const results = messages.map(message => parseInjectedBrowserDiagnosticsMessage(message, expectedCollector))
-            .flatMap(message => message.ok && message.elementPickerResult ? [message.elementPickerResult] : []);
+            .flatMap(message => message.ok && 'elementPickerResult' in message && message.elementPickerResult ? [message.elementPickerResult] : []);
         expect(results).toEqual([expect.objectContaining({ pickerRequestId: 'cancel', status: 'cancelled' })]);
     });
 

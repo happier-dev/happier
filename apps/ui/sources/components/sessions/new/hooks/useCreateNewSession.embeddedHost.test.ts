@@ -27,6 +27,7 @@ import { createTextModuleMock } from '@/dev/testkit/mocks/text';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 
+import type { SessionSpawnNewActionExecutor } from '@/sync/ops/actions/sessionSpawnNewAction';
 import type { SavedSecretReferenceResolution } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 
 import { installNewSessionScreenModelCommonModuleMocks, selectNewSessionTestHome } from './newSessionScreenModelTestHelpers';
@@ -243,8 +244,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
       authoredAgentChoice: { kind: 'role' as const, roleId: 'reviewer' },
     };
     const params = createRetryParams(storageState.settings, { authoringDraft });
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
-      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
     }));
     const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
     const hook = await renderHook(() => useCreateNewSession(params), {
@@ -269,8 +270,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
       selectedProfileId, authoringDraft, directoryKind: 'managed', inheritsPresetDirectory: true,
       transcriptStorage: shown, promptStore: createNewSessionPromptStore('Summarize the document'),
     });
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
-      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
     }));
     const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
     const hook = await renderHook(() => useCreateNewSession(params), {
@@ -293,8 +294,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const selectedProfileId = 'builtin:work';
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
     // Nobody picked it for this draft; it runs through a connected Provider.
-    const modelSelection = { v: 1 as const, updatedAt: 1, ref: {
-      agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'glm-4.7',
+    const modelSelection = { v: 2 as const, updatedAt: 1, ref: {
+      source: 'account_provider_connection' as const, agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_01J00000000000000000000000', modelId: 'glm-4.7',
     } };
     const authoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({
       directory: '/tmp', prompt: 'Summarize the document', connectedServices: null, profileId: selectedProfileId, modelSelection,
@@ -304,8 +305,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
       startDefaultsLeaveOpen: { agent: chosen !== 'the Agent', model: chosen !== 'the model' },
       promptStore: createNewSessionPromptStore('Summarize the document'),
     });
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
-      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
     }));
     const host = { ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }), executeSpawnAction };
     const hook = await renderHook(() => useCreateNewSession(params), {
@@ -330,8 +331,8 @@ describe('useCreateNewSession (embedded new chat)', () => {
     const recordAssociationKey = deriveSessionRecordAssociationKeyV1({
       accountId: 'account-a', record: { kind: 'workflow', id: 'opaque-record-id' },
     });
-    const executeSpawnAction = vi.fn(async (_input: SessionSpawnNewInputV2) => ({
-      ok: true as const, result: { type: 'error' as const, code: 'machine_offline' as const, retryable: true },
+    const executeSpawnAction = vi.fn<SessionSpawnNewActionExecutor>(async () => ({
+      ok: true, result: { type: 'error', code: 'machine_offline', retryable: true },
     }));
     const host = {
       ...await embeddedHost({ onCreate: vi.fn(), onHandedOff: vi.fn() }),

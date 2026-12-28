@@ -55,7 +55,7 @@ describe('ModalProvider idle route stability cost contract', () => {
 
         let setRoute!: (next: CurrentRouteLocation) => void;
         let triggerWillNavigate: ((href: string) => void) | null = null;
-        const observedSuspended: boolean[] = [];
+        const observedSuspended: Array<boolean | undefined> = [];
 
         function DepartingModal() {
             const presentation = React.useContext(ModalRoutePresentationContext)!;

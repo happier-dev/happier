@@ -613,8 +613,8 @@ async function restoreCockpitAccount() {
 describe('SessionCockpitSurfaceScreen navigation surface', () => {
     it('opens phone-only detail destinations through assigned keyboard commands', async () => {
         const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
-        let command: ReturnType<typeof useKeyboardCommand>;
-        function Commands() { command = useKeyboardCommand(); return null; }
+        const command = { current: null as ReturnType<typeof useKeyboardCommand> | null };
+        function Commands() { command.current = useKeyboardCommand(); return null; }
         const Harness = await loadCockpitHarness();
         const account = await restoreCockpitAccount();
         await primeSessionBoardFeature(true);
@@ -622,11 +622,13 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         const events: string[] = [];
         const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}><Commands /><Harness events={events} routeServerId="srv_cockpit_keys" /></KeyboardShortcutProvider>);
         try {
+            const invoke = command.current;
+            if (!invoke) throw new Error('Expected mounted keyboard commands');
             for (const [tab, surface] of [['tabs', 'tabs'], ['companion', 'companion'], ['files', 'browse'], ['chat', 'chat']] as const) {
-                await act(async () => { expect(command(`session.panel.${tab}.open`)).toBe(true); });
+                await act(async () => { expect(invoke(`session.panel.${tab}.open`)).toBe(true); });
                 await vi.waitFor(() => expect(events.at(-1)).toBe(`surface:${surface}`));
             }
-            expect(command('session.panel.discussionDetails.open')).toBe(false);
+            expect(invoke('session.panel.discussionDetails.open')).toBe(false);
         } finally { await screen.unmount(); await account.dispose(); vi.unstubAllGlobals(); }
     });
 

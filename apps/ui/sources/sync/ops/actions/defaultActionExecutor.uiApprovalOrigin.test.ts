@@ -400,7 +400,8 @@ describe('present-user UI approval origin at the Action host', () => {
             const reader = await captureLazyActionAccountContext(serverId);
             try {
                 const row = await reader.fetchArtifact(artifactId, { fresh: true, prepareRecipientKeys: false });
-                return ApprovalRequestSchema.parse(JSON.parse(row?.body ?? 'null'));
+                if (typeof row?.body !== 'string') throw new Error('Expected a plain approval artifact');
+                return ApprovalRequestSchema.parse(JSON.parse(row.body));
             } finally { reader.dispose(); }
         };
         try {

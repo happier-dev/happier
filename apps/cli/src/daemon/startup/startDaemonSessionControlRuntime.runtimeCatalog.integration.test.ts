@@ -9465,8 +9465,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     if (scenario.waiting) {
                         expect(await reportLimitOfUnknownScope(Date.now() + 60 * 60_000)).toMatchObject({ status: 'temporary_retry_armed' });
                     }
-                    if ('changedTo' in scenario) {
-                        onPoolSwitch(() => { savedMode = scenario.changedTo; });
+                    const changedTo = 'changedTo' in scenario ? scenario.changedTo : undefined;
+                    if (changedTo !== undefined) {
+                        onPoolSwitch(() => { savedMode = changedTo; });
                     }
                     await refuseCurrentAccount();
                     expect(await switchAccountNow('explicit' in scenario ? { resumePromptMode: scenario.explicit } : undefined))
@@ -17126,9 +17127,10 @@ describe('startDaemonSessionControlRuntime', () => {
                 kind: 'group', serviceId, groupId, activeProfileId: profileId, fallbackProfileId: profileId, generation: 7, credentialRevision,
             }]) } };
             const ordinaryUsageAllowed = readCodexOrdinaryUsageAllowed(codexRawUsage);
-            const record = {
+            const record: Parameters<typeof host.recordSnapshot>[0] = {
+                sessionId,
                 snapshot: mapCodexRateLimitSnapshotToProviderAccountUsageSnapshot({
-                    subject: { providerId: 'codex', kind: 'providerSubject', accountSubjectId: 'acct_group_usage', proof: 'connected_service_provider_account_id' },
+                    subject: { providerId: CODEX_ACCOUNT_USAGE_PROVIDER_ID, kind: 'providerSubject', accountSubjectId: 'acct_group_usage', proof: 'connected_service_provider_account_id' },
                     rawSnapshot: codexRawUsage, observedAtMs: 1_000, fetchedAtMs: 1_000,
                 }),
                 ...(ordinaryUsageAllowed === null ? {} : { ordinaryUsageAllowed }),

@@ -151,7 +151,7 @@ describe('createMachineLiveStreamRelayTerminator', () => {
             expect(frames).toHaveLength(1);
             for (const chunk of demuxMachineLiveStreamAvccPayload(Buffer.from(frames[0]!.payloadBase64, 'base64')).chunks) {
                 if (chunk.type === 'description') await viewer.configure({ description: chunk.payload });
-                else await viewer.decode({ type: chunk.type, payload: chunk.payload });
+                else if (chunk.type !== 'seed') await viewer.decode({ type: chunk.type, payload: chunk.payload });
             }
             expect(decoded).toHaveBeenCalledWith([0, 0, 0, 3, 0x65, 0x80, 0x85]);
         } finally {

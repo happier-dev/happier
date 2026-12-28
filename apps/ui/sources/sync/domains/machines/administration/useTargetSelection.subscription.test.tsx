@@ -608,7 +608,8 @@ describe('machine administration target demand', () => {
         await setActiveServerId(profile.id);
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         try {
-            const preferences = scenario === 'remembered shared' ? { [selectionKey]: sharedTarget } : {};
+            const preferences: Parameters<typeof machineAdministrationTargetPreferencesFixture>[0] =
+                scenario === 'remembered shared' ? { [selectionKey]: sharedTarget } : {};
             storage.setState(state => ({
                 profileScope: scope, settingsScope: scope,
                 machineListByServerId: { [profile.id]: machines },

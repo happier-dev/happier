@@ -52,6 +52,7 @@ vi.mock('react-native', async () => {
 });
 // The Machine opens the view and lists it; everything else is real.
 let openedView: ReturnType<typeof BrowserOpenViewCommandV1Schema.parse> | undefined;
+const readOpenedView = () => openedView;
 let browserOpen: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let offerCapture = false;
 let captureClear: typeof browserOpen;
@@ -158,7 +159,7 @@ describe('Project Services Browser destination', () => {
         expect(openedPane.scopeState?.details.tabs).toEqual([expect.objectContaining({ kind: 'browser-view',
             resource: expect.objectContaining({ target: expect.objectContaining({ kind: 'streamedBrowser', targetId: 'service-view' }) }) })]);
         expect(otherPane.scopeState?.details.tabs ?? []).toEqual([]);
-        expect(openedView?.target).toMatchObject(surface === 'services' ? target.browserTarget! : { url: 'http://127.0.0.1:42511/' });
+        expect(readOpenedView()?.target).toMatchObject(surface === 'services' ? target.browserTarget! : { url: 'http://127.0.0.1:42511/' });
         screen.unmount();
         viewport.width = 1440;
     });

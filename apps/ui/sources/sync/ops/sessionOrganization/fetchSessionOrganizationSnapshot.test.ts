@@ -49,7 +49,7 @@ describe('fetchAndApplySessionOrganizationSnapshot', () => {
                 hint: { sessionOrganization: true, scope: 'folderAssignments', folderIds: ['deleted'],
                     scopeKeys: [destination ?? 'root'] } },
         ]);
-        if (!planned) throw new Error('Deletion did not plan an organization read');
+        if (planned?.mode !== 'snapshot') throw new Error('Deletion did not plan an organization snapshot');
         mocks.serverFetch.mockImplementation(async (path: string) => {
             const folderIds = new URL(path, 'https://home.test').searchParams.get('folderIds')?.split(',') ?? [];
             return jsonResponse({ snapshot: {

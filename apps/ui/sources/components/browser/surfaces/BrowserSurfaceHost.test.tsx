@@ -2598,7 +2598,6 @@ describe('BrowserSurfaceHost', () => {
                     state: createBrowserRecordingState(),
                     recordingCapabilities,
                     enabled: true,
-                    nowMs: () => 10_000,
                 }}
                 testID="browser-surface"
             />,
@@ -2634,7 +2633,6 @@ describe('BrowserSurfaceHost', () => {
                     state: createBrowserRecordingState(),
                     recordingCapabilities,
                     enabled: true,
-                    nowMs: () => 10_000,
                 }}
                 testID="browser-surface"
             />,

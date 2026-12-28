@@ -206,7 +206,7 @@ describe('local service public preview actions', () => {
         const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
         const { createLocalServicePublicPreviewActions } = await import('./publicPreviewActions');
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, serverId: 'server_1', copyToClipboard: async () => false });
-        const audience = [{ kind: 'account', accountId: 'account_b' }] as const;
+        const audience = [{ kind: 'account' as const, accountId: 'account_b' }];
 
         await actions.create(target, { mode: 'people', ttlMs: 3_600_000, audience });
         await actions.create(target, { mode: 'tailnet', ttlMs: 86_400_000, temporaryProvider: 'tailscaleServe' });

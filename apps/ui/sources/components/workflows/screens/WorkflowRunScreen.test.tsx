@@ -1978,8 +1978,8 @@ describe('WorkflowRunScreen', () => {
         routeState.review = '1';
         const render = () => renderRunScreen({ run, definition, invocations: [root, loop, second.index, first.index],
             attentionInvocations: [second.index, first.index], invocationDetails: [second, first], wrap: body =>
-                <DestinationInstanceHost tabId="review-intent" ref={{ kind: 'workflowRun', params: { runId: run.id, review: routeState.review } }}
-                    pathname={`/workflows/runs/${run.id}`} focused visible phone={width === 390} navigation={{ ...routerSpy, push, setParams }}>
+                <DestinationInstanceHost tabId="review-intent" ref={{ kind: 'workflowRun', params: { runId: run.id, ...(routeState.review === undefined ? {} : { review: routeState.review }) } }}
+                    pathname={`/workflows/runs/${run.id}`} focused visible phone={width === 390} navigation={{ ...routerSpy, replace: vi.fn(), push, setParams }}>
                     {body}
                 </DestinationInstanceHost> });
         try {

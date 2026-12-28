@@ -1277,6 +1277,7 @@ describe('SessionsList (native virtualization)', () => {
             const config = show.mock.calls[0]![0];
             const chooser = await renderScreen(React.createElement(config.component, config.props));
             try {
+                if (!config.props) throw new Error('Expected the folder chooser props');
                 expect(config.props.currentSectionIds).toEqual(['incoming', 'outgoing']);
                 if (choice === 'existing') {
                     await chooser.pressByTestIdAsync('session-folder-selection:root:option:session.section.move:section:incoming');

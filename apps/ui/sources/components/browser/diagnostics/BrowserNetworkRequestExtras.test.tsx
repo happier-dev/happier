@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { standardCleanup } from '@/dev/testkit';
+import { createDeferred, standardCleanup } from '@/dev/testkit';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
@@ -232,7 +232,7 @@ it.each([false, true])('shows the selected response body after completion while 
     const started = { ...request, kind: 'network.requestStarted' as const };
     const finished = { ...request, eventId: 'evt_finished', capturedAtMs: 2 };
     const unrelated = { ...finished, eventId: 'evt_unrelated', detail: { fields: [{ key: 'requestId', value: 'req_2' }] } };
-    const initial = Promise.withResolvers<BrowserDiagnosticsRequestDetailClientResult>();
+    const initial = createDeferred<BrowserDiagnosticsRequestDetailClientResult>();
     const unavailable = { ok: true, detail: { status: 'available', requestId: 'req_1',
         requestBody: { status: 'unavailable', reason: 'not_captured' },
         responseBody: { status: 'unavailable', reason: 'not_finished' },

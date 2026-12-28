@@ -1186,13 +1186,13 @@ describe('dispatchActivityNotificationAsync', () => {
         status: 'ready', revision: 4, diagnostics: [], channels: reopened.record.channels,
       }, event, expoPushSender: { sendToAllDevicesAsync }, pluginNotifications: null, fetchSessionNotificationContext,
     });
-    const ready = { topic: 'ready' as const, sessionId: 'restored-session', assistantPreviewText: 'Ready preview' };
+    const ready = { topic: 'ready' as const, sessionId: 'restored-session', waitingForCommandLabel: 'Waiting for command', assistantPreviewText: 'Ready preview' };
     const request = { topic: 'permission_request' as const, sessionId: 'restored-session', toolName: 'Read',
       requestId: 'request', toolInput: { description: 'Read preview' } };
     await expect(dispatch(latestRaw, ready)).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     await expect(dispatch(latestRaw, request)).resolves.toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
     const restored = applyAccountSettingsHistoryRestoreV1(latestRaw, historicalRaw);
-    if (restored.status !== 'applied') throw new Error(restored.reason);
+    if (restored.status !== 'applied') throw new Error(restored.status === 'invalid' ? restored.reason : 'Expected settings to change');
     await expect(dispatch(restored.raw, ready)).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
     await expect(dispatch(restored.raw, request)).resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
     expect(sendToAllDevicesAsync.mock.calls[0]?.[1]).toContain('Ready preview');
@@ -1209,7 +1209,7 @@ describe('dispatchActivityNotificationAsync', () => {
     const dispatch = (settings: ReturnType<typeof accountSettingsParse>) => dispatchActivityNotificationAsync({
       settings, notificationChannelCatalog: { status: 'ready', revision: 1, diagnostics: [], channels: imported.record.channels },
       pluginNotifications: null, expoPushSender: { sendToAllDevicesAsync }, fetchSessionNotificationContext,
-      event: { topic: 'ready', sessionId: 'legacy-notifications-session' },
+      event: { topic: 'ready', sessionId: 'legacy-notifications-session', waitingForCommandLabel: 'Waiting for command' },
     });
     const before = accountSettingsParse(raw);
     const after = accountSettingsParse({ attentionDeliveryPolicyV1: before.attentionDeliveryPolicyV1 });
@@ -1230,7 +1230,7 @@ describe('dispatchActivityNotificationAsync', () => {
         }, pluginNotifications: null, expoPushSender: { sendToAllDevicesAsync }, fetchSessionNotificationContext,
         dedupeWindowMs: 0, event,
       });
-      await expect(dispatch({ topic: 'ready', sessionId: 'preview-session', assistantPreviewText: 'Ready preview' }))
+      await expect(dispatch({ topic: 'ready', sessionId: 'preview-session', waitingForCommandLabel: 'Waiting for command', assistantPreviewText: 'Ready preview' }))
         .resolves.toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
       await expect(dispatch({ topic: 'connected_service_quota_blocked', sessionId: 'preview-session',
         serviceId: 'openai-codex', serviceDisplayName: 'Provider example', issueFingerprint: 'preview-quota',

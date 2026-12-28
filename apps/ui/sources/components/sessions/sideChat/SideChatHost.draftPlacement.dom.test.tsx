@@ -656,7 +656,8 @@ function LifecycleSendControls({ draftScope, draftId }: {
     recentMachinePaths: [], agentType: 'codex', staticAgentId: 'codex', permissionMode: 'default', modelMode: 'default', promptStore,
     resumeSessionId: '', agentNewSessionOptions: null,
     machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
-    secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {}, resolveSavedSecretReference,
+    secretBindingsByProfileId: {}, selectedSecretIdByProfileIdByEnvVarName: {},
+    resolveSavedSecretReference: ref => resolveSavedSecretReference(draftScope, [], ref),
     sessionOnlySecretValueByProfileIdByEnvVarName: {}, selectedMachineCapabilities: {},
   });
   return <button type="button" data-testid="lifecycle-send" data-draft-id={draftId} disabled={creating}

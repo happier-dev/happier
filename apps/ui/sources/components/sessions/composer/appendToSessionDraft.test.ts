@@ -735,12 +735,12 @@ describe('reviewed Machine recording', () => {
         try {
             const ids = { machineId, sourceId: source.sourceId };
             const started = await recorder.start({ ...ids, destination: { kind: 'capture' }, retentionClass: 'preSend' }, source, undefined, scope.accountId);
-            if (started.status !== 'started') throw new Error('Fixture recording did not start');
+            if (!started || !('status' in started) || started.status !== 'started') throw new Error('Fixture recording did not start');
             const clip = { ...ids, recordingId: started.recording.recordingId };
             const context = { surface: 'ui', authority: 'present_user', signal } as const;
             const stop = await recorder.dispatch(recordingIds.stop, clip, source.sourceIdentity, undefined, context, scope.accountId);
             expect(stop).toMatchObject({ status: 'finalized' });
-            if (!stop || !('status' in stop) || stop.status !== 'finalized') throw new Error('Fixture recording did not finish');
+            if (!stop || !('recording' in stop) || stop.status !== 'finalized') throw new Error('Fixture recording did not finish');
             if (!connection) throw new Error('Expected signed-in renderer auth');
             const transcript = storage.getState().sessionMessages;
             const draftKey = sessionAttachmentDraftKey(attachmentScope);
@@ -776,7 +776,7 @@ describe('reviewed Machine recording', () => {
                 };
                 storage.setState(state => ({ ...state, settings: { ...state.settings, attachmentsUploadsMaxFileBytes: 1024 } }));
                 const chooser = await play();
-                expect(chooser.props.readPage({ query: '', offset: 0, limit: 2 }).rows).toEqual(expect.arrayContaining([
+                expect((await chooser.props.readPage({ query: '', offset: 0, limit: 2 })).rows).toEqual(expect.arrayContaining([
                     expect.objectContaining({ address: { serverId: scope.serverId, sessionId: destination.id }, machineId: destination.metadata?.machineId }),
                     expect.objectContaining({ address: { serverId: scope.serverId, sessionId: second.id } }),
                 ]));

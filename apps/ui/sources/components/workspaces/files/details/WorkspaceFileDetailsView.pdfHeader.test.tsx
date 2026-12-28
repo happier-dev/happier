@@ -117,8 +117,9 @@ describe('PDF File page header (lab files FV5)', () => {
             await act(async () => { await download?.(); });
             expect(click).toHaveBeenCalledOnce();
             const file = createUrl.mock.calls[0]?.[0];
-            expect(file?.type).toBe('application/pdf');
-            expect(new Uint8Array(await file!.arrayBuffer())).toEqual(pdfBytes);
+            if (!(file instanceof Blob)) throw new Error('Expected a PDF Blob');
+            expect(file.type).toBe('application/pdf');
+            expect(new Uint8Array(await file.arrayBuffer())).toEqual(pdfBytes);
             expect(readInputs).toEqual([]);
         } finally {
             await screen.unmount();

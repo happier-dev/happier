@@ -69,7 +69,7 @@ async function createReadyStage(root: string, format?: 'mp4' | 'webm' | 'jpeg', 
     executionTarget,
     owner: attachmentOwner,
     mediaKind,
-    mimeType: `${mediaKind}/${format ?? 'png'}`,
+    mimeType: format === 'mp4' || format === 'webm' ? `video/${format}` : `image/${format ?? 'png'}`,
     name: `review.${format ?? 'png'}`,
   });
   expect(staged.success).toBe(true);

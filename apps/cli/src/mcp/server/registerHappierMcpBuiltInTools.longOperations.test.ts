@@ -28,7 +28,7 @@ it.each(['bound-home', null] as const)('uses the bound Home for an unaddressed o
     executor: { execute: (id, args, context) => executor.execute(id, args, { ...context, bypassApprovals: true }) } });
   const server = new McpServer({ name: 'operation-reader', version: '1' });
   registerHappierMcpBuiltInTools(server, { sessionId: 'caller', sessionServerId, surface: 'agent', actionsSettings: settings,
-    deps: { ...bridge, changeTitle: async () => ({ success: true }) } });
+    deps: { executeActionByToolName: bridge.executeActionByToolName, changeTitle: async () => ({ success: true }) } });
   const client = new Client({ name: 'operation-reader-client', version: '1' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   try {

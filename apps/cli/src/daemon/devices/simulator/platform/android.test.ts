@@ -882,14 +882,17 @@ describe('Android emulator platform adapter', () => {
         let sendFrame: (bytes: string) => void = () => { throw new Error('Preview capture unavailable'); };
         const reconciler = createSimulatorCaptureRegistryReconciler({
             registry,
-            createAdapter: resource => createSimulatorFrameProducerCaptureAdapter({
-                sourceId: resource.capture.sourceId, sourceCodecs: ['h264.avcc'],
-                producer: { async start({ emitFrame }) {
-                    tunnelAvailable = true;
-                    sendFrame = bytes => { emitFrame({ codecId: 'h264.avcc', payload: Buffer.from(bytes), keyframe: true }); };
-                    return { stop: async () => {} };
-                } },
-            }),
+            createAdapter: resource => {
+                if (resource.capture.status === 'unavailable') throw new Error('Expected available Android capture');
+                return createSimulatorFrameProducerCaptureAdapter({
+                    sourceId: resource.capture.sourceId, sourceCodecs: ['h264.avcc'],
+                    producer: { async start({ emitFrame }) {
+                        tunnelAvailable = true;
+                        sendFrame = bytes => { emitFrame({ codecId: 'h264.avcc', payload: Buffer.from(bytes), keyframe: true }); };
+                        return { stop: async () => {} };
+                    } },
+                });
+            },
         });
         using cleanup = { [Symbol.dispose]: () => reconciler.stop() };
         reconciler.reconcile(await adapter.listResources());

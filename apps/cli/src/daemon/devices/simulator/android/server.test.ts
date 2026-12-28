@@ -556,7 +556,7 @@ describe('ensureAndroidScrcpyServer', () => {
                     });
                     if (!result.ok) return result;
                     if (!result.handle.rawVideoStream) throw new Error('expected a video stream');
-                    return { ok: true, rawVideoStream: result.handle.rawVideoStream, stop: result.handle.stop };
+                    return { ok: true as const, rawVideoStream: result.handle.rawVideoStream, stop: result.handle.stop };
                 },
             });
             const fail = vi.fn();
