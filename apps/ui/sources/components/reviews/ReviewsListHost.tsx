@@ -170,7 +170,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
         const factCache = new WeakMap<ReviewRow, ReturnType<typeof reviewRowFact>>();
         const rowFactOf = (item: ReviewRow) => {
             if (factCache.has(item)) return factCache.get(item) ?? null;
-            const computed = reviewRowFact(item, waits(item));
+            const computed = reviewRowFact(item, waits(item) === true);
             factCache.set(item, computed);
             return computed;
         };
@@ -181,10 +181,10 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
             ? t('reviewWalkthrough.detail.round', { round: item.currentRoundOrdinal }) : undefined;
         // No fact, no lead: an empty lead would still draw its separator.
         const factOf = (item: ReviewRow) => rowFactOf(item)
-            ? <ReviewRowFactText item={item} waits={waits(item)} suffix={narrowRows ? roundOf(item) : undefined} /> : null;
+            ? <ReviewRowFactText item={item} waits={waits(item) === true} suffix={narrowRows ? roundOf(item) : undefined} /> : null;
         // A fact that already says the state ("Couldn't finish") is not repeated in the byline. The glyph shows the kind,
         // so the visible byline leads with the state ("Running · Round 3"); the row's name still says the kind (J5 D6).
-        const bylineOf = (item: ReviewRow) => [rowFactOf(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
+        const bylineOf = (item: ReviewRow) => [rowFactOf(item)?.saysState || (item.state === 'running' && waits(item) === null) ? null : reviewStateLabel(item.state), roundOf(item)]
             .filter(Boolean).join(' · ');
         return {
             wrapItem: (item, children) => <WorkspaceDestinationRow href={reviewViewRoute(item.reviewId)} existingMenu
@@ -193,7 +193,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
             </WorkspaceDestinationRow>,
             glyph: item => <Icon name={reviewSubjectIcon(item, comparisonSubjects.get(item.reviewId))} size={ICON_SIZE.sm} color={glyphColor} />,
             // A Review still at work carries the shared live mark on its glyph (J5 D6); one that waits for the person doesn't.
-            glyphBadge: item => item.state === 'running' && !waits(item) ? RUNNING_GLYPH_BADGE : null,
+            glyphBadge: item => item.state === 'running' && waits(item) === false ? RUNNING_GLYPH_BADGE : null,
             title: titleOf,
             // A long title ellipsizes on its one line on every Reviews list; the row keeps its height (N3).
             titleTruncates: true,

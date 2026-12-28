@@ -78,7 +78,7 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, runHref, showK
 }>) {
     const router = useRouter();
     const { item, scope } = review;
-    const waits = useReviewWaits(scope)(item);
+    const waits = useReviewWaits(scope)(item) === true;
     const title = review.openedTitle || t('detailsSurface.review.title');
     const age = useSessionRowActivityAge(item.updatedAt);
     const href = reviewViewRoute(item.reviewId, { serverId: scope.serverId });

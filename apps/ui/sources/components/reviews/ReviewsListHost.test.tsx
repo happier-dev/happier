@@ -636,13 +636,17 @@ describe('/reviews live host', () => {
         } finally { await screen.unmount(); await connection.dispose(); }
     });
     it('renders real list metadata and withdraws demand while its retained page is hidden', async () => {
+        const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+        await loadSyncSingletonForTests();
         const serverId = await homes.addHome({ serverUrl: 'https://reviews-host.example', name: 'Reviews', accountId: 'alice' });
         await setActiveServerId(serverId, { scope: 'device' });
         const previousScope = storage.getState().profileScope;
         const previousApplied = getAppliedActiveServerSnapshot();
         const previousAvailable = isAppliedActiveServerRuntimeAvailable();
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
-        storage.setState({ profileScope: { serverId, accountId: 'alice' } });
+        const attentionKey = workflowRunListWindowStoreKey('attention', { serverId, accountId: 'alice' });
+        storage.setState(state => ({ profileScope: { serverId, accountId: 'alice' },
+            workflowRunListWindows: { ...state.workflowRunListWindows, [attentionKey]: { runIds: [], nextCursor: null, loaded: true } } }));
         let reads = 0;
         const changedAt = Date.now() - 2 * 60 * 60_000;
         homes.answer(serverId, 'POST /v1/reviews/list', { select: () => {
@@ -681,17 +685,26 @@ describe('/reviews live host', () => {
             const beforeAttention = homes.requests.length;
             const running = () => screen.findHostByTestId('reviews:row:review-running')?.props.accessibilityLabel as string;
             expect(running()).toContain(t('reviewWalkthrough.collection.stateRunning'));
-            await act(async () => storage.setState(state => ({ workflowRunListWindows: { ...state.workflowRunListWindows,
-                [workflowRunListWindowStoreKey('attention', { serverId, accountId: 'alice' })]: { runIds: ['run-waiting', 'run-first'], nextCursor: null } } })));
+            const attentionPage = async (runIds: string[], nextCursor: string | null) => {
+                await act(async () => storage.setState(state => ({ workflowRunListWindows: { ...state.workflowRunListWindows,
+                    [attentionKey]: { runIds, nextCursor, loaded: true } } })));
+            };
+            await attentionPage(['newer-held-run'], 'next-attention-page');
+            expect(running()).not.toContain(t('reviewWalkthrough.collection.stateRunning'));
+            expect(running()).not.toContain(t('inbox.needsYou'));
+            expect(screen.findByTestId('reviews:row:review-running:glyph-badge')).toBeNull();
+            await attentionPage(['newer-held-run', 'run-waiting', 'run-first'], null);
             expect(running()).toContain(t('inbox.needsYou'));
             // In a later round only that round's Run counts, not the one the Review began with.
             const laterRound = () => screen.findHostByTestId('reviews:row:review-later-round')?.props.accessibilityLabel as string;
             expect(laterRound()).toContain(t('reviewWalkthrough.collection.stateRunning'));
-            await act(async () => storage.setState(state => ({ workflowRunListWindows: { ...state.workflowRunListWindows,
-                [workflowRunListWindowStoreKey('attention', { serverId, accountId: 'alice' })]: { runIds: ['run-waiting', 'run-later'], nextCursor: null } } })));
+            await attentionPage(['run-later'], 'next-attention-page');
             expect(laterRound()).toContain(t('inbox.needsYou'));
             expect(running()).not.toContain(t('reviewWalkthrough.collection.stateRunning'));
             expect(screen.findByTestId('reviews:row:review-running:glyph-badge')).toBeNull();
+            await attentionPage(['run-later'], null);
+            expect(running()).toContain(t('reviewWalkthrough.collection.stateRunning'));
+            expect(screen.findByTestId('reviews:row:review-running:glyph-badge')).not.toBeNull();
             expect(homes.requests).toHaveLength(beforeAttention);
             // Its sealed title hasn't opened yet: the title's place holds a skeleton bar, never the word "Review" (U8 R8 L3).
             expect(screen.findByTestId('reviews:row:review-live:title-pending')).not.toBeNull();
