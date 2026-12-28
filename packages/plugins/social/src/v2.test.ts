@@ -183,7 +183,12 @@ describe('Creator setup', () => {
             + 'Skip https://growth.example.evil/guide/setup_(Linux) and https://growth.example/guidebook/setup_(Linux).',
         );
     });
-
+    it('keeps square brackets of a path and still ends a link at the brackets around it', () => {
+        const tracking = { site: 'https://growth.example', network: 'mastodon', publicToken: 'post-key' };
+        const tags = '?utm_source=mastodon&utm_medium=social&happier_post=post-key';
+        expect(tagGrowthLinks('https://growth.example/docs/[lang]/river[qa] and [https://growth.example/a] and [https://growth.example/b](https://growth.example/c[1]).', tracking))
+            .toBe(`https://growth.example/docs/[lang]/river[qa]${tags} and [https://growth.example/a${tags}] and [https://growth.example/b${tags}](https://growth.example/c[1]${tags}).`);
+    });
 
     it('exposes opt-in creator templates through the existing Workflow catalog', () => {
         expect(manifest.contributes.workflows?.map(workflow => workflow.id)).toEqual(expect.arrayContaining([

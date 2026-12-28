@@ -6,7 +6,7 @@ export function tagGrowthLinks(copy: string, { site, network, publicToken }: Gro
     const target = URL.parse(site);
     if (!target || !['https:', 'http:'].includes(target.protocol) || target.username || target.password) return copy;
     const root = target.pathname.replace(/\/$/u, '');
-    const candidates = /https?:\/\/[^\s<>\[\]"'`]+/gu;
+    const candidates = /https?:\/\/[^\s<>"'`]+/gu;
     let tagged = '';
     let end = 0;
     for (let match = candidates.exec(copy); match; match = candidates.exec(copy)) {
@@ -26,20 +26,18 @@ export function tagGrowthLinks(copy: string, { site, network, publicToken }: Gro
     return tagged + copy.slice(end);
 }
 
-// Keep balanced parentheses in the URL and leave surrounding prose untouched.
+// Keep balanced brackets in the URL and leave surrounding prose untouched.
 function linkEnd(raw: string): number {
-    let depth = 0;
-    let open = raw.length;
+    const open: { index: number; close: string }[] = [];
     for (let index = 0; index < raw.length; index += 1) {
-        if (raw[index] === '(') {
-            if (depth === 0) open = index;
-            depth += 1;
-        } else if (raw[index] === ')') {
-            if (depth === 0) return index;
-            depth -= 1;
+        const char = raw[index];
+        if (char === '(' || char === '[') open.push({ index, close: char === '(' ? ')' : ']' });
+        else if (char === ')' || char === ']') {
+            if (open.at(-1)?.close !== char) return open[0]?.index ?? index;
+            open.pop();
         }
     }
-    return depth === 0 ? raw.length : open;
+    return open[0]?.index ?? raw.length;
 }
 
 /** Whether published copy carries this publication's own link key, which only tagging puts there. */
