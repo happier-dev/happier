@@ -3988,9 +3988,8 @@ describe('runHostSessionRuntime', () => {
         harness.runtime.updateSessionRuntimeConfig = async () => ({ status: 'applied', timing: 'before_next_prompt' });
         const transition = await harness.handlers.get(SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION)?.({ v: 1, selection: nextSelection,
           ...(viaGateway ? { applyTiming: 'next_prompt' } : {}) });
-        // Codex Provider routes require restart. The requested Y must not
-        // replace observed X, including when next-prompt timing was requested.
-        if (viaGateway) expect(transition).toMatchObject({ ok: false, status: 'restart_required',
+        // A queued choice leaves the observed model active until the runtime applies it.
+        if (viaGateway) expect(transition).toMatchObject({ ok: true, status: 'armed',
           activeSelection: harness.opts.modelSelection!.ref, requestedSelection: nextSelection });
         const started = await startChild();
         expect(started.resolvedSelection).toMatchObject({ source: 'inherited', modelId: parentModelId,
@@ -18954,8 +18953,9 @@ describe('runHostSessionRuntime', () => {
             ...(delivery === 'step' ? { initiator: 'workflow', workDepth: 1,
               workflowInvocation: { runId: run.id, invocationRecordId: invocationId } } : { initiator: 'host' }) }));
           const completed = mutations.find(value => value.action === 'complete');
-          expect(finalAssistantSeq).toBeTypeOf('number');
-          expect(completed).toMatchObject({ transcriptAnchors: { startSeqInclusive: 18, endSeqInclusive: observedSeq,
+          expect(finalAssistantSeq).toBe(18);
+          expect(observedSeq).toBeGreaterThan(finalAssistantSeq!);
+          expect(completed).toMatchObject({ transcriptAnchors: { startSeqInclusive: finalAssistantSeq, endSeqInclusive: finalAssistantSeq,
             finalAssistantMessageSeq: finalAssistantSeq } });
           expect(completed && 'transcriptAnchors' in completed ? completed.transcriptAnchors : null)
             .not.toHaveProperty('startUserMessageSeq');
