@@ -216,13 +216,17 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                 async (raw: unknown, context): Promise<DaemonLocalServiceInventoryWatchResponseV1 | DaemonLocalServiceInventoryLauncherWatchResponseV1 | DaemonLocalServiceSessionProgramSummaryWatchResponseV1> => {
                     const request = DaemonLocalServiceInventoryWatchRequestV1Schema.parse(raw);
                     if (request.sessionProgramSummary) {
-                        await assertLocalServiceReadCustody({
+                        const requesterAccountId = await assertLocalServiceReadCustody({
                             accountId: options.accountId, machineId: options.machineId ?? '', context,
                         }, { sessionProgramSummaryId: request.sessionProgramSummary.sessionId });
                         if (request.machineId !== options.machineId) throw new Error('Local service inventory Machine target does not match');
                         const watch = requireInventoryRoutes(options).watchSessionProgramSummary;
                         if (!watch) throw new Error('Local service Session summary is unavailable');
-                        const result = await watch({ ...request.sessionProgramSummary, signal: context?.signal });
+                        const result = await watch({
+                            ...request.sessionProgramSummary,
+                            guest: requesterAccountId !== undefined,
+                            signal: context?.signal,
+                        });
                         const response = result.changed
                             ? { protocolVersion: 1, changed: true, summary: result.snapshot }
                             : { protocolVersion: 1, changed: false };

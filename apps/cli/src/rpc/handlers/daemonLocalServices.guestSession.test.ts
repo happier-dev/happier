@@ -95,11 +95,23 @@ describe("Services ingress admission of a guest's own Session", () => {
     const inventoryRegistry = createLocalServiceInventoryRegistry();
     const ownProgram = { id: 'guest-worker', sessionId: 'guest-session', workspacePath: '/guest',
       pid: 4102, label: 'Guest worker', command: 'guest-worker', status: 'running' as const, ports: [] };
-    inventoryRegistry.replaceSnapshot({ v: 1, machineId: 'machine_1', generatedAt: 1_000,
-      refreshState: 'idle', entries: [], diagnostics: [], backgroundPrograms: [ownProgram,
+    const listener = { ...ownProgram, id: 'guest-listener', pid: 4103, ports: [4321, 4321, 4322].map((port, index) => ({
+      port, inventoryId: `listener-${index}`, address: index === 1 ? '::1' : '127.0.0.1',
+      addressLabel: `:${port}`, protocol: 'tcp' as const,
+    })) };
+    let generatedAt = 1_000;
+    const publishPrograms = (listening: boolean, privateWorkers: number) => inventoryRegistry.replaceSnapshot({
+      v: 1, machineId: 'machine_1', generatedAt: generatedAt++, refreshState: 'idle', entries: [], diagnostics: [],
+      backgroundPrograms: [
+        ...(listening ? [listener] : []),
+        ...Array.from({ length: privateWorkers }, (_, index) => ({
+          ...ownProgram, id: `guest-worker-${index}`, pid: ownProgram.pid + 10 + index,
+        })),
         { ...ownProgram, id: 'owner-worker', sessionId: 'owner-session', workspacePath: '/owner', pid: 8502 },
         { ...ownProgram, id: 'owner-worker-two', sessionId: 'owner-session', workspacePath: '/owner', pid: 8503 },
-      ] });
+      ], recordedProgramFailures: [{ terminalId: 'failed-worker', terminalKey: 'worker',
+        sessionId: 'guest-session', cwd: '/guest', ended: true, exit: { exitCode: 1, signal: null } }] });
+    publishPrograms(true, 1);
     const feed = createLocalServiceLauncherFeed({
       machineId: 'machine_1',
       inventoryRegistry,
@@ -151,23 +163,44 @@ describe("Services ingress admission of a guest's own Session", () => {
           encryptionMode: 'plain',
         },
       });
-    const summary = (sessionId: string) => rpc.handleRequest({
+    const summary = (sessionId: string, actorAccountId = 'guest') => rpc.handleRequest({
       method: `machine_1:${RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH}`,
       params: { machineId: 'machine_1', sessionProgramSummary: { sessionId } },
-      machineAdmission: { actorAccountId: 'guest', custodianAccountId: 'custodian', machineId: 'machine_1',
+      machineAdmission: { actorAccountId, custodianAccountId: 'custodian', machineId: 'machine_1',
         installationId: 'installation_1', role: 'use', encryptionMode: 'plain' },
     });
-    return { start, seen, releases, summary };
+    return { start, seen, releases, summary, publishPrograms };
   };
 
   it('lets an admitted guest read the program summary only for their own Session', async () => {
-    const { summary } = setup();
+    const { summary, publishPrograms } = setup();
     await expect(summary('owner-session')).resolves.toMatchObject({
       error: 'requester_credentials_unavailable', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
     });
-    await expect(summary('guest-session')).resolves.toEqual({
-      protocolVersion: 1, changed: true, summary: { runningCount: 1, ports: [] },
+    const guestSummary = (runningCount: number, ports: number[]) =>
+      expect.soft(summary('guest-session')).resolves.toEqual({
+        protocolVersion: 1, changed: true, summary: { runningCount, ports },
+      });
+    await guestSummary(3, [4321, 4322]);
+    await expect(summary('guest-session', 'custodian')).resolves.toEqual({
+      protocolVersion: 1, changed: true, summary: { runningCount: 2, exitedCount: 1, ports: [4321, 4322] },
     });
+    publishPrograms(true, 2);
+    await guestSummary(3, [4321, 4322]);
+    publishPrograms(true, 3);
+    await guestSummary(3, [4321, 4322]);
+
+    publishPrograms(true, 0);
+    await guestSummary(2, [4321, 4322]);
+    publishPrograms(false, 0);
+    await guestSummary(0, []);
+
+    publishPrograms(true, 1);
+    await guestSummary(3, [4321, 4322]);
+    publishPrograms(false, 1);
+    await guestSummary(1, []);
+    publishPrograms(false, 0);
+    await guestSummary(0, []);
   });
 
   it.each(['use', 'manage'] as const)(

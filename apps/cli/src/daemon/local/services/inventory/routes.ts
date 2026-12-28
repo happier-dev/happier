@@ -44,6 +44,7 @@ export type LocalServiceInventoryRoutes = Readonly<{
     }>, ingress?: RpcHandlerContext): Promise<LocalServiceInventoryWatchResult>;
     watchSessionProgramSummary(input: Readonly<{
         sessionId: string;
+        guest?: boolean;
         held?: LocalServiceSessionProgramSummaryV1;
         signal?: AbortSignal;
     }>): Promise<ParkWatchResult<LocalServiceSessionProgramSummaryV1>>;
@@ -137,22 +138,30 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
             let previousFailures: ReturnType<typeof input.registry.getSnapshot>['recordedProgramFailures'];
             let summary: LocalServiceSessionProgramSummaryV1 = { runningCount: 0, ports: [] };
             const isNewer = () => {
-                const { backgroundPrograms: programs, recordedProgramFailures: failures } = input.registry.getSnapshot();
+                const { backgroundPrograms: programs, recordedProgramFailures } = input.registry.getSnapshot();
+                const failures = request.guest ? undefined : recordedProgramFailures;
                 if (programs !== previousPrograms || failures !== previousFailures) {
                     previousPrograms = programs;
                     previousFailures = failures;
                     let runningCount = 0;
                     let exitedCount = 0;
+                    let hasPortlessProgram = false;
                     const ports = new Set<number>();
                     for (const program of programs ?? []) {
                         if (program.sessionId !== request.sessionId) continue;
                         runningCount += 1;
+                        hasPortlessProgram ||= program.ports.length === 0;
                         for (const port of program.ports) ports.add(port.port);
                     }
                     for (const failure of failures ?? []) {
                         if (failure.sessionId === request.sessionId) exitedCount += 1;
                     }
-                    summary = { runningCount, ...(exitedCount > 0 ? { exitedCount } : {}), ports: [...ports].sort((a, b) => a - b) };
+                    summary = {
+                        // The guest notice compares this count with the Session's visible ports.
+                        runningCount: request.guest ? ports.size + Number(hasPortlessProgram) : runningCount,
+                        ...(exitedCount > 0 ? { exitedCount } : {}),
+                        ports: [...ports].sort((a, b) => a - b),
+                    };
                 }
                 return !sameStrictJsonValue(summary, request.held);
             };
