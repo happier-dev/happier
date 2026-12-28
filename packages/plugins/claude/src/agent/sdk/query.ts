@@ -439,7 +439,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
     private promptSubmissionClosed: Error | null = null;
     private promptTransportAttempted = false;
     private promptTransportSettled = false;
-    private sessionApiKeySource: 'pending' | 'ANTHROPIC_API_KEY' | 'other' | null = 'pending';
+    private sessionApiKeySource: 'pending' | 'ANTHROPIC_API_KEY' | 'none' | 'other' | null = 'pending';
     private removePromptTransportAbortListener: (() => void) | null = null;
     private cleanupSpawnArtifacts: (() => Promise<void>) | null = null;
     private resolvePromptTransportOutcome!: (outcome: ClaudeSdkPromptTransportOutcome) => void;
@@ -914,7 +914,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
         const firstSessionInit = this.sessionApiKeySource === 'pending' && record.type === 'system' && record.subtype === 'init';
         if (firstSessionInit) {
             const source = record.apiKeySource;
-            this.sessionApiKeySource = source === 'ANTHROPIC_API_KEY' ? source
+            this.sessionApiKeySource = source === 'ANTHROPIC_API_KEY' || source === 'none' ? source
                 : typeof source === 'string' ? 'other' : null;
         }
         // Claude exits right after this result; the exit reports the missing conversation with its own code.

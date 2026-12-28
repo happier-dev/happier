@@ -2582,8 +2582,12 @@ export function createClaudeAgentSdkTurnOperations(
                     const apiKeySource = turnQuery.readSessionApiKeySource();
                     const hasPersonalApiKey = canUsePersonalApiKey && (apiKeySource === 'ANTHROPIC_API_KEY'
                         || (apiKeySource === null && launchAuth.hasAnthropicApiKey));
-                    const retryCredential = currentProviderModel ? 'bound_provider' : !hasPersonalApiKey ? null
-                        : launchAuth.hasAnthropicApiKey ? 'personal_environment' : 'personal_settings';
+                    // Claude reports no API key source when it sends a bearer token from the launch environment.
+                    const hasPersonalAuthToken = canUsePersonalApiKey && launchAuth.hasAnthropicAuthToken
+                        && (apiKeySource === 'none' || apiKeySource === null);
+                    const retryCredential = currentProviderModel ? 'bound_provider'
+                        : hasPersonalApiKey ? (launchAuth.hasAnthropicApiKey ? 'personal_environment' : 'personal_settings')
+                        : hasPersonalAuthToken ? 'personal_environment_token' : null;
                     providerRetryAuthFailure = readClaudeAgentSdkRetryAuthFailure(message, retryCredential);
                 }
                 const retryProgress = providerRetryAuthFailure ? null
