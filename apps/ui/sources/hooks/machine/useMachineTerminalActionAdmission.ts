@@ -24,6 +24,7 @@ import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPane
 import { inspectMachineTerminalMemberApproval } from '@/components/sessions/terminal/machineTerminalApproval';
 import { buildProjectTerminalKey, resolveProjectTerminalScope } from '@/components/projects/detail/projectTerminalScope';
 import { resolveSessionTerminalIdentity } from '@/components/sessions/terminal/sessionTerminalMode';
+import { readSessionTerminalRequestSessionId } from '@/components/sessions/terminal/sessionTerminalRequest';
 import { findTabTerminal } from '@/components/sessions/terminal/listedMachineTerminals';
 import { awaitPendingMachineTerminalCreation, serializeMachineTerminalAdmission } from '@/sync/ops/machineTerminal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -163,7 +164,8 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
             const project = workspace ? resolveProjectTerminalScope(input.scopeId, workspace) : null;
             const memberKey = project ? buildProjectTerminalKey(project.scope, project.workspace, member.id)
                 : session ? resolveSessionTerminalIdentity({ sessionId: session.sessionId, scopeId: input.scopeId, terminal: member }).terminalKey : null;
-            if (memberKey === request.terminalKey && (project || (session && session.sessionId === request.sessionId
+            if (memberKey === request.terminalKey && (project || (session
+                && readSessionTerminalRequestSessionId(session.sessionId, member.target.kind, member.target) === request.sessionId
                 && areServerProfileIdentifiersEquivalent(session.serverId, capturedAuthority.serverId)))) {
                 const census = await execute('machines.terminal.list', { serverId: capturedAuthority.serverId, machineId,
                     ...(project ? { workspace: project.workspace } : {}) }, {

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { DaemonTerminalEnsureRequest, DaemonTerminalListEntryV1 } from '@happier-dev/protocol/daemon/terminal';
+import { isAbsoluteWorkspaceRootPathV1, normalizeWorkspaceRootPathV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { SessionTerminalTabV1, SessionTerminalViewTargetV1 } from '@happier-dev/protocol/terminal/workspace';
 
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -39,10 +40,15 @@ export async function readListedMachineTerminals(
 /** The listed process of one tab. A script belongs to its Project, so its entry names no Session: the tab's own key decides. */
 export function findTabTerminal(terminals: readonly DaemonTerminalListEntryV1[],
     request: Pick<DaemonTerminalEnsureRequest, 'terminalKey' | 'cwd' | 'sessionId' | 'launch'>): DaemonTerminalListEntryV1 | undefined {
-    return terminals.find(terminal => terminal.terminalKey === request.terminalKey && (request.launch?.kind === 'package_script'
-        ? terminal.sessionId === undefined
-        : (request.cwd === undefined || terminal.cwd === request.cwd)
-            && (request.sessionId === undefined || terminal.sessionId === request.sessionId)));
+    const cwd = request.cwd;
+    const comparableCwd = cwd && isAbsoluteWorkspaceRootPathV1(cwd) ? normalizeWorkspaceRootPathV1(cwd) : null;
+    const script = request.launch?.kind === 'package_script';
+    const matches = terminals.filter(terminal => terminal.terminalKey === request.terminalKey
+        && terminal.sessionId === (script ? undefined : request.sessionId)
+        && (script || cwd === undefined || terminal.cwd === cwd
+            || (comparableCwd !== null && isAbsoluteWorkspaceRootPathV1(terminal.cwd)
+                && normalizeWorkspaceRootPathV1(terminal.cwd) === comparableCwd)));
+    return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** Reads the list once each time `active` begins (Jump opens, the + menu opens); inactive, it asks nothing. */

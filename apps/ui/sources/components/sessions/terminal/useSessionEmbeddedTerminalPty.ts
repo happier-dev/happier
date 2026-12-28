@@ -10,6 +10,7 @@ import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessio
 import { useSessionSelector } from '@/sync/store/hooks';
 import type { SessionTerminalMode } from './sessionTerminalMode';
 import { isTerminalTargetReadOnly } from './terminalAttachment';
+import { readSessionTerminalRequestSessionId } from './sessionTerminalRequest';
 
 export function readExplicitSessionTerminalMachineId(target?: SessionTerminalTargetV1): string | null {
     return target?.kind === 'machine_shell' || target?.kind === 'terminal_view' ? target.machineId : null;
@@ -52,7 +53,7 @@ export function useSessionEmbeddedTerminalPty(params: Readonly<{
         attachedTerminalId: target?.kind === 'terminal_view' ? target.terminalId : undefined,
         readOnly: isTerminalTargetReadOnly(target),
         workspace: target?.kind === 'terminal_view' ? target.workspace : undefined,
-        sessionId: params.sessionId,
+        sessionId: readSessionTerminalRequestSessionId(params.sessionId, kind, target),
         machineReachable: explicitMachineId
             ? machinePresence.reachability === 'unknown' ? null : machinePresence.reachability === 'reachable'
             : machineReachability === 'unknown' ? null : machineReachable,

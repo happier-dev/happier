@@ -185,13 +185,17 @@ describe('closing several Project Shells', () => {
     },
   );
 
-    it('asks once before stopping one Project Shell, naming that Shell', async () => {
+    it.each([
+        { rootPath: '/accepted/', listedCwd: '/accepted', shouldClose: true },
+        { rootPath: 'C:\\accepted\\', listedCwd: 'C:\\accepted', shouldClose: true },
+        { rootPath: '/accepted/', listedCwd: '/accepted-sibling', shouldClose: false },
+    ])('closes only the Project shell at the retained directory ($rootPath, $listedCwd)', async ({ rootPath, listedCwd, shouldClose }) => {
         modal.answer = true;
         const { Modal } = await import('@/modal');
         const confirm = vi.mocked(Modal.confirm);
         confirm.mockClear();
         const serverId = 'srv_close_one';
-        const checkout = { id: 'accepted', serverId, machineId: 'machine', rootPath: '/accepted', projectKey: 'project', createdAtMs: 1 };
+        const checkout = { id: 'accepted', serverId, machineId: 'machine', rootPath, projectKey: 'project', createdAtMs: 1 };
         const serverUrl = 'https://close-one.test';
         const answerMachine = await serveProjectMachine({ serverUrl, serverIdentityId: serverId });
         const home = await serveActionHomes({ homes: [{ key: 'project', serverUrl, accountId: 'bob', currentAccount: true, serverIdentityId: serverId }],
@@ -211,12 +215,16 @@ describe('closing several Project Shells', () => {
             const terminalKey = buildProjectTerminalKey({ serverId, accountId: 'bob' }, workspace, opened.terminalId);
             let running = true;
             machineRpc.mockImplementation(async (request: { method: string }) => {
-                if (request.method === 'daemon.terminal.list') return { ok: true, terminals: running ? [{ terminalId: 'pty', terminalKey, cwd: workspace.rootPath, ended: false, exit: null }] : [] };
+                if (request.method === 'daemon.terminal.list') return { ok: true, terminals: running ? [{ terminalId: 'pty', terminalKey, cwd: listedCwd, ended: false, exit: null }] : [] };
                 running = false;
                 return { ok: true };
             });
             expect(await invokeSessionTerminalAction({ actionId: 'session.terminals.close', input: { scopeId, terminalId: opened.terminalId } })).toEqual({ ok: true });
-            expect(running).toBe(false);
+            expect(running).toBe(!shouldClose);
+            if (!shouldClose) {
+                expect(confirm).not.toHaveBeenCalled();
+                return;
+            }
             expect(confirm).toHaveBeenCalledOnce();
             expect(String(confirm.mock.calls[0]![0])).toContain('api server');
             expect(String(confirm.mock.calls[0]![0])).not.toContain('machine');
