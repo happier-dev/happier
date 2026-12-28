@@ -258,7 +258,7 @@ export function createClaudeTaskNotificationToolResultProjector() {
     unroutedNotification?: Readonly<{ row: unknown; historicalProviderSessionId?: string }>; report?: string; settled?: true }>();
   return {
     clear: () => tasks.clear(),
-    project(value: unknown, observedSidechain?: Readonly<{ sidechainId: string }>, historicalProviderSessionId?: string):
+    project(value: unknown, observedSidechain?: Readonly<{ sidechainId: string }>, historicalProviderSessionId?: string, bashOutput?: string):
       Readonly<{ message: RawJSONLines | null; historicalProviderSessionId?: string }> | null {
       const row = readRecord(value);
       const fact = readClaudeTaskLifecycleEnvelope(value);
@@ -315,7 +315,7 @@ export function createClaudeTaskNotificationToolResultProjector() {
       }
       const scope = observedSidechain ?? (task?.sidechainId
         && (!fact.toolUseId || fact.toolUseId === task.toolUseId) ? { sidechainId: task.sidechainId } : undefined);
-      const projected = projectClaudeTaskLifecycleToolResult(value, correlatedTask?.toolUseId, scope, correlatedTask?.report);
+      const projected = projectClaudeTaskLifecycleToolResult(value, correlatedTask?.toolUseId, scope, bashOutput ?? correlatedTask?.report);
       if (!projected && fact.taskId && !fact.toolUseId && task && readString(row.uuid)
         && ['complete', 'failed', 'cancelled'].includes(fact.status)) {
         task.unroutedNotification = { row: value, ...(historicalProviderSessionId ? { historicalProviderSessionId } : {}) };

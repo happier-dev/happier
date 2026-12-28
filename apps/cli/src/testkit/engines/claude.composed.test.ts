@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { deriveAgentTeamSubagents } from '../../../../ui/sources/sync/domains/session/providers/agent/team/subagents';
+import { resolveClaudeProjectId } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/handoff/path';
 import { CLAUDE_UI_DESCRIPTOR } from '../../../../../packages/plugins/claude/src/ui/descriptor';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
@@ -860,6 +864,61 @@ it.each([
     await vendor.finishTurn();
     expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
   } finally { await conversation.dispose(); }
+}));
+
+it.each([false, true])('keeps the Bash output tail after Steer now (oversized: %s)', oversized => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'Run a command.');
+  let nativeTaskDirectory: string | undefined;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const taskId = 'bsj3uucil';
+    const toolId = 'toolu_obx0gu8xmv';
+    const nativeSessionId = vendor.prompts[0]!.conversation;
+    const uid = process.getuid?.();
+    nativeTaskDirectory = join(tmpdir(), uid === undefined ? 'claude' : `claude-${uid}`,
+      resolveClaudeProjectId(engine.cwd), nativeSessionId);
+    const outputFile = join(nativeTaskDirectory, 'tasks', `${taskId}.output`);
+    await mkdir(dirname(outputFile), { recursive: true });
+    await vendor.replay!([
+      { type: 'assistant', session_id: '$conversation', uuid: '$id', message: { role: 'assistant', content: [
+        { type: 'tool_use', id: toolId, name: 'Bash', input: { command: 'sleep 15; echo COMMAND-DONE' } },
+      ] } },
+      { type: 'system', subtype: 'task_started', session_id: '$conversation', uuid: '$id',
+        task_id: taskId, tool_use_id: toolId, is_backgrounded: false, task_type: 'local_bash' },
+    ]);
+    const sent = conversation.sendWhileBusy('Read this update.', 'steer now');
+    void sent.catch(() => undefined);
+    await vi.waitFor(() => expect(vendor.prompts[1]?.text).toContain('Read this update.'));
+    await sent;
+    await vendor.say('I read the update.');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.working).toBe(false);
+
+    await writeFile(outputFile, oversized ? `FIRST-LINE\n${'x'.repeat(30_000)}COMMAND-DONE\n` : 'COMMAND-DONE\n');
+    await vendor.replay!([{ type: 'system', subtype: 'task_notification', session_id: '$conversation', uuid: '$id',
+      task_id: taskId, tool_use_id: toolId, status: 'completed', output_file: outputFile,
+      summary: 'Background command "Write a file" completed (exit code 0)', duration_ms: 15037 }]);
+    await vi.waitFor(() => {
+      const { rows } = conversation.readAppTranscriptSources();
+      const { messages } = reducer(createReducer(), rows);
+      const bash = messages.flatMap(message => message.kind === 'tool-call' && message.tool.name === 'Bash' ? [message.tool] : []);
+      expect(bash).toMatchObject([{ id: toolId, state: 'completed' }]);
+      const result = bash[0]?.result;
+      if (oversized) {
+        expect(result).toHaveProperty('stdout', expect.stringMatching(/^\[Beginning of command output truncated\]\n/));
+        expect(result).toHaveProperty('stdout', expect.stringMatching(/COMMAND-DONE\n$/));
+        expect(result).not.toHaveProperty('stdout', expect.stringContaining('FIRST-LINE'));
+        expect(String((result as { stdout: string }).stdout).length).toBeLessThanOrEqual(30_000);
+      } else {
+        expect(result).toHaveProperty('stdout', 'COMMAND-DONE\n');
+      }
+    });
+  } finally {
+    await conversation.dispose();
+    if (nativeTaskDirectory) await rm(nativeTaskDirectory, { recursive: true, force: true });
+  }
 }));
 
 it.each(['claude-opus-5-5', 'default'])('resumes through the SDK with model %s after an oversized history row', model =>
