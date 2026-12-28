@@ -96,6 +96,8 @@ export type WaitForNextProviderInputOptions = Readonly<{
   readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
   onMetadataUpdate?: (() => void | Promise<void>) | null;
+  /** Runs before this consumer parks awaiting a later input or admission. */
+  beforeWaitingForInput?: () => Promise<void>;
 }>;
 
 export type SessionProviderInputConsumer<Mode, Message> = Readonly<{

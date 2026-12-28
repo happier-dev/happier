@@ -1,5 +1,6 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
 import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -122,7 +123,7 @@ export function createSessionMessageDelivery(params: Readonly<{
   assertExpectedAccount: (account: Pick<LazyActionAccountContext, 'accountId'>, context?: ActionExecutorContext) => void;
   /** Starts a stopped Session and waits until it answers; what it returns says why it didn't. */
   startStoppedSession: (account: LazyActionAccountContext, stopped: Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>,
-    context: ActionExecutorContext) => Promise<ActionExecuteFailure | null>;
+    context: ActionExecutorContext, heldLocalId?: string) => Promise<ActionExecuteFailure | null>;
   /** The transport issues the message to this Session and the call waits for its result. */
   onReplyAwaited?: (target: SessionAddress, signal?: AbortSignal) => void;
 }>): SessionMessageDelivery {
@@ -207,6 +208,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         return execution.ok ? execution.result : execution;
       }
       let resumedOnReplacement = false;
+      let startReplacement: ((heldLocalId?: string) => Promise<ActionExecuteFailure | null>) | undefined;
       const continuation = target.replacementContinuation;
       if (opened && continuation && personAuthoredInApp
         && homeResume !== 'queue_only' && args.requestedAction?.kind !== 'reset_start') {
@@ -216,40 +218,43 @@ export function createSessionMessageDelivery(params: Readonly<{
         const basePath = opened.target?.basePath ?? readSessionOwnerMetadataView(opened.session)?.path;
         if (!basePath) return buildUnavailableSessionInputTargetFailureV1();
         if (!opened.session.active) {
-          const refused = await params.startStoppedSession(account, { session: opened.session,
-            target: { machineId: continuation.machineId, basePath, confidence: 'metadata_direct' } },
-          { ...actionContext, signal });
-          if (refused) return {
-            ...refused,
-            details: {
-              ...(typeof refused.details === 'object' && refused.details !== null ? refused.details : {}),
-              replacementContinuation: continuation,
-            },
-          };
-          const readResumingAt = () => {
-            const session = storage.getState().sessions[sessionId];
-            const scope = account.accountLifetime.scope;
-            return typeof session?.serverId === 'string'
-              && areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
-              && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId) ? session.resumingAt ?? null : null;
-          };
-          const wasResuming = readResumingAt() !== null;
-          const unavailable = buildUnavailableSessionInputTargetFailureV1();
-          const active = await observeSessionAtHome<true | ActionExecuteFailure>({ account, sessionId, machineId: continuation.machineId, signal },
-            async (machine, observationSignal) => {
-              const resumingEnded = wasResuming && readResumingAt() === null;
-              const current = await readAccountSessionControlTarget(account, sessionId, observationSignal).catch(error => {
-                if (error instanceof SessionSnapshotReadError && error.errorCode === 'not_found') return null;
-                throw error;
+          const stopped = { session: opened.session,
+            target: { machineId: continuation.machineId, basePath, confidence: 'metadata_direct' as const } };
+          startReplacement = async heldLocalId => {
+            const refused = await params.startStoppedSession(account, stopped, { ...actionContext, signal }, heldLocalId);
+            if (refused) return {
+              ...refused,
+              details: {
+                ...(typeof refused.details === 'object' && refused.details !== null ? refused.details : {}),
+                replacementContinuation: continuation,
+              },
+            };
+            if (heldLocalId) return null;
+            const readResumingAt = () => {
+              const session = storage.getState().sessions[sessionId];
+              const scope = account.accountLifetime.scope;
+              return typeof session?.serverId === 'string'
+                && areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
+                && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId) ? session.resumingAt ?? null : null;
+            };
+            const wasResuming = readResumingAt() !== null;
+            const unavailable = buildUnavailableSessionInputTargetFailureV1();
+            const active = await observeSessionAtHome<true | ActionExecuteFailure>({ account, sessionId, machineId: continuation.machineId, signal },
+              async (machine, observationSignal) => {
+                const resumingEnded = wasResuming && readResumingAt() === null;
+                const current = await readAccountSessionControlTarget(account, sessionId, observationSignal).catch(error => {
+                  if (error instanceof SessionSnapshotReadError && error.errorCode === 'not_found') return null;
+                  throw error;
+                });
+                if (!current || current.session.archivedAt != null) return unavailable;
+                if (current.session.active && !current.session.replacementContinuation) return true;
+                if (!current.session.active && resumingEnded) {
+                  return { ...unavailable, details: { retryable: true } };
+                }
+                return machine === 'away' || machine === 'removed' ? unavailable : null;
               });
-              if (!current || current.session.archivedAt != null) return unavailable;
-              if (current.session.active && !current.session.replacementContinuation) return true;
-              if (!current.session.active && resumingEnded) {
-                return { ...unavailable, details: { retryable: true } };
-              }
-              return machine === 'away' || machine === 'removed' ? unavailable : null;
-            });
-          if (active !== true) return active;
+            return active === true ? null : active;
+          };
         }
         target = { ...target, machineId: continuation.machineId, stopped: false };
         resumedOnReplacement = true;
@@ -331,7 +336,7 @@ export function createSessionMessageDelivery(params: Readonly<{
           ...((takesFiles || hasUploadedComposerFiles) && args.authoredInput.structuredInput
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
           request: homeAdmission?.request });
-      const waitAtHome = async (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
+      const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
         // Home's exact Session read supplies the shared computer even when the guest has no owner metadata.
         const targetsGuestRun = isRecipient && args.recipient?.kind === 'execution_run';
         if (targetsGuestRun && isSessionMachineNotSharedV1({ role: 'recipient', machineId })) return refuseSessionMachineNotSharedV1();
@@ -348,6 +353,25 @@ export function createSessionMessageDelivery(params: Readonly<{
         if (authoredByPerson && pendingWithoutSignIn) tellSessionElsewhere(account.accountOnlyLifetime, sessionId);
         return waiting;
       };
+      if (startReplacement) {
+        if ((ordinarySend || args.requestedAction?.kind === 'send_now') && canWaitAtHome && !isRecipient
+          && !requiresTargetInputSchema && !isApprovalResult) {
+          // A replacement may discover that the Agent's old conversation is gone. Resume the
+          // waiting original, so the Home can still release it into Continue with history.
+          const waiting = await waitAtHome(false);
+          if (!('status' in waiting) || waiting.status !== 'accepted' && waiting.status !== 'alreadyAccepted') return waiting;
+          const refused = await startReplacement(waiting.localId);
+          if (!refused) return waiting;
+          const errorDetail = normalizeSpawnSessionErrorDetail(
+            refused.details && typeof refused.details === 'object' && 'errorDetail' in refused.details
+              ? refused.details.errorDetail : undefined,
+          ) ?? normalizeSpawnSessionErrorDetail({ kind: 'launch_error', code: refused.errorCode, message: refused.error });
+          return { status: 'failed', localId: waiting.localId, code: 'resume_failed', admissionResult: waiting,
+            ...(errorDetail ? { errorDetail } : {}) };
+        }
+        const refused = await startReplacement();
+        if (refused) return refused;
+      }
       // The Session takes the person's files; the message then names each by the handle it got for it.
       const uploadFiles = async (executionMachineId: string, structuredInput: AuthoredStructuredInput) => {
         const files = composerSubmission?.legacyAttachments;

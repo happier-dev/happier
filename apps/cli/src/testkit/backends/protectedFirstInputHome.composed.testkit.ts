@@ -535,6 +535,12 @@ export async function createProtectedFirstInputHomeHarness() {
                     if (captured.status !== 'captured') throw new Error('Expected the current Stop target');
                     expect(await presence.finalizeExplicitMachineStop({ target: captured.target })).toMatchObject({ status: 'closed' });
                 },
+                async withdrawFirstInput(reason: import('@happier-dev/protocol/sessions/control/pendingWithdrawV1').SessionPendingWithdrawReasonV1) {
+                    const response = await injectJson(pendingApp, { method: 'POST',
+                        url: `/v2/sessions/${sessionId}/pending/${localId}/withdraw`, headers: authHeaders, payload: { reason } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json();
+                },
                 async retryFirstInput() {
                     await setRequestedAction(localId, 'enqueue');
                 },

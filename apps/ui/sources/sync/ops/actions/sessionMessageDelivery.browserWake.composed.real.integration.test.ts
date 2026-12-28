@@ -11,6 +11,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { resolveSessionAutoResumeAdmissionV1, writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionTitleInMetadata } from '@happier-dev/protocol/sessions/metadata/sessionTitle';
+import { projectSettledSessionInputMeta, readSessionInputRequest, settleSessionInputRequest } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { sessionPendingRoutes } from '../../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
@@ -729,11 +730,12 @@ it.each([
 }, 30_000);
 
 it.each([
-    { mode: 'plain', opened: 'before' },
-    { mode: 'plain', opened: 'after' },
-    { mode: 'e2ee', opened: 'before' },
-    { mode: 'e2ee', opened: 'after' },
-] as const)('lets the replacement report missing Pi history on the first App Send ($mode, opened $opened Rebuild)', async ({ mode, opened }) => {
+    { mode: 'plain', opened: 'before', succeeds: false, sendAgain: true },
+    { mode: 'plain', opened: 'after', succeeds: false, sendAgain: false },
+    { mode: 'e2ee', opened: 'before', succeeds: false, sendAgain: false },
+    { mode: 'e2ee', opened: 'after', succeeds: false, sendAgain: false },
+    { mode: 'plain', opened: 'after', succeeds: true, sendAgain: false },
+] as const)('hands the first App Send to the replacement or Continue with history ($mode, opened $opened Rebuild, succeeds $succeeds, Send again $sendAgain)', async ({ mode, opened, succeeds, sendAgain }) => {
     const { submitAppSessionComposerMessage } = await import('@/components/sessions/transcript/source/appSessionTranscriptActions');
     const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
     const { captureLazyActionAccountContext } = await import('./actionAccountContext');
@@ -776,7 +778,10 @@ it.each([
     const createMachine = (active: boolean, installationKey = tweetnacl.sign.keyPair()) => db.machine.create({ data: {
         id: randomUUID(), accountId: account.id, active, lastActiveAt: new Date(), installationId: randomUUID(),
         installationPublicKey: installationKey.publicKey, operationProtocolCapabilitiesRevision: 1,
-        operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+        operationProtocolCapabilities: {
+            externalActionExecutionAuthorization: { protocolVersions: [1] },
+            sessionInputAdmission: { protocolVersions: [1, 2, 3] },
+        },
         metadata: encryption ? Buffer.from(encrypt(secret, 'legacy', machineMetadata)).toString('base64') : encodePlainMachineStoredContent(machineMetadata),
         ...(encryption ? {} : { dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64') }),
     } });
@@ -816,6 +821,7 @@ it.each([
     registerAuthPingRoute(app);
     featuresRoutes(app);
     const baseFeatures = createRootLayoutFeaturesResponse();
+    baseFeatures.capabilities.session.pendingInput = { protocolVersion: PENDING_INPUT_PROTOCOL_VERSION_V5 };
     const featurePayload = {
         ...baseFeatures, capabilities: { ...baseFeatures.capabilities, serverIdentity: { serverIdentityId: homeId } },
     };
@@ -856,8 +862,16 @@ it.each([
     onTestFinished(() => homes.dispose());
     const serverId = homes.homes.home!.id;
     const historyCode = 'AGENT_RESUME_PROVIDER_STATE_MISSING';
-    const spawn = vi.fn(async (method: string, _request: unknown) => {
+    const localId = randomUUID();
+    const text = 'Continue on the replacement';
+    const spawn = vi.fn(async (method: string, request: unknown) => {
+        expect(request).toMatchObject({ type: 'resume-session', sessionId, executionAuthorization: { requestId: localId } });
         expect([RPC_METHODS.SPAWN_HAPPY_SESSION, RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE]).toContain(method);
+        const pending = await db.sessionPendingMessage.findUnique({
+            where: { sessionId_localId: { sessionId, localId } },
+        });
+        expect(pending).toMatchObject({ status: 'queued', localId });
+        if (succeeds) return { type: 'success', sessionId };
         return buildChildExitBeforeWebhookFailure({ pid: 123, code: 1, signal: null,
             failureCause: { phase: 'client_start', failureReason: 'unclassified_provider_error', code: historyCode },
         });
@@ -956,15 +970,91 @@ it.each([
     expect(current.replacementContinuation).toMatchObject({ status: 'resume', machineId: successor.id, installationId: successor.installationId });
     const session = { ...(before ?? current), serverId };
     storage.getState().applySessions([session]);
-    const result = await submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
-        sessionId, session, serverId, accountLifetime: scope.accountLifetime, text: 'Continue on the replacement',
+    const { sync } = await import('@/sync/sync');
+    const { showSentMessage, settleSentMessageRow } = await import('@/components/sessions/composer/sentMessageCustody');
+    const { readWaitingMessagesForNewSession } = await import('@/components/sessions/pending/waitingMessagesForNewSession');
+    const { openNewSessionSourceContextNavigation } = await import('@/components/sessions/new/navigation/newSessionSourceContextNavigation');
+    const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const { takeOutWaitingMessages } = await import('@/components/sessions/new/sourceContext/takeOutWaitingMessages');
+    const sent = { lifetime: scope.accountLifetime, sessionId, localId };
+    showSentMessage(sent, { text });
+    const submit = () => submitAppSessionComposerMessage(createSyncBackedSubmitPort(), {
+        sessionId, session, serverId, accountLifetime: scope.accountLifetime, text, localId,
         configuredMode: 'server_pending', sessionInactiveResumePolicy: 'online_only', callerSurface: 'session_composer',
         resumeCapabilityOptions: { accountSettings: storage.getState().settings },
     });
-    expect(forwards).toEqual([successor.id]);
-    expect(result).toMatchObject({ type: 'send_failed', errorCode: historyCode });
-    if (result.type !== 'send_failed') throw new Error('Expected Pi to report unavailable native history');
+    const result = await submit();
+    expect(forwards, JSON.stringify(result)).toEqual([successor.id]);
+    if (succeeds) {
+        expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', persistence: 'pending', localId });
+        const { createSessionPublisherPresence } = await import('../../../../../server/sources/app/presence/sessionPublisherPresence');
+        const { materializeNextPendingMessage, settlePendingInputAdmission, resolveAcceptedPendingDelivery } =
+            await import('../../../../../server/sources/app/session/pending/pendingMessageService');
+        await db.accessKey.create({ data: { accountId: account.id, sessionId, machineId: successor.id, data: 'test-key' } });
+        const publisher = createSessionPublisherPresence();
+        const socket = {};
+        expect(await publisher.registerPublisher({ socket, binding: { accountId: account.id, sessionId, machineId: successor.id },
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
+        await publisher.runAsCurrentPublisher({ socket, operation: async publisherAuthority => {
+            const owner = { actorUserId: account.id, sessionId, publisherAuthority };
+            const claim = () => materializeNextPendingMessage({ ...owner, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+            const claimed = await claim();
+            expect(claimed).toMatchObject({ ok: true, didMaterialize: true, message: { localId, content: { t: 'plain', v: { content: { text } } } } });
+            if (!claimed.ok || !claimed.didMaterialize) throw new Error('The replacement did not claim the first Send');
+            const { content, inputAdmissionReceipt } = claimed.message;
+            const record = content.t === 'plain' ? content.v : null;
+            if (!inputAdmissionReceipt || !record || typeof record !== 'object' || !('meta' in record)
+                || !record.meta || typeof record.meta !== 'object' || Array.isArray(record.meta)) {
+                throw new Error('The replacement did not receive a protected Plain input');
+            }
+            const request = readSessionInputRequest(record.meta, 'stored');
+            if (!request) throw new Error('The replacement did not receive a stored input request');
+            const authority = settleSessionInputRequest({
+                request, inputAdmissionReceipt, currentSessionPermissionCeiling: 'default',
+            });
+            const meta = projectSettledSessionInputMeta({ meta: record.meta, request, authority, inputAdmissionReceipt });
+            expect(await settlePendingInputAdmission({ ...owner, localId,
+                decision: { kind: 'admit', finalContent: { t: 'plain', v: { ...record, meta } } },
+            })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+            expect(await resolveAcceptedPendingDelivery({ ...owner, localId })).toMatchObject({ ok: true, didResolve: true });
+            expect(await claim()).toMatchObject({ ok: true, didMaterialize: false });
+        } });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+        expect(await db.sessionMessage.count({ where: { sessionId, localId } })).toBe(1);
+        return;
+    }
+    expect(result).toMatchObject({ type: 'wake_failed', persistence: 'pending', localId });
     expect(resolveResumeFailurePresentation(result, 'Resume failed')).toMatchObject({ recovery: 'continue_from_transcript' });
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(spawn.mock.calls[0]?.[1]).toMatchObject({ type: 'resume-session', sessionId });
+    if (sendAgain) {
+        expect(await submit()).toMatchObject({ type: 'wake_failed', persistence: 'pending', localId });
+        expect(await db.sessionPendingMessage.findMany({ where: { sessionId }, select: { localId: true } }))
+            .toEqual([{ localId }]);
+        expect(await db.sessionMessage.count({ where: { sessionId, localId } })).toBe(0);
+    }
+    settleSentMessageRow(sent, true);
+    // A reloaded App has no sending projection or in-memory waiting rows.
+    if (opened === 'before') storage.getState().applyPendingMessages(sessionId, []);
+    await sync.fetchPendingMessages(sessionId, scope.accountLifetime.scope, undefined, {
+        invalidateSnapshot: true, accountLifetime: scope.accountLifetime,
+    });
+    const queue = storage.getState().sessionPending[sessionId];
+    expect(queue?.messages.filter(row => row.localId === localId)).toMatchObject([{ source: 'server_pending', localId }]);
+    const waiting = readWaitingMessagesForNewSession(queue, scope.accountLifetime.scope);
+    expect(waiting.messages).toEqual([{ localId, text }]);
+    const next = await openNewSessionSourceContextNavigation({
+        sourceSessionId: sessionId, forkPoint: { type: 'latest' }, serverId, accountLifetime: scope.accountLifetime,
+        continuation: true, waitingMessages: waiting, createDraftId: randomUUID, navigateToNewSession: () => {},
+    });
+    expect(next.kind).toBe('opened');
+    if (next.kind !== 'opened') throw new Error('The App could not open the continuation draft');
+    const draft = { scope: scope.accountLifetime.scope, draftId: next.draftId };
+    expect(readNewSessionDraftFromRepository(draft)?.input).toBe(text);
+    expect(await takeOutWaitingMessages(draft)).toBe(true);
+    expect(readNewSessionDraftFromRepository(draft)).toMatchObject({
+        input: text, continuedSession: { waiting: { messages: [{ localId, takenOut: true }] } },
+    });
+    expect(await db.sessionPendingMessage.count({ where: { sessionId, localId } })).toBe(0);
+    expect(await db.sessionMessage.count({ where: { sessionId, localId } })).toBe(0);
+    expect(storage.getState().sessionPending[sessionId]?.messages.some(row => row.localId === localId)).toBe(false);
 }, 60_000);

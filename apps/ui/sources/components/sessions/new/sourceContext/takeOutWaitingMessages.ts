@@ -5,9 +5,9 @@ import { createNewSessionComposerDocumentOwner } from '@/components/sessions/com
 import { readNewSessionDraftFromRepository, writeNewSessionContinuedSessionToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { storage } from '@/sync/domains/state/storage';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { waitForSubmittedComposerDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { t } from '@/text';
 
 type ContinuedSession = NonNullable<NewSessionDraft['continuedSession']>;
@@ -49,22 +49,15 @@ export async function takeOutWaitingMessages(draft: Draft): Promise<boolean> {
 /** Whether the message is out of its Session. One the Agent has or may have stays there. */
 async function leavesSourceSession(scope: ServerAccountScope, sessionId: string, localId: string): Promise<boolean> {
     const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
-    const executed = await createFrontDoorActionExecute()('session.pending.withdraw',
-        { sessionId, localId, serverId: scope.serverId, reason: SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 },
-        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
-    if (!executed.ok) throw new Error(executed.error);
-    const { outcome } = SessionPendingWithdrawResultV1Schema.parse(executed.result);
-    if (outcome !== 'delivery_unknown') return outcome === 'removed';
-    // The Home answers the same for a message it no longer has: one this draft took out while the answer got lost,
-    // or one the person removed there. Its queue tells them apart from one that is just being handed over.
-    const { sync } = await import('@/sync/sync');
-    const account = await captureLazyActionAccountContext(scope.serverId);
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
     try {
-        await sync.fetchPendingMessages(sessionId, scope, undefined, { invalidateSnapshot: true, accountLifetime: account.accountLifetime });
+        await waitForSubmittedComposerDraft(account.accountLifetime, sessionId, localId);
+        const executed = await createFrontDoorActionExecute()('session.pending.withdraw',
+            { sessionId, localId, serverId: scope.serverId, reason: SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
+        if (!executed.ok) throw new Error(executed.error);
+        return SessionPendingWithdrawResultV1Schema.parse(executed.result).outcome === 'removed';
     } finally { account.dispose(); }
-    const queue = storage.getState().sessionPending[sessionId];
-    if (!queue?.mainSnapshot) throw new Error(t('common.requestFailed'));
-    return ![...queue.messages, ...queue.discarded].some(row => (row.localId ?? row.id) === localId);
 }
 
 function updateWaiting(draft: Draft, change: (messages: readonly WaitingMessage[]) => WaitingMessage[]): void {

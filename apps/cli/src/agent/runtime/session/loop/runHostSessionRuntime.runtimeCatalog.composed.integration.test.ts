@@ -15189,7 +15189,11 @@ describe('runHostSessionRuntime', () => {
     expect(harness.session.deactivateDurableMutationDelivery).toHaveBeenCalledOnce();
   });
 
-  it('settles a refused native continuation as a permanent Pending rejection with its diagnostic', async () => {
+  it.each([
+    { scenario: 'known Pending', readable: true, flushFails: false },
+    { scenario: 'unreadable Pending', readable: false, flushFails: false },
+    { scenario: 'known Pending with a failed settlement flush', readable: true, flushFails: true },
+  ])('reports a refused native continuation once with $scenario', async ({ readable, flushFails }) => {
     const [{ createNativeAgentRuntimeSessionPlan }, fixtures, { buildPluginSessionBindingInput },
       { createUnavailablePluginServices }, { createCodexAgentRuntime }, { PLUGIN_MANIFEST },
       { ingestPluginManifestV2 }] = await Promise.all([
@@ -15202,7 +15206,13 @@ describe('runHostSessionRuntime', () => {
       import('@happier-dev/protocol'),
     ]);
     const harness = createHarness();
-    harness.queue.pushIsolate({ text: 'Original request', localId: 'continuation-original' }, { permissionMode: 'default' });
+    let requestStop: (() => Promise<void>) | undefined;
+    if (readable) {
+      harness.queue.pushIsolate({ text: 'Original request', localId: 'continuation-original' }, { permissionMode: 'default' });
+    } else {
+      harness.config.onRuntimeStopReady = stop => { requestStop = stop; };
+      harness.session.readPendingQueueStateForLiveWork.mockResolvedValue({ known: false });
+    }
     const custody = new ApiSessionClient(harness.opts.credentials.token, createPlainSessionFixture({ id: harness.session.sessionId }), {
       metadataAuthority: { kind: 'owner', credentials: harness.opts.credentials },
       transport: { serverId: 'continuation-refusal-home', serverUrl: 'https://continuation-refusal.example',
@@ -15212,12 +15222,19 @@ describe('runHostSessionRuntime', () => {
     const materialization = custody as unknown as {
       materializationRuntime: { markPendingQueueMaterializedLocalId(localId: string): void };
     };
-    materialization.materializationRuntime.markPendingQueueMaterializedLocalId('continuation-original');
+    if (readable) {
+      materialization.materializationRuntime.markPendingQueueMaterializedLocalId('continuation-original');
+    }
     const settlements = vi.spyOn(custody, 'observeProviderInputSettlement');
     harness.session.hasPendingProviderInput = custody.hasPendingProviderInput.bind(custody);
     harness.session.observeProviderInputSettlement = custody.observeProviderInputSettlement.bind(custody);
-    harness.session.flush = custody.flush.bind(custody);
+    const flushFailure = new Error('Pending settlement flush failed');
+    harness.session.flush = async () => {
+      await custody.flush();
+      if (flushFails) throw flushFailure;
+    };
     const blockWrites: unknown[] = [];
+    const refusalSawPendingSettlement: boolean[] = [];
     const commitBlock = createDeferred<void>();
     onTestFinished(async () => { commitBlock.resolve(); await custody.close(); });
     const originalPost = vi.mocked(axios.post).getMockImplementation();
@@ -15249,6 +15266,12 @@ describe('runHostSessionRuntime', () => {
         agent: { ...contributions.agent, richDefinition: { ...contributions.agent.richDefinition,
           definition: { ...contributions.agent.richDefinition.definition, capabilities: declared.capabilities } } },
         createSessionHostServiceOwners: fixtures.createSessionHostServiceOwners,
+        attestSessionOpen: async ({ phase }) => {
+          if (phase !== 'refused') return;
+          refusalSawPendingSettlement.push(blockWrites.length === 1);
+          // The daemon's Stop is triggered by the refusal, over its own control channel.
+          if (!readable) void requestStop?.().catch(() => undefined);
+        },
         sessionInput: buildPluginSessionBindingInput({ credentials: harness.opts.credentials, directory: fixture.directory,
           backendTarget: { kind: 'backend', backendId: agentId }, resume: 'retained-thread',
           resolveLateEnvironment: async () => ({ environmentVariables: fixture.launchEnvironment.values,
@@ -15262,12 +15285,25 @@ describe('runHostSessionRuntime', () => {
       if (!plan.config.createSessionRuntime) throw new Error('Native Session factory missing');
       setSessionRuntimeFactory(harness.config, plan.config.createSessionRuntime);
       const running = runHostSessionRuntime(harness.opts, harness.config, harness.deps).then(() => null, error => error);
+      if (!readable) {
+        try {
+          await vi.waitFor(() => expect(refusalSawPendingSettlement).toEqual([false]));
+          await expect(running).resolves.toBeNull();
+          expect(harness.session.endSessionAndClose).toHaveBeenCalledOnce();
+          expect(settlements).not.toHaveBeenCalled();
+          expect(fixture.requests.some(request => request.method === 'turn/start')).toBe(false);
+        } finally {
+          await requestStop?.();
+          await running;
+        }
+        return;
+      }
       await vi.waitFor(() => expect(blockWrites).toHaveLength(1));
       expect(harness.session.close).not.toHaveBeenCalled();
+      expect(refusalSawPendingSettlement).toEqual([]);
       commitBlock.resolve();
-      await expect(running).resolves.toMatchObject({
-        name: 'AgentSessionContinuationUnreachableError',
-      });
+      if (flushFails) await expect(running).resolves.toBe(flushFailure);
+      else await expect(running).resolves.toMatchObject({ name: 'AgentSessionContinuationUnreachableError' });
       expect(settlements).toHaveBeenCalledWith(expect.objectContaining({
         kind: 'rejected_before_effect', localId: 'continuation-original', reason: 'provider_rejected_before_acceptance',
         retryable: false, diagnostic: expect.objectContaining({ code: 'codex_continuation_unreachable', severity: 'error' }),
@@ -15276,8 +15312,13 @@ describe('runHostSessionRuntime', () => {
         reason: 'provider_rejected_before_acceptance',
         runtimeIssueV1: expect.objectContaining({ code: 'codex_continuation_unreachable', source: 'agent_session_error', status: 'failed' }),
       }]));
+      expect(refusalSawPendingSettlement).toEqual([true]);
       expect(custody.hasPendingProviderInput('continuation-original')).toBe(false);
       expect(harness.session.close).toHaveBeenCalledOnce();
+      if (flushFails) {
+        expect(fixture.requests.some(request => request.method === 'turn/start')).toBe(false);
+        return;
+      }
       const mutations = harness.session.enqueueSessionTurnMutation.mock.calls.map(([mutation]: readonly unknown[]) =>
         SessionTurnMutationV1Schema.parse(mutation));
       expect(mutations.filter(mutation => mutation.action === 'fail')).toEqual([expect.objectContaining({

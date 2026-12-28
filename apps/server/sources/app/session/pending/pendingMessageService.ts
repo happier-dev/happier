@@ -6,6 +6,7 @@ import { APPROVAL_RESULT_LOCAL_ID_PREFIX } from "@happier-dev/protocol/approvals
 import { restoreRestrictedSessionSignInInTx } from '@/app/auth/accountSignIns';
 import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAccess';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
+import { readSessionReplacementContinuationsInTx } from '@/app/session/metadata/sessionComputerBinding';
 import { readOwnSessionContentRootTargetInTx } from '@/app/session/create/readOwnSessionContentRootTargetInTx';
 import { hasProtectedSessionOwnerEnvelopeInTx } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { decodeStoredSessionMessage } from "@/storage/sessionMessageContent";
@@ -1428,10 +1429,34 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     return { ok: false, error: 'invalid-params', code: 'encryption_material_unavailable' } as const;
                 }
             }
-            if (requiresMachineTarget && session.runtimeMachineTarget != null && !committedTarget) {
+            const sessionEncryptionMode: "e2ee" | "plain" = session.encryptionMode === "plain" ? "plain" : "e2ee";
+            const messageRole = resolveSessionMessageRole({
+                content,
+                suppliedRole: readSuppliedMessageRole({ actorAccountId: actorUserId, ownerAccountId: session.accountId,
+                    withApiToken: directTokenInput, content, messageRole: params.messageRole, waitsToBeSent: true }),
+                telemetry: {
+                    sessionId,
+                    storageMode: sessionEncryptionMode,
+                    source: "pending-message",
+                },
+            }).messageRole;
+            if (directTokenInput && messageRole !== "user") return { ok: false, error: "invalid-params" } as const;
+            // The owner can hold input on this Session while its replacement starts. This receipt
+            // holds text at the Home and does not admit a Machine to deliver it.
+            const waitForReplacement = requiresMachineTarget && committedTarget === undefined
+                && retainedPlacement != null && 'machineId' in retainedPlacement
+                && (params.targetMachineId === undefined || params.targetMachineId === retainedPlacement.machineId)
+                && acknowledgesManagedActivation && admission.kind === 'account' && !session.active
+                && inputAdmissionReceipt.issuer === 'authenticatedAccount' && inputAdmissionReceipt.verifiedPresentUser === true
+                && messageRole === 'user' && !params.driveReach && !eventKind && !params.reply && !admissionMode
+                && params.resumeWhenAvailable === false
+                && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active' || requestedAction.kind === 'send_now')
+                && (await readSessionReplacementContinuationsInTx(tx, actorUserId, [{ ...session, id: sessionId }]))
+                    .get(sessionId)?.status === 'resume';
+            if (requiresMachineTarget && !waitForReplacement && session.runtimeMachineTarget != null && !committedTarget) {
                 return { ok: false, ...bindingUnavailable } as const;
             }
-            if (requiresMachineTarget && (admission.kind === "machine" || targetExecutionRunId !== null || params.targetMachineId !== undefined || committedTarget)) {
+            if (requiresMachineTarget && !waitForReplacement && (admission.kind === "machine" || targetExecutionRunId !== null || params.targetMachineId !== undefined || committedTarget)) {
                 if (admission.kind === "machine" && session.accountId !== actorUserId) {
                     return {
                         ok: false,
@@ -1667,18 +1692,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 }
             }
 
-            const sessionEncryptionMode: "e2ee" | "plain" = session.encryptionMode === "plain" ? "plain" : "e2ee";
-            const messageRole = resolveSessionMessageRole({
-                content,
-                suppliedRole: readSuppliedMessageRole({ actorAccountId: actorUserId, ownerAccountId: session.accountId,
-                    withApiToken: directTokenInput, content, messageRole: params.messageRole, waitsToBeSent: true }),
-                telemetry: {
-                    sessionId,
-                    storageMode: sessionEncryptionMode,
-                    source: "pending-message",
-                },
-            }).messageRole;
-            if (directTokenInput && messageRole !== "user") return { ok: false, error: "invalid-params" } as const;
             const resetStartWakeTarget = requestedAction.kind === 'reset_start'
                 ? await readCurrentPendingResetStartTargetInTx(tx, sessionId, { messageRole, authorAccountId: actorUserId, inputAdmissionReceipt }, actorUserId, requestedAction.reset)
                 : null;

@@ -14,6 +14,7 @@ export async function serveFailedStartupInputs(params: Readonly<{
     observe: (outcome: HostProviderInputOutcomeEvidence) => void;
     retireAfterInput: boolean;
     retryable: boolean;
+    reportBeforeWaiting?: () => Promise<void>;
     /** Whether messages stand behind one that only the person can send again. */
     readHasHeldMessages: () => Promise<boolean>;
 }>): Promise<FailedStartupInputs> {
@@ -23,13 +24,16 @@ export async function serveFailedStartupInputs(params: Readonly<{
         // Unknown Pending retains custody; the input owner decides emptiness.
         if (params.retireAfterInput) {
             const { input } = await params.consumer.readLiveWork();
+            if (input !== 'active') await params.reportBeforeWaiting?.();
             // Held messages keep nothing busy. End here, so that Send now starts the Agent anew.
             if (input === 'settled') return await params.readHasHeldMessages() ? 'held' : 'none';
             if (input === 'active' && (await params.consumer.drainPending({
                 reason: 'failed-startup', abortSignal: params.signal,
             })).stoppedReason === 'no_pending') return 'held';
         }
-        const batch = await params.consumer.waitForNextInput({ abortSignal: params.signal });
+        const batch = await params.consumer.waitForNextInput({ abortSignal: params.signal,
+            beforeWaitingForInput: params.reportBeforeWaiting,
+        });
         if (!batch) return 'none';
         if (batch.message.hostContextOnly) {
             params.consumer.deferContextOnlyInput(batch);

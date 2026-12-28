@@ -594,7 +594,7 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
   /** Actual host protocol selected while the admitted Agent opens its Session. */
   onToolNormalizationSource?: (source: ToolNormalizationSourceV3) => void;
-  deferNativeStartupFailureAttestation?: (report: () => Promise<void>) => void;
+  deferNativeStartupFailureAttestation?: (report: () => Promise<void>, afterPending?: true) => void;
   deferNativeForkOpenAttestation?: (commit: () => Promise<void>) => void;
   /** Verified invocation placement, never reconstructed from persisted Session metadata. */
   currentTerminalMetadata?: CurrentTerminalMetadata;
@@ -1810,9 +1810,9 @@ async function runHostedSessionRuntime(
     | HostSessionRuntimeHookRuntime
     | null = null;
   let constructionFailureCleanupPromise: Promise<void> | null = null;
-  let reportNativeStartupFailure: (() => Promise<void>) | undefined;
+  let nativeStartupFailure: { report: () => Promise<void>; afterPending?: true } | undefined;
   let startupInputRefusal: Readonly<{ code: string; severity: 'error' }> | null = null;
-  let serveRefusedStartupInputs: ((diagnostic: NonNullable<typeof startupInputRefusal>, retireAfterInput: boolean, retryable: boolean) => Promise<FailedStartupInputs>) | null = null;
+  let serveRefusedStartupInputs: ((diagnostic: NonNullable<typeof startupInputRefusal>, retireAfterInput: boolean, retryable: boolean, reportBeforeWaiting?: () => Promise<void>) => Promise<FailedStartupInputs>) | null = null;
   const cleanupFailedConstruction = (
     continuationUnreachable: boolean,
   ): Promise<void> => {
@@ -2933,10 +2933,10 @@ async function runHostedSessionRuntime(
     },
   });
   const startupInputConsumer = inputConsumer;
-  serveRefusedStartupInputs = (diagnostic, retireAfterInput, retryable) => serveFailedStartupInputs({
+  serveRefusedStartupInputs = (diagnostic, retireAfterInput, retryable, reportBeforeWaiting) => serveFailedStartupInputs({
     consumer: startupInputConsumer, signal: startupRegistrationLifetime.signal,
     diagnostic, observe: observeProviderInputOutcome,
-    retireAfterInput, retryable,
+    retireAfterInput, retryable, reportBeforeWaiting,
     readHasHeldMessages: async () => {
       const pending = await session.readPendingQueueStateForLiveWork();
       return pending.known && pending.pendingBlockedCount > 0 && pending.pendingCount > pending.pendingBlockedCount;
@@ -3652,7 +3652,7 @@ async function runHostedSessionRuntime(
     openStopSignal: agentOpenStop.signal,
     onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
     ...(hostOwnsSessionConstructionCleanup ? {
-      deferNativeStartupFailureAttestation: (report: () => Promise<void>) => { reportNativeStartupFailure = report; },
+      deferNativeStartupFailureAttestation: (report, afterPending) => { nativeStartupFailure = { report, afterPending }; },
     } : {}),
     directory: runtimeDirectory,
     metadata: runtimeMetadata,
@@ -5217,49 +5217,57 @@ async function runHostedSessionRuntime(
           });
           preparationFailurePublished = preparationPending;
         }
-        // A refusal wakes the daemon's exact-runner Stop owner. Put the failed
-        // turn in the Session's durable delivery path before sending it.
-        await reportNativeStartupFailure?.();
-        // A proven native-open refusal precedes input admission. Its startup
-        // operation and Pending outcome carry the failure; allocating a turn
-        // here can leave a phantom begin when exact-runner Stop retires us.
+        // A refusal wakes the daemon's exact-runner Stop owner. The input owner
+        // only holds the report back while it can settle already admitted input.
         const retireAfterInput = deferredFailureProjection.afterInput !== undefined;
         if (retireAfterInput && startupIssue) startupInputRefusal = { code: startupIssue.code, severity: 'error' };
-        if (startupInputRefusal && await terminalizeBeforeAgentAdmission()) return;
-        if (startupInputRefusal && serveRefusedStartupInputs && !runtimeStopRequested) {
-          const providerRefusal = ProviderErrorCodeV1Schema.safeParse(startupInputRefusal.code);
-          const retryable = retireAfterInput && !isAgentSessionContinuationUnreachableError(error)
-            && !isPersonMustActStartRefusal(startupInputRefusal.code)
-            && (!providerRefusal.success || createProviderErrorV1(providerRefusal.data).retryable);
-          const serving = serveRefusedStartupInputs(startupInputRefusal, retireAfterInput, retryable).then(async served => {
-            waitingInputsHeld = served === 'held';
-            if (served === 'refused') {
-              // Outcome normalization starts the canonical Pending settlement.
-              // Drain its existing writes before retiring this failed receiver.
-              await session.flush();
-            }
-            // With no admitted original, the refusal still needs its transcript
-            // projection before construction cleanup withdraws durable delivery.
-            await deferredFailureProjection.afterInput?.();
-          });
-          runtimeStopDelegate = async () => {
-            startupRegistrationLifetime.abort();
-            session.prepareForClose();
+        const settleBeforeReport = nativeStartupFailure?.afterPending === true && retireAfterInput;
+        let pendingReport = nativeStartupFailure?.report;
+        const reportRefusal = async () => {
+          const report = pendingReport;
+          pendingReport = undefined;
+          await report?.();
+        };
+        try {
+          if (!settleBeforeReport || runtimeStopRequested) await reportRefusal();
+          if (startupInputRefusal && await terminalizeBeforeAgentAdmission()) return;
+          if (startupInputRefusal && serveRefusedStartupInputs && !runtimeStopRequested) {
+            const providerRefusal = ProviderErrorCodeV1Schema.safeParse(startupInputRefusal.code);
+            const retryable = retireAfterInput && !nativeStartupFailure?.afterPending && !isAgentSessionContinuationUnreachableError(error)
+              && !isPersonMustActStartRefusal(startupInputRefusal.code)
+              && (!providerRefusal.success || createProviderErrorV1(providerRefusal.data).retryable);
+            const serving = serveRefusedStartupInputs(startupInputRefusal, retireAfterInput, retryable,
+              settleBeforeReport ? reportRefusal : undefined).then(async served => {
+              waitingInputsHeld = served === 'held';
+              if (served === 'refused') {
+                // Outcome normalization starts the canonical Pending settlement.
+                // Drain its existing writes before retiring this failed receiver.
+                await session.flush();
+              }
+              // With no admitted original, the refusal still needs its transcript
+              // projection before construction cleanup withdraws durable delivery.
+              await deferredFailureProjection.afterInput?.();
+            });
+            runtimeStopDelegate = async () => {
+              startupRegistrationLifetime.abort();
+              session.prepareForClose();
+              try { await serving; }
+              finally {
+                await session.endSessionAndClose();
+                await cleanupFailedConstruction(false);
+              }
+            };
+            dispatchRuntimeStop();
             try { await serving; }
             finally {
-              await session.endSessionAndClose();
-              await cleanupFailedConstruction(false);
+              await reportRefusal();
+              if (runtimeStopRequested) await runtimeStopDispatchPromise;
+              else await cleanupFailedConstruction(false);
             }
-          };
-          dispatchRuntimeStop();
-          try { await serving; }
-          finally {
-            if (runtimeStopRequested) await runtimeStopDispatchPromise;
-            else await cleanupFailedConstruction(false);
+            if (runtimeStopRequested) return;
           }
-          if (runtimeStopRequested) {
-            return;
-          }
+        } finally {
+          await reportRefusal();
         }
         await cleanupFailedConstruction(
           isAgentSessionContinuationUnreachableError(error),

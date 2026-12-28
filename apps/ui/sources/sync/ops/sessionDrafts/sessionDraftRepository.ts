@@ -26,7 +26,7 @@ import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions
 
 import { randomUUID as platformRandomUUID } from '@/platform/randomUUID';
 import { log } from '@/log';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { forgetSessionDraftPersistence, getSessionDraftPersistenceStorage, SessionDraftChangedInAnotherTabError } from './sessionDraftPersistenceStorage';
 import { isSessionDraftContextUnavailableError } from './sessionDraftCipherError';
@@ -2297,6 +2297,33 @@ export class SessionDraftRepository {
         return true;
     }
 
+    /** A Continue of a local echo waits for this device's original Send to settle. */
+    async waitForSubmittedComposerDraft(
+        lifetime: ServerAccountScopeLifetime,
+        sessionId: string,
+        localId: string,
+    ): Promise<void> {
+        const { scope } = lifetime;
+        const address = { kind: 'session' as const, sessionId };
+        const isSending = () => this.readReplica(scope, address)?.localSupplement.submittedComposers
+            ?.some(submitted => submitted.localId === localId && this.submittedByThisPage.has(submitted.text.mutationId));
+        if (!isSending()) return;
+        let unsubscribe = () => {};
+        let retirement: { dispose(): void } | undefined;
+        try {
+            await new Promise<void>((resolve, reject) => {
+                const retired = () => reject(new Error('Composer submission retired'));
+                retirement = lifetime.onRetire(retired);
+                const settle = () => { if (!isSending()) resolve(); };
+                unsubscribe = this.subscribeSessionDraft(scope, address, settle);
+                if (lifetime.isCurrent()) settle(); else retired();
+            });
+        } finally {
+            unsubscribe();
+            retirement?.dispose();
+        }
+    }
+
     /** Messages an earlier page sent and never settled; each is handed out once. */
     takeAbandonedSubmittedComposerDrafts(params: Readonly<{ scope: SessionDraftRepositoryScope; address: SessionDraftAddressV2 }>) {
         const abandoned = (this.readReplica(params.scope, params.address)?.localSupplement.submittedComposers ?? [])
@@ -3805,6 +3832,7 @@ export const readSessionDraftLaunchCapture = singleton.readSessionDraftLaunchCap
 export const readSessionDraftLaunchCurrentness = singleton.readSessionDraftLaunchCurrentness.bind(singleton);
 export const clearSessionDraftLaunchCurrentness = singleton.clearSessionDraftLaunchCurrentness.bind(singleton);
 export const holdSubmittedComposerDraft = singleton.holdSubmittedComposerDraft.bind(singleton);
+export const waitForSubmittedComposerDraft = singleton.waitForSubmittedComposerDraft.bind(singleton);
 export const takeAbandonedSubmittedComposerDrafts = singleton.takeAbandonedSubmittedComposerDrafts.bind(singleton);
 export const readSubmittedComposerDraft = singleton.readSubmittedComposerDraft.bind(singleton);
 export const restoreSubmittedComposerDraft = singleton.restoreSubmittedComposerDraft.bind(singleton);

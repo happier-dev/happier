@@ -4423,9 +4423,11 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                 logger.infoFile('[NativeAgentSession] Construction failure attestation unavailable', { sessionId });
                             }
                         };
-                        if (request.kind === 'create' && issue.code !== 'broker_unavailable'
+                        const lostConversation = request.kind === 'resume'
+                            && (issue.code === 'codex_continuation_unreachable' || issue.code === 'AGENT_RESUME_PROVIDER_STATE_MISSING');
+                        if ((lostConversation || (request.kind === 'create' && issue.code !== 'broker_unavailable'))
                             && hostRuntimeParams.deferNativeStartupFailureAttestation) {
-                            hostRuntimeParams.deferNativeStartupFailureAttestation(report);
+                            hostRuntimeParams.deferNativeStartupFailureAttestation(report, lostConversation ? true : undefined);
                         } else {
                             await report();
                         }

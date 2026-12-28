@@ -109,6 +109,7 @@ type WaitForNextInputOptions<Mode, Message> = SessionProviderInputConsumerOption
   abortSignal: AbortSignal;
   waitUntilInputCanBeTaken: (abortSignal: AbortSignal) => Promise<boolean>;
   canTakeInput: () => boolean;
+  beforeWaitingForInput?: () => Promise<void>;
   waitForAdmissionChange: (abortSignal: AbortSignal) => Promise<boolean>;
   takeReservedBatch: () => MessageBatch<Mode, Message> | null;
   takeDeferredContextOnlyBatch: () => MessageBatch<Mode, Message> | null;
@@ -692,7 +693,10 @@ export function createSessionProviderInputConsumer<Mode, Message>(
           ...waitOpts,
           abortSignal: waitOpts.abortSignal,
           canTakeInput,
-          waitUntilInputCanBeTaken: signal => waitUntil(canTakeInput, signal),
+          waitUntilInputCanBeTaken: signal => {
+            if (!waitOpts.beforeWaitingForInput || canTakeInput()) return waitUntil(canTakeInput, signal);
+            return waitOpts.beforeWaitingForInput().then(() => waitUntil(canTakeInput, signal));
+          },
           waitForAdmissionChange,
           takeReservedBatch: () => {
             const batch = reservedBatch;
@@ -974,6 +978,7 @@ async function waitForNextInput<Mode, Message>(
         continue;
       }
 
+      if (opts.beforeWaitingForInput) await opts.beforeWaitingForInput();
       let winner: WakeWinner | Readonly<{ kind: 'retry' }>;
       if (materializationRetryAfterMs === null) {
         winner = await armedWake;

@@ -1852,7 +1852,7 @@ function deferActionPort<T>(create: () => T): () => T {
     composerSubmission: opts?.sessionMessageComposerSubmission,
     authoredInApp: opts?.sessionMessageAuthoringInput !== undefined, readTarget: readAccountSessionControlTarget,
     assertExpectedAccount: assertExpectedActionAccount,
-    startStoppedSession: (account, stopped, context) => startStoppedSession(account, stopped, context),
+    startStoppedSession: (account, stopped, context, heldLocalId) => startStoppedSession(account, stopped, context, heldLocalId),
     onReplyAwaited: opts?.onSessionReplyAwaited });
 
   const readAccountAcpCatalog: NonNullable<ActionExecutorDeps['readAccountAcpCatalog']> = async ({ signal }) => {
@@ -1937,16 +1937,17 @@ function deferActionPort<T>(create: () => T): () => T {
     return resumed;
   };
   /** Starts a Session for work only a running one takes. Nothing comes back once it answers; the computer keeps one that runs. */
-  const startSession: Parameters<typeof createSessionMessageDelivery>[0]['startStoppedSession'] = async (account, { session, target }, context) => {
+  const startSession: Parameters<typeof createSessionMessageDelivery>[0]['startStoppedSession'] = async (account, { session, target }, context, heldLocalId) => {
     const resumed = target && await resumeAccountSession({ account, session, machineTarget: target,
-      signal: context.signal, context, waitForReady: true });
+      signal: context.signal, context, waitForReady: true,
+      ...(heldLocalId ? { actionRequestId: heldLocalId, heldOriginal: {} } : {}) });
     if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     return resumed.type === 'error' ? { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage,
       ...(resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}),
       ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) } : null;
   };
-  const startStoppedSession: typeof startSession = async (account, stopped, context) =>
-    stopped.session.active === false ? await startSession(account, stopped, context) : null;
+  const startStoppedSession: typeof startSession = async (account, stopped, context, heldLocalId) =>
+    stopped.session.active === false ? await startSession(account, stopped, context, heldLocalId) : null;
   /** Null when this Session or its computers need no recap: then the computers exchange the Agent's own conversation. With `copy` the Session stays and a new one starts. */
   const moveOwnSessionByRecap = async (account: LazyActionAccountContext, input: Readonly<{
     sessionId: string; targetMachineId: string; targetPath?: string; workspaceAction?: HandoffWorkspaceActionV1; requestId: string; signal?: AbortSignal;

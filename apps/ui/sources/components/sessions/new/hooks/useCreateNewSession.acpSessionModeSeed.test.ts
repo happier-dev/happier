@@ -195,6 +195,7 @@ async function createHarness() {
       if (path === '/v2/sessions/old/pending') return Response.json({ pendingVersion: 3, pending: sourceQueue.map((localId, position) => ({
         localId, position, status: 'queued', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
         createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null })) });
+      if (path.startsWith('/v2/sessions/old/messages/by-local-id/')) return Response.json({ error: 'not-found' }, { status: 404 });
       const withdrawal = /^\/v2\/sessions\/(.+)\/withdraw$/.exec(path);
       if (withdrawal) {
         return Response.json({ ok: true, outcome: withdrawals.shift()!(withdrawal[1]) });
@@ -1506,20 +1507,31 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     { name: 'answer for the first one lost, the Home no longer has it', outcomes: ['delivery_unknown', 'removed'], withdrawn: ['one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
     { name: 'first one just being handed over', queued: ['one', 'two'], outcomes: ['delivery_unknown', 'removed'], withdrawn: ['one'], starts: 0, left: ['two'], text: 'two\n\nmine' },
     { name: 'second one already with the Agent', outcomes: ['removed', 'already_delivered'], withdrawn: ['one', 'two'], starts: 0, left: ['one'], text: 'one\n\nmine' },
-  ] satisfies readonly { name: string; repeated?: boolean; queued?: string[]; outcomes: string[]; withdrawn: string[]; starts: number; left: string[]; text: string }[],
-  )('takes the waiting messages out of the continued Session before it starts anything ($name)', async ({ name, repeated = false, queued = [], outcomes, withdrawn, starts, left, text }) => {
+    { name: 'only this App still shows the first one awaiting confirmation', localEcho: true, outcomes: ['delivery_unknown', 'removed'], withdrawn: ['local-one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
+    { name: 'the first device Send is still settling', localEcho: true, sending: true, outcomes: ['delivery_unknown', 'removed'], withdrawn: ['local-one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
+  ] satisfies readonly { name: string; repeated?: boolean; localEcho?: boolean; sending?: boolean; queued?: string[]; outcomes: string[]; withdrawn: string[]; starts: number; left: string[]; text: string }[],
+  )('takes the waiting messages out of the continued Session before it starts anything ($name)', async ({ name, repeated = false, localEcho = false, sending = false, queued = [], outcomes, withdrawn, starts, left, text }) => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ storageState: { sessions: { sess_new: { id: 'sess_new' } } } });
     const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
     const scope = { serverId: 'server-a', accountId: 'account-a' };
     const draftId = `continued-${name}`;
+    const firstWaitingId = localEcho ? 'local-one' : 'one';
     const firstWaitingText = repeated ? waitingFileToken : 'one';
     const input = repeated ? text : 'one\n\ntwo\n\nmine';
     sourceQueue.splice(0, Infinity, ...queued);
+    if (localEcho) {
+      const [{ storage }, { createPendingMessageFixture }] = await Promise.all([
+        import('@/sync/domains/state/storage'), import('@/dev/testkit/fixtures/transcriptFixtures'),
+      ]);
+      storage.getState().upsertPendingMessage('old', createPendingMessageFixture({
+        id: firstWaitingId, localId: firstWaitingId, source: 'local_outbound', deliveryStatus: 'queued', sendState: 'unconfirmed',
+      }));
+    }
     writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
       input, selectedMachineId: 'm1', selectedPath: '/tmp', entryIntent: 'session', selectedProfileId: null,
       selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
       continuedSession: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'old', forkPoint: { type: 'latest' }, continuation: true },
-        waiting: { someStay: false, messages: [{ localId: 'one', text: firstWaitingText }, { localId: 'two', text: 'two' }] } },
+        waiting: { someStay: false, messages: [{ localId: firstWaitingId, text: firstWaitingText }, { localId: 'two', text: 'two' }] } },
     } });
     const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
     const owner = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } });
@@ -1539,10 +1551,29 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
       draftScope: scope, draftId, promptStore: createNewSessionPromptStore(input),
     }) as never));
-    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    if (sending) {
+      const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
+      const original = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId: 'old' } });
+      original.replaceDocument({ text: firstWaitingText, structuredInputMentions: [], composerAttachments: [] });
+      const currentness = original.captureCurrentness();
+      expect(original.holdSubmitted(currentness, firstWaitingId)).toBe(true);
+      let start: Promise<unknown> | undefined;
+      await act(async () => { start = hook.getCurrent().handleCreateSession(); });
+      expect(order).toEqual([]);
+      await act(async () => { original.clearAccepted(currentness); await start; });
+    } else {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    }
     expect(order).toEqual([...withdrawn.map(id => `old/pending/${id}`), ...Array(starts).fill('start')]);
+    if (starts) {
+      expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0]).toMatchObject({ initialInput: { text } });
+    }
     const kept = readNewSessionDraftFromRepository({ scope, draftId });
     expect(kept?.input).toBe(text);
+    if (localEcho) {
+      const { storage } = await import('@/sync/domains/state/storage');
+      expect(storage.getState().sessionPending.old?.messages).not.toContainEqual(expect.objectContaining({ localId: firstWaitingId }));
+    }
     expect(owner.read().document.structuredInputMentions).toEqual(mentions);
     if (repeated) {
       const { t } = await import('@/text');
@@ -1550,13 +1581,14 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }
     // What left the old Session is noted, so Send again doesn't ask for it twice.
     expect(kept?.continuedSession?.waiting?.messages.map(message => [message.localId, message.takenOut === true]))
-      .toEqual(starts ? [['one', true], ['two', true]] : left.map(id => [id, withdrawn.length === 2]));
+      .toEqual(starts ? [[firstWaitingId, true], ['two', true]] : left.map(id => [id, withdrawn.length === 2]));
     expect(modalAlertSpy).toHaveBeenCalledTimes(starts ? 0 : 1);
     order.length = 0;
     withdrawals.length = 0;
-    withdrawals.push(path => { order.push(path); return 'removed'; });
+    const stillWaiting = withdrawn.length === 1 ? ['two'] : [];
+    withdrawals.push(...stillWaiting.map(() => (path: string) => { order.push(path); return 'removed'; }));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
-    expect(order).toEqual([...(withdrawn.length === 1 ? ['old/pending/two'] : []), 'start']);
+    expect(order).toEqual([...stillWaiting.map(id => `old/pending/${id}`), 'start']);
     await hook.unmount();
   });
 

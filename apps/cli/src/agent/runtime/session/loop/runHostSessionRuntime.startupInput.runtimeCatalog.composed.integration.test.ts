@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
@@ -25,7 +26,9 @@ it.each([
     { attached: true, blank: true },
     // The person has to change something first, so the message is refused for that reason.
     { attached: true, blank: false, code: 'agent_tool_list_unsupported' },
-])('preserves custody after native-open failure (attached=$attached, blank=$blank, code=$code)', async ({ attached, blank, code = 'agent_startup_rpc_rejected' }) => {
+    { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'first-send' },
+    { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'already-pending' },
+])('preserves custody after native-open failure (attached=$attached, blank=$blank, code=$code, openCode=$openCode)', async ({ attached, blank, code = 'agent_startup_rpc_rejected', openCode }) => {
     const text = 'Retain the original first request\nincluding SECOND LINE';
     const fixture = await home.createSession(text, { enqueueImmediately: false, metadata: {
         mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] },
@@ -44,10 +47,45 @@ it.each([
         code, severity: 'error', message: 'The native Agent could not start',
     } });
     const agentId = 'acme-startup-original';
+    const providerSessionId = 'missing-opencode-session';
+    const providerRequests: string[] = [];
+    const pendingAtRefusal: Awaited<ReturnType<typeof fixture.readPending>> = [];
+    if (openCode === 'already-pending') await fixture.enqueueFirstInput();
     const plan = await createNativeAgentRuntimeSessionPlan({
         ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
-        sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path }),
-        runtime: { sessions: { open: async () => { openEntered.resolve(); await rejectOpen.promise; throw failure; } } },
+        sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path,
+            ...(openCode ? { resume: providerSessionId } : {}) }),
+        ...(openCode ? { attestSessionOpen: async ({ phase }) => {
+            if (phase === 'refused') pendingAtRefusal.push(...await fixture.readPending());
+        } } : {}),
+        runtime: { sessions: { open: async (request, context) => {
+            if (!openCode) {
+                openEntered.resolve();
+                await rejectOpen.promise;
+                throw failure;
+            }
+            const [{ createOpenCodeServerRuntimeAssembly }, { createContextFixture }] = await Promise.all([
+                import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly'),
+                import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit'),
+            ]);
+            const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49213',
+                managedServerRequest: async input => {
+                    const path = input.pathAndQuery.split('?')[0];
+                    providerRequests.push(path);
+                    if (path === `/session/${providerSessionId}`) {
+                        openEntered.resolve();
+                        await rejectOpen.promise;
+                        return { ok: false, status: 404, statusText: 'Not Found', headers: { 'content-type': 'application/json' },
+                            body: new Response(JSON.stringify({ name: 'NotFoundError',
+                                data: { message: `Session not found: ${providerSessionId}` } })).body };
+                    }
+                    return { ok: true, status: 200, headers: { 'content-type': 'application/json' },
+                        body: new Response(JSON.stringify(path === '/agent' ? [{ name: 'build', mode: 'primary' }] : {})).body };
+                } });
+            return (await createOpenCodeServerRuntimeAssembly({ ctx, directory: request.cwd, happierSessionId: request.sessionId,
+                request, endpoint: { mode: 'managed-spawn' }, modes: context.session.services.modes,
+                models: context.session.services.models })).runtime;
+        } } },
     });
     const api = await ApiClient.create(credentials);
     let stop: (() => Promise<void>) | undefined;
@@ -73,8 +111,21 @@ it.each([
         await Promise.race([openEntered.promise, outcome.then(error => { throw error ?? new Error('Host ended before native open'); })]);
         // A failed runner serves input already in Home custody. An empty queue
         // lets it retire, so enqueue before releasing the native open boundary.
-        if (!blank) await fixture.enqueueFirstInput();
+        if (!blank && openCode !== 'already-pending') await fixture.enqueueFirstInput();
         rejectOpen.resolve();
+        if (openCode) {
+            expect(await outcome).toMatchObject({ code });
+            expect(pendingAtRefusal).toMatchObject([{ localId: fixture.localId, deliveryState: 'blocked',
+                deliveryBlockedReason: 'provider_rejected_before_acceptance' }]);
+            expect(providerRequests.filter(path => path.startsWith(`/session/${providerSessionId}`))).toEqual([`/session/${providerSessionId}`]);
+            expect(await fixture.withdrawFirstInput(SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1)).toMatchObject({ ok: true, outcome: 'removed' });
+            expect(await fixture.readPending()).toEqual([]);
+            expect(await fixture.readTranscript()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ localId: fixture.localId,
+                    deliveryResolution: { notDelivered: { reason: SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } } }),
+            ]));
+            return;
+        }
         expect(await outcome).toMatchObject({ diagnostic: { code, severity: 'error' } });
         if (blank) {
             const transcript = await fixture.readTranscript();
