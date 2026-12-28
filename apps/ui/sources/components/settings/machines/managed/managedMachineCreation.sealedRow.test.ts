@@ -60,8 +60,8 @@ const setup = { scripts: [{ body: 'echo elected-setup' }] };
 type ForegroundContent = Omit<ManagedMachinePresetContentV1, 'v' | 'name' | 'funding'>;
 
 /** A Start on the Home's computer from this Account's saved Preset. `row` is what the Home answers after the rental. */
-async function startForeground(name: string, row: Readonly<{ content?: ForegroundContent; presetId?: string; byAccount?: false; sameContent?: false }> = {},
-    machineChange: Readonly<Record<string, unknown>> = {}) {
+async function startForeground(name: string, row: Readonly<{ content?: ForegroundContent; presetId?: string; byAccount?: false; sameContent?: false; made?: true }> = {},
+    machineChange: Readonly<Record<string, unknown>> = {}, setupRecovery?: 'retry') {
     const homeId = `srv_sealed_foreground_${name}`;
     const accountId = 'foreground-owner';
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
@@ -79,7 +79,10 @@ async function startForeground(name: string, row: Readonly<{ content?: Foregroun
     const presetId = row.presetId ?? selection.id;
     const returned = await seal(presetId, row.content ?? { setup }, row.byAccount !== false);
     const picked = row.sameContent === false ? await seal(selection.id, { setup }, true) : returned;
-    const presetContent = projectManagedMachinePresetForRecipientV1({ content: returned.content, recipients: returned.recipients,
+    const rowContent = row.made ? replaceManagedMachinePresetLaunchNameV1({ presetId, mode: 'e2ee', content: returned.content,
+        dataKey: new Uint8Array(32).fill(8), launchName: launch.name, randomBytes: length => new Uint8Array(length).fill(11),
+        nativeResult: { kind: 'bound', resource: { contributionRef: launch.provider, schemaVersion: 1, value: { nativeId: 'made' } } } }) : returned.content;
+    const presetContent = projectManagedMachinePresetForRecipientV1({ content: rowContent, recipients: returned.recipients,
         recipientAccountId: accountId });
     let machine: Record<string, unknown> & { id: string; enrolledMachineId: string } = { id: 'foreground-managed', homeId, custodianAccountId: accountId,
         preset: { id: presetId, revision: 3, setupRevision: 0, contentEncryptionMode: 'e2ee' }, allocation: 'bound', creationState: 'active',
@@ -99,7 +102,7 @@ async function startForeground(name: string, row: Readonly<{ content?: Foregroun
         presetContentOverride: { content: picked.content },
         presetOrigin: { homeId, id: selection.id, revision: 3, homeCreates: true, homeFunding: funding } });
     const result = runManagedMachineCreation({ draft, acquisition: { requestId: 'foreground-start', selection, managedId: machine.id },
-        scope: { serverId, accountId }, signal: cancel.signal, isCurrent: () => true,
+        ...(setupRecovery ? { setupRecovery } : {}), scope: { serverId, accountId }, signal: cancel.signal, isCurrent: () => true,
         reviewDelete: async () => { throw new Error('Unexpected delete question'); }, onAcquisitionChange: () => {},
         onProgress: value => progress.push(value), onApprovalPending: () => { throw new Error('Unexpected approval'); } });
     const goesOnline = (id: string) => storage.getState().applyMachines(
@@ -138,7 +141,12 @@ it.each([
     { name: 'no-setup', what: 'no Setup', row: { content: {}, sameContent: false }, refusal: changed },
     { name: 'finished', what: 'a finished creation with other content', row: { content: { setup: secretSetup }, sameContent: false },
         machine: { homeCreation: {} }, refusal: changed },
-] as const)('refuses a computer that comes back with $what, sends nothing and removes it', async ({ name, row, refusal, ...rest }) => {
+    { name: 'named-controller', what: 'changed Project files and a controller nobody chose', row: { content: { setup, projectFiles: { kind: 'git_clone',
+        gitAccount: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'maya' } } }, sameContent: false },
+        machine: { controller, homeCreation: {} }, refusal: changed,
+        // Its Delete goes through the computer the Home named, so nothing here may claim that it is gone.
+        removable: false },
+] as const)('refuses a computer that comes back with $what and sends nothing', async ({ name, row, refusal, ...rest }) => {
     const { result, cancel, progress, machine, goesOnline } = await startForeground(name, row as Parameters<typeof startForeground>[1],
         'machine' in rest ? rest.machine : {});
     try {
@@ -150,7 +158,20 @@ it.each([
         expect(settled).not.toHaveProperty('projectFiles');
         expect(progress.at(-1)).toMatchObject(refusal);
         expect(homes.requestsFor('/v1/machines/managed/controller/admit-control').map(request => request.input))
-            .toMatchObject([{ action: 'machines.managed.delete', input: { managedId: machine.id } }]);
+            .toMatchObject('removable' in rest ? [] : [{ action: 'machines.managed.delete', input: { managedId: machine.id } }]);
+        if ('removable' in rest) expect(progress.at(-1)).not.toHaveProperty('removed');
         expect(homes.requests.filter(request => request.path.startsWith('/v1/account/saved-secrets'))).toEqual([]);
+    } finally { cancel.abort(); await result.catch(() => {}); }
+});
+
+it('never runs a failed Setup again when it is not the one this person picked', async () => {
+    const { result, cancel, progress, machine } = await startForeground('retried-setup', { content: { launch, setup: secretSetup }, sameContent: false, made: true },
+        { homeCreation: {}, machineSetup: { state: 'failed', errorCode: 'setup_failed' } }, 'retry');
+    try {
+        await expect(result).resolves.toMatchObject(changed);
+        expect(progress.at(-1)).toMatchObject(changed);
+        expect(homes.requests.filter(request => request.path.includes('setup') || request.path.startsWith('/v1/account/saved-secrets'))).toEqual([]);
+        expect(homes.requestsFor('/v1/machines/managed/controller/admit-control')).toEqual([]);
+        expect(machine.enrolledMachineId).toBe('guest-retried-setup');
     } finally { cancel.abort(); await result.catch(() => {}); }
 });

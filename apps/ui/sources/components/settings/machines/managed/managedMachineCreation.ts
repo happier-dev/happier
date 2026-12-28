@@ -756,6 +756,9 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         return fail(machine.startRefusal ?? operationError?.errorCode ?? homeCreationFailure(machine, input.scope.serverId) ?? 'enrollment_retired');
     }
     const foregroundFunded = deferredAuthorPreset && input.draft.presetOrigin.homeFunding && !controller;
+    // Decided by what this person picked alone: such a rental has no controller, and one the Home names never ends the check.
+    const readPickedContentRefusal = (row: ManagedMachineReadSnapshotV1) => deferredAuthorPreset && input.draft.presetOrigin.homeFunding
+        ? readForegroundCreationRefusal(row, input.draft.presetContentOverride.content) : null;
     const handsBackWhenReady = (row: ManagedMachineReadSnapshotV1) => Boolean(foregroundFunded
         && row.homeCreation?.pending && !row.homeCreation.errorCode && row.custodianAccountId === input.scope.accountId
         && row.preset?.contentEncryptionMode === 'e2ee');
@@ -881,6 +884,8 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         let actionInput: unknown = { homeId: machine.homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision };
         if (input.setupRecovery === 'retry') {
             if (!machine.preset || !machine.machineSetup) return fail('setup_recovery_unavailable');
+            const changed = readPickedContentRefusal(machine);
+            if (changed) return fail(changed.errorCode, undefined, undefined, changed);
             const prepared = await prepareMachineSetupPresetApplyInput({ executeAction: execute, context,
                 homeId: machine.homeId, machineId: enrolledMachineId,
                 preset: { ...machine.preset, setup: 'setup' in machine.machineSetup ? machine.machineSetup.setup : undefined }, isCurrent: current });
@@ -955,8 +960,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         const { source } = ManagedMachineBirthResultV1Schema.parse(outcome.result);
         if (source?.kind === 'session') childSessionId = source.sessionId;
     }
-    const refused = foregroundFunded && !childSessionId && deferredAuthorPreset
-        ? readForegroundCreationRefusal(machine, input.draft.presetContentOverride.content) : null;
+    const refused = childSessionId ? null : readPickedContentRefusal(machine);
     if (refused) {
         // Nothing of this person was sent there yet, so it goes without a question, unless something names it already.
         const removal = await continueManagedMachineCreation({ ...input, acquisition, agentStart: undefined, retryInstallation: undefined,
