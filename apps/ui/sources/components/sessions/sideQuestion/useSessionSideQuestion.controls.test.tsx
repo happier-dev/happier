@@ -90,19 +90,19 @@ describe('useSessionSideQuestion controls', () => {
     const { target, hook, current } = await mount(execute);
     try {
       await settle(() => openSessionSideQuestion(target, FIRST));
-      expect(current()?.status).toMatchObject({ phase: 'running', dismissStops: true });
+      expect(current()).toMatchObject({ kind: 'run', status: { phase: 'running', dismissStops: true } });
 
       await settle(() => refuseRead(new WorkflowActionError({
         rawCode: 'execution_run_not_allowed',
         message: 'This Run is no longer shared with you.',
       })));
 
-      expect(current()?.status).toMatchObject({
+      expect(current()).toMatchObject({ kind: 'run', status: {
         phase: 'failed',
         mark: 'warning',
         dismissStops: false,
-        failure: { code: 'execution_run_not_allowed', message: 'This Run is no longer shared with you.' },
-      });
+        readFailure: { code: 'execution_run_not_allowed', message: 'This Run is no longer shared with you.' },
+      } });
       await settle(() => current()?.dismiss());
       expect(execute).not.toHaveBeenCalled();
     } finally {
@@ -154,6 +154,7 @@ describe('useSessionSideQuestion controls', () => {
   });
 
   it('keeps the chip and opens the surface on the typed cause when Stop and dismiss is refused', async () => {
+    vi.spyOn(workflowActions, 'callWorkflowAction').mockImplementation(() => new Promise<never>(() => {}));
     const execute = vi.fn(async () => REFUSED);
     const { target, hook, current } = await mount(execute);
     try {
