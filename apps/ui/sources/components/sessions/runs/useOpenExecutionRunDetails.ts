@@ -21,7 +21,7 @@ export function useOpenExecutionRunDetails() {
                 serverId: target.serverId,
                 hydrateMessages: false,
             });
-            if (session.kind !== 'missing') {
+            if (session.kind !== 'missing' || session.cause !== 'not_found') {
                 const href = buildSessionExecutionRunRouteHref({ ...target, sessionId: target.sessionId });
                 if (href) router.push(href as Href);
                 return;
