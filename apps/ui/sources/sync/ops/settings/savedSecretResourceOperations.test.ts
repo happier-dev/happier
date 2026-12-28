@@ -94,6 +94,7 @@ import { readSavedSecretTransferSourceV1 } from '@happier-dev/protocol/account/s
 import { observeSavedSecretCatalog, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { applySavedSecretCatalogPage, getSavedSecretCatalogSnapshot, resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getMcpServerCatalogSnapshot } from '@/sync/store/settings/mcpServerCatalogSnapshot';
+import { readMcpServerCatalog, writeMcpServerCatalog } from '@/sync/api/account/apiMcpServerCatalog';
 import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { REMOTE_HOST_ROWS_ROUTE_V1, RemoteHostCatalogRecordV1Schema, RemoteHostCatalogRowMutationV1Schema,
     openRemoteHostCatalogContentV1, sealRemoteHostCatalogContentV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
@@ -104,7 +105,7 @@ import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { resetSavedSecretCatalogEngineForTests } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { resetSavedSecretCatalogSnapshotsForTests } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { McpServerCatalogV1Schema, sealMcpServerCatalogContentV1, McpServerCatalogRowMutationV1Schema,
-    remapMcpServerCatalogSavedSecretReferencesV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
+    remapMcpServerCatalogSavedSecretReferencesV1, MCP_SERVER_CATALOG_ROWS_ROUTE_V1, listMcpServerCatalogSavedSecretRefsV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import type { SavedSecretCatalogRevisionsV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -124,7 +125,11 @@ import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogRecordV1Schem
     NotificationChannelCatalogMutationV1Schema, openNotificationChannelCatalogContentV1,
     sealNotificationChannelCatalogContentV1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { openAccountSettingsStoredContent } from '@/sync/domains/settings/accountSettingsNormalization';
-import { scopedPluginAccountSecretSettingsAdapter, eraseCurrentAccountPluginSecretBindings, resolveScopedPluginSettingsServerIdentity } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
+import { scopedPluginAccountSecretSettingsAdapter, eraseCurrentAccountPluginSecretBindings, executePluginSettingsAdministrationStorageAction, resolveScopedPluginSettingsServerIdentity } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
+import { projectAccountDeclaredPluginSettingsGroups } from '@/sync/domains/plugins/settings/accountDeclaredPluginSettings';
+import { executeAccountPluginDataEraseAction } from '@/sync/domains/plugins/settings/accountPluginDataEraseAction';
+import { PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1, PluginAccountDataEraseActionInputV1Schema } from '@happier-dev/protocol/plugins/data/accountEraseV1';
+import { PluginSettingsContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
 import { resolveAccountSettingsPluginSecretBinding } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { QualifiedConnectedAccountCredentialMutationV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -204,6 +209,48 @@ async function createRotatedAccountFixture(accountId: string) {
     };
 }
 
+async function openPluginSecretPlainHome(accountId: string, guardRevision: number) {
+    const { createLightSqliteHarness } = await import('../../../../../server/sources/testkit/lightSqliteHarness');
+    const { db } = await import('../../../../../server/sources/storage/db');
+    const { inTx } = await import('../../../../../server/sources/storage/inTx');
+    const { createSavedSecretResourceInTx, deleteSavedSecretResourceInTx } =
+        await import('../../../../../server/sources/app/account/savedSecrets/savedSecretResourceService');
+    const { mutateMcpServerCatalogRowInTx, readMcpServerCatalogRowInTx } =
+        await import('../../../../../server/sources/app/account/mcp/serverRows');
+    const { PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY } = await import('../../../../../server/sources/app/kv/accountScopedKv');
+    const harness = await createLightSqliteHarness({ tempDirPrefix: 'plugin-mcp-secret-', initAuth: false, initEncrypt: true });
+    const setSettings = (settingsVersion: number, raw: Record<string, unknown>) => db.account.update({
+        where: { id: accountId }, data: { settingsVersion, settings: JSON.stringify({ t: 'plain', v: raw }) },
+    });
+    try {
+        await db.account.create({ data: { id: accountId, encryptionMode: 'plain' } });
+        await db.userKVStore.create({ data: { accountId, key: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, version: guardRevision, value: null } });
+        return {
+            close: () => harness.close(),
+            async create(input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>) {
+                const result = await inTx(tx => createSavedSecretResourceInTx(tx, { ...input, accountId }));
+                expect(result).toEqual({ ok: true, value: { resourceId: input.resourceId, revision: 1 } });
+            },
+            async writeMcp(mutation: ReturnType<typeof McpServerCatalogRowMutationV1Schema.parse>, version: number, raw: Record<string, unknown>) {
+                await setSettings(version, raw);
+                expect(await inTx(tx => mutateMcpServerCatalogRowInTx(tx, { accountId, mutation }))).toMatchObject({ status: 'updated' });
+                return inTx(tx => readMcpServerCatalogRowInTx(tx, { accountId }));
+            },
+            async remove(input: ReturnType<typeof SharedSavedSecretDeleteInputV1Schema.parse>, version: number, raw: Record<string, unknown>) {
+                await setSettings(version, raw);
+                return inTx(tx => deleteSavedSecretResourceInTx(tx, { ...input, accountId }));
+            },
+            async readReferenceGuard() {
+                const guard = await db.userKVStore.findFirstOrThrow({ where: { accountId, key: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY } });
+                return guard.version;
+            },
+        };
+    } catch (error) {
+        await harness.close();
+        throw error;
+    }
+}
+
 async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?: Awaited<ReturnType<typeof createRotatedAccountFixture>>; ask?: boolean; askAgentUpdate?: boolean; teams?: boolean; home?: string;
     raw?: Record<string, unknown>; captureSourceTrace?: boolean; historySnapshot?: Record<string, unknown>; encryptedVaultMachine?: boolean; callerSessionId?: string } = {}) {
     // Each fixture replaces its HTTP database with version 7. Do not rewind
@@ -268,7 +315,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
     let historyContent = options.historySnapshot ? AccountSettingsV2HistoryDetailResponseSchema.parse({ version: 4,
         createdAt: '2026-01-01T00:00:00.000Z', content: { t: 'plain', v: options.historySnapshot } }).content : null;
     const mutationPaths = new Set<string>([...Object.values(SHARED_SAVED_SECRET_ACTION_PATHS_V1),
-        '/v1/account/saved-secrets/resources/envelopes/repair', PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH]);
+        '/v1/account/saved-secrets/resources/envelopes/repair', PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1]);
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'teams', options.teams ?? true)).toBe(true);
     expect(tryWriteServerEnabledBitInPlace(features, 'teams.credentialResources', true)).toBe(true);
@@ -2097,6 +2144,134 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(resolveAccountSettingsPluginSecretBinding(account.raw, { pluginId: input.pluginId, localId: input.fieldId })).toBeNull();
         expect([...account.resources.keys()].sort()).toEqual([...sharedByOwner].sort());
     });
+    it.each(['plain', 'e2ee'] as const)('keeps an MCP credential when its plugin binding changes: %s', async mode => {
+        const account = await openAccount(mode);
+        const accountId = account.scope.accountId;
+        const home = mode === 'plain' ? await openPluginSecretPlainHome(accountId, account.referenceGuardRevision) : null;
+        try {
+            const deleteOutcomes: { id: string; error: string | null }[] = [];
+            account.setEffect(async (path, body) => {
+                if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']) {
+                    const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+                    if (home) await home.create(input);
+                    const envelope = input.keyEnvelopes?.[0];
+                    const key = envelope ? await getSyncSingleton().encryption!.decryptEncryptionKey(envelope.encryptedDataKey,
+                        { ...account.scope, dataKeyPurpose: 'saved-secret', workClass: 'interactive' }) : undefined;
+                    account.materialRow(input.resourceId, mode, input.storedContent, 1, key ?? undefined);
+                    return Response.json({ resourceId: input.resourceId, revision: 1 });
+                }
+                if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) {
+                    const input = McpServerCatalogRowMutationV1Schema.parse(body);
+                    const revision = input.expectedRevision === 'absent' ? 0 : input.expectedRevision + 1;
+                    const row = home ? await home.writeMcp(input, account.settingsVersion, account.raw)
+                        : { status: 'present', content: input.content, revision };
+                    account.catalogRows.set(path, row);
+                    return Response.json({ status: 'updated', revision, cursor: revision + 1 });
+                }
+                if (path === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.delete']) {
+                    const input = SharedSavedSecretDeleteInputV1Schema.parse(body);
+                    if (!home) {
+                        account.resources.delete(input.resourceId);
+                        return Response.json({ resourceId: input.resourceId });
+                    }
+                    const result = await home.remove(input, account.settingsVersion, account.raw);
+                    deleteOutcomes.push({ id: input.resourceId, error: result.ok ? null : result.error });
+                    if (!result.ok) {
+                        return Response.json({ error: result.error }, { status: 409 });
+                    }
+                    account.referenceGuardRevision = await home.readReferenceGuard();
+                    account.resources.delete(input.resourceId);
+                    return Response.json(result.value);
+                }
+                if (path === PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1) {
+                    expect(PluginAccountDataEraseActionInputV1Schema.parse(body)).toEqual({ pluginId: 'acme.settings' });
+                    return Response.json({ status: 'erased', changed: false });
+                }
+                throw new Error(`Unexpected fixture write: ${path}`);
+            });
+
+            const target = { kind: 'account' as const, serverIdentityId: resolveScopedPluginSettingsServerIdentity(account.scope.serverId)! };
+            const input = { pluginId: 'acme.settings', scope: { kind: 'account' as const }, target,
+                fields: [{ key: 'token', redacted: true }], fieldId: 'token' };
+            const groups = projectAccountDeclaredPluginSettingsGroups({ pluginId: input.pluginId, declaration: { id: input.pluginId,
+                contributes: { settings: [PluginSettingsContributionV2Schema.parse({ id: 'preferences', title: 'Preferences',
+                    scope: 'account', target: { kind: 'plugin' }, fields: [{ id: input.fieldId, title: 'Token',
+                        schema: { type: 'string' }, secret: { custody: 'account' } }] })] } } });
+            const binding = () => resolveAccountSettingsPluginSecretBinding(account.raw, { pluginId: input.pluginId, localId: input.fieldId });
+            const set = async (value: string) => {
+                const result = await scopedPluginAccountSecretSettingsAdapter.write({ ...input, mutation: { kind: 'set', value },
+                    expectedRevision: { kind: 'account-secret', value: account.settingsVersion } });
+                expect(result).toMatchObject({ status: 'ready' });
+            };
+            const changeSelection = async (actionId: 'plugins.settings.secret.delete' | 'plugins.settings.secret.bind', savedSecretId?: string) => {
+                const result = await executePluginSettingsAdministrationStorageAction({ actionId,
+                    input: { pluginId: input.pluginId, scope: input.scope, target: input.scope, localId: input.fieldId,
+                        ...(savedSecretId ? { savedSecretId } : {}) },
+                    target, groups, context: { surface: 'ui' }, assertCurrent() {} });
+                expect(result).toMatchObject({ ok: true });
+            };
+            const choice = await createSavedSecretResource({ scope: account.scope, name: 'Chosen credential', kind: 'token',
+                value: 'another-value', accountGrants: [], teamGrants: [], groupGrants: [] });
+            if (!choice.ok) throw new Error(`Fixture secret creation returned ${choice.reason}`);
+            const choiceRef = choice.resourceRef;
+            let expectedRevision: number | 'absent' = 'absent';
+            for (const operation of ['remove', 'replace', 'choose', 'erase'] as const) {
+                const value = `fixture-before-${operation}`;
+                await set(value);
+                const ref = binding()?.savedSecretId;
+                if (!ref) throw new Error(`Fixture binding missing before ${operation}`);
+                const catalog = McpServerCatalogV1Schema.parse({ v: 1, bindings: [], servers: [{ id: 'personal', name: 'personal',
+                    transport: 'stdio', stdio: { command: 'mcp-fixture', args: [] },
+                    env: { TOKEN: { t: 'savedSecret', secretId: ref } }, createdAt: 1, updatedAt: 1 }] });
+                const saved = await writeMcpServerCatalog(account.scope, { catalog, expectedRevision,
+                    ...(expectedRevision === 'absent' ? { sourceSettingsVersion: account.settingsVersion } : {}) });
+                if (saved.status !== 'updated') throw new Error(`Fixture MCP write returned ${saved.status}`);
+                expectedRevision = saved.revision;
+                const readCredential = async () => {
+                    const opened = await readMcpServerCatalog(account.scope);
+                    if (opened.status !== 'ready') throw new Error(`Fixture MCP read returned ${opened.status}`);
+                    const refs = listMcpServerCatalogSavedSecretRefsV1(opened.catalog).map(entry => entry.secretId);
+                    expect(refs, operation).toEqual([ref]);
+                    return withProfileAccount(account.scope, undefined, context => readSavedSecretReferenceInContext(context, refs[0]!));
+                };
+                expect(await readCredential(), operation).toMatchObject({ ok: true, value });
+                if (operation === 'remove') await changeSelection('plugins.settings.secret.delete');
+                if (operation === 'replace') await set('replacement-value');
+                if (operation === 'choose') await changeSelection('plugins.settings.secret.bind', choiceRef);
+                if (operation === 'erase') {
+                    const accountContext = await captureLazyActionAccountContext(account.scope.serverId);
+                    try {
+                        expect(await executeAccountPluginDataEraseAction({ pluginId: input.pluginId }, { accountContext }))
+                            .toMatchObject({ status: 'completed', settings: { status: 'completed', changed: true },
+                                data: { status: 'completed', changed: false } });
+                    } finally {
+                        accountContext.dispose();
+                    }
+                }
+                if (operation === 'choose') expect(binding()?.savedSecretId).toBe(choiceRef);
+                else if (operation === 'replace') {
+                    const replaced = binding()?.savedSecretId;
+                    if (!replaced) throw new Error('Replacement binding missing');
+                    expect(replaced).not.toBe(ref);
+                    expect(await withProfileAccount(account.scope, undefined, context => readSavedSecretReferenceInContext(context, replaced)))
+                        .toMatchObject({ ok: true, value: 'replacement-value' });
+                }
+                else expect(binding()).toBeNull();
+                expect(await readCredential(), operation).toMatchObject({ ok: true, value });
+                if (home) {
+                    const id = ref.slice('happier:shared-secret:v1:'.length);
+                    expect(deleteOutcomes, operation).toContainEqual({ id, error: 'resource_in_use' });
+                }
+                // Remove the MCP reference before the next operation so its fixture starts with a fresh binding.
+                const cleared = await writeMcpServerCatalog(account.scope, { catalog: { ...catalog, servers: [] }, expectedRevision });
+                if (cleared.status !== 'updated') throw new Error(`Fixture MCP clear returned ${cleared.status}`);
+                expectedRevision = cleared.revision;
+            }
+        } finally {
+            await home?.close();
+        }
+    }, 60_000);
+
     it.each([{}, { secrets: [] }])('reads only current material on a refresh, never Settings history (%j)', async raw => {
         const account = await openAccount('plain', { raw, historySnapshot: { preferredLanguage: 'de' } });
         const baselineHistory = account.historyReadPaths.length;

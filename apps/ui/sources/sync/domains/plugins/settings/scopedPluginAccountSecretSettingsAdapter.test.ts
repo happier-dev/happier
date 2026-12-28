@@ -21,8 +21,7 @@ const TARGET = Object.freeze({ kind: 'account' as const, serverIdentityId: 'serv
 const FIELDS = Object.freeze([{ key: FIELD_ID, redacted: true }]);
 
 function initialSettings(): Record<string, unknown> {
-    // Retained Settings source fixture, not a new-write path.
-    return {
+    return applyAccountSettingsSavedSecretMutation({
         secrets: [{
             id: 'existing-secret',
             name: 'Existing plugin token',
@@ -31,10 +30,13 @@ function initialSettings(): Record<string, unknown> {
             createdAt: 1,
             updatedAt: 1,
         }],
-        pluginSecretBindingsV1: { [JSON.stringify([PLUGIN_ID, 'account', FIELD_ID])]: {
-            pluginId: PLUGIN_ID, custody: 'account', localId: FIELD_ID, savedSecretId: 'existing-secret', createdForBinding: true,
-        } },
-    };
+    }, {
+        kind: 'bindPluginSecret',
+        target: { pluginId: PLUGIN_ID, localId: FIELD_ID },
+        expectedSecretId: null,
+        expectedSecretUpdatedAt: null,
+        secretId: 'existing-secret',
+    }).settings;
 }
 
 // Resource persistence is outside the adapter's deterministic Settings logic.
@@ -316,7 +318,7 @@ describe('Account plugin SavedSecret Settings adapter', () => {
         })).toMatchObject({
             savedSecretId: formatSharedSavedSecretRefV1('replacement-secret'), createdForBinding: true,
         });
-        expect(snapshot.settings.secrets).toEqual([]);
+        expect(snapshot.settings.secrets).toEqual(initialSettings().secrets);
 
         const cleared = await adapter.write({
             pluginId: PLUGIN_ID,

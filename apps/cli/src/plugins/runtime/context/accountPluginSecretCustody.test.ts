@@ -716,7 +716,7 @@ describe('createAccountPluginSecretCustodyRouter', () => {
                         custody: 'account',
                         localId: 'token',
                         savedSecretId: 'saved-secret-existing',
-                        createdForBinding: true,
+                        createdForBinding: false,
                     },
                 },
             }),

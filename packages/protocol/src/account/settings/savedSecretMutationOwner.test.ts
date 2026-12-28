@@ -1736,82 +1736,35 @@ describe('Account Settings SavedSecret mutation owner', () => {
     });
   });
 
-  it('erases one plugin binding set through the canonical census without deleting shared or user-owned SavedSecrets', () => {
-    const orphan = { ...secret, id: 'secret-plugin-orphan', name: 'Plugin orphan' };
-    const shared = { ...secret, id: 'secret-plugin-shared', name: 'Shared with sibling' };
-    const userOwned = { ...secret, id: 'secret-user-owned', name: 'Selected by user' };
-    const siblingOwned = { ...secret, id: 'secret-sibling-owned', name: 'Sibling-owned' };
-    const settings = {
-      secrets: [orphan, shared, userOwned, siblingOwned],
-      pluginSecretBindingsV1: {
-        '["acme.erase","account","first"]': {
-          pluginId: 'acme.erase',
-          custody: 'account',
-          localId: 'first',
-          savedSecretId: orphan.id,
-          createdForBinding: true,
-        },
-        '["acme.erase","account","second"]': {
-          pluginId: 'acme.erase',
-          custody: 'account',
-          localId: 'second',
-          savedSecretId: orphan.id,
-          createdForBinding: false,
-        },
-        '["acme.erase","account","shared"]': {
-          pluginId: 'acme.erase',
-          custody: 'account',
-          localId: 'shared',
-          savedSecretId: shared.id,
-          createdForBinding: true,
-        },
-        '["acme.erase","account","selected"]': {
-          pluginId: 'acme.erase',
-          custody: 'account',
-          localId: 'selected',
-          savedSecretId: userOwned.id,
-          createdForBinding: false,
-        },
-        '["sibling.plugin","account","shared"]': {
-          pluginId: 'sibling.plugin',
-          custody: 'account',
-          localId: 'shared',
-          savedSecretId: shared.id,
-          createdForBinding: false,
-        },
-        '["sibling.plugin","account","owned"]': {
-          pluginId: 'sibling.plugin',
-          custody: 'account',
-          localId: 'owned',
-          savedSecretId: siblingOwned.id,
-          createdForBinding: true,
-        },
-      },
+  it('erases only the selected plugin bindings and retains the personal SavedSecret', () => {
+    const target = { pluginId: 'acme.erase', localId: 'selected' };
+    const sibling = { pluginId: 'sibling.plugin', localId: 'token' };
+    const bound = applyAccountSettingsSavedSecretMutation({
+      secrets: [secret],
       untouchedFutureRoot: { preserve: true },
-    };
-
-    const result = eraseAccountSettingsPluginSecretBindings(settings, 'acme.erase');
-
-    expect(result.removedBindingCount).toBe(4);
-    expect(result.removedSavedSecretCount).toBe(1);
-    expect((result.settings.secrets as Array<{ id: string }>).map(({ id }) => id))
-      .toEqual([shared.id, userOwned.id, siblingOwned.id]);
-    expect(result.settings.pluginSecretBindingsV1).toEqual({
-      '["sibling.plugin","account","owned"]': {
-        pluginId: 'sibling.plugin',
-        custody: 'account',
-        localId: 'owned',
-        savedSecretId: siblingOwned.id,
-        createdForBinding: true,
-      },
-      '["sibling.plugin","account","shared"]': {
-        pluginId: 'sibling.plugin',
-        custody: 'account',
-        localId: 'shared',
-        savedSecretId: shared.id,
-        createdForBinding: false,
-      },
+    }, {
+      kind: 'bindPluginSecret',
+      target,
+      expectedSecretId: null,
+      expectedSecretUpdatedAt: null,
+      secretId: secret.id,
     });
+    const siblingRef = 'happier:shared-secret:v1:sibling-resource';
+    const settings = applyAccountSettingsSavedSecretMutation(bound.settings, {
+      kind: 'replacePluginSecret',
+      target: sibling,
+      expectedSecretId: null,
+      expectedSecretUpdatedAt: null,
+      secretId: siblingRef,
+    }).settings;
+
+    const result = eraseAccountSettingsPluginSecretBindings(settings, target.pluginId);
+
+    expect(result.removedBindingCount).toBe(1);
+    expect(result.removedSavedSecretCount).toBe(0);
+    expect(resolveAccountSettingsPluginSecretBinding(result.settings, target)).toBeNull();
+    expect(resolveAccountSettingsPluginSecretBinding(result.settings, sibling)?.savedSecretId).toBe(siblingRef);
+    expect(result.settings.secrets).toEqual([secret]);
     expect(result.settings.untouchedFutureRoot).toEqual({ preserve: true });
   });
 
@@ -1867,7 +1820,7 @@ describe('Account Settings SavedSecret mutation owner', () => {
           custody: 'account',
           localId: 'webhook-token',
           savedSecretId: secret.id,
-          createdForBinding: true,
+          createdForBinding: false,
         },
       },
     };

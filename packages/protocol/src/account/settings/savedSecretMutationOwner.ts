@@ -1064,23 +1064,6 @@ function assertPluginSecretBindingExpectation(
   );
 }
 
-function removeUnreferencedBindingCreatedSecret(input: Readonly<{
-  settings: Readonly<Record<string, unknown>>;
-  secrets: readonly SavedSecret[];
-  binding: PluginAccountSecretBinding | null;
-  catalogs?: SavedSecretReferenceCatalogsV1;
-}>): readonly SavedSecret[] {
-  if (!input.binding?.createdForBinding || isStrictSharedSavedSecretRefV1(input.binding.savedSecretId)) return input.secrets;
-  const stillReferenced = listAccountSettingsSavedSecretReferences(
-    input.settings,
-    input.binding.savedSecretId,
-    input.catalogs,
-  ).length > 0;
-  return stillReferenced
-    ? input.secrets
-    : input.secrets.filter((secret) => secret.id !== input.binding!.savedSecretId);
-}
-
 /** Candidates only: the resource owner rechecks its complete live reference census before deletion. */
 export function listUnreferencedPluginCreatedSecretResources(
   before: Readonly<Record<string, unknown>>,
@@ -1122,10 +1105,8 @@ export function eraseAccountSettingsPluginSecretBindings(
     pluginSecretBindingError('Plugin SavedSecret erase target is invalid');
   }
 
-  const secrets = readSavedSecrets(settings);
+  readSavedSecrets(settings);
   const bindings = readPluginAccountSecretBindings(settings);
-  // Validate every known reference root before any candidate binding is
-  // removed. A malformed root must not turn an erase into a guessed delete.
   validateKnownSavedSecretReferenceRoots(settings);
 
   const removedBindings = Object.values(bindings).filter((binding) => (
@@ -1144,32 +1125,10 @@ export function eraseAccountSettingsPluginSecretBindings(
       binding.pluginId !== parsedPluginId.data
     )),
   ) as Record<string, PluginAccountSecretBinding>;
-  const withoutBindings = withPluginAccountSecretBindings(settings, retainedBindings);
-  const candidateSecretIds = new Set(
-    removedBindings
-      .filter((binding) => binding.createdForBinding)
-      .map((binding) => binding.savedSecretId),
-  );
-  const removableSecretIds = new Set<string>();
-  for (const secretId of candidateSecretIds) {
-    if (
-      secrets.some((secret) => secret.id === secretId)
-      && listAccountSettingsSavedSecretReferences(withoutBindings, secretId).length === 0
-    ) {
-      removableSecretIds.add(secretId);
-    }
-  }
-  const retainedSecrets = secrets.filter((secret) => !removableSecretIds.has(secret.id));
-  const nextSettings = removableSecretIds.size === 0
-    ? withoutBindings
-    : Object.freeze({
-      ...withoutBindings,
-      secrets: Object.freeze(retainedSecrets),
-    });
   return Object.freeze({
-    settings: nextSettings,
+    settings: withPluginAccountSecretBindings(settings, retainedBindings),
     removedBindingCount: removedBindings.length,
-    removedSavedSecretCount: removableSecretIds.size,
+    removedSavedSecretCount: 0,
   });
 }
 
@@ -3253,18 +3212,7 @@ function applySavedSecretMutation(
         createdForBinding: true,
       }),
     });
-    const retained = removeUnreferencedBindingCreatedSecret({
-      settings: rebound,
-      secrets,
-      binding: targetState.binding,
-      catalogs,
-    });
-    return Object.freeze({
-      settings: Object.freeze({
-        ...rebound,
-        ...(retained === secrets ? {} : { secrets: Object.freeze(retained) }),
-      }),
-    });
+    return Object.freeze({ settings: rebound });
   }
   if (mutation.kind === 'bindPluginSecret') {
     let selectedRef: SavedSecretRefV1;
@@ -3303,46 +3251,9 @@ function applySavedSecretMutation(
         createdForBinding: false,
       }),
     });
-    const retained = removeUnreferencedBindingCreatedSecret({
-      settings: rebound,
-      secrets,
-      binding: targetState.binding,
-      catalogs,
-    });
-    return Object.freeze({
-      settings: Object.freeze({
-        ...rebound,
-        ...(retained === secrets ? {} : { secrets: Object.freeze(retained) }),
-      }),
-    });
+    return Object.freeze({ settings: rebound });
   }
-  if (mutation.kind === 'removePluginSecret') {
-    const targetState = readPluginAccountSecretBindingTarget(settings, mutation.target);
-    assertPluginSecretBindingExpectation(
-      secrets,
-      targetState.binding,
-      mutation.expectedSecretId,
-      mutation.expectedSecretUpdatedAt,
-    );
-    const unbound = writePluginAccountSecretBinding({
-      settings,
-      target: targetState.target,
-      binding: null,
-    });
-    const retained = removeUnreferencedBindingCreatedSecret({
-      settings: unbound,
-      secrets,
-      binding: targetState.binding,
-      catalogs,
-    });
-    return Object.freeze({
-      settings: Object.freeze({
-        ...unbound,
-        ...(retained === secrets ? {} : { secrets: Object.freeze(retained) }),
-      }),
-    });
-  }
-  if (mutation.kind === 'unbindPluginSecret') {
+  if (mutation.kind === 'removePluginSecret' || mutation.kind === 'unbindPluginSecret') {
     const targetState = readPluginAccountSecretBindingTarget(settings, mutation.target);
     assertPluginSecretBindingExpectation(
       secrets,
