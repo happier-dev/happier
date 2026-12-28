@@ -334,6 +334,30 @@ describe('Inspector v2 Effects', () => {
     expect(image.container.textContent).not.toContain('Text fill');
   });
 
+  it('preserves the rest of a stylesheet text-shadow list through blur and colour edits', () => {
+    const work = launchCard();
+    const tail = '2px 6px 12px blue';
+    work.frames.slide!.stylesheet = `h2 { text-shadow: 1px 2px 3px red, ${tail} }`;
+    const { container, onEdit, render } = mount(work, 'headline');
+    commit(byLabel(container, 'Text shadow blur') as HTMLInputElement, '7');
+    const blurred = editDesignWorkLayers(work, 'slide', onEdit.mock.calls.at(-1)![1], 2).work;
+    expect(inlineDesignCascade(blurred.frames.slide!).get('headline')?.['text-shadow'])
+      .toBe(`1px 2px 7px red, ${tail}`);
+
+    render(blurred);
+    commit(byLabel(container, 'Text shadow colour value') as HTMLInputElement, '#00ff00');
+    const recoloured = editDesignWorkLayers(blurred, 'slide', onEdit.mock.calls.at(-1)![1], 3);
+    const reopened = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(recoloured.work)));
+    expect(inlineDesignCascade(reopened.frames.slide!).get('headline')?.['text-shadow'])
+      .toBe(`1px 2px 7px #00ff00, ${tail}`);
+    const undo = editDesignWorkLayers(reopened, 'slide', recoloured.inverse, 4);
+    expect(inlineDesignCascade(undo.work.frames.slide!).get('headline')?.['text-shadow'])
+      .toBe(`1px 2px 7px red, ${tail}`);
+    const redo = editDesignWorkLayers(undo.work, 'slide', undo.inverse, 5).work;
+    expect(inlineDesignCascade(redo.frames.slide!).get('headline')?.['text-shadow'])
+      .toBe(`1px 2px 7px #00ff00, ${tail}`);
+  });
+
   it('Add effect › Color grading and Progressive blur are each one atomic layers/edit batch', () => {
     const { container, onEdit } = mount(launchCard(), 'glass');
     click(byLabel(container, 'Add effect'));

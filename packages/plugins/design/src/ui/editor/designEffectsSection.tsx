@@ -532,7 +532,9 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
     entry.shadow.inset ? say('plugins.design.ui.innerShadow', 'Inner shadow') : say('plugins.design.ui.dropShadow', 'Drop shadow');
   const gradientFill = designGradientTextOf(styles);
   const stroke = designTextStrokeOf(styles);
-  const textShadow = parseDesignShadows(styles['text-shadow'])?.[0];
+  const [textShadow, ...otherTextShadows] = parseDesignShadows(styles['text-shadow']) ?? [];
+  const editTextShadow = (shadow: DesignShadow) =>
+    patch?.({ 'text-shadow': serializeDesignShadows([shadow, ...otherTextShadows]) });
 
   const addRows = (close: () => void) =>
     groups.map(([group, items]) => (
@@ -1244,19 +1246,10 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                           say('plugins.design.ui.textShadow2', 'Text shadow {key}', { key }),
                           textShadow[key],
                           patch
-                            ? (next) =>
-                                patch({
-                                  'text-shadow': serializeDesignShadows([
-                                    {
-                                      ...textShadow,
-                                      spread: 0,
-                                      [key]:
-                                        key === 'blur'
-                                          ? Math.max(0, next)
-                                          : next,
-                                    },
-                                  ]),
-                                })
+                            ? (next) => editTextShadow({
+                                ...textShadow,
+                                [key]: key === 'blur' ? Math.max(0, next) : next,
+                              })
                             : undefined,
                           null,
                         )}
@@ -1269,12 +1262,7 @@ export function DesignEffectsSection(props: DesignEffectsProps) {
                     tokens={tokens}
                     onChange={
                       patch
-                        ? (color) =>
-                            patch({
-                              'text-shadow': serializeDesignShadows([
-                                { ...textShadow, spread: 0, color },
-                              ]),
-                            })
+                        ? (color) => editTextShadow({ ...textShadow, color })
                         : undefined
                     }
                   />
