@@ -8,7 +8,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { DeploymentTemplateV1Schema } from '@happier-dev/protocol/registries';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
@@ -180,8 +180,20 @@ it('retains the matching Store Machine and ignores a foreign Machine while addin
         expect(pick('google-chrome')).toBeUndefined();
         await act(async () => config().onModeChange('all'));
         await waitForHomeGovernance(() => expect(pick('ssh-hardening')).toBeDefined());
-        for (const id of ['ssh-hardening', 'google-chrome', 'status-page']) {
-            await act(async () => { await config().detailFooter(pick(id)).primary.onPress(); });
+        const appRead = createDeferred<void>();
+        homes.answer(serverId, '/apps.json', { select: async () => {
+            await appRead.promise;
+            return { body: { schemaVersion: 1, apps: [{ itemId: 'status-page', app }] } };
+        } });
+        await act(async () => { await config().detailFooter(pick('ssh-hardening')).primary.onPress(); });
+        let addApp: Promise<unknown> | undefined;
+        try {
+            await act(async () => { addApp = config().detailFooter(pick('status-page')).primary.onPress(); });
+            await waitForHomeGovernance(() => expect(homes.requestsFor('/apps.json')).toHaveLength(2));
+            await act(async () => { await config().detailFooter(pick('google-chrome')).primary.onPress(); });
+            expect(changes.at(-1)?.items?.map(item => item.kind)).toEqual(['setupRecipe', 'softwareRecipe']);
+        } finally {
+            await act(async () => { appRead.resolve(); await addApp; });
         }
         expect(changes.at(-1)).toMatchObject({ scripts: [{ body: 'echo retained' }], items: [
             { kind: 'setupRecipe', selection: { ref: { recipeId: 'ssh-hardening' } } },

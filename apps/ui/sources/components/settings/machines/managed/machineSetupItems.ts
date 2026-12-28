@@ -172,7 +172,3 @@ export function addMachineSetupItem(
   const merged = mergeMachineSetupsV1([setup ?? {}, { items: [item] }]);
   return merged.ok ? { ok: true, setup: { ...setup, items: merged.setup.items } } : { ok: false, reason: 'conflict' };
 }
-
-export function addMachineSetupSoftware(setup: MachineSetupV1 | undefined, ref: MachineRecipeReferenceV1) {
-  return addMachineSetupItem(setup, { kind: 'softwareRecipe', selection: { ref, inputs: {} } });
-}

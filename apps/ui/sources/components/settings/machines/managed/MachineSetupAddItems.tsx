@@ -18,7 +18,7 @@ import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark'
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
-import { addMachineSetupItem, addMachineSetupSoftware, containsMachineSetupCatalogApp, containsMachineSetupItem, type MachineSetupAgentOffer } from './machineSetupItems';
+import { addMachineSetupItem, containsMachineSetupCatalogApp, containsMachineSetupItem, type MachineSetupAgentOffer } from './machineSetupItems';
 
 const TEST_ID = 'machine-setup.add';
 
@@ -64,6 +64,7 @@ export function MachineSetupAddItemsModal(props: CustomModalInjectedProps & Read
   const [mode, setMode] = React.useState('all');
   const [demanded, setDemanded] = React.useState(true);
   const [setup, setSetup] = React.useState(params.setup);
+  const latestSetup = React.useRef(params.setup);
   const target = React.useMemo(() => ({ scope: params.scope, machine: null }), [params.scope]);
   const recipesDemanded = demanded && (mode === 'all' || mode === 'setup' || mode === 'software');
   const agentsDemanded = demanded && (mode === 'all' || mode === 'agents');
@@ -148,8 +149,9 @@ export function MachineSetupAddItemsModal(props: CustomModalInjectedProps & Read
           if (!templateRef) throw new Error(t('capabilities.store.appPage.needsReviewHint'));
           item = storeAppPresetItem(offer.summary.title, templateRef);
         } else item = offeredItem(offer);
-        const next = offer.kind === 'software' ? addMachineSetupSoftware(setup, offer.ref) : addMachineSetupItem(setup, item);
+        const next = addMachineSetupItem(latestSetup.current, item);
         if (!next.ok) return null;
+        latestSetup.current = next.setup;
         setSetup(next.setup);
         params.onChange(next.setup);
         return { itemId: offerKey(offer), then: 'stay' };

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MachinePresetItemV1Schema, type MachinePresetItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import {
-  addMachineSetupSoftware,
   addMachineSetupItem,
   containsMachineSetupItem,
   groupMachineSetupItems,
@@ -139,21 +138,23 @@ describe('machineSetupItemPresentation', () => {
   });
 });
 
-describe('addMachineSetupSoftware', () => {
-  const ref = { pluginId: 'happier.machine.recipes', recipeId: 'google-chrome', revision: '1' };
+describe('adding Software to a setup', () => {
+  const software = (revision = '1'): MachinePresetItemV1 => ({
+    kind: 'softwareRecipe', selection: { ref: { pluginId: 'happier.machine.recipes', recipeId: 'google-chrome', revision }, inputs: {} },
+  });
 
   it('appends the offered recipe as a Software item and keeps everything else', () => {
     const setup = { items: [app('Analytics')], scripts: [{ body: 'echo hi' }] };
-    expect(addMachineSetupSoftware(setup, ref)).toEqual({ ok: true, setup: {
-      items: [app('Analytics'), { kind: 'softwareRecipe', selection: { ref, inputs: {} } }], scripts: [{ body: 'echo hi' }] } });
-    expect(addMachineSetupSoftware(undefined, ref)).toEqual({ ok: true, setup: {
-      items: [{ kind: 'softwareRecipe', selection: { ref, inputs: {} } }] } });
+    expect(addMachineSetupItem(setup, software())).toEqual({ ok: true, setup: {
+      items: [app('Analytics'), software()], scripts: [{ body: 'echo hi' }] } });
+    expect(addMachineSetupItem(undefined, software())).toEqual({ ok: true, setup: {
+      items: [software()] } });
   });
 
   it('refuses a recipe the preset already holds, at any revision', () => {
     const setup = { items: [recipe('softwareRecipe', 'google-chrome')] };
-    expect(addMachineSetupSoftware(setup, ref)).toEqual({ ok: false, reason: 'contains' });
-    expect(addMachineSetupSoftware(setup, { ...ref, revision: '9' })).toEqual({ ok: false, reason: 'contains' });
+    expect(addMachineSetupItem(setup, software())).toEqual({ ok: false, reason: 'contains' });
+    expect(addMachineSetupItem(setup, software('9'))).toEqual({ ok: false, reason: 'contains' });
   });
 });
 
