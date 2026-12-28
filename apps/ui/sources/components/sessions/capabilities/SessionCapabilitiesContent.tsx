@@ -494,13 +494,9 @@ const SessionCapabilityRow = React.memo(function SessionCapabilityRow(
   const removalState = sessionCapabilityRowRemovalState(row);
   const rowAction = row.action;
   const toggleState = rowAction.kind === 'turn_on' ? rowAction.state : removalState === null ? null : 'off';
-  const action = props.switchControl ? (
-    <Switch testID={`${props.testID}:switch`} accessibilityLabel={row.title} value={!row.dimmed}
-      disabled={toggleState === null || row.readOnlyReason !== null}
-      onValueChange={() => { if (toggleState !== null) void set(toggleState); }} />
-  ) : (
+  const action = (
     <>
-      {rowAction.kind === 'turn_on' ? (
+      {!props.switchControl && rowAction.kind === 'turn_on' ? (
         <TextLinkButton
           tone="strong"
           label={t('capabilities.status.fix.turnOn')}
@@ -519,7 +515,11 @@ const SessionCapabilityRow = React.memo(function SessionCapabilityRow(
           testID={`${props.testID}:fix`}
         />
       ) : null}
-      {removalState !== null ? (
+      {props.switchControl ? (
+        <Switch testID={`${props.testID}:switch`} accessibilityLabel={row.title} value={!row.dimmed}
+          disabled={toggleState === null || row.readOnlyReason !== null}
+          onValueChange={() => { if (toggleState !== null) void set(toggleState); }} />
+      ) : removalState !== null ? (
         <IconButton
           iconName="x"
           size={24}
