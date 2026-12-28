@@ -248,7 +248,7 @@ function dispatchPointerPress(target: HTMLElement): void {
     const event = { bubbles: true, cancelable: true, button: 0, clientX: 4, clientY: 4 };
     target.dispatchEvent(new MouseEvent('mousedown', { ...event, buttons: 1 }));
     target.dispatchEvent(new MouseEvent('mouseup', { ...event, buttons: 0 }));
-    target.dispatchEvent(new MouseEvent('click', { ...event, buttons: 0 }));
+    target.dispatchEvent(new MouseEvent('click', { ...event, buttons: 0, detail: 1 }));
 }
 
 function dispatchKeyboardEnterPress(target: HTMLElement): void {
