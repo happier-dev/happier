@@ -291,6 +291,7 @@ function useMergedSessionAgentActivity(params: Readonly<{
     }, [params.headline, session]);
 
     const { attentionKindsBySubagentId } = enrichment;
+    const { runListAnswered } = params.roster;
     const hasRuns = subagents.some((subagent) => subagent.kind === 'execution_run');
     const pendingByRun = React.useMemo(
         () => session && hasRuns ? groupPendingSessionRequestsByRun(session) : null,
@@ -313,8 +314,8 @@ function useMergedSessionAgentActivity(params: Readonly<{
             if (asksThisPerson) kinds.add('user_action');
             return toLocalAgentActivityEntry({ subagent, attentionKinds: SESSION_AGENT_ACTIVITY_ATTENTION_KINDS.filter((kind) => kinds.has(kind)) });
         });
-        return deriveAgentActivityEntries({ headline, local, runtimeLostSinceMs });
-    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents, runtimeLostSinceMs]);
+        return deriveAgentActivityEntries({ headline, local, runtimeLostSinceMs, runListAnswered });
+    }, [attentionKindsBySubagentId, headline, heldRunIds, pendingByRun, subagents, runtimeLostSinceMs, runListAnswered]);
 
     const derivedEntries = React.useMemo(
         () => sortAgentActivityEntries(merged.entries, merged.evidenceAtMsById),

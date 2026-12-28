@@ -16,7 +16,7 @@ import { readSessionRuntimeLostSinceMs } from '@/sync/domains/session/attention/
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { UseExternalSessionRuntimeResult } from '@/components/sessions/model/useExternalSessionRuntime';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
-import { useSessionFinishedExecutionRuns, useSessionRunListUnanswered, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
+import { useSessionFinishedExecutionRuns, useSessionRunListAnswered, useSessionRunListUnanswered, useSessionRunningExecutionRuns } from './useSessionRunningExecutionRuns';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
 function normalizeSessionId(sessionId: string): string {
@@ -52,6 +52,7 @@ export function useSessionSubagents(params: Readonly<{
 }>): Readonly<{
     subagents: readonly SessionSubagent[];
     runtimeLostSinceMs: number | null;
+    runListAnswered: boolean;
     participantTargets: ReturnType<typeof deriveSessionSubagentRecipients>;
     sidechainIds: readonly string[];
 }> {
@@ -92,6 +93,7 @@ export function useSessionSubagents(params: Readonly<{
     };
     const runningExecutionRuns = useSessionRunningExecutionRuns({ ...executionRunRoster, refreshKey: executionRunPollingRefreshKey });
     const finishedExecutionRuns = useSessionFinishedExecutionRuns(executionRunRoster);
+    const runListAnswered = useSessionRunListAnswered(executionRunRoster);
     const runListUnanswered = useSessionRunListUnanswered(executionRunRoster);
     const internalExternalSessionRuntime = useSessionExternalSessionRuntime({
         sessionId: normalizedSessionId,
@@ -168,5 +170,5 @@ export function useSessionSubagents(params: Readonly<{
     const sidechainIdsSignature = derivedSidechainIds.join('\0');
     const sidechainIds = useStableValueBySignature(derivedSidechainIds, sidechainIdsSignature);
 
-    return { subagents, runtimeLostSinceMs: sessionRuntimeLostSinceMs, participantTargets, sidechainIds };
+    return { subagents, runtimeLostSinceMs: sessionRuntimeLostSinceMs, runListAnswered, participantTargets, sidechainIds };
 }

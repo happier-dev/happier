@@ -33,6 +33,7 @@ function resultRow(id: string, seq: number) {
 function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' | 'mcp' = 'agent', nativeControlToolId?: string) {
     const requests: URL[] = [];
     let headlineHandle = 'remote';
+    let headlineKind: 'workflow_agent' | 'subagent' = 'workflow_agent';
     let runIds = ['workflow'];
     const readRecord = () => createSessionRecordFixture({ id: parent, encryptionMode: 'plain', metadata: JSON.stringify({
         path: '/workspace', flavor: 'muse', machineId: 'remote-machine',
@@ -41,8 +42,9 @@ function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' 
                 entryId: buildAgentActivityEntryId({ kind: 'workflow_run', runId }),
                 kind: 'workflow_run', runId, title: runId, status: 'running', startedAt: 90, updatedAt: 99,
             }] : []),
-            { entryId: buildAgentActivityEntryId({ kind: 'workflow_agent', runId, agentId: headlineHandle }),
-                kind: 'workflow_agent', title: 'Published child', status: 'running', startedAt: 90, updatedAt: 99, sidechainId: headlineHandle,
+            { entryId: buildAgentActivityEntryId({ kind: headlineKind, runId, agentId: headlineHandle }),
+                kind: headlineKind, title: 'Published child', status: 'running', startedAt: 90, updatedAt: 99, sidechainId: headlineHandle,
+                ...(headlineKind === 'subagent' ? { runId } : {}),
                 ...(runIds.length > 1 ? { runId, parentId: buildAgentActivityEntryId({ kind: 'workflow_run', runId }) } : {}) },
         ]) },
     }) });
@@ -86,8 +88,9 @@ function useHome(historySize: number, readable = true, surface: 'agent' | 'cli' 
             nextBeforeSeq: number | null;
         };
     };
-    return { requests, execute, query, publishHeadline: (toolId: string, runs = ['workflow']) => {
+    return { requests, execute, query, publishHeadline: (toolId: string, runs = ['workflow'], kind: typeof headlineKind = 'workflow_agent') => {
         headlineHandle = toolId;
+        headlineKind = kind;
         runIds = runs;
     } };
 }
@@ -111,6 +114,16 @@ describe('Session child Action reads', () => {
         });
         expect(requests.filter(url => url.searchParams.has('sidechainId')).map(url => url.searchParams.get('sidechainId')))
             .toEqual([toolId]);
+    });
+
+    it('keeps a published helper running when the CLI has no Run list observation', async () => {
+        const { query, publishHeadline } = useHome(100, true, 'cli');
+        publishHeadline('helper', ['execution-run'], 'subagent');
+        const { rows } = await query();
+        expect(rows.find(row => row.operand.toolId === 'helper')).toMatchObject({
+            id: 'subagent:execution-run:helper',
+            status: 'running',
+        });
     });
 
     it('gets the listed child from the selected Run when two Runs share a handle', async () => {

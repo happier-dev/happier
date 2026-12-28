@@ -176,6 +176,7 @@ export function deriveAgentActivityEntries(params: Readonly<{
     headline: SessionAgentActivityHeadlineV1 | null | undefined;
     local: readonly AgentActivityLocalEntry[];
     runtimeLostSinceMs?: number | null;
+    runListAnswered?: boolean;
 }>): AgentActivityMergeResult {
     const headlineEntries = deriveHeadlineAgentActivityEntries(params.headline);
 
@@ -250,10 +251,10 @@ export function deriveAgentActivityEntries(params: Readonly<{
                 const run = runsById.get(entry.runId);
                 const row = run ? { ...entry, parentId: run.id } : entry;
                 if (!isTerminalAgentActivityStatus(row.status)
-                    && (!run || run.isActive === false || !isInProgressAgentActivityStatus(run.status))) {
+                    && (run ? run.isActive === false || !isInProgressAgentActivityStatus(run.status) : params.runListAnswered === true)) {
                     return { ...row, status: 'unknown', isActive: false, attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION };
                 }
-                return row;
+                if (run) return row;
             }
             return entry.kind !== 'execution_run'
                 && !isTerminalAgentActivityStatus(entry.status) && entry.status !== 'unknown'
