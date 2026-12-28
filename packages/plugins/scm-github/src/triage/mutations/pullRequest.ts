@@ -40,7 +40,7 @@ import {
   type GithubPullRequestFactsV1,
   type GithubPullRequestReadV1,
 } from '../get.js';
-import { buildGithubApiUrl, type GithubRepositoryRouteV1 } from '../locator.js';
+import { buildGithubApiUrl, parseGithubRoutingToken, type GithubRepositoryRouteV1 } from '../locator.js';
 import { toTriageFailure, toTriageObservation } from '../mapping/protocol.js';
 import {
   createGithubRepositoryReader,
@@ -195,16 +195,20 @@ type Current =
     facts: GithubPullRequestFactsV1;
     observation: ProjectedObservation;
     overview: GithubPullRequestReadV1['overview'];
+    route: GithubRepositoryRouteV1;
   }>
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
 
 function reduce(read: GithubPullRequestReadV1): Current {
   if (read.observation.kind === 'present' && read.facts !== null) {
+    const route = parseGithubRoutingToken(read.observation.locator.routingToken);
+    if (route === null) return Object.freeze({ ok: false as const, failure: ENTRY_NOT_OBSERVED_FAILURE });
     return Object.freeze({
       ok: true as const,
       facts: read.facts,
       observation: toTriageObservation(read.observation),
       overview: read.overview,
+      route,
     });
   }
   if (read.observation.kind === 'unresolved') {
@@ -404,7 +408,7 @@ export async function publishGithubPullRequestReview(
   }
   const repositories = openResolver(dependencies);
   const [currentRead, capability] = await Promise.all([
-    readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+    readGithubPullRequest(input.localRef, input.route, repositories, dependencies, undefined, { followRepositoryRename: true }),
     preflightGithubPublicationCapability({ localRef: input.localRef, route: input.route,
       operation: 'pullRequestSubmitReview' }, dependencies),
   ]);
@@ -496,7 +500,7 @@ export async function publishGithubPullRequestReview(
     claim.instructions.entries[index] === 'dispatch' && !verdictSummaryEntryIndexes.has(index) ? [{ entry, index }] : []);
   const found = await readTriageReviewPublicationThreadsV1<TriageSourceFailureV1>(claim, placing.map(({ index }) => index), async () => {
     const { comments, failure } = await readGithubPullRequestReviewCommentRecords({
-      route: input.route, number: input.localRef.entryId,
+      route: current.route, number: input.localRef.entryId,
       repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
     }, dependencies);
     return failure !== null ? { failure: toTriageFailure(failure) }
@@ -504,7 +508,7 @@ export async function publishGithubPullRequestReview(
   });
   const threads: ReadonlyMap<number, string> = found.failure === undefined ? found.threads : new Map();
   const anchorProof = found.failure !== undefined ? found
-    : await proveGithubPublicationAnchors(input, placing.filter(({ index }) => !threads.has(index)), dependencies);
+    : await proveGithubPublicationAnchors({ ...input, route: current.route }, placing.filter(({ index }) => !threads.has(index)), dependencies);
   if (anchorProof.failure !== undefined) {
     const { failure } = anchorProof;
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(input.publicationPlan, claim, {
@@ -567,14 +571,14 @@ export async function publishGithubPullRequestReview(
       : verdictMarker === null && verdictSummaryEntryIndexes.size === 0
       ? Object.freeze({ reviews: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewPublicationRecords({
-        route: input.route,
+        route: current.route,
         number: input.localRef.entryId,
         repositoryId,
       }, dependencies),
       (canUseResponseShortcut ? comments.length === 0 && threads.size === 0 : entryMarkers.length === 0)
       ? Object.freeze({ comments: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewCommentRecords({
-        route: input.route,
+        route: current.route,
         number: input.localRef.entryId,
         repositoryId,
       }, dependencies),
@@ -642,7 +646,7 @@ export async function publishGithubPullRequestReview(
     );
     const [settlementFailure, confirmedPullRequest] = await Promise.all([
       recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication),
-      confirm(input.localRef, input.route, repositories, dependencies),
+      confirm(input.localRef, current.route, repositories, dependencies),
     ]);
     const readFailure = reviewRead.failure !== null
       ? toTriageFailure(reviewRead.failure)
@@ -673,7 +677,7 @@ export async function publishGithubPullRequestReview(
   // Only answers are left to send: a second review around them would say nothing new.
   const written = claim.instructions.verdict !== 'dispatch' && comments.length === 0 && dispatchSummaryIndexes.length === 0
     ? null : await send(dependencies, {
-    url: `${pullRequestUrl(input.route, input.localRef.entryId)}/reviews`,
+    url: `${pullRequestUrl(current.route, input.localRef.entryId)}/reviews`,
     method: 'POST',
     body: {
       commit_id: input.publicationPlan.headRevision,
@@ -709,7 +713,7 @@ export async function publishGithubPullRequestReview(
   for (const [index, commentId] of threads) {
     const entry = input.publicationPlan.entries[index]!;
     const answer = await send(dependencies, {
-      url: `${pullRequestUrl(input.route, input.localRef.entryId)}/comments/${encodeURIComponent(commentId)}/replies`,
+      url: `${pullRequestUrl(current.route, input.localRef.entryId)}/comments/${encodeURIComponent(commentId)}/replies`,
       method: 'POST',
       body: { body: `${entry.body}\n\n${entryMarkers[index]!.marker}` },
     });

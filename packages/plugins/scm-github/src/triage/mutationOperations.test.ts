@@ -1224,6 +1224,7 @@ function transportFor(input: Readonly<{
   branchRules?: StubHttpResponse;
   mergeStatusResponse?: StubHttpResponse;
   mergeMessageDefaults?: StubHttpResponse;
+  respond?: (request: RecordedGithubRequest) => StubHttpResponse | undefined;
   beforeResponse?: (request: RecordedGithubRequest) => Promise<void>;
   beforeSettlement?: () => Promise<void>;
 }>) {
@@ -1282,6 +1283,8 @@ function transportFor(input: Readonly<{
     },
     respond: async (request: RecordedGithubRequest): Promise<StubHttpResponse | undefined> => {
       await input.beforeResponse?.(request);
+      const override = input.respond?.(request);
+      if (override !== undefined) return override;
       const path = new URL(request.url).pathname;
       if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
         if (input.readStatus !== undefined && read > 0) {
@@ -1292,7 +1295,7 @@ function transportFor(input: Readonly<{
         read += 1;
         return json(body);
       }
-      if (request.method === 'GET' && path === REPOSITORY_PATH) {
+      if (request.method === 'GET' && (path === REPOSITORY_PATH || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)) {
         return json(input.repository ?? GITHUB_REPOSITORY_RESPONSE);
       }
       if (request.method === 'GET' && path.startsWith(`${REPOSITORY_PATH}/rules/branches/`)) {
@@ -1930,7 +1933,7 @@ describe('GitHub pull-request review publication', () => {
       try {
         await vi.waitFor(() => {
           expect(entryReads(stub)).toHaveLength(1);
-          expect(collectionReads(stub, REPOSITORY_PATH)).toHaveLength(1);
+          expect(collectionReads(stub, kind === 'review' ? `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}` : REPOSITORY_PATH)).toHaveLength(1);
           if (kind === 'reply') expect(stub.requests.some(request => new URL(request.url).pathname === GRAPHQL_PATH
             && String((readRecordedJsonBody(request) as { query: string }).query).includes('GithubReviewThread('))).toBe(true);
         });
@@ -2284,6 +2287,90 @@ describe('GitHub pull-request review publication', () => {
     const sent = (stub: ReturnType<typeof transportFor>) => writes(stub).map(request =>
       [new URL(request.url).pathname, readRecordedJsonBody(request)] as const);
 
+    it.each(['canonical body', 'named redirect', 'numeric redirect', 'different repository ID'] as const)(
+      'uses the verified route for a review on a relocated PR (%s)', async (location) => {
+        const targetRoute = `${GITHUB_FIXTURE_OWNER}/updated-app`;
+        const repositoryPath = `/repos/${targetRoute}`;
+        const targetPath = `${repositoryPath}/pulls/${PULL_REQUEST_REF.entryId}`;
+        const repositoryByIdPath = `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`;
+        const redirectPath = location === 'numeric redirect'
+          ? `${repositoryByIdPath}/pulls/${PULL_REQUEST_REF.entryId}`
+          : targetPath;
+        const repository = { ...GITHUB_REPOSITORY_RESPONSE, name: 'updated-app', full_name: targetRoute };
+        const pullRequest = pullRequestBody();
+        const targetBody = {
+          ...pullRequest,
+          url: `https://api.github.com${targetPath}`,
+          html_url: `https://github.com/${targetRoute}/pull/${PULL_REQUEST_REF.entryId}`,
+          base: {
+            ...(pullRequest.base as Readonly<Record<string, unknown>>),
+            repo: { ...repository, id: location === 'different repository ID' ? 4310 : repository.id },
+          },
+        };
+        let persistedReview: ReturnType<typeof reviewRecord> | undefined;
+        let persistedReply: ReturnType<typeof commentRecord> | undefined;
+        let inlineComments: ReturnType<typeof commentRecord>[] = [];
+        const stub = transportFor({ reads: [pullRequest], respond: request => {
+          const path = new URL(request.url).pathname;
+          if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
+            return location === 'canonical body' ? json(targetBody)
+              : { status: 301, headers: { Location: `https://api.github.com${redirectPath}` } };
+          }
+          if (request.method === 'GET' && path === REPOSITORY_PATH && location !== 'canonical body') {
+            return { status: 301, headers: { Location: `https://api.github.com${repositoryPath}` } };
+          }
+          if (request.method === 'GET' && path === repositoryByIdPath) return json(repository);
+          if (request.method === 'GET' && (path === redirectPath || path === targetPath)) return json(targetBody);
+          if (path === `${targetPath}/reviews`) {
+            if (request.method === 'GET') return json(persistedReview === undefined ? [] : [persistedReview]);
+            expect(request.method).toBe('POST');
+            const written = readRecordedJsonBody(request) as { body: string; comments: { body: string }[] };
+            persistedReview = reviewRecord(written.body);
+            inlineComments = written.comments.map(comment => commentRecord(comment.body));
+            return json({}, 201);
+          }
+          if (request.method === 'POST' && path === `${targetPath}/comments/700/replies`) {
+            persistedReply = commentRecord((readRecordedJsonBody(request) as { body: string }).body, 701);
+            return json({}, 201);
+          }
+          if (request.method === 'GET' && path === `${targetPath}/comments`) {
+            return json([thread, ...inlineComments, ...(persistedReply === undefined ? [] : [persistedReply])]);
+          }
+          if (path.startsWith(`${PULL_REQUEST_PATH}/`)) return json({}, 404);
+          return undefined;
+        } });
+        const result = await publishGithubPullRequestReviewAction(publicationInput({ publicationPlan: plan }), stub.context);
+
+        if (location === 'different repository ID') {
+          expect(result).toMatchObject({
+            kind: 'rejected', reason: 'admission_failed', failure: { code: 'route-body-mismatch' },
+          });
+          expect(stub.requests.some(request => request.method === 'GET' && new URL(request.url).pathname === targetPath)).toBe(true);
+          expect(stub.claimedPlans).toHaveLength(0);
+          expect(writes(stub)).toHaveLength(0);
+          return;
+        }
+        expect(result).toMatchObject({
+          kind: 'settled',
+          publication: {
+            entries: [
+              { outcome: { kind: 'published', externalRef: '992' } },
+              { outcome: { kind: 'published', externalRef: '701' } },
+            ],
+            verdict: { outcome: { kind: 'published', externalRef: '991' } },
+          },
+          observation: { locator: { routingToken: targetRoute } },
+        });
+        expect(sent(stub).map(([path]) => path)).toEqual([
+          `${targetPath}/reviews`, `${targetPath}/comments/700/replies`,
+        ]);
+        expect(stub.requests.filter(request => new URL(request.url).pathname.startsWith(PULL_REQUEST_PATH)))
+          .toEqual(entryReads(stub));
+        expect(entryReads(stub)).toHaveLength(1);
+        expect(stub.requests.filter(request => request.method === 'GET'
+          && new URL(request.url).pathname === targetPath)).toHaveLength(location === 'named redirect' ? 2 : 1);
+      });
+
     it('is answered in the thread it already has, and a new finding gets its own', async () => {
       const stub = transportFor({ reads: [pullRequestBody()], reviewCommentPublicationReads: [[thread],
         [thread, commentRecord(`New\n\n${marker('B')}`, 992), commentRecord(`Again\n\n${marker('C')}`, 701)]] });
@@ -2449,7 +2536,7 @@ describe('GitHub pull-request review publication', () => {
     });
     expect(stub.claimedPlans).toHaveLength(0);
     expect(writes(stub)).toHaveLength(0);
-    expect(stub.requests.some((request) => new URL(request.url).pathname === REPOSITORY_PATH))
+    expect(stub.requests.some((request) => new URL(request.url).pathname === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`))
       .toBe(true);
   });
 

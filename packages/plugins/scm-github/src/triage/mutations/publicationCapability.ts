@@ -38,9 +38,9 @@ export async function preflightGithubPublicationCapability(
   // A fresh reader is intentional. The entity reread may have resolved identity
   // from its response body; it cannot stand in for the required current archive
   // and capability facts immediately before the durable Reviews claim.
-  // Issue routes can move in the concurrent entity read. Read the capability
-  // from that issue's repository by ID so the old name cannot block publication.
-  const repositoryId = input.operation === 'issueComment'
+  // The concurrent entity read can resolve a renamed repository. Read capability
+  // by ID for publications that dispatch through the verified route.
+  const repositoryId = input.operation === 'issueComment' || input.operation === 'pullRequestSubmitReview'
     ? readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope)
     : null;
   const repository = await createGithubRepositoryReader({

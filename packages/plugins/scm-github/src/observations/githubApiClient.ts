@@ -288,11 +288,8 @@ export type GithubApiClientV1 = Readonly<{
     readOnlyGraphql?: boolean;
   }>): Promise<GithubApiResponseV1>;
   /**
-   * The single narrow manual-redirect read, for the documented GitHub issue `301`
-   * transfer contract only: a request configured with `redirect: 'error'` cannot
-   * inspect the `Location` it must validate. It returns the FIRST response without
-   * following it — the caller validates the destination and then issues one ordinary
-   * request. No caller supplies a redirect mode, and a second client is a defect.
+   * Returns the first response so Triage can validate an issue or pull request
+   * redirect's Location and make one ordinary request to the verified destination.
    */
   requestWithoutFollowingRedirects(input: Readonly<{
     url: string;
