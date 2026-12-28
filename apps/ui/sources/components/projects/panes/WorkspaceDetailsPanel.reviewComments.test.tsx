@@ -156,7 +156,7 @@ describe('WorkspaceDetailsPanel review comment launcher', () => {
             kind: 'custom',
             title: 'Review',
             resource: { kind: 'scmReview' },
-        });
+        }, { active: true });
         expect(React.isValidElement(tabContent)).toBe(true);
         await renderScreen(tabContent as React.ReactElement);
         expect(workspaceScmReviewDetailsViewSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -210,7 +210,7 @@ describe('WorkspaceDetailsPanel review comment launcher', () => {
             kind: 'terminal',
             title: 'Terminal',
             resource: { kind: 'terminal', terminalInstanceId: 'terminal-instance-2' },
-        });
+        }, { active: true });
 
         expect(React.isValidElement(tabContent)).toBe(true);
         await renderScreen(tabContent as React.ReactElement);

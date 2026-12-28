@@ -18,11 +18,67 @@ const { buildProjectPaneScopeId } = await import('@/components/projects/detail/p
 const { readProjectFileRouteTarget } = await import('@/components/projects/detail/projectRouteState');
 const { createSessionPaneDetailsTab } = await import('@/components/sessions/panes/url/sessionPaneUrlState');
 const { buildWorkspaceFileLink } = await import('@/utils/url/sessionFileDeepLink');
+const { WorkspaceFileDetailsView } = await import('@/components/workspaces/files/details/WorkspaceFileDetailsView');
+const { CodeIntelligencePaneTab } = await import('@/components/workspaces/files/intelligence/CodeIntelligencePaneTab');
+const { CodeProblemsList } = await import('@/components/workspaces/files/intelligence/CodeProblemsList');
+const { useCodeIntelligencePaneProducer } = await import('@/components/workspaces/files/intelligence/codeIntelligencePaneStore');
 
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { await standardCleanup(); await fixture?.dispose(); });
 
 describe('a Project file of another checkout', () => {
+    it('returns Problems to the selected file while the other pinned file stays mounted', async () => {
+        const paths = ['a.ts', 'b.ts'] as const;
+        const text = 'export const value = 1;\n';
+        fixture = await createSessionFilesViewFixture({
+            rootPath: '/repo',
+            rpc: ({ method, payload }) => {
+                const path = (payload as { path?: string } | null)?.path ?? '';
+                if (!paths.some(file => path === '/repo/' + file)) return undefined;
+                if (method === 'daemon.filesystem.readFile') {
+                    return { success: true, content: Buffer.from(text).toString('base64') };
+                }
+                return { success: true, exists: true, kind: 'file', sizeBytes: text.length };
+            },
+        });
+        const workspaceRef = { id: 'project-a', serverId: fixture.scope.serverId, machineId: fixture.scope.machineId,
+            rootPath: '/repo', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(fixture.storage, { workspaceRefs: [workspaceRef] });
+        const scopeId = buildProjectPaneScopeId(workspaceRef.id, workspaceRef.serverId);
+        let pane!: ReturnType<typeof useAppPaneScope>;
+        const observed: { producer: ReturnType<typeof useCodeIntelligencePaneProducer> } = { producer: null };
+        function ProjectPanes() {
+            pane = useAppPaneScope(scopeId);
+            observed.producer = useCodeIntelligencePaneProducer(scopeId);
+            return <>
+                <WorkspaceDetailsPanel workspaceRef={workspaceRef} scopeId={scopeId} />
+                {pane.scopeState?.right.activeTabId === 'problems' ? (
+                    <CodeIntelligencePaneTab scopeId={scopeId} kind="problems" active />
+                ) : null}
+            </>;
+        }
+        const screen = await fixture.render(<ProjectPanes />);
+        for (const path of paths) {
+            const link = new URL(buildWorkspaceFileLink({
+                target: { kind: 'project', workspaceRefId: workspaceRef.id, serverId: workspaceRef.serverId,
+                    machineId: workspaceRef.machineId, rootPath: workspaceRef.rootPath },
+                path,
+            }), 'https://happier.test');
+            const resource = readProjectFileRouteTarget(Object.fromEntries(link.searchParams));
+            const tab = resource ? createSessionPaneDetailsTab(resource) : null;
+            if (!tab) throw new Error('Expected a file tab');
+            await act(async () => { pane.openDetailsTab(tab, { intent: 'pinned' }); });
+            await vi.waitFor(() => expect(observed.producer?.path).toBe(path));
+        }
+        const [firstTab] = pane.scopeState?.details.tabs ?? [];
+        if (!firstTab) throw new Error('Expected the first pinned file');
+        await act(async () => { pane.setActiveDetailsTab(firstTab.key); });
+        await act(async () => { pane.openRight({ tabId: 'problems' }); });
+        expect(screen.findAllByType(WorkspaceFileDetailsView).map(node => node.props.filePath)).toEqual(paths);
+        expect(observed.producer?.path).toBe(paths[0]);
+        expect(screen.findByType(CodeProblemsList).props.onCheck).toBe(observed.producer?.checkProblems);
+    });
+
     it('is read, searched and saved in its own checkout after it moved into its own window', async () => {
         const path = 'source.txt';
         const files: Record<string, string> = { '/repo/source.txt': 'main copy\n', '/repo-feature/source.txt': 'feature copy\n' };

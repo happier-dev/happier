@@ -16,7 +16,7 @@ const detailsSplitWorkspaceSpy = vi.hoisted(() => vi.fn((props: any) => React.cr
         isPinned: true,
         isPreview: false,
         resource: { kind: 'scmReview' },
-    }),
+    }, { active: true }),
 )));
 
 vi.mock('@/components/appShell/panes/details/surfaces', () => ({

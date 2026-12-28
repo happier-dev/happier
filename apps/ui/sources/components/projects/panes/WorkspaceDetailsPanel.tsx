@@ -356,12 +356,16 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         workspaceScope,
     ]);
 
-    const renderTabContent = React.useCallback((tab: DetailsTabState) => {
+    const renderTabContent = React.useCallback((
+        tab: DetailsTabState,
+        presentation: Readonly<{ active: boolean }>,
+    ) => {
         return (
             <DetailsSurfaceHost paneScopeId={props.scopeId}
                 tab={tab}
                 scope={detailsSurfaceScope}
                 region="details"
+                active={presentation.active}
                 renderers={detailsSurfaceRenderers}
                 callbacks={detailsSurfaceCallbacks}
             />
@@ -507,7 +511,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         });
     }, [effectiveRootPath, props.activeWorktreeId, props.scopeId, props.workspaceRef.id, props.workspaceRef.serverId, props.workspaceRef.rootPath]);
 
-    if (props.destinationTab !== undefined) return props.destinationTab ? renderTabContent(props.destinationTab) : renderEmptyState();
+    if (props.destinationTab !== undefined) return props.destinationTab ? renderTabContent(props.destinationTab, { active: true }) : renderEmptyState();
 
     return (
         <DetailsSplitWorkspace
