@@ -36,6 +36,7 @@ import {
   useActiveServerAccountScope,
   useSessionOrganizationProjection,
   useServerScopedMachine,
+  useServerScopedMachineLabelState,
 } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
@@ -519,13 +520,23 @@ function SessionInfoContent({
     sessionServerId,
     currentExecutionMachineId,
   );
-  const currentExecutionMachineLabel = currentExecutionMachineId
+  const executionMachineNameIsOpening = useServerScopedMachineLabelState(
+    sessionServerId,
+    currentExecutionMachineId,
+  ) === undefined;
+  const currentExecutionMachineLabel = currentExecutionMachineId &&
+    (currentExecutionMachine || !executionMachineNameIsOpening)
     ? getSessionMachineLabel({
         machineId: currentExecutionMachineId,
         machine: currentExecutionMachine,
         session: { machineId: metadata?.machineId, host: metadata?.host },
       })
-    : null;
+    : currentExecutionMachineId === metadata?.machineId
+      ? metadata?.host?.trim() || null
+      : null;
+  const identityMachineLabel = currentExecutionMachineId
+    ? currentExecutionMachineLabel
+    : metadata?.host ?? null;
   const handoffSupported = handoffAvailability.available;
   // The empty Workspace sync section offers the one thing sync starts with: another machine for this folder.
   const workspaceSyncSource = workspaceDisplay.workspaceScope;
@@ -940,7 +951,7 @@ function SessionInfoContent({
       metadata,
       machineOnline: currentExecutionMachinePresence.reachability === 'unknown'
         ? null : currentExecutionMachinePresence.reachability === 'reachable',
-      machineLabel: currentExecutionMachineLabel ?? metadata?.host ?? null,
+      machineLabel: identityMachineLabel,
     });
     if (!confirmed) return;
     const result = await executeSessionAction({
@@ -978,8 +989,6 @@ function SessionInfoContent({
       sessionActionDefaultBackendEntry?.title ?? null,
     fallbackTitle: providerDisplayName,
   });
-  const identityMachineLabel =
-    currentExecutionMachineLabel ?? metadata?.host ?? null;
   // The one presentation of a CLI below the minimum, shared with the composer's notice (owner 11-16 F3).
   const cliVersionNotice = resolveSessionCliVersionNotice({
     version: metadata?.version,

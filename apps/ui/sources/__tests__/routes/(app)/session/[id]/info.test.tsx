@@ -864,7 +864,7 @@ describe('/session/[id]/info', () => {
         }
     }
 
-    async function renderInfoScreen(options?: Readonly<{ publishMachineCensus?: true; onRender?: React.ProfilerOnRenderCallback; blurTitle?: () => void }>) {
+    async function renderInfoScreen(options?: Readonly<{ publishMachineCensus?: true; machineCensusPending?: true; onRender?: React.ProfilerOnRenderCallback; blurTitle?: () => void }>) {
         await restoreInfoAccountIfNeeded();
         const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { getStorage } = await import('@/sync/domains/state/storageStore');
@@ -875,6 +875,13 @@ describe('/session/[id]/info', () => {
             expect(getStorage().getState().endpointStatus).toBe('online');
         });
         await applyInfoSessionFixture(options?.publishMachineCensus);
+        if (options?.machineCensusPending) {
+            const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+            const homeId = resolveServerProfileScopeIdForIdentifier(mockSession?.serverId ?? resolvedServerId);
+            getStorage().setState(state => ({
+                machineListStatusByServerId: { ...state.machineListStatusByServerId, [homeId]: 'loading' },
+            }));
+        }
         const content = options?.onRender
             ? <React.Profiler id="session-info" onRender={options.onRender}><SessionInfoScreen /></React.Profiler>
             : <SessionInfoScreen />;
@@ -1234,6 +1241,32 @@ describe('/session/[id]/info', () => {
         await vi.waitFor(() => expect(screen.findAllByType(Item).find(node => node.props.testID === 'session-info-placement-origin')?.props).toMatchObject({
             detail: 'Development',
         }));
+    });
+
+    it('does not call the post-handoff Machine unavailable before the Home inventory opens', async () => {
+        const machineId = 'machine-after-handoff';
+        mockSession = createSessionFixture({ id: 'session-1', serverId: 'server-1', active: true,
+            metadata: { ...createSessionFixture().metadata!, machineId, host: '', path: '/workspace' },
+        });
+        machinePresenceObserved = false;
+        const screen = await renderInfoScreen({ machineCensusPending: true });
+
+        expect(screen.findByTestId('session-info-meta')).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('machine.unlistedMachine');
+        expect(screen.findByTestId('session-info-execution-machine')).toBeNull();
+
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier('server-1'), accountId: 'viewer-account' };
+        const machine = createMachineFixture({
+            id: machineId,
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Destination Mac' },
+        });
+        await act(async () => publishMachineInventoryForTest(scope, [machine]));
+        expect(screen.getTextContent()).toContain('Destination Mac');
+
+        await act(async () => publishMachineInventoryForTest(scope, []));
+        expect(screen.getTextContent()).toContain('machine.unlistedMachine');
     });
 
     it('does not disclose a stale or unreadable pool name from Session metadata', async () => {
