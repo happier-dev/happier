@@ -4,7 +4,7 @@ import type { Socket } from 'socket.io-client';
 import type { MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createAccountSettingsHttpBoundary } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -72,49 +72,63 @@ const pool: MultiProviderPoolV1 = {
 };
 const otherPool: MultiProviderPoolV1 = { ...pool, id: 'personal', label: 'Personal pool' };
 
-async function mountPool(fixtureId: string, route: 'saved' | 'new' = 'saved') {
+async function mountPool(fixtureId: string, route: 'saved' | 'new' = 'saved', delaySettings = false) {
+    const initialSettings = {
+        multiProviderPoolsV1: [pool, otherPool],
+        defaultMultiProviderPoolIdV1: pool.id,
+        showLineNumbers: true,
+    };
+    const version = 1;
+    const retry = createDeferred<void>();
+    let reads = 0;
+    let allowNewReads = !delaySettings;
+    let http: ReturnType<typeof createAccountSettingsHttpBoundary> | undefined;
     connectedServicesModuleState.searchParams = route === 'saved' ? { poolId: pool.id } : { add: '1' };
     const { accountId, serverId } = await account.restore({
         accountId: fixtureId,
-        settings: { multiProviderPoolsV1: [pool, otherPool], showLineNumbers: true },
-        waivedActions: ['settings.set'],
-        ...(route === 'new' ? {
-            features: createRootLayoutFeaturesResponse({
-                capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
-            }),
-            httpAnswers: {
+        httpAnswers: {
+            '/v2/account/settings': { select: async (_input, request) => {
+                if ((request.init?.method ?? 'GET') === 'GET') {
+                    reads += 1;
+                    if (delaySettings && reads === 1) return { status: 503, body: { error: 'unavailable' } };
+                    if (!allowNewReads) await retry.promise;
+                }
+                http ??= createAccountSettingsHttpBoundary({ serverUrl: request.url, initialAccounts: [{
+                    accountId: fixtureId, snapshot: { version, content: { t: 'plain', v: initialSettings } },
+                }] });
+                const response = http.handle(request.url, request.init)!;
+                return { status: response.status, body: await response.json() };
+            } },
+            ...(route === 'new' ? {
                 '/v1/account/profile': { body: { ...profileDefaults, id: fixtureId, connectedAccountGroupsV4: [{
                     v: 1, ref: pool.legs[0]!.group, incarnation: 'work-rotation-incarnation',
                     displayName: 'Work rotation', policy: {}, activeConnectedAccountId: null,
                     generation: 1, runtimeStateRevision: 0, createdAt: 1, updatedAt: 1, members: [],
                 }] } },
-            },
-        } : {}),
+            } : {}),
+        },
+        ...(route === 'new' ? { features: createRootLayoutFeaturesResponse({
+            capabilities: { connectedServices: { credentialDelete: { revisionGuard: false }, qualifiedAccounts: { protocolVersion: 4 } } },
+        }) } : {}),
     });
     const screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
         <ConnectedServicesMultiProviderPoolsView />
     </InjectedAuthProvider>);
     const name = () => screen.findByTestId('multi-provider-pool:name');
-    await vi.waitFor(() => expect(name()?.props.value).toBe(route === 'saved' ? pool.label : ''));
-
-    const state = storage.getState();
-    const version = state.settingsVersion!;
-    const request = account.home.requests.find(request => request.serverId === serverId)!;
-    const http = createAccountSettingsHttpBoundary({ serverUrl: request.serverUrl, initialAccounts: [{
-        accountId, snapshot: { version, content: { t: 'plain', v: state.settings } },
-    }] });
-    account.home.answer(serverId, '/v2/account/settings', { select: async (_input, request) => {
-        const response = http.handle(request.url, request.init)!;
-        return { status: response.status, body: await response.json() };
-    } });
+    if (!delaySettings) await vi.waitFor(() => expect(name()?.props.value).toBe(route === 'saved' ? pool.label : ''));
     return {
         screen, name, version,
+        writes: () => account.home.requestsFor('/v2/account/settings')
+            .filter(request => request.serverId === serverId && request.method === 'POST'),
+        waitForRetry: () => vi.waitFor(() => expect(reads).toBeGreaterThan(1), { timeout: 10_000 }),
+        allowNewReads: () => { allowNewReads = true; },
+        resumeSettings: () => { allowNewReads = true; retry.resolve(); },
         rename: async (label: string) => { await act(async () => name()!.props.onChangeText(label)); },
         save: () => screen.pressByTestIdAsync('multi-provider-pool:save'),
         async receive(pools: MultiProviderPoolV1[], showLineNumbers = true) {
             const snapshot = { version: version + 1, content: { t: 'plain' as const,
-                v: { ...state.settings, multiProviderPoolsV1: pools, showLineNumbers } } };
-            http.replaceAccountSettings(accountId, snapshot);
+                v: { ...initialSettings, multiProviderPoolsV1: pools, showLineNumbers } } };
+            http!.replaceAccountSettings(accountId, snapshot);
             const socket = sockets.find(socket => socket.connected && typeof socket.auth === 'object' && socket.auth.clientPurpose === 'sync');
             if (!socket) throw new Error('The Account has no connected Settings socket');
             await act(async () => {
@@ -193,8 +207,24 @@ describe('saving a multi-provider pool', () => {
         }
     });
 
-    it('creates a new pool without replacing the saved pools', async () => {
-        const { screen, rename, save } = await mountPool('create-pool', 'new');
+    it('opens the saved pool when the initial Settings read recovers', async () => {
+        const { screen, name, resumeSettings } = await mountPool('open-saved-pool', 'saved', true);
+        try {
+            expect(storage.getState().settingsVersion).toBeNull();
+            expect(screen.getTextContent()).not.toContain('multiProviderPools.missingPool');
+
+            await act(async () => resumeSettings());
+            await vi.waitFor(() => expect(name()?.props.value).toBe(pool.label), { timeout: 10_000 });
+            expect(screen.findByTestId('multi-provider-pool:default-switch')?.props.value).toBe(true);
+        } finally {
+            resumeSettings();
+            await screen.unmount();
+        }
+    });
+
+    it('waits for Settings before creating a pool and preserves the saved pools and default', async () => {
+        const { screen, name, version, rename, save, writes, waitForRetry, allowNewReads, resumeSettings } =
+            await mountPool('create-pool', 'new', true);
         try {
             const menu = await vi.waitFor(() => {
                 const menu = screen.findAllByType(CollectionAddMenu)[0];
@@ -204,11 +234,36 @@ describe('saving a multi-provider pool', () => {
             const group = menu.props.items.find((item: { title: string }) => item.title === 'Work rotation');
             await act(async () => menu.props.onSelect(group.id));
             await rename('New pool');
+            expect(name()?.props.value).toBe('New pool');
+            await waitForRetry();
+            expect(storage.getState().settingsVersion).toBeNull();
+
+            // The bootstrap read is still held. An independent mutation can already reach the Home.
+            allowNewReads();
             await save();
-            await vi.waitFor(() => expect(storage.getState().settings.multiProviderPoolsV1).toEqual([
-                pool, otherPool, { id: expect.any(String), label: 'New pool', legs: [pool.legs[0]], models: [] },
-            ]));
+            expect(writes()).toHaveLength(0);
+
+            await act(async () => resumeSettings());
+            await vi.waitFor(() => expect(storage.getState().settingsVersion).toBe(version));
+            expect(storage.getState().settings).toMatchObject({
+                multiProviderPoolsV1: [pool, otherPool],
+                defaultMultiProviderPoolIdV1: pool.id,
+            });
+            expect(writes()).toHaveLength(0);
+            expect(name()?.props.value).toBe('New pool');
+            await save();
+
+            const expected = {
+                multiProviderPoolsV1: [
+                    pool, otherPool, { id: expect.any(String), label: 'New pool', legs: [pool.legs[0]], models: [] },
+                ],
+                defaultMultiProviderPoolIdV1: pool.id,
+            };
+            await vi.waitFor(() => expect(storage.getState().settings).toMatchObject(expected));
+            expect(writes()).toHaveLength(1);
+            expect(writes()[0]?.input).toMatchObject({ expectedVersion: version, content: { t: 'plain', v: expected } });
         } finally {
+            resumeSettings();
             await screen.unmount();
         }
     });

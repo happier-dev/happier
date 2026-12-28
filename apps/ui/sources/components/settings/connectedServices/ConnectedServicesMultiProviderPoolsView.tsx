@@ -43,7 +43,7 @@ import { buildNewConnectedAccountPoolRoute } from '@/sync/domains/connectedServi
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { areSnapshotProjectionsEquivalent, retainDeep } from '@/sync/domains/state/structuralSharing';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
-import { useSettingsValues } from '@/sync/store/settingsReadHooks';
+import { useSettingsReady, useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -206,6 +206,7 @@ export function ConnectedServicesMultiProviderPoolsView() {
     const scope = useActiveServerAccountScope();
     const index = useConnectedServicesIndex({ agents: 'load' });
     const { multiProviderPoolsV1: pools, defaultMultiProviderPoolIdV1: defaultId } = useSettingsValues(SETTINGS_KEYS);
+    const settingsReady = useSettingsReady();
     const { ready, setSetting } = useSettingActionFeedback();
     const groups = React.useMemo(() => index.indexModel.sheets.flatMap(sheet => sheet.pools.map(pool => ({
         id: groupKey(pool.ref), title: pool.displayName ?? pool.ref.groupId, service: sheet.label, group: pool.ref,
@@ -217,6 +218,12 @@ export function ConnectedServicesMultiProviderPoolsView() {
     const catalogMachine = index.targetSelection.selectedTargetServerMatchesActiveAccount && index.targetSelection.canExecute
         ? index.targetSelection.selectedTarget : null;
     if (landing) return <Redirect href={buildMultiProviderPoolSettingsRoute(landing.id, requestedSetting) as never} />;
+    if (routePoolId && !selected && !settingsReady) return (
+        <ItemList testID="multi-provider-pools" pageColumn="wide">
+            <SettingsPageHeader title={t('multiProviderPools.title')} alwaysShowTitle leading={<PageHeaderMarkIcon name="stack" />} />
+            <SurfaceStateCard size="line" kind="loading" title={t('common.loading')} />
+        </ItemList>
+    );
     return <LivePoolEditor
         key={`${scopeKey}:${routePoolId ?? ''}`}
         missing={Boolean(routePoolId && !selected)}
@@ -227,7 +234,7 @@ export function ConnectedServicesMultiProviderPoolsView() {
         machineId={catalogMachine?.machineId ?? index.appShellProjection.machineId ?? null}
         serverId={scope?.serverId ?? null}
         isDefault={selected !== undefined && selected.id === defaultId}
-        ready={ready}
+        ready={ready && settingsReady}
         registryReadFailure={index.registryReadFailure}
         setSetting={setSetting}
         openPool={id => router.replace((id ? buildMultiProviderPoolSettingsRoute(id) : CONNECTED_SERVICES_COLLECTION_ROUTE) as never)}
@@ -274,14 +281,15 @@ function usePoolEditorDraft(selected?: MultiProviderPoolV1) {
     const [blank] = React.useState((): MultiProviderPoolV1 => ({ id: randomUUID(), label: '', legs: [], models: [] }));
     const [edited, setDraft] = React.useState<{
         value: MultiProviderPoolV1;
-        base?: { pool: MultiProviderPoolV1; settingsVersion: number | null };
+        base?: { pool: MultiProviderPoolV1; settingsVersion: number };
     } | null>(null);
     const setEdited = (value: MultiProviderPoolV1 | null) => {
         if (value === null) {
             setDraft(null);
             return;
         }
-        const base = selected ? { pool: selected, settingsVersion: getStorage().getState().settingsVersion } : undefined;
+        const settingsVersion = selected ? getStorage().getState().settingsVersion : null;
+        const base = selected && settingsVersion !== null ? { pool: selected, settingsVersion } : undefined;
         setDraft(current => ({ value, base: current ? current.base : base }));
     };
     return { draft: edited?.value ?? selected ?? blank, dirty: edited !== null, base: edited?.base, setEdited };
@@ -317,10 +325,10 @@ function PoolEditorBody({ draft, dirty, base, setEdited, ...props }: PoolEditorP
         updateLegs(legs);
     };
     const persist = async (value: MultiProviderPoolV1 | null) => {
-        if (busy) return;
+        const { settings, settingsVersion } = getStorage().getState();
+        if (busy || settingsVersion === null) return;
         setBusy(true);
         try {
-            const { settings, settingsVersion } = getStorage().getState();
             const previous = settings.multiProviderPoolsV1;
             const currentPool = base && previous.find(pool => pool.id === base.pool.id);
             // Keep the draft's write precondition when this pool changed or disappeared.
@@ -333,7 +341,7 @@ function PoolEditorBody({ draft, dirty, base, setEdited, ...props }: PoolEditorP
                     ? previous.map(pool => pool.id === value.id ? value : pool)
                     : [...previous, value];
             if (await props.setSetting(MULTI_PROVIDER_POOL_SETTINGS.settings.multiProviderPools, next, {
-                confirmed: true, expectedSettingsVersion: expectedSettingsVersion ?? undefined,
+                confirmed: true, expectedSettingsVersion,
             })) {
                 setEdited(null);
                 if (selected?.id !== value?.id) props.openPool(value?.id ?? null);
@@ -414,6 +422,7 @@ function PoolEditorBody({ draft, dirty, base, setEdited, ...props }: PoolEditorP
             primaryAction={dirty || !selected ? {
                 testID: 'multi-provider-pool:save', title: selected || props.missing ? t('common.save') : t('connectedServicesPool.create'), loading: busy,
                 disabled: !props.ready || busy || !draft.label.trim() || draft.legs.length === 0,
+                disabledReason: !props.ready ? t('common.loading') : undefined,
                 onPress: () => fireAndForget(persist({ ...draft, label: draft.label.trim() }), { tag: 'multiProviderPool.save' }),
             } : undefined}
         />
