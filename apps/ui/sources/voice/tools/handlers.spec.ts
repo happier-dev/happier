@@ -3758,9 +3758,22 @@ describe('voice tool handlers', () => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const tools = createVoiceToolHandlers({ resolveSessionId: (explicit) => (explicit ? (explicit as any) : 's1') });
 
-    const result = await (tools as any).answerUserActionRequest({
-      answers: [{ question: 'Continue?', values: ['Yes'] }],
-    });
+    const { createBundledConversationRuntimeHostLease } = await import('@/voice/registry/bundledConversationRuntimeHost');
+    const { compilePluginJsonSchema } = await import('@happier-dev/plugin-sdk/manifest');
+    const { decodeVoiceToolInput } = await import('./voiceActionExecution');
+    const lease = createBundledConversationRuntimeHostLease();
+    onTestFinished(() => lease.revoke());
+    const tool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
+      .find(({ name }) => name === 'answerUserActionRequest');
+    expect(tool).toBeDefined();
+    const { $schema: _dialect, ...schema } = tool!.parameters;
+    const validate = compilePluginJsonSchema(schema);
+    expect(validate({ answers: [{ values: 'Yes' }] })).toBe(false);
+    const reply = { answers: [{ question: 'Continue?', values: ['Yes'] }] };
+    expect(validate(reply)).toBe(true);
+    const decoded = decodeVoiceToolInput(tool!.name, reply);
+    if (!decoded.ok) throw new Error(JSON.stringify(decoded));
+    const result = await tools[decoded.toolName]!(decoded.arguments);
 
     expect(JSON.parse(result)).toEqual({ ok: true, status: 'done', sessionId: 's1', requestId: 'req_question' });
     expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([{

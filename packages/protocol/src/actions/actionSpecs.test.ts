@@ -1,6 +1,7 @@
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from './actionIds.js';
 import { isAppInvocationOnlyActionId } from './pluginActionSurface.js';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { SessionSpawnNewInputV2Schema as preObservationSpawnInput } from '../sessions/creation/testFixtures/sessionSpawnInputBeforeCommitObservation.js';
 import { z } from 'zod/mini';
 
@@ -21,7 +22,9 @@ import { actionSpecToActionDefinitionV1, getActionDefinitionForCatalogSurface, l
 import { decodeVoiceAssistantActions } from '../voice/actions.js';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
 import { listVoiceToolActionSpecs } from './actionSpecs.js';
-import { resolveActionExecutionPlacementForInput } from './actionSpecs.js';
+import { projectVoiceActionToolParameters, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
+import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
+import { ImageMarksOperationV1Schema, type ImageMarkV1 } from '../sessions/media/imageMarksV1.js';
 import { ActionInputHintsSchema, ActionSpecSchema, PUBLIC_ACTION_IDS, PUBLIC_ACTION_INPUT_SCHEMAS, PUBLIC_ACTION_OUTPUT_SCHEMAS, PublicActionIdSchema, SIGNED_ROOT_ACTION_IDS, SignedRootActionIdSchema, SESSION_TRANSCRIPT_GET_MAX_LIMIT, ActionSurfaceSchema, PLUGIN_ACTION_INPUT_SCHEMAS, PLUGIN_ACTION_OUTPUT_SCHEMAS, PLUGIN_INVOCABLE_ACTION_IDS, PluginInvocableActionIdSchema, SessionTranscriptGetExternalShareableInputV1Schema, getActionContextualDefaults, getActionSpec, isActionSpecSurfacedOn, isHumanSecretApiExcludedActionId, isInternalActionId, isPluginProvenanceOnlyActionId, isPluginSurfaceExcludedActionId, isVoicePromptHotPathSpec, isVoiceSdkSafeActionSpec, listActionSpecs, listActionSpecsForSurface, listVoicePromptHotPathSpecs, projectSessionSpawnNewApiRequest, resolveRuntimeActionHostEffectClass } from './actionSpecs.js';
 import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionsV1.js';
 import { TEAM_ACTION_IDS_V1 } from '../teams/actionsV1.js';
@@ -50,6 +53,100 @@ import {
   type ActionId,
   type RuntimeActionIdV1,
 } from './actionIds.js';
+
+describe('inline Voice tool schema', () => {
+  const point = { x: 120, y: 430 };
+  const rect = { ...point, width: 40, height: 50 };
+  const mark = { id: 'm1', color: 'blue', size: 'm' } as const;
+  const marks: readonly ImageMarkV1[] = [
+    { ...mark, kind: 'arrow', from: point, to: { x: 220, y: 300 } },
+    { ...mark, kind: 'rectangle', rect },
+    { ...mark, kind: 'ellipse', rect },
+    { ...mark, kind: 'freehand', points: [point] },
+    { ...mark, kind: 'highlighter', points: [point] },
+    { ...mark, kind: 'text', at: point, text: 'Start here' },
+    { ...mark, kind: 'step', at: point, note: 'Open settings' },
+    { id: mark.id, kind: 'blur', rect, size: mark.size },
+    { id: mark.id, kind: 'element', rect, label: 'Save', color: mark.color },
+  ];
+  const drawing = (operation: unknown) => ({ target: { kind: 'capture', captureRef: 'image-1' }, operations: [operation] });
+  const sessionRequest = { sessionId: 'session-1', requestId: 'request-1' };
+
+  it.each([
+    {
+      id: 'media.annotation.apply',
+      valid: [
+        ...marks.flatMap(mark => ['mark.add', 'mark.update'].map(kind => drawing({ kind, mark }))),
+        drawing({ kind: 'mark.remove', id: 'm1' }), drawing({ kind: 'mark.reorder', id: 'm1', index: 0 }),
+        drawing({ kind: 'crop.set', rect }), drawing({ kind: 'crop.clear' }), drawing({ kind: 'reset' }),
+        { target: { kind: 'capture', captureRef: 'image-1' }, reset: true },
+      ],
+      invalid: [
+        drawing({ kind: 'mark.add', mark: { ...mark, kind: 'ellipse', points: [point] } }),
+        drawing({ kind: 'mark.update', mark: { ...mark, kind: 'highlighter', points: [] } }),
+        drawing({ kind: 'ellipse', rect }),
+        drawing({ kind: 'mark.update', id: mark.id, mark: { kind: 'ellipse', rect, color: mark.color, size: mark.size } }),
+        drawing({ kind: 'mark.update', id: mark.id, mark: { ...mark, kind: 'ellipse', rect } }),
+        drawing({ kind: 'mark.clear', id: 'm1' }), drawing({ kind: 'mark.remove', mark }),
+        drawing({ kind: 'crop.set', rect: { ...rect, width: 0 } }),
+        { ...drawing({ kind: 'reset' }), target: { kind: 'picture', captureRef: 'image-1' } },
+      ],
+      literals: ['capture', 'mark.remove', 'crop.set', ...marks.map(mark => mark.kind)],
+      joined: [['mark.add', 'mark.update'], ['rectangle', 'ellipse'], ['freehand', 'highlighter']],
+    },
+    {
+      id: 'session.user_action.answer',
+      valid: [
+        { ...sessionRequest, answers: [{ question: 'Continue?', values: ['Yes'] }, { question: 'Notes?', freeText: 'Proceed' }] },
+        { ...sessionRequest, answers: [{ answer: 'Yes' }] },
+        ...['approve', 'reject', 'request_changes'].map(decision => ({ ...sessionRequest, decision, reason: 'Reviewed' })),
+        { ...sessionRequest, disposition: 'pass_up' },
+      ],
+      invalid: [
+        { ...sessionRequest, answers: ['Yes'] }, { ...sessionRequest, answers: [{ values: 'Yes' }] },
+        { ...sessionRequest, answers: [] }, { ...sessionRequest, decision: 'allow' },
+      ],
+      literals: ['approve', 'reject', 'request_changes', 'pass_up'],
+    },
+    {
+      id: 'session.permission.respond',
+      valid: [
+        ...['allow', 'deny', 'abort', 'approved_for_session'].map(decision => ({ ...sessionRequest, decision })),
+        { ...sessionRequest, nativeChoice: { requirementId: 'permission-1', choiceId: 'opaque-choice-1' } },
+      ],
+      invalid: [
+        { ...sessionRequest, nativeChoice: {} }, { ...sessionRequest, nativeChoice: { choiceId: 'opaque-choice-1' } },
+        { ...sessionRequest, decision: 'request_changes' }, { ...sessionRequest, requestId: '', decision: 'deny' },
+      ],
+      literals: ['allow', 'deny', 'abort', 'approved_for_session'],
+    },
+  ] as const)('preserves accepted and rejected arguments and exposes literals for $id', ({ id, valid, invalid, literals, ...example }) => {
+    const spec = getActionSpec(id);
+    const schema = spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema;
+    const original = zodSchemaToJsonSchemaObject(schema);
+    const projected = projectVoiceActionToolParameters(spec);
+    const ajv = new Ajv2020({ strict: false, validateFormats: false });
+    const acceptsOriginal = ajv.compile(original);
+    const acceptsProjected = ajv.compile(projected);
+    for (const [cases, expected] of [[valid, true], [invalid, false]] as const) {
+      for (const input of cases) {
+        expect([schema.safeParse(input).success, acceptsOriginal(input), acceptsProjected(input)], JSON.stringify(input))
+          .toEqual([expected, expected, expected]);
+      }
+    }
+    const advertised = JSON.stringify(projected);
+    for (const literal of literals) expect(advertised).toContain(JSON.stringify(literal));
+    if ('joined' in example) {
+      for (const group of example.joined) expect(advertised).toContain(`"enum":${JSON.stringify(group)}`);
+      // The Voice grouping keeps accepting the same operations as the shared editor.
+      for (const input of [...valid, ...invalid]) {
+        if (!('operations' in input) || input.target.kind !== 'capture') continue;
+        const [operation] = input.operations;
+        expect(schema.safeParse(input).success).toBe(ImageMarksOperationV1Schema.safeParse(operation).success);
+      }
+    }
+  });
+});
 
 it('routes a cold prepared preview Create through its canonical Machine approval owner', () => {
   const spec = getActionSpec('deployments.environments.create');

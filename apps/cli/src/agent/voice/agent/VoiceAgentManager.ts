@@ -428,7 +428,7 @@ export class VoiceAgentManager {
     }
     const history = voiceAgent.chatSessionSeeded ? [] : voiceAgent.history;
     const render = (history: readonly VoiceAgentTurn[]) => buildVoiceAgentSeededUserTurnPrompt({
-      actionTransport: voiceAgent.actionTransport,
+      actionTransport: voiceAgent.chatBackend.streamDirectVoiceTurn ? 'direct' : voiceAgent.actionTransport,
       verbosity: voiceAgent.verbosity,
       initialContext: voiceAgent.chatSessionSeeded ? '' : voiceAgent.initialContext,
       history,

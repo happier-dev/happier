@@ -1,4 +1,5 @@
 import { COMPUTER_RECORDING_ACTION_IDS_V1 as recordingIds } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { presentBrowserRecordingActionFailure, presentRecordingStopOutcome } from '@/components/browser/recording/recordingActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createComputerControlClient, type ComputerOutcome } from '@/sync/domains/computer/computerControlClient';
@@ -20,7 +21,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { ComputerRecordingSessionV1 } from '@happier-dev/protocol/computer/recording';
 import type { ComputerActionResultV1, ComputerNativeGeometryV1 } from '@happier-dev/protocol/computer/v1';
 import type { ImageMarksDocumentV1, ImageMarksImageV1, ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
-import { VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
+import { getVoiceActionToolName, VOICE_ACTION_EXECUTE_TOOL_NAME, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import {
     connectDesktopNativeOverlayPort,
     createDesktopNativeOverlayPort,
@@ -78,24 +79,15 @@ export type {
 const executeSharedComputerAction = createFrontDoorActionExecute();
 
 function buildPictureDrawingGuidance(captureRef?: string): string {
-    const actionId = 'media.annotation.apply';
-    const input = {
-        target: { kind: 'capture', captureRef: captureRef ?? '<captureId>' },
-        operations: [{ kind: 'mark.add', mark: { id: 'arrow-1', kind: 'arrow', from: { x: 400, y: 450 }, to: { x: 600, y: 550 }, color: 'blue', size: 'm' } }],
-    };
-    const call = captureRef
-        ? `${VOICE_ACTION_FUNCTION_NAME} with these arguments`
-        : `${VOICE_ACTION_EXECUTE_TOOL_NAME} with these arguments`;
-    const example = captureRef ? { t: actionId, args: input } : { actionId, input };
+    const tool = getVoiceActionToolName(getActionSpec('media.annotation.apply'));
+    const target = { kind: 'capture', captureRef: captureRef ?? '<current capture ID>' };
     return [
-        `You can draw on the shared picture in both See and See and use. To point, draw an arrow or circle, or change a mark, call ${call}.`,
-        JSON.stringify(example),
-        'Use the current capture id and estimate the position from the picture. X goes from 0 at the left to 1000 at the right. Y goes from 0 at the top to 1000 at the bottom. Replace the example coordinates with that position and put the arrow tip at the target.',
-        'For a circle, set mark.kind to "ellipse" and use rect with x, y at its top left and width, height around the target. For a move, use "mark.update" with the full existing mark, keeping its id and kind. To remove one mark, use {"kind":"mark.remove","id":"<existing mark id>"} in operations.',
+        `You can draw on the shared picture in both See and See and use. To point, draw an arrow or circle, or change a mark, call ${tool}. Use target ${JSON.stringify(target)}.`,
+        'Use the current capture ID and estimate the position from the picture. X goes from 0 at the left to 1000 at the right. Y goes from 0 at the top to 1000 at the bottom. Put the arrow tip at the target.',
+        'To draw or move, each entry in operations has exactly two keys: kind and mark. Draw with {"kind":"mark.add","mark":{…}} (use ellipse for a circle). Move with {"kind":"mark.update","mark":{"id":"<existing mark ID>",…}} and keep the whole mark and its kind. Remove with {"kind":"mark.remove","id":"…"}. If the person doesn’t say which, remove only the newest.',
     ].join('\n');
 }
 
-const realtimePictureDrawingGuidance = buildPictureDrawingGuidance();
 const nativeSharedActionGuidance = `Use ${VOICE_ACTION_FUNCTION_NAME}, with the listed Action id in t and its input object in args.`;
 
 /** What the Voice schema of one Browser Action admitted. A page Action has a payload and a deadline; a view Action has its own fields. */
@@ -895,8 +887,8 @@ export async function registerVoiceVisualFeature(
         stopComputerRecording,
         readSharedContext(mode) {
             const textOnly = mode === 'text_only';
-            const draw = textOnly ? '' : ` ${realtimePictureDrawingGuidance}`;
-            const actionTool = textOnly ? nativeSharedActionGuidance : `Use ${VOICE_ACTION_EXECUTE_TOOL_NAME} for these Actions.`;
+            const draw = textOnly ? '' : ` ${buildPictureDrawingGuidance()}`;
+            const actionTool = textOnly ? nativeSharedActionGuidance : `Use ${VOICE_ACTION_EXECUTE_TOOL_NAME} for the Browser and computer controls below.`;
             const seeOnly = ' In See, page and computer input requires sharing again with See and use. If asked to change the source, offer this once for the current share. A share_use_required result means the source did not change. After it is shared with Use, look again and resume the request.';
             const computer = registered.readComputerShare();
             if (!computer) {
@@ -961,15 +953,13 @@ export async function registerVoiceVisualFeature(
                     turnId, text: '', accountScope, source: { ...source, signal: lifetime.signal },
                 }, { native: destination, prepare: media => media?.parts.filter(part => part.kind === 'image') ?? [] });
                 if (observation.status === 'refused') return observation;
-                const images = requireDisclosedDestination
-                    ? await Promise.all(observation.result.map(async image => {
-                        const picture = await prepareVoicePicture(image);
-                        return picture.captureId ? { ...picture, annotation: {
-                            captureId: picture.captureId, guidance: buildPictureDrawingGuidance(picture.captureId),
-                            marks: picture.marks, voiceMarks: picture.voiceMarks,
-                        } } : picture;
-                    }))
-                    : observation.result;
+                const images = await Promise.all(observation.result.map(async image => {
+                    const picture = requireDisclosedDestination ? await prepareVoicePicture(image) : image;
+                    return picture.captureId ? { ...picture, annotation: {
+                        captureId: picture.captureId, guidance: buildPictureDrawingGuidance(picture.captureId),
+                        marks: picture.marks, voiceMarks: picture.voiceMarks,
+                    } } : picture;
+                }));
                 return images.length ? { status: 'sent', result: { images, source } }
                     : { status: 'refused', code: 'observation_unavailable' };
             } finally {

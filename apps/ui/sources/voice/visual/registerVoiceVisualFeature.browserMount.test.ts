@@ -135,11 +135,11 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             if (observation?.status !== 'sent') throw new Error(`Expected the picture, got ${JSON.stringify(observation)}`);
             expect(observation.result.images).toMatchObject([{ kind: 'image', mimeType: 'image/png', bytes: new Uint8Array(bytes), captureId: expect.any(String) }]);
             const annotation = observation.result.images[0]?.annotation;
-            const example = annotation?.guidance?.split('\n').find(line => line.startsWith('{'));
-            expect(example).toBeDefined();
-            expect(decodeVoiceActionRequest(JSON.parse(example!))).toMatchObject({
+            const target = JSON.parse(annotation?.guidance?.match(/Use target (\{[^\n]*?\})/)?.[1] ?? 'null');
+            expect(annotation?.guidance).toContain('media_annotation_apply');
+            expect(decodeVoiceActionRequest({ t: 'media_annotation_apply', args: { target, reset: true } })).toMatchObject({
                 action: { t: 'action_execute' }, actionId: 'media.annotation.apply',
-                input: { target: { kind: 'capture', captureRef: annotation?.captureId }, operations: [{ kind: 'mark.add', mark: { kind: 'arrow' } }] },
+                input: { target: { kind: 'capture', captureRef: annotation?.captureId }, reset: true },
             });
             expect(observation.result.source.isCurrent?.()).toBe(true);
             navigate();

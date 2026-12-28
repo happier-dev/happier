@@ -1808,9 +1808,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const socket = XaiVoiceWebSocket.instances.at(-1)!;
       const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
       const sent = () => socket.sent.map(frame => JSON.parse(frame));
-      expect(sent().find(event => event.type === 'session.update')?.session.tools).toEqual(
-        expect.arrayContaining([expect.objectContaining({ name: 'action_execute' })]),
-      );
+      const tools = sent().find(event => event.type === 'session.update')?.session.tools;
+      const draw = tools?.find((tool: { name: string }) => tool.name === 'media_annotation_apply');
+      expect(draw?.parameters.properties.target.properties.kind.enum).toEqual(['capture']);
       const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
       const accountLifetime = captureActiveServerAccountScopeLifetime();
       if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
@@ -1850,19 +1850,28 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await vi.waitFor(() => expect(sent().slice(pointing).map(event => event.type)).toEqual([
         'conversation.item.create', 'response.create',
       ]));
-      const captureRef = sent()[pointing]!.item.content[1]?.text?.match(/^\[captureId of preceding image\] (.+)$/)?.[1];
-      if (!captureRef) throw new Error('Expected the model to receive a drawing address');
-      expect(captureRef).toBe(questionPicture.id);
+      const guide = sent()[pointing]!.item.content.find((part: { text?: string }) => part.text?.includes(draw.name));
+      const target = JSON.parse(guide?.text?.match(/Use target (\{[^\n]*?\})/)?.[1] ?? 'null');
+      expect(target).toEqual({ kind: 'capture', captureRef: questionPicture.id });
       emit({ type: 'response.created', event_id: 'point_reply', response: { id: 'point-reply', status: 'in_progress' } });
-      expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
-        scope: accountLifetime.scope, target: { kind: 'capture', captureRef },
-        operations: [{ kind: 'mark.add', mark: { id: 'answer-arrow', kind: 'arrow', color: 'blue', size: 'm',
-          from: { x: 100, y: 100 }, to: { x: 500, y: 500 } } }],
-      } })).toEqual({ status: 'replaced' });
-      emit({ type: 'response.done', event_id: 'point_done', response: { id: 'point-reply', status: 'completed', output: [] } });
+      emit({ type: 'response.done', event_id: 'point_done', response: { id: 'point-reply', status: 'completed', output: [{
+        type: 'function_call', call_id: 'draw-arrow', name: draw.name, arguments: JSON.stringify({
+          target, operations: [{ kind: 'mark.add', mark: { id: 'answer-arrow', kind: 'arrow', color: 'blue', size: 'm',
+            from: { x: 100, y: 100 }, to: { x: 500, y: 500 } } }],
+        }),
+      }] } });
       await vi.waitFor(() => expect(binding.marks.read()).toMatchObject({
-        picture: { id: questionPicture.id }, person: { marks: [] }, voice: { marks: [{ id: 'answer-arrow' }] },
+        picture: { id: questionPicture.id }, voice: { marks: [{ id: 'answer-arrow' }] },
       }));
+
+      await vi.waitFor(() => {
+        const toolResult = sent().find(event => event.item?.call_id === 'draw-arrow')?.item;
+        expect(toolResult && JSON.parse(toolResult.output)).toMatchObject({ ok: true });
+        expect(sent().at(-1)?.type).toBe('response.create');
+      });
+      emit({ type: 'response.created', event_id: 'draw_reply', response: { id: 'draw-reply', status: 'in_progress' } });
+      emit({ type: 'response.done', event_id: 'draw_done', response: { id: 'draw-reply', status: 'completed', output: [] } });
+      await vi.waitFor(() => expect(binding.marks.read()?.person.marks).toEqual([]));
 
       const picture = { id: 'held-frame', image, uri: raster.noise(image.width, image.height) };
       binding.marks.present(picture);
@@ -1923,7 +1932,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       ]));
       // Spoken words are answered aloud, also when a shared picture goes with them.
       expect(sent().at(-1)).toEqual({ type: 'response.create' });
-      const parts = sent()[start]?.item.content;
+      const [drawingGuide, ...parts] = sent()[start]?.item.content;
+      expect(drawingGuide.text).toContain('{"kind":"capture","captureRef":"held-frame"}');
       expect(parts).toEqual([
         { type: 'input_image', image_url: expect.stringMatching(/^data:image\/png;base64,/) },
         // The model clicks on the picture it is shown, so it needs that picture's own capture.
@@ -1947,7 +1957,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await vi.waitFor(() => expect(sent().slice(followUp).map(event => event.type)).toEqual([
         'conversation.item.create', 'response.create',
       ]));
-      const [followUpPicture, ...followUpText] = sent()[followUp]!.item.content;
+      const [, followUpPicture, ...followUpText] = sent()[followUp]!.item.content;
       expect(followUpText).toEqual([{ type: 'input_text', text: '[captureId of preceding image] held-frame' }]);
       expectCover(followUpPicture.image_url);
       emit({ type: 'response.created', event_id: 'followed', response: { id: 'follow-up', status: 'in_progress' } });
@@ -2006,7 +2016,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       await vi.waitFor(() => expect(sent().slice(large).map(event => event.type)).toEqual([
         'conversation.item.create', 'response.create',
       ]), { timeout: 20_000 });
-      const [picture1080, capture1080, marks1080] = sent()[large]!.item.content;
+      const [, picture1080, capture1080, marks1080] = sent()[large]!.item.content;
       expectSmallPicture(picture1080.image_url, 'image/webp');
       // The capture keeps the real window's own pixels; its marks are in thousandths of it, as Voice points and presses.
       expect(capture1080.text).toBe('[captureId of preceding image] full-window');

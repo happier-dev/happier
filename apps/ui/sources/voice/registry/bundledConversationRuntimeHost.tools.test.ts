@@ -193,6 +193,7 @@ describe('bundled Conversation runtime host tool projection', () => {
     try {
       const enabled = resolveEnabledVoiceToolActionSpecsFromState(storage.getState());
       const nonHotPath = enabled.find((spec) => !isVoicePromptHotPathSpec(spec)
+        && spec.prompting?.voiceToolSchema !== 'inline'
         && spec.id !== 'action.spec.search' && spec.id !== 'action.spec.get');
       expect(nonHotPath).toBeDefined();
       const names = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
@@ -203,9 +204,10 @@ describe('bundled Conversation runtime host tool projection', () => {
       expect(names).toContain('action_execute');
       expect(names).toEqual(expect.arrayContaining(['searchActionSpecs', 'getActionSpec']));
       expect(names).not.toContain(nonHotPath?.bindings?.voiceClientToolName);
-      expect(names.filter((name) => name !== 'action_execute').sort()).toEqual(enabled.filter((spec) =>
+      const expectedHotPathNames = enabled.filter((spec) =>
         isVoicePromptHotPathSpec(spec) || spec.id === 'action.spec.search' || spec.id === 'action.spec.get',
-      ).map((spec) => spec.bindings?.voiceClientToolName).sort());
+      ).map((spec) => spec.bindings?.voiceClientToolName);
+      expect(names.filter((name) => name !== 'action_execute').sort()).toEqual([...expectedHotPathNames, 'media_annotation_apply'].sort());
     } finally {
       lease.revoke();
     }

@@ -48,7 +48,7 @@ import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissio
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { readExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { estimateTokensV1 } from '@happier-dev/protocol/capabilities/estimateTokensV1';
-import { getVoiceActionFunctionTool } from '@happier-dev/protocol/voice/actions';
+import { getVoiceActionFunctionTool, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/voice/actions';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { buildVoiceConversationBirthMetadataV1 } from '@happier-dev/protocol/voice/voiceConversationBirthV1';
 import { formatVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolResultsChannel';
@@ -4464,6 +4464,33 @@ describe('VoiceAgentManager', () => {
         expect(text).toContain('It says:');
         expect(text).not.toContain('private line');
       }
+    } finally { await manager.dispose(); }
+  });
+
+  it('advertises named Actions in the first non-streamed direct turn', async () => {
+    const args = { target: { kind: 'capture', captureRef: 'picture-1' }, reset: true };
+    const direct = bindDirectVoiceTurn(tools => async request => {
+      if (!('text' in request)) throw new Error('Expected the first provider turn');
+      const tool = tools.find(tool => tool.name === 'media_annotation_apply');
+      if (!tool) throw new Error('Expected the declared drawing tool');
+      const nativeCallGuidance = request.text.split('\n').find(line => line.includes('by their function names'));
+      expect(nativeCallGuidance).toContain(tool.name);
+      return { text: '', toolCalls: [{ id: 'restore-picture', name: tool.name, args }] };
+    });
+    const manager = new VoiceAgentManager({
+      createRuntime: () => createBackgroundTaskRuntime('direct-voice', async () => {
+        throw new Error('Expected the direct Voice stream');
+      }, direct),
+    });
+    try {
+      const { voiceAgentId } = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: DEFAULT_AGENT_ID },
+        chatModelId: 'chat', commitModelId: 'chat', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+      });
+      await expect(manager.sendTurn({ voiceAgentId, userText: 'Restore the original picture.' })).resolves.toMatchObject({
+        actions: [{ t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: { actionId: 'media.annotation.apply', input: args } }],
+      });
     } finally { await manager.dispose(); }
   });
 

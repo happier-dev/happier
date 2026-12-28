@@ -1850,7 +1850,9 @@ export function createBundledRealtimeProviderRuntime(
       if (observation.status !== 'sent') return false;
 
       // The provider's multimodal encoder places user input first, before any response controls.
-      const pictures = config.encodeTextTurn('', observation.result.images);
+      const pictureGuidance = observation.result.images
+        .flatMap(image => image.annotation?.guidance ?? []).join('\n');
+      const pictures = config.encodeTextTurn(pictureGuidance, observation.result.images);
       // Only a reply that is really asked for may take its place before the person's next words.
       runtime!.noteResponseRequested();
       if (pictures.length === 0) return false;

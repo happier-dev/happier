@@ -1,4 +1,5 @@
-import { findVoiceExecutionActionSpec, listVoiceActionBlockSpecs, listVoiceToolActionSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { findVoiceExecutionActionSpec, listVoiceActionBlockSpecs, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getVoiceActionToolName } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
 import { isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 
 import type { Settings } from '@/sync/domains/settings/settings';
@@ -39,7 +40,7 @@ export function readVoiceActionAvailability(
 
 export function resolveEnabledVoiceToolActionSpecsFromState(state: Readonly<{ settings?: Readonly<Partial<Settings>> | null }>): readonly ActionSpec[] {
   const isAvailable = readVoiceActionAvailability(state);
-  return listVoiceToolActionSpecs().filter(spec => isAvailable(spec.id));
+  return listVoiceActionBlockSpecs().filter(spec => getVoiceActionToolName(spec) && isAvailable(spec.id));
 }
 
 export function resolveDisabledVoiceActionIdsFromState(state: Readonly<{ settings?: Readonly<Partial<Settings>> | null }>): readonly ActionId[] {

@@ -252,7 +252,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: 'session.permission.respond', executionPlacement: 'session', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'optional',flow: 'deferred'},
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
-    prompting: { voiceHotPath: true },
+    prompting: { voiceHotPath: true, voiceToolSchema: 'inline' },
     title: 'Respond to permission request',
     sideEffectClass: 'write', changesAccount: false,
     description: 'Approve or deny an active permission request in a session.',
@@ -556,7 +556,7 @@ function createSessionInteractionActionSpecs() {
     safetyForInput: (input) => approvesSessionUserAction(input) ? 'danger' : 'safe',
     approvalPolicy: { ownWorkflowStepDirect: (input) => !approvesSessionUserAction(input) },
     placements: ['voice_panel'],
-    prompting: { voiceHotPath: true },
+    prompting: { voiceHotPath: true, voiceToolSchema: 'inline' },
     bindings: { voiceClientToolName: 'answerUserActionRequest', mcpToolName: 'session_user_action_answer', rpcMethod: 'session.user_action.answer' },
     examples: {
       voice: {

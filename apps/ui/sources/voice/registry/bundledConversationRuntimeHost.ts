@@ -16,15 +16,12 @@ import { AgentSessionRealtimeInspectResultV1Schema } from '@happier-dev/protocol
 import { defaultHappierVoicePersonaId } from '@happier-dev/protocol/voice/hostedVoice';
 import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/providerSettings';
 import { recordVoiceRuntimeFailure } from '@/voice/runtime/voiceRuntimeFailureCode';
-import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
-import { resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
-import { isVoiceSdkSafeActionSpec, isVoicePromptHotPathSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { describeActionForVoiceTool, getVoiceActionToolName } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
+import { isVoiceSdkSafeActionSpec, isVoicePromptHotPathSpec, projectVoiceActionToolParameters, projectVoiceToolParameters } from '@happier-dev/protocol/actions/actionSpecs';
 import { decodeVoiceToolInput, resolveVoiceActionExecution, VoiceActionExecuteInputSchema, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { SessionLookupByTagsResponseV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
-import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
-import { projectActionSchemaForToolAdvertisement } from '@happier-dev/protocol/actions/actionSpecSections';
 import { ACTION_SPEC_GET_ACTION_ID_V1, ACTION_SPEC_SEARCH_ACTION_ID_V1, isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { VoiceHostedConversationService } from '@happier-dev/plugin-sdk/voice/client';
@@ -509,12 +506,12 @@ async function inspectAgentRealtimeSession(input: Readonly<{
 }
 
 function createRealtimeClientToolParameters(
-  inputSchema: Parameters<typeof zodSchemaToJsonSchemaObject>[0],
+  schema: ReturnType<typeof projectVoiceToolParameters>,
 ): Readonly<Record<string, VoiceRealtimeJsonValue>> {
   // Action schemas are host-generated strict JSON metadata. The realtime
   // argument/result bounds apply to live provider values, not to the depth of
   // this canonical schema description.
-  const value = StrictJsonValueSchema.parse(projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, { reused: 'ref' })));
+  const value = StrictJsonValueSchema.parse(schema);
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('voice_client_tool_parameters_invalid');
   }
@@ -688,7 +685,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       // disclosure policy above already authorized.
       const actionSpecs = exposure === 'current_ui_only'
         ? enabledSpecs.filter((spec) => isCurrentUiContextActionId(spec.id))
-        : enabledSpecs.filter((spec) => isVoicePromptHotPathSpec(spec)
+        : enabledSpecs.filter((spec) => isVoicePromptHotPathSpec(spec) || spec.prompting?.voiceToolSchema === 'inline'
           || spec.id === ACTION_SPEC_SEARCH_ACTION_ID_V1 || spec.id === ACTION_SPEC_GET_ACTION_ID_V1);
       // A direct SDK callback has no response/call identity. It therefore
       // remains strictly read-only; effects use canonical `tool_calls` below.
@@ -701,15 +698,15 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         ...(input.currentUiContext ? { currentUiContext: input.currentUiContext } : {}),
       });
       const definitions = actionSpecs.flatMap((spec) => {
-        const name = String(spec.bindings?.voiceClientToolName ?? '').trim();
+        const name = getVoiceActionToolName(spec)?.trim();
+        if (!name || !hasRequiredVoiceCurrentUiPort(spec.id, input.currentUiContext)) return [];
         const isReadOnly = isVoiceSdkSafeActionSpec(spec);
         const handler = directHandlers[name];
-        if (!name || !hasRequiredVoiceCurrentUiPort(spec.id, input.currentUiContext)
-          || (isReadOnly && typeof handler !== 'function')) return [];
+        if (isReadOnly && typeof handler !== 'function') return [];
         return [Object.freeze({
           name,
           description: describeActionForVoiceTool(spec),
-          parameters: createRealtimeClientToolParameters(resolveActionCatalogSurfaceProjection(spec, 'voice').inputSchema),
+          parameters: createRealtimeClientToolParameters(projectVoiceActionToolParameters(spec)),
           async execute(parameters: VoiceRealtimeJsonValue): Promise<VoiceRealtimeJsonValue> {
             if (!generation.isCurrent()) throw new Error('voice_runtime_generation_revoked');
             if (!isVoiceActionAvailableInState(storage.getState(), spec.id as ActionId)) {
@@ -738,7 +735,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         definitions.push(Object.freeze({
           name: VOICE_ACTION_EXECUTE_TOOL_NAME,
           description: 'Execute a built-in Voice Action by actionId and input discovered with searchActionSpecs and getActionSpec. Returns {ok:true,result} or {ok:false,errorCode,error}. Contributed plugin Actions use invokeAction instead.',
-          parameters: createRealtimeClientToolParameters(VoiceActionExecuteInputSchema),
+          parameters: createRealtimeClientToolParameters(projectVoiceToolParameters(VoiceActionExecuteInputSchema)),
           async execute(parameters: VoiceRealtimeJsonValue): Promise<VoiceRealtimeJsonValue> {
             if (!generation.isCurrent()) throw new Error('voice_runtime_generation_revoked');
             const admitted = decodeVoiceToolInput(VOICE_ACTION_EXECUTE_TOOL_NAME, parameters);

@@ -74,6 +74,9 @@ import { AccountHistoricalEncryptionKeyForgetInputV1Schema, AccountHistoricalEnc
   AccountEncryptionAutomationTemplatesRecoverInputV1Schema, AccountEncryptionAutomationTemplatesRecoverResultV1Schema } from '../auth/accountSecurity.js';
 import type { AutomationV3HostedEscrowSettingSchema } from '../automations/automationApiV3.js';
 import type { WorkBoardActionIdV1 } from '../boards/actionIdsV1.js';
+import { getVoiceActionToolName } from './actionVoiceToolSummary.js';
+import { zodSchemaToJsonSchemaObject } from './actionInputJsonSchema.js';
+import { projectActionSchemaForToolAdvertisement } from './actionSpecSections.js';
 import { WorkBoardActionInputSchemasV1, WorkBoardActionOutputSchemasV1 } from '../boards/actionsV1.js';
 export type WorkspaceFilesReplaceActionOutput = z.infer<typeof WorkspaceFilesReplaceActionOutputSchema>;
 import { SCM_GIT_ACTION_SPECS } from './scmGitActionSpecs.js';
@@ -2447,7 +2450,10 @@ const readNamedVoiceActionSpecs = memoizeActionSpecValue(() => Object.freeze(
 ));
 
 const readVoiceActionsByToolName = memoizeActionSpecValue(() => new Map(
-  listVoiceToolActionSpecs().map(spec => [spec.bindings!.voiceClientToolName!, spec] as const),
+  listVoiceActionBlockSpecs().flatMap(spec => {
+    const name = getVoiceActionToolName(spec);
+    return name ? [[name, spec] as const] : [];
+  }),
 ));
 
 export type VoiceActionTransport = 'mounted_client' | 'named_only';
@@ -2542,6 +2548,33 @@ const readNamedOnlyVoiceActionSpecs = memoizeActionSpecValue(() => Object.freeze
   readNamedVoiceActionSpecs().filter(spec => resolveVoiceActionDisposition(spec, 'named_only') === 'named'),
 ));
 
+export function projectVoiceToolParameters(inputSchema: z.core.$ZodType) {
+  return projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, { reused: 'ref' }));
+}
+
+const inlineVoiceToolParameters = new WeakMap<ActionSpec, ReturnType<typeof zodSchemaToJsonSchemaObject>>();
+
+export function projectVoiceActionToolParameters(spec: ActionSpec) {
+  const inputSchema = spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema;
+  if (spec.prompting?.voiceToolSchema !== 'inline') return projectVoiceToolParameters(inputSchema);
+  const cached = inlineVoiceToolParameters.get(spec);
+  if (cached) return cached;
+
+  // Keep nested list items and target discriminants visible. A singleton enum
+  // expresses the same string literal in provider dialects that lack const.
+  const projected = projectActionSchemaForToolAdvertisement(zodSchemaToJsonSchemaObject(inputSchema, {
+    reused: 'inline',
+    override: ({ jsonSchema }) => {
+      if (jsonSchema.type === 'string' && typeof jsonSchema.const === 'string') {
+        jsonSchema.enum = [jsonSchema.const];
+        delete jsonSchema.const;
+      }
+    },
+  }));
+  inlineVoiceToolParameters.set(spec, projected);
+  return projected;
+}
+
 export function listVoiceActionBlockSpecs(transport: VoiceActionTransport = 'mounted_client'): readonly ActionSpec[] {
   return transport === 'named_only' ? readNamedOnlyVoiceActionSpecs() : readVoiceActionBlockSpecs();
 }
@@ -2566,5 +2599,6 @@ registerLoadedActionSpecsModule({
   findVoiceExecutionActionSpec,
   findVoiceExecutionActionSpecByName,
   listVoiceActionBlockSpecs,
+  projectVoiceActionToolParameters,
   resolveVoiceClientToolNameAlias,
 });

@@ -1,5 +1,11 @@
 import type { ActionSpec } from './actionSpecs.js';
 
+export function getVoiceActionToolName(spec: Pick<ActionSpec, 'bindings' | 'prompting'>): string | undefined {
+  const { bindings, prompting } = spec;
+  return bindings?.voiceClientToolName
+    ?? (bindings?.voiceActionById && prompting?.voiceToolSchema === 'inline' ? bindings.mcpToolName : undefined);
+}
+
 function normalizeText(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();

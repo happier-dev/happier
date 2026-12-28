@@ -229,7 +229,7 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
     const { projectExecutionRunHostLoss, projectIdleEndedExecutionRun, projectRetainedExecutionRunState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/retainedState');
     const { projectExecutionRunPublicState } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/publicState');
     const { startVoiceAgentTurnStream, readVoiceAgentTurnStream, cancelVoiceAgentTurnStream } = await import('../../../../../cli/src/agent/runtime/bridges/executionRun/voiceAgentTurnStreams');
-    const bodies: Array<{ input: Array<Record<string, unknown>> }> = [];
+    const bodies: Array<{ input: Array<Record<string, unknown>>; tools?: Array<{ name: string; parameters: Record<string, unknown> }> }> = [];
     let previousPeer: 'app' | 'computer' | undefined;
     // The pre-annotation 0.3 request accepted outer extensions, with a closed image item.
     const previousPictureRequest = z.looseObject({
@@ -240,7 +240,9 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
         }))),
     });
     /** What the provider does for the next requests; an unscripted request gets the plain answer. */
-    const script: Array<(signal: AbortSignal | null | undefined) => Promise<Readonly<{ callId: string; action: VoiceAssistantAction }> | Response | void>> = [];
+    const script: Array<(signal: AbortSignal | null | undefined) => Promise<Readonly<
+        { callId: string; action: VoiceAssistantAction } | { callId: string; name: string; arguments: unknown }
+    > | Response | void>> = [];
     const generate = bindBackgroundTaskGeneration({
         route: { kind: 'openai_responses', path: '/v1/responses' },
         modelId: 'vision-model',
@@ -251,7 +253,8 @@ async function createPictureTurnDaemon(imageInput: 'supported' | 'unsupported') 
             if (call instanceof Response) return call;
             const text = 'Answer from the provider.';
             const events = call ? [{ type: 'response.completed', response: { output: [{ type: 'function_call', call_id: call.callId,
-                name: getVoiceActionFunctionTool().name, arguments: JSON.stringify(call.action) }] } }] : [
+                name: 'name' in call ? call.name : getVoiceActionFunctionTool().name,
+                arguments: JSON.stringify('arguments' in call ? call.arguments : call.action) }] } }] : [
                 { type: 'response.output_text.delta', delta: text },
                 { type: 'response.completed', response: {
                     output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
@@ -1030,9 +1033,10 @@ describe('Voice streaming through retained initialization, execution transport a
             await f.share();
             f.markHeldPicture('CA==', false);
             const arrow = { id: 'answer-arrow', kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 500, y: 500 }, color: 'blue', size: 'm' };
+            let modelArguments: { parameters: object; target: Record<string, unknown> } | undefined;
             const modelCaptures: string[] = [];
             const modelPictures: Array<{ imageUrl?: string; note?: string }> = [];
-            const annotate = (callId: string, change: object) => async () => {
+            const annotate = (callId: string, change: object, named = false) => async () => {
                 const request = f.daemon.bodies.at(-1)!;
                 const content = request.input.at(-1)?.content as Array<{ type: string; text?: string; image_url?: string }>;
                 const image = Array.isArray(content) ? content.findIndex(part => part.type === 'input_image') : -1;
@@ -1041,20 +1045,31 @@ describe('Voice streaming through retained initialization, execution transport a
                 const captureRef = note?.match(/^Capture ID: (.+)$/m)?.[1];
                 if (!captureRef) return;
                 modelCaptures.push(captureRef);
+                if (named) {
+                    const tool = request.tools?.find(({ name }) => name === 'media_annotation_apply');
+                    if (!tool) return;
+                    const target = JSON.parse(note?.match(/Use target (\{[^\n]*?\})/)?.[1] ?? 'null');
+                    modelArguments = { parameters: tool.parameters, target };
+                    return { callId, name: tool.name, arguments: { target, ...change } };
+                }
                 return { callId, action: { t: 'action_execute', args: {
                     actionId: 'media.annotation.apply', input: { target: { kind: 'capture', captureRef }, ...change },
                 } } };
             };
-            f.daemon.script.push(annotate('draw', { operations: [{ kind: 'mark.add', mark: arrow }] }));
+            f.daemon.script.push(annotate('draw', { operations: [{ kind: 'mark.add', mark: arrow }] }, true));
             await f.say('Where do I click? Draw an arrow.');
             expect(modelPictures[0]?.imageUrl).toBe('data:image/png;base64,CA==');
-            const drawingExamples = modelPictures[0]?.note?.split('\n').filter(line => line.startsWith('{"t":')) ?? [];
-            expect(drawingExamples).toHaveLength(1);
-            expect(modelPictures[0]?.note).toContain(getVoiceActionFunctionTool().name);
-            expect(JSON.parse(drawingExamples[0]!)).toMatchObject({
-                t: 'media.annotation.apply',
-                args: { target: { kind: 'capture', captureRef: modelCaptures[0] } },
-            });
+            expect(modelPictures[0]?.note).toContain('media_annotation_apply');
+            expect(modelPictures[0]?.note).not.toContain(getVoiceActionFunctionTool().name);
+            expect(modelArguments).toBeDefined();
+            const { compilePluginJsonSchema } = await import('@happier-dev/plugin-sdk/manifest');
+            const { $schema: _dialect, ...schema } = modelArguments!.parameters as Record<string, unknown>;
+            const validate = compilePluginJsonSchema(schema);
+            const { target } = modelArguments!;
+            const operations = [{ kind: 'mark.add', mark: arrow }];
+            expect(validate({ target: { ...target, kind: 'picture' }, operations })).toBe(false);
+            expect(validate({ target, operations: [{}] })).toBe(false);
+            expect(validate({ target, operations })).toBe(true);
             expect(f.readShownPicture()).toMatchObject({
                 picture: { id: modelCaptures[0] },
                 person: { marks: [] },
@@ -1064,7 +1079,7 @@ describe('Voice streaming through retained initialization, execution transport a
             await f.say('Take that arrow away.');
             expect(modelCaptures).toEqual(['CA==', 'CA==']);
             expect(modelPictures[1]?.note).toContain(arrow.id);
-            expect(modelPictures[1]?.note).toContain('"kind":"mark.remove"');
+            expect(modelPictures[1]?.note).toContain('mark.remove');
             expect(f.readShownPicture()).toMatchObject({
                 picture: { id: modelCaptures[0] }, voice: { marks: [] }, person: { marks: [] },
             });

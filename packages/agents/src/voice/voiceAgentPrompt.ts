@@ -363,6 +363,7 @@ export function buildVoiceRealtimeAttemptPolicy(params: Readonly<
 
 export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
   actionTransport?: 'native' | 'mcp';
+  directActionToolNames?: readonly string[];
   assistantName?: string;
   verbosity?: VoicePromptVerbosity;
   sessionId?: string;
@@ -376,6 +377,7 @@ export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
   const nativeActions = params?.actionTransport !== 'mcp';
   const actionSpecs = nativeActions ? listVoiceActionBlockSpecs() : [];
   const voiceActionFunctionName = nativeActions ? getVoiceActionFunctionName() : '';
+  const directActionToolNames = params?.directActionToolNames ?? [];
   const discoveryLines = nativeActions ? buildVoiceDiscoveryChecklistLines(actionSpecs, {
     disabledActionIds: params?.disabledActionIds,
   }) : [];
@@ -402,14 +404,23 @@ export function buildLocalVoiceAgentSystemPrompt(params?: Readonly<{
             'Output contract:',
             '- Your reply is spoken to the user.',
             ...(nativeActions ? [
-            `- Trigger Actions with the native ${voiceActionFunctionName} function using {t, args}. Do not emit Action JSON in assistant text.`,
+            ...(directActionToolNames.length ? [
+              `- Call ${directActionToolNames.join(', ')} by their function names with the declared arguments. Call ${voiceActionFunctionName} with {t, args} for other Actions. Do not emit Action JSON in assistant text.`,
+            ] : [
+              `- Trigger Actions with the native ${voiceActionFunctionName} function using {t, args}. Do not emit Action JSON in assistant text.`,
+            ]),
             '- Native Actions execute during this turn and return their canonical result directly.',
             '- Report the settled result in this turn after the function returns. approval_request_created is pending approval, not execution or success. Follow its voiceApprovalGuidance before inviting a decision. Do not wait for a separate Voice tool-results message or repeat a successful Action to obtain its result.',
             '- Omit sessionId when following up with the bound coding Session. Include the exact id when the person names another Session.',
-            '- These Actions run through the Happier Voice host. Use this function for Session creation, Session messages, app settings, and request discovery or decisions; native coding tools retain their own authority and do not gain Voice delegation.',
-            `- Names in Available actions and the Discovery checklist are t values for ${voiceActionFunctionName}, not separate native tool names. Do not look them up with native ToolSearch.`,
+            ...(directActionToolNames.length ? [
+              '- These Actions run through the Happier Voice host. Use the Voice tools for Session creation, Session messages, app settings, and request discovery or decisions; native coding tools retain their own authority and do not gain Voice delegation.',
+              `- For Actions without their own function, names in Available actions and the Discovery checklist are t values for ${voiceActionFunctionName}. Do not look them up with native ToolSearch.`,
+            ] : [
+              '- These Actions run through the Happier Voice host. Use this function for Session creation, Session messages, app settings, and request discovery or decisions; native coding tools retain their own authority and do not gain Voice delegation.',
+              `- Names in Available actions and the Discovery checklist are t values for ${voiceActionFunctionName}, not separate native tool names. Do not look them up with native ToolSearch.`,
+            ]),
             '- The action list below is only the hot path. For planning, delegation, code reviews, and other Actions, use searchActionSpecs first instead of guessing.',
-            '- For a discovered built-in Action, use its bindings.voiceClientToolName or, if absent, its exact id in t, with input in args. Read getActionSpec for the input schema when needed. schemaPath is only a returned schemaSections path; omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves. invokeAction is only for contributed plugin Actions; do not invent a plugin identity for a built-in Action.',
+            `- For a discovered built-in Action${directActionToolNames.length ? ' without its own function' : ''}, use its bindings.voiceClientToolName or, if absent, its exact id in t, with input in args. Read getActionSpec for the input schema when needed. schemaPath is only a returned schemaSections path; omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves. invokeAction is only for contributed plugin Actions; do not invent a plugin identity for a built-in Action.`,
             ] : [
               '- Use this Session\'s existing Happier Action tools. Discover Actions with action_spec_search, read their schemas with action_spec_get, then use action_execute with {actionId, input}. Follow the runtime\'s injected tool instructions when it delivers these tools through a native extension or shell bridge.',
               '- schemaPath is only a returned schemaSections path; omit it for the root schema and never invent JSON Pointer paths or metadata/property leaves.',

@@ -7,6 +7,7 @@ import { withoutClientActionInput } from '../actions/clientActionInput.js';
 import type { VoiceActionTransport } from '../actions/actionSpecs.js';
 
 type VoiceActionSpecsSyncModule = Readonly<{
+  projectVoiceActionToolParameters: typeof import('../actions/actionSpecs.js').projectVoiceActionToolParameters;
   listVoiceActionBlockSpecs: (transport: VoiceActionTransport) => readonly ActionSpec[];
   findVoiceExecutionActionSpec: (id: string, transport: VoiceActionTransport) => ActionSpec | undefined;
   findVoiceExecutionActionSpecByName: (name: string, transport: VoiceActionTransport) => ActionSpec | undefined;
@@ -28,8 +29,11 @@ function loadVoiceActionSpecsSync(): VoiceActionSpecsSyncModule {
   throw new Error('Voice ActionSpec catalog cannot be loaded synchronously in this runtime');
 }
 import { zodSchemaToJsonSchemaObject } from '../actions/actionInputJsonSchema.js';
+import { describeActionForVoiceTool, getVoiceActionToolName } from '../actions/actionVoiceToolSummary.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { actionInputIssueFailure, actionInputValidationFailure } from '../actions/executor/actionInputValidation.js';
+
+export { getVoiceActionToolName };
 
 type VoiceActionInputFailure = ReturnType<typeof actionInputValidationFailure>;
 
@@ -126,6 +130,26 @@ function buildVoiceActionFunctionTool() {
 /** Native transport of the same published Action inputs consumed by the Voice host. */
 export function getVoiceActionFunctionTool() {
   return voiceActionFunctionTool ??= buildVoiceActionFunctionTool();
+}
+
+function buildVoiceActionFunctionTools() {
+  const catalog = loadVoiceActionSpecsSync();
+  const named = catalog.listVoiceActionBlockSpecs('mounted_client').flatMap(spec => {
+    const name = getVoiceActionToolName(spec);
+    if (!name || spec.prompting?.voiceToolSchema !== 'inline') return [];
+    return [{
+      name,
+      description: describeActionForVoiceTool(spec),
+      inputSchema: PluginJsonValueV2Schema.parse(catalog.projectVoiceActionToolParameters(spec)),
+    }];
+  });
+  return Object.freeze([getVoiceActionFunctionTool(), ...named]);
+}
+
+let voiceActionFunctionTools: ReturnType<typeof buildVoiceActionFunctionTools> | undefined;
+
+export function getVoiceActionFunctionTools() {
+  return voiceActionFunctionTools ??= buildVoiceActionFunctionTools();
 }
 
 function readVoiceActionInputSchema(spec: ActionSpec): z.ZodMiniType {

@@ -1,5 +1,6 @@
 import { buildLocalVoiceAgentSystemPrompt } from '@happier-dev/agents/voice';
 import { buildPromptPlanV1, renderPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
+import { getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME } from '@happier-dev/protocol/voice/actions';
 import type { PromptBlockV1 } from '@happier-dev/protocol';
 
 import { listDisabledActionIdsForSurface } from '../../../settings/actionsSettings';
@@ -102,7 +103,7 @@ export function buildVoiceAgentUserTurnPrompt(params: Readonly<{ userText: strin
 }
 
 export function buildVoiceAgentSeededUserTurnPrompt(params: Readonly<{
-  actionTransport?: 'native' | 'mcp';
+  actionTransport?: 'native' | 'mcp' | 'direct';
   verbosity: 'short' | 'balanced';
   initialContext: string;
   userText: string;
@@ -121,7 +122,10 @@ export function buildVoiceAgentSeededUserTurnPrompt(params: Readonly<{
         id: 'voice.seeded.system',
         scope: 'session',
         text: buildLocalVoiceAgentSystemPrompt({
-          actionTransport: params.actionTransport ?? 'native',
+          actionTransport: params.actionTransport === 'mcp' ? 'mcp' : 'native',
+          ...(params.actionTransport === 'direct' ? {
+            directActionToolNames: getVoiceActionFunctionTools().flatMap(({ name }) => name === VOICE_ACTION_FUNCTION_NAME ? [] : [name]),
+          } : {}),
           ...params.voicePolicy,
           ...(params.welcomeAlreadyDelivered && params.voicePolicy ? {
             welcome: { ...params.voicePolicy.welcome, enabled: false },

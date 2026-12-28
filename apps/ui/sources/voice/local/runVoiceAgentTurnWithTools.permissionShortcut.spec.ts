@@ -177,8 +177,22 @@ describe('runVoiceAgentTurnWithTools permission shortcuts', () => {
           return { status: 'completed' as const };
         } });
       try {
-        const result = JSON.parse(await handlers.action_execute!({ actionId: 'session.permission.respond',
-          input: { sessionId: 's1', requestId: 'model-permission', decision } }, {
+        const { createBundledConversationRuntimeHostLease } = await import('@/voice/registry/bundledConversationRuntimeHost');
+        const { compilePluginJsonSchema } = await import('@happier-dev/plugin-sdk/manifest');
+        const { decodeVoiceToolInput } = await import('@/voice/tools/voiceActionExecution');
+        const lease = createBundledConversationRuntimeHostLease();
+        const tool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
+          .find(({ name }) => name === 'session_permission_respond');
+        lease.revoke();
+        expect(tool).toBeDefined();
+        const { $schema: _dialect, ...schema } = tool!.parameters;
+        const validate = compilePluginJsonSchema(schema);
+        const reply = { sessionId: 's1', requestId: 'model-permission', decision };
+        expect(validate({ ...reply, nativeChoice: {} })).toBe(false);
+        expect(validate(reply)).toBe(true);
+        const decoded = decodeVoiceToolInput(tool!.name, reply);
+        if (!decoded.ok) throw new Error(JSON.stringify(decoded));
+        const result = JSON.parse(await handlers[decoded.toolName]!(decoded.arguments, {
           serverId: currentToolSessionAddress.serverId, effectId: 'model-permission-readback', turnOrigin: 'person',
           personTurnSeq: decisionLedger.beginPersonTurn(),
         }));

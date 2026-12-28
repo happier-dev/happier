@@ -1,4 +1,4 @@
-import { decodeVoiceActionRequest, getVoiceActionFunctionTool, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
+import { decodeVoiceActionRequest, getVoiceActionFunctionTools, VOICE_ACTION_FUNCTION_NAME, type VoiceAssistantAction } from '@happier-dev/protocol/voice/actions';
 import { parseVoiceToolResultsFollowUp, VOICE_TOOL_RESULT_INSTRUCTIONS_PREFIX } from '@happier-dev/protocol/voice/toolResultsChannel';
 
 import type { ExecutionRunVoiceTurnImage } from '@happier-dev/protocol/execution/runs/streaming';
@@ -37,9 +37,10 @@ export function bindDirectVoiceTurn(
   createStreaming: NonNullable<GenerateBackgroundTaskText['createStreaming']>,
   imageDestination?: string,
 ): DirectVoiceTurn {
-  const tool = getVoiceActionFunctionTool();
-  const repairInstruction = `To correct an invalid Voice Action, call ${tool.name} with {t, args} and use the returned input issues. Do not repeat successful Actions. If you cannot complete the request, explain that plainly.`;
-  const stream = createStreaming([tool]);
+  const tools = getVoiceActionFunctionTools();
+  const toolNames = new Set(tools.map(({ name }) => name));
+  const repairInstruction = 'To correct an invalid Voice Action, use the returned input issues to retry that same function with corrected arguments. Do not repeat successful Actions. If you cannot complete the request, explain that plainly.';
+  const stream = createStreaming(tools);
   let pending: readonly PendingCall[] = [];
   const send: DirectVoiceTurn = async ({ userText, prompt, signal, onTextDelta, images }) => {
     let turn: Parameters<typeof stream>[0] = { text: prompt, signal, onTextDelta, ...(imageDestination ? { images } : {}) };
@@ -62,7 +63,8 @@ export function bindDirectVoiceTurn(
       const result = await stream(turn);
       const actions: VoiceAssistantAction[] = [];
       const calls = result.toolCalls.map(({ id, name, args }): PendingCall => {
-        const decoded = decodeVoiceActionRequest(name === tool.name ? args : undefined);
+        const input = name === VOICE_ACTION_FUNCTION_NAME ? args : { t: name, args };
+        const decoded = decodeVoiceActionRequest(toolNames.has(name) ? input : undefined);
         if ('ok' in decoded) return { id, output: JSON.stringify(decoded) };
         actions.push(decoded.action);
         return { id, action: decoded.action };
