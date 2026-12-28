@@ -5,10 +5,10 @@
  * layer's own node (`translate`, `width`/`height`) and in the live geometry, and reaches the Work once, as one
  * commit when the pointer lifts. Nothing here renders React and nothing calls the server while a pointer moves.
  *
- * Gestures (desktop and touch): the Hand tool, the middle button or one finger on empty canvas pans; two fingers
- * pinch about their midpoint; ctrl/⌘-wheel (and trackpad pinch) zooms about the pointer, a plain wheel pans; with
- * Select, a press selects, a drag from a layer moves it, a drag from a handle resizes it, and a drag from empty
- * canvas draws a marquee. A drag from an on-canvas gradient handle (`data-design-gradient-handle`, U2b.4) previews the
+ * Gestures (desktop and touch): Hand and the middle button pan; one finger on empty canvas pans with Select.
+ * Two fingers pinch about their midpoint; ctrl/⌘-wheel (and trackpad pinch) zooms about the pointer, a plain wheel
+ * pans. With Select, a press selects, a drag from a layer moves it, a drag from a handle resizes it, and a mouse
+ * drag from empty canvas draws a marquee. A drag from an on-canvas gradient handle (`data-design-gradient-handle`, U2b.4) previews the
  * gradient on its target and moves the handle nodes in place, then commits the CSS declarations on pointerup.
  */
 import {
@@ -47,6 +47,8 @@ export type DesignResizeHandle =
   | 'se'
   | 'sw';
 
+type ToolPress = Readonly<{ tool: string; x: number; y: number; layerId: string | null }>;
+
 export type DesignCanvasGestureOptions = Readonly<{
   /** The canvas viewport: receives every pointer and wheel event. */
   viewport: HTMLElement;
@@ -72,18 +74,16 @@ export type DesignCanvasGestureOptions = Readonly<{
    */
   isChrome?: (event: MouseEvent) => boolean;
   /** A press with a tool the canvas does not own (Frame, Text, Draw, Comment), in design pixels. */
-  onToolPress?: (
-    press: Readonly<{
-      tool: string;
-      x: number;
-      y: number;
-      layerId: string | null;
-    }>,
-  ) => void;
+  onToolPress?: (press: ToolPress) => void;
 }>;
 
 /** Screen pixels a pointer travels before a press becomes a drag. */
 const DRAG_SLOP = 3;
+
+function movedPastSlop(start: { startX: number; startY: number }, point: { x: number; y: number }): boolean {
+  return Math.hypot(point.x - start.startX, point.y - start.startY) >= DRAG_SLOP;
+}
+
 /** Screen pixels within which a sibling edge or center attracts the pointer. */
 const SNAP_DISTANCE = 5;
 /** Wheel delta → zoom: one notch (100) is about ×1.105, matching a trackpad pinch step. */
@@ -92,6 +92,7 @@ const WHEEL_ZOOM_RATE = 0.001;
 type Gesture =
   | { kind: 'pan'; lastX: number; lastY: number }
   | { kind: 'pinch'; distance: number; midX: number; midY: number }
+  | { kind: 'toolPress'; press: ToolPress; startX: number; startY: number }
   | { kind: 'press'; layerId: string; startX: number; startY: number; replaceOnRelease: boolean }
   | (Manipulation & { kind: 'move' })
   | (Manipulation & { kind: 'resize'; handle: DesignResizeHandle; contentWidth: number; contentHeight: number })
@@ -281,19 +282,17 @@ export function attachDesignCanvasGestures(
     if (
       tool === 'hand' ||
       event.button === 1 ||
-      (isTouch(event) && layerId === null && !handle)
+      (tool === 'select' && isTouch(event) && layerId === null && !handle)
     ) {
       gesture = { kind: 'pan', lastX: point.x, lastY: point.y };
       return;
     }
     if (tool !== 'select') {
       const { x, y, zoom } = store.camera();
-      options.onToolPress?.({
-        tool,
-        x: (point.x - x) / zoom,
-        y: (point.y - y) / zoom,
-        layerId,
-      });
+      const press = { tool, x: (point.x - x) / zoom, y: (point.y - y) / zoom, layerId };
+      // The first finger could start a pinch. Commit the tool only after a single touch completes a tap.
+      if (isTouch(event)) gesture = { kind: 'toolPress', press, startX: point.x, startY: point.y };
+      else options.onToolPress?.(press);
       return;
     }
     const selected = store.selection();
@@ -354,8 +353,11 @@ export function attachDesignCanvasGestures(
         gesture.midY = midY;
         return;
       }
+      case 'toolPress':
+        if (movedPastSlop(gesture, point)) gesture = null;
+        return;
       case 'press': {
-        if (!canWrite() || Math.hypot(point.x - gesture.startX, point.y - gesture.startY) < DRAG_SLOP) return;
+        if (!canWrite() || !movedPastSlop(gesture, point)) return;
         const selection = store.selection();
         const move = manipulation(selection.includes(gesture.layerId) ? selection : [gesture.layerId], gesture.startX, gesture.startY);
         if (!move) return;
@@ -461,6 +463,9 @@ export function attachDesignCanvasGestures(
     if (!ended) return;
     const { zoom } = store.camera();
     switch (ended.kind) {
+      case 'toolPress':
+        if (ended.press.tool === store.tool() && !movedPastSlop(ended, point)) options.onToolPress?.(ended.press);
+        return;
       case 'press':
         if (ended.replaceOnRelease) options.onSelect([ended.layerId], 'replace');
         return;

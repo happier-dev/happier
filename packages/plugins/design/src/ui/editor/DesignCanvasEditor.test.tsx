@@ -1687,13 +1687,17 @@ mix-blend-mode: ;`);
   });
 });
 
+function canvasPointer(target: Element, type: string, x: number, y: number, pointerType = 'mouse', pointerId = 1) {
+  const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, button: 0,
+    buttons: type === 'pointerup' || type === 'pointercancel' ? 0 : 1 });
+  Object.defineProperties(event, { pointerType: { value: pointerType }, pointerId: { value: pointerId } });
+  target.dispatchEvent(event);
+}
+
 /** One pointer press (down then up) at a viewport point, as the canvas receives it. */
-function pressAt(target: Element, x: number, y: number) {
-  for (const type of ['pointerdown', 'pointerup'] as const) {
-    const event = new MouseEvent(type, { bubbles: true, composed: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: type === 'pointerdown' ? 1 : 0 });
-    Object.defineProperty(event, 'pointerId', { value: 1 });
-    target.dispatchEvent(event);
-  }
+function pressAt(target: Element, x: number, y: number, pointerType = 'mouse') {
+  canvasPointer(target, 'pointerdown', x, y, pointerType);
+  canvasPointer(target, 'pointerup', x, y, pointerType);
 }
 function key(init: KeyboardEventInit) {
   document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
@@ -1742,22 +1746,65 @@ describe('Studio canvas tools', () => {
     await editor.unmount();
   });
 
-  it('Comment: a press on the empty part of a frame comments on the frame as a whole', async () => {
+  it.each(['mouse', 'touch'])('Comment: a %s press on the empty part of a frame comments on the frame as a whole', async (pointerType) => {
     const work = createPricingWork();
     const onComment = vi.fn(async () => ({ accepted: true }));
-    const editor = await mount({ work, chrome: 'studio', initialSelection: null, comments: [], onComment });
-    await act(async () => key({ key: 'c' }));
-    await act(async () => pressAt(editor.container.querySelector('.dce-canvas')!, 76, 134));
-    const thread = editor.container.querySelector('.dce-thread')!;
-    expect(thread).not.toBeNull();
-    const field = thread.querySelector('textarea')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'More room here?');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await act(async () => thread.querySelector<HTMLButtonElement>('.send')!.click());
-    expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: work.frames['pricing-page']!.layerTree.roots[0] }, 'More room here?', null);
-    await editor.unmount();
+    const editor = await mount({ work, chrome: pointerType === 'touch' ? 'touch' : 'studio', initialSelection: null, comments: [], onComment });
+    try {
+      if (pointerType === 'touch') {
+        await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-tpill button')]
+          .find(button => button.textContent?.trim() === 'Comment')!.click());
+      } else {
+        await act(async () => key({ key: 'c' }));
+      }
+      await act(async () => pressAt(editor.container.querySelector('.dce-canvas')!, 76, 134, pointerType));
+      const thread = editor.container.querySelector('.dce-thread')!;
+      expect(thread).not.toBeNull();
+      const field = thread.querySelector('textarea')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'More room here?');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => editor.button(pointerType === 'touch' ? 'Post comment' : 'Send')!.click());
+      expect(onComment).toHaveBeenCalledWith({ frameId: 'pricing-page', nodeId: work.frames['pricing-page']!.layerTree.roots[0] }, 'More room here?', null);
+    } finally { await editor.unmount(); }
+  });
+
+  it.each(['Text', 'Frame'])('%s places on a touch tap after a pinch, drag and cancellation place nothing', async (tool) => {
+    const onCreateFrame = vi.fn(async () => undefined);
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialSelection: null, onCreateFrame });
+    try {
+      const canvas = editor.container.querySelector('.dce-canvas')!;
+      const world = canvas.querySelector<HTMLElement>('.dce-world')!;
+      const transform = world.style.transform;
+      const touch = (type: string, x: number, id = 1) => canvasPointer(canvas, type, x, 134, 'touch', id);
+      await act(async () => editor.button(tool)!.click());
+      await act(async () => {
+        touch('pointerdown', 70);
+        touch('pointerdown', 82, 2);
+        touch('pointermove', 64);
+        touch('pointermove', 88, 2);
+        touch('pointerup', 64);
+        touch('pointerup', 88, 2);
+        touch('pointerdown', 76);
+        touch('pointermove', 96);
+        touch('pointerup', 96);
+        touch('pointerdown', 76);
+        touch('pointercancel', 76);
+      });
+      expect(world.style.transform).not.toBe(transform);
+      expect(editor.onEdit).not.toHaveBeenCalled();
+      expect(onCreateFrame).not.toHaveBeenCalled();
+      expect(pressed(editor)).toBe(tool);
+
+      await act(async () => pressAt(canvas, 76, 134, 'touch'));
+      if (tool === 'Text') {
+        expect(editor.onEdit).toHaveBeenCalledExactlyOnceWith('pricing-page', [expect.objectContaining({ op: 'insert_layers' })]);
+      } else {
+        expect(onCreateFrame).toHaveBeenCalledExactlyOnceWith('pricing');
+      }
+      expect(pressed(editor)).toBe('Select');
+    } finally { await editor.unmount(); }
   });
 
   it.each(['text', 'sticker'] as const)('reopens the companion reply under the thread started by %s', async (firstPost) => {
