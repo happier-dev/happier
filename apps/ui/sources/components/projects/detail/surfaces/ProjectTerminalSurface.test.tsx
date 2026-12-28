@@ -211,6 +211,46 @@ describe('Project terminal through the incumbent pane workspace', () => {
         } finally { await screen?.unmount(); await home.dispose(); }
     });
 
+    it('opens a Project script on its checkout and restarts the same launch', async () => {
+        const serverId = 'srv_project_terminal_script';
+        const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
+        const ref = { id: workspace.workspaceId, serverId, machineId: workspace.machineId, rootPath: workspace.rootPath, createdAtMs: 1 };
+        const home = await serveCensusHome(serverId, [ref], undefined, [], true);
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            await vi.waitFor(() => expect(readCurrentProjectAccountRows(storage.getState())).toMatchObject({ status: 'ready', workspaceRefs: [ref] }));
+            const scopeId = buildProjectPaneScopeId(workspace.workspaceId, serverId);
+            const launch = { kind: 'package_script', runTargetId: 'build' };
+            const terminalId = 'project-script-process';
+            outputRpc.mockImplementation(async ({ method }) => {
+                if (method === RPC_METHODS.DAEMON_TERMINAL_LIST) {
+                    return { ok: true, terminals: [], machineShell: { ok: true, cwd: workspace.rootPath } };
+                }
+                if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE || method === RPC_METHODS.DAEMON_TERMINAL_RESTART) {
+                    return { ok: true, terminalId, reused: false };
+                }
+                return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: false };
+            });
+            screen = await renderScreen(<AppPaneProvider><RoutedProjectTerminal scopeId={scopeId} workspace={workspace}
+                workspaceRef={ref} phone={false} /></AppPaneProvider>);
+            await vi.waitFor(() => expect(screen!.findAllByType(SessionTerminalWorkspaceView)).toHaveLength(1));
+            expect(await invoke({ actionId: 'session.terminals.run_script', input: {
+                scopeId, machineId: workspace.machineId, cwd: workspace.rootPath, runTargetId: launch.runTargetId,
+            } })).toMatchObject({ ok: true });
+            const member = readSessionTerminalWorkspaceForScope(scopeId)?.tabs[0]?.terminals[0];
+            expect(member?.target).toMatchObject({ kind: 'workspace_shell', workspace, launch });
+            await vi.waitFor(() => expect(screen!.findAllByType('XtermBoundary')).toHaveLength(1));
+            await act(async () => screen!.findByType('XtermBoundary').props.onReady(80, 24));
+            const processRequests = (method: string) => outputRpc.mock.calls
+                .filter(([request]) => request.method === method).map(([request]) => request.payload);
+            await vi.waitFor(() => expect(processRequests(RPC_METHODS.DAEMON_TERMINAL_ENSURE)).toMatchObject([{ workspace, launch }]));
+            await vi.waitFor(() => expect(screen!.findByType(EmbeddedTerminalPane).props.controller.status).toBe('connected'));
+            await act(async () => screen!.findByType(SessionTerminalWorkspaceView).props.onTabMenuSelect(member!.id, 'restart'));
+            await vi.waitFor(() => expect(processRequests(RPC_METHODS.DAEMON_TERMINAL_RESTART)).toMatchObject([{ workspace, launch }]));
+        } finally { await screen?.unmount(); await home.dispose(); }
+    });
+
     it('discloses the Machine placement before opening a Project Shell and the terminal rights after it', async () => {
         const serverId = 'srv_project_terminal_trust';
         const workspace = { serverId, workspaceId: 'accepted', machineId: 'machine', rootPath: '/accepted' };
@@ -732,7 +772,7 @@ describe('Project terminal through the incumbent pane workspace', () => {
                 if (method === RPC_METHODS.DAEMON_TERMINAL_ENSURE || method === RPC_METHODS.DAEMON_TERMINAL_RESTART) {
                     return { ok: true, terminalId, reused: false };
                 }
-                return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: true };
+                return { ok: true, terminalId, frames: [], nextByteOffset: 0, availableByteOffset: 0, droppedBeforeByteOffset: 0, done: false };
             });
             const sessionId = 'asleep-session';
             const scopeId = isSession ? createSessionPaneScopeId(sessionId, serverId) : buildProjectPaneScopeId(workspace.workspaceId, serverId);

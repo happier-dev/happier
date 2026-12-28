@@ -182,6 +182,7 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
             machineId={checkout.machineId}
             rootPath={member.target.kind === 'terminal_view' ? member.target.cwd : captured.rootPath} serverId={captured.serverId}
             workspace={captured} terminalInstanceId={member.id} terminalKey={buildProjectTerminalKey(checkout.scope, captured, member.id)}
+            launch={member.target.kind === 'workspace_shell' ? member.target.launch : undefined}
             {...(member.target.kind === 'terminal_view' ? { attachedTerminalId: member.target.terminalId,
                 readOnly: isTerminalTargetReadOnly(member.target) } : {})}
             title={state.descriptor?.title} focused={state.focused} chrome="none" />;

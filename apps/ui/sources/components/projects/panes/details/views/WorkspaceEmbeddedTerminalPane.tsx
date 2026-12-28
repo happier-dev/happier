@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import type { DaemonTerminalLaunchIntent } from '@happier-dev/protocol/daemon/terminal';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { EmbeddedTerminalPane } from '@/components/terminal/embedded/EmbeddedTerminalPane';
@@ -25,6 +26,7 @@ export type WorkspaceEmbeddedTerminalPaneProps = Readonly<{
     toolbarActionsStart?: React.ReactNode;
     closeOnUnmount?: boolean;
     workspace?: WorkspaceAddressV2;
+    launch?: DaemonTerminalLaunchIntent;
     terminalKey: string;
     title?: string;
     focused?: boolean;
@@ -60,6 +62,7 @@ const WorkspaceEmbeddedTerminalPaneContent = React.memo(function WorkspaceEmbedd
         terminalRef: terminalRendererRef,
         closeOnUnmount: props.closeOnUnmount ?? false,
         workspace: props.workspace,
+        launch: props.launch,
         scopeId: props.scopeId,
         memberId: props.terminalInstanceId,
     });
