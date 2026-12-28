@@ -476,14 +476,26 @@ describe('the mounted PostHog PRs & Issues settings page', () => {
         name: 'Add Example organization to PRs & Issues',
       }));
     });
+    const scanDays = document.querySelector<HTMLInputElement>('input[aria-label="Days to look back for issues"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(scanDays, '0');
+      scanDays.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect((await page.getByRole('button', { name: 'Save selection' })).state?.disabled).toBe(true);
     const organizationBControl = await page.findByRole('radio', { name: 'Organization B' });
     expect(organizationBControl.state?.disabled).not.toBe(true);
     await act(async () => { await page.press(organizationBControl); });
+    expect(scanDays.value).toBe('30');
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Save selection' })); });
     const write = recorded.find((entry) => (entry.action as Readonly<{ localId?: string }>).localId === 'sources/administer-v1');
     const draft = (write?.input as Readonly<{ draft: Readonly<{ localInstanceKey: string; configuration: Readonly<{ token: string }> }> }>).draft;
     expect(draft.localInstanceKey).toContain(organizationB);
-    expect(JSON.parse(draft.configuration.token)).toMatchObject({ organizationUuid: organizationB, include: { kind: 'all' }, environments: [] });
+    expect(JSON.parse(draft.configuration.token)).toMatchObject({
+      organizationUuid: organizationB,
+      include: { kind: 'all' },
+      environments: [],
+      scanWindowPolicy: { kind: 'relative', durationMs: Number(scanDays.value) * 86_400_000 },
+    });
   });
 
   it('cancels an in-flight organization page when the editor unmounts', async () => {

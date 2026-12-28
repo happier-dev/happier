@@ -218,7 +218,12 @@ function PosthogDraftFields({ draft, busy, onChange }: TriageSourceSettingsDraft
         if (organization === undefined || organization.organizationUuid === configuration.organizationUuid) return;
         const encoded = encodePosthogConfiguration({ ...configuration, organizationUuid: organization.organizationUuid,
           include: { kind: 'all' }, environments: [], scopeUnits: [] });
-        if (encoded.ok) onChange({ ...draft, localInstanceKey: organization.localInstanceKey,
+        if (!encoded.ok) return;
+        if (decoded === null) {
+          setScanWindow(windowDraft(configuration.scanWindowPolicy));
+          setDetailWindow(windowDraft(configuration.detailWindowPolicy));
+        }
+        onChange({ ...draft, localInstanceKey: organization.localInstanceKey,
           configuration: { v: 1, token: encoded.token }, locator: { v: 1, displayLabel: organization.displayName } });
       }} />
     {next === undefined ? null : <Button title="Load more organizations" titleKey="plugins.posthog.ui.settings.loadMoreOrganizations"
