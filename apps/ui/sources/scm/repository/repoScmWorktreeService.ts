@@ -172,6 +172,10 @@ export class RepoScmWorktreeService {
         while (!response.success && 'uncommittedChangeCount' in response && response.uncommittedChangeCount) {
             response = await remove(response.uncommittedChangeCount);
         }
+        if (response.success && response.checkoutRowCleanupErrorCode) {
+            const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
+            Modal.alert(t('common.warning'), t('files.branchMenu.worktrees.checkoutRowCleanupFailed'));
+        }
         return response;
     }
 

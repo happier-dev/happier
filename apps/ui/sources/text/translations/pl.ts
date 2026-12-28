@@ -12881,6 +12881,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         pruneSubtitle: "Wyczyść nieaktualne metadane worktree dla tego repozytorium.",
         createFailed: "Nie udało się utworzyć worktree.",
         removeFailed: "Nie udało się usunąć worktree.",
+        checkoutRowCleanupFailed: "Worktree został usunięty, ale nadal jest zapisany w Projektach.",
         pruneFailed: "Nie udało się oczyścić worktree.",
       },
       pullRequests: {

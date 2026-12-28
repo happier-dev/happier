@@ -447,8 +447,8 @@ export function registerScmHandlers(
                         await preparation;
                     }));
                     const prepared = preparation ? await preparation : undefined;
-                    if (removed.success) prepared?.settle('deleted');
-                    return { ok: true, result: removed };
+                    const removedWorkspace = removed.success ? prepared?.settle('deleted') : null;
+                    return { ok: true, result: removedWorkspace ? { ...removed, removedWorkspace } : removed };
                 },
             }, ingress);
             if (!result.ok) throw createRpcCallError({ error: result.error, errorCode: result.errorCode,

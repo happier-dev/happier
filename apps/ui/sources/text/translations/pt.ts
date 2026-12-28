@@ -13154,6 +13154,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         pruneSubtitle: "Limpe os metadados de worktrees obsoletos deste repositório.",
         createFailed: "Falha ao criar worktree.",
         removeFailed: "Falha ao remover worktree.",
+        checkoutRowCleanupFailed: "O worktree foi removido, mas ainda está salvo em Projetos.",
         pruneFailed: "Falha ao limpar worktrees.",
       },
       pullRequests: {

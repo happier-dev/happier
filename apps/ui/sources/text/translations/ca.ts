@@ -12326,6 +12326,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                   pruneSubtitle: 'Neteja les metadades dels arbres de treball obsolets d’aquest repositori.',
                   createFailed: 'No s’ha pogut crear l’arbre de treball.',
                   removeFailed: 'No s’ha pogut eliminar l’arbre de treball.',
+                  checkoutRowCleanupFailed: "S’ha eliminat l’arbre de treball, però encara està desat a Projectes.",
                   pruneFailed: 'No s’han pogut netejar els arbres de treball.',
               },
               pullRequests: {

@@ -12882,6 +12882,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         pruneSubtitle: "Nettoyer les métadonnées de worktrees obsolètes de ce dépôt.",
         createFailed: "Échec de la création du worktree.",
         removeFailed: "Échec de la suppression du worktree.",
+        checkoutRowCleanupFailed: "Le worktree a été supprimé, mais il est toujours enregistré dans Projets.",
         pruneFailed: "Échec du nettoyage des worktrees.",
       },
       pullRequests: {

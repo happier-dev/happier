@@ -12702,6 +12702,7 @@ export const zhHans: TranslationStructure = {
         pruneSubtitle: "清理此仓库中过期的工作树元数据。",
         createFailed: "创建工作树失败。",
         removeFailed: "移除工作树失败。",
+        checkoutRowCleanupFailed: "工作树已移除，但仍保存在“项目”中。",
         pruneFailed: "清理工作树失败。",
       },
       pullRequests: {

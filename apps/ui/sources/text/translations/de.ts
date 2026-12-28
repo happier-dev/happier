@@ -13011,6 +13011,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
                     pruneSubtitle: 'Verwaiste Worktree-Metadaten dieses Repositorys aufräumen.',
                     createFailed: 'Der Worktree ließ sich nicht anlegen.',
                     removeFailed: 'Der Worktree ließ sich nicht entfernen.',
+                    checkoutRowCleanupFailed: "Der Worktree wurde entfernt, ist aber noch in „Projekte“ gespeichert.",
                     pruneFailed: 'Die Worktrees ließen sich nicht aufräumen.',
                 },
                 pullRequests: {

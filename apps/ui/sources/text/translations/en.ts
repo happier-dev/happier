@@ -13980,6 +13980,7 @@ const enFiles = {
       pruneSubtitle: 'Clean up stale worktree metadata for this repository.',
       createFailed: 'Failed to create worktree.',
       removeFailed: 'Failed to remove worktree.',
+      checkoutRowCleanupFailed: 'The worktree was removed, but it’s still saved in Projects.',
       pruneFailed: 'Failed to prune worktrees.',
     },
     pullRequests: {

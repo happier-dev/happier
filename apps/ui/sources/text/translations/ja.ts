@@ -13355,6 +13355,7 @@ localTailscale: {
         pruneSubtitle: "このリポジトリの古いワークツリーメタデータを整理します。",
         createFailed: "ワークツリーの作成に失敗しました。",
         removeFailed: "ワークツリーの削除に失敗しました。",
+        checkoutRowCleanupFailed: "ワークツリーは削除されましたが、プロジェクトにはまだ保存されています。",
         pruneFailed: "ワークツリーの整理に失敗しました。",
       },
       pullRequests: {

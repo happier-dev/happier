@@ -31,7 +31,7 @@ export function requireProjectCheckoutRemovalOperation(context: ActionExecutorCo
 export type ProjectCheckoutRemoval = Readonly<{
     association: ProjectSetupAcceptedWorkspace | null;
     cleanup: 'completed' | 'skipped' | 'unassociated';
-    settle(removalKind: WorktreeRemovedEventV1['removalKind']): void;
+    settle(removalKind: WorktreeRemovedEventV1['removalKind']): ReturnType<typeof workspaceAddressFromRefV1> | null;
 }>;
 
 /** The destructive lifecycle captures accepted identity before any bytes or rows move.
@@ -145,6 +145,7 @@ export async function prepareProjectCheckoutRemoval(input: Readonly<{
                     code: typeof code === 'string' ? code : 'automation_event_host_evidence_unavailable',
                 });
             }
+            return observation.removal.workspace;
         },
     };
 }

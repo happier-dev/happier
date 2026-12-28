@@ -1,5 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
+import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 
 import {
   ScmOperationErrorCodeSchema,
@@ -88,6 +89,10 @@ export const ScmWorktreeRemoveRequestSchema = lazyZodSchema(() => z.extend(ScmRe
 export type ScmWorktreeRemoveRequest = z.infer<typeof ScmWorktreeRemoveRequestSchema>;
 
 export const ScmWorktreeRemoveResponseSchema = lazyZodSchema(() => z.extend(ScmWorktreeCommandResponseSchema, {
+  /** The requesting Account's registered checkout, captured before the physical deletion. */
+  removedWorkspace: z.optional(WorkspaceAddressV1Schema),
+  /** A private Projects row could not be retired after the worktree was deleted. */
+  checkoutRowCleanupErrorCode: z.optional(z.string()),
   uncommittedChangeCount: z.optional(z.number().check(z.int(), z.positive())),
 }));
 export type ScmWorktreeRemoveResponse = z.infer<typeof ScmWorktreeRemoveResponseSchema>;

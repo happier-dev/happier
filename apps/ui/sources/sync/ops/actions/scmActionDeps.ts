@@ -4,6 +4,8 @@ import { getScmRpcSideEffectClass, type ScmCommitCreateActionInput } from '@happ
 import { SCM_HOSTING_REPOSITORY_RESOLVE_ADDRESS_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scmActionIdsV1';
 import { parseScmHostingRepositoryAddressV1, projectScmHostingRepositoryAddressV1, type ScmHostingRepositoryResolveAddressRequestV1 } from '@happier-dev/protocol/scm/repositoryClone';
 import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultResponseSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { ScmWorktreeRemoveResponseSchema } from '@happier-dev/protocol/scm/worktrees';
+import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
 import { ScmComparisonCaptureOutputSchema, ScmReviewedMarkInputSchema, ScmReviewedUnmarkInputSchema, buildScmReviewedMarksKey, createScmReviewedMarksRecordPort, buildScmComparisonSourceKey, buildScmReviewScopeId, buildReviewUnits, ScmStatusSnapshotResponseSchema, ScmDiffFileResponseSchema, type ScmReviewedMarksSource } from '@happier-dev/protocol/scm';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -189,8 +191,14 @@ export function createUiScmAction(
             options?.onDispatched?.();
             const result = await requesterAction({ actionId, input: requesterInput, context: requesterContext });
             if (actionId !== SCM_WORKTREE_REMOVE_ACTION_ID_V1 || !account) return result;
+            const settleRemoval = async (result: unknown) => {
+                const removal = ScmWorktreeRemoveResponseSchema.safeParse(result);
+                if (!removal.success || !removal.data.success || !removal.data.removedWorkspace) return result;
+                const forgotten = await createUiProjectAccountRowsClient(account).forgetWorkspace(removal.data.removedWorkspace, requesterContext);
+                return forgotten.ok ? result : { ...removal.data, checkoutRowCleanupErrorCode: forgotten.errorCode };
+            };
             const receipt = ActionOperationAcceptedResultSchema.safeParse(result);
-            if (!receipt.success) return result;
+            if (!receipt.success) return settleRemoval(result);
             const address = { serverId: account.serverId, machineId: receipt.data.machineId, operationId: receipt.data.operationId };
             const unavailable = { ok: false as const, errorCode: 'action_operation_unavailable', error: 'action_operation_unavailable' };
             const observed = await executeCanonicalAction(ACTION_OPERATION_GET_ACTION_ID_V1, address);
@@ -198,7 +206,7 @@ export function createUiScmAction(
             const found = ActionOperationGetV1ResponseSchema.safeParse(observed.result);
             if (!found.success || found.data.kind !== 'found') return unavailable;
             const alreadySettled = readActionOperationTerminalResultV1(found.data.operation);
-            if (alreadySettled) return alreadySettled.ok ? alreadySettled.result : alreadySettled;
+            if (alreadySettled) return alreadySettled.ok ? settleRemoval(alreadySettled.result) : alreadySettled;
             if (found.data.operation.setupReview) {
                 const { openActionOperationDetail } = await import('@/components/inbox/actionOperations/openActionOperationDetail');
                 throwIfAborted(context.signal);
@@ -211,7 +219,7 @@ export function createUiScmAction(
             if (!completed.success || completed.data.kind !== 'found') return unavailable;
             actionOperationStore.mergeSnapshots({ serverId: address.serverId, snapshots: [completed.data.operation], snapshotComplete: true });
             const terminal = readActionOperationTerminalResultV1(completed.data.operation);
-            return terminal?.ok ? terminal.result : terminal ?? unavailable;
+            return terminal?.ok ? settleRemoval(terminal.result) : terminal ?? unavailable;
         }
         if (target?.kind === 'machine') {
             const cwd = actionId === 'scm.repository.clone' ? request.destinationParentPath : request.cwd;
