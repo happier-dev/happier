@@ -1229,9 +1229,9 @@ describe('UI Workflow Action front door', () => {
         } finally { h.account.dispose(); await connection?.dispose(); }
     });
     it.each([
-        { outcome: 'Home unreachable', code: 'server_unreachable', error: 'storage_unavailable' },
-        { outcome: 'missing key', code: null, error: 'content_unavailable' },
-    ])('continues a waiting Workflow with the real cause when $outcome', async ({ code, error }) => {
+        { outcome: 'Home unreachable', offline: true, error: 'server_unreachable' },
+        { outcome: 'missing key', offline: false, error: 'content_unavailable' },
+    ])('refuses to continue a waiting Workflow with the real cause when $outcome', async ({ offline, error }) => {
         const h = await createHarness('e2ee');
         const { ServerReachabilityOfflineError } = await import('@/sync/runtime/connectivity/transientConnectivityErrors');
         const request = runtimeFetch.getMockImplementation()!;
@@ -1240,7 +1240,7 @@ describe('UI Workflow Action front door', () => {
             if (new URL(String(url)).pathname === '/v1/account/encryption/currentness'
                 && h.operations.some(operation => operation.operation === 'get')) {
                 currentnessAttempted = true;
-                if (code === 'server_unreachable') throw new ServerReachabilityOfflineError('Home offline');
+                if (offline) throw new ServerReachabilityOfflineError('Home offline');
                 const currentness = await (await request(url, init)).json();
                 const differentKey = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
                     material: { type: 'legacy', secret: new Uint8Array(32).fill(25) } });
@@ -1254,7 +1254,7 @@ describe('UI Workflow Action front door', () => {
                 runId, invocation: { recordId: 'held-review' }, expectedContentRevision: '1', mode: 'use_result',
             }, h.context);
             expect(currentnessAttempted).toBe(true);
-            expect(result).toMatchObject({ ok: false, errorCode: error, failureCause: { errorCode: code } });
+            expect(result).toMatchObject({ ok: false, errorCode: error, ...(offline ? {} : { failureCause: { errorCode: null } }) });
         } finally { h.account.dispose(); }
     });
     it('keeps concurrent Automation set selections distinct at the shared read transport', async () => {
@@ -1350,7 +1350,8 @@ describe('UI Workflow Action front door', () => {
     it('preserves a failed Home feature read as temporary storage unavailability', async () => {
         const h = await createHarness('plain', { featureReadFailure: true });
         try {
-            await expect(h.execute('workflow.run.get', { runId }, h.context))
+            // Finding Runs needs the feature; a Run somebody names opens without it.
+            await expect(h.execute('workflow.run.list', {}, h.context))
                 .resolves.toMatchObject({ ok: false, errorCode: 'storage_unavailable' });
             expect(h.operations).toEqual([]);
         } finally { h.account.dispose(); }
@@ -1358,7 +1359,7 @@ describe('UI Workflow Action front door', () => {
     it('keeps a permanent Home feature refusal out of storage retry', async () => {
         const h = await createHarness('plain', { featureReadStatus: 403 });
         try {
-            await expect(h.execute('workflow.run.get', { runId }, h.context))
+            await expect(h.execute('workflow.run.list', {}, h.context))
                 .resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
             expect(h.operations).toEqual([]);
         } finally { h.account.dispose(); }
@@ -4309,8 +4310,8 @@ describe('UI Workflow Action front door', () => {
                 const [detail, invocations] = await pending;
                 expect(detail).toMatchObject({ run: { id: runId } });
                 expect(invocations).toMatchObject({ invocations: [{ id: invocation.id }], invocationDetails: [] });
-                // Both share the settings read behind the feature check, then the read that opens content.
-                expect(currentnessReads).toBe(2);
+                // An existing Run opens without a feature check, so the shared read that opens content is the only one.
+                expect(currentnessReads).toBe(1);
             } finally { invocationAccount.dispose(); }
         } finally { release.resolve(); h.account.dispose(); }
     });
