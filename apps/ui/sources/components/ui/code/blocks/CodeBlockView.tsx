@@ -99,6 +99,7 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
             lineHeight: CODE_BLOCK_LINE_HEIGHT,
             color: primaryColor,
             flexShrink: wrap ? undefined : 0,
+            alignSelf: wrap ? undefined : 'flex-start' as const,
         }),
         [primaryColor, wrap],
     );
