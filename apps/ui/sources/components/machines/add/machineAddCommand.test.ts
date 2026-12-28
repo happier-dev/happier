@@ -320,7 +320,7 @@ INSTALLER
     });
     it.each(MACHINE_ADD_COMMAND_OS)('opens the approval in the browser instead of asking for a way to sign in (%s)', os => {
         const joining = buildMachineAddCommand({ ...home, kind: 'joinHome', os });
-        expect(joining).toContain(os === 'windows' ? "$env:HAPPIER_AUTH_METHOD='web'; & (" : '| HAPPIER_AUTH_METHOD=web bash -s -- ');
+        expect(joining).toContain(os === 'windows' ? "try { $env:HAPPIER_AUTH_METHOD='web'; & (" : '| HAPPIER_AUTH_METHOD=web bash -s -- ');
         // On a phone the person approves with the App they are holding.
         host.os = 'ios';
         try { expect(buildMachineAddCommand({ ...home, kind: 'joinHome', os })).toContain('mobile'); } finally { host.os = 'web'; }

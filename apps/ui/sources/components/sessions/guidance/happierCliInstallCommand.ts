@@ -109,7 +109,10 @@ export function buildHappierCliInstallAndRunPowershellCommand(
     }>,
 ): string {
     const channel = resolveInstallChannel(input);
-    const environment = run.signInMethod ? `$env:HAPPIER_AUTH_METHOD='${run.signInMethod}'; ` : '';
     const args = run.args?.length ? ` ${run.args.join(' ')}` : '';
-    return `${environment}${buildPowershellInstallerInvocation({ channel })} -Run ${run.action}${args}`;
+    const command = `${buildPowershellInstallerInvocation({ channel })} -Run ${run.action}${args}`;
+    if (!run.signInMethod) return command;
+    // PowerShell has no variable for one command only. The prompt stays open, so it gets its former value (or none) back.
+    return `$happierAuthMethod=$env:HAPPIER_AUTH_METHOD; try { $env:HAPPIER_AUTH_METHOD='${run.signInMethod}'; ${command} } `
+        + 'finally { $env:HAPPIER_AUTH_METHOD=$happierAuthMethod }';
 }
