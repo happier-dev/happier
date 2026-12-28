@@ -761,6 +761,10 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
 
   let nextQuotaResetAtMs: number | undefined;
   const requiredModelIds = new Set([...(params.requiredModelIds ?? []), params.providerLimitId]);
+  // A person's retry starts a new usage-limit attempt. A reading or refusal
+  // from that attempt can close the window again.
+  const manualRetryStartedAtMs = params.reason === 'usage_limit' && params.quotaProbeIsAdvisory
+    ? params.usageLimitRecoveryStartedAtMs : undefined;
   for (const member of params.members) {
     const state = params.memberStatesByProfileId.get(member.profileId) ?? null;
     const projectedQuotaSnapshot = projectConnectedServiceAuthGroupQuotaSnapshot(state?.quotaSnapshot ?? null, params.policy, params.modelId);
@@ -796,8 +800,12 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       exclude('disabled');
       continue;
     }
+    const priorUsageLimit = manualRetryStartedAtMs !== undefined
+      && effectiveState?.lastFailureKind === 'usage_limit'
+      && (effectiveState.lastObservedAtMs ?? Infinity) < manualRetryStartedAtMs;
     const readQuotaExhaustion = () => {
-      if (projectedQuotaSnapshot && isQuotaExhausted(projectedQuotaSnapshot)) {
+      if (projectedQuotaSnapshot && isQuotaExhausted(projectedQuotaSnapshot)
+        && (manualRetryStartedAtMs === undefined || projectedQuotaSnapshot.capturedAtMs >= manualRetryStartedAtMs)) {
         const { retryAtMs, hasFutureReset } = resolveQuotaSnapshotExhaustionRetryAtMs(
           projectedQuotaSnapshot,
           quotaSnapshot ? state : null,
@@ -809,7 +817,8 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
           return { retryAtMs, confirmedResetAtMs: retryAtMs };
         }
       }
-      const retryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs);
+      const retryAtMs = priorUsageLimit ? undefined
+        : resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs);
       if (retryAtMs === undefined && !params.exhaustedForRequestProfileIds?.has(member.profileId)) return null;
       const confirmedResetAtMs = typeof retryAtMs === 'number' && (effectiveState?.lastFailureKind === 'usage_limit'
         || effectiveState?.lastFailureKind === 'rate_limit') ? effectiveState.providerResetsAtMs : undefined;
@@ -876,7 +885,7 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       state: effectiveState,
       nowMs: params.nowMs,
     });
-    if (cooldownRetryAtMs !== null) {
+    if (cooldownRetryAtMs !== null && !priorUsageLimit) {
       exclude('cooldown', cooldownRetryAtMs);
       continue;
     }

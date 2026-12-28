@@ -8399,6 +8399,9 @@ describe('startDaemonSessionControlRuntime', () => {
         enableLimitWait: () => Promise<unknown>;
         checkLimitNow: (attemptId: string, resumePromptMode: 'standard' | 'off') => Promise<unknown>;
         refreshPoolQuota: (accountId: string, spent: boolean) => Promise<void>;
+        setVendorQuota: (accountId: string, spent: boolean | 'unreadable') => void;
+        vendorQuotaReads: string[];
+        vendorModelRequests: string[];
         resumedPiRequests: readonly string[];
         advancePastPoolCooldown: () => void;
         /** The Session's process ended; only its saved state is left. */
@@ -8581,7 +8584,9 @@ describe('startDaemonSessionControlRuntime', () => {
                 mutateCredentialHealth: unexpected, acquireRefreshLease: unexpected, mutateCredential: unexpected,
             },
         }) : null;
-        const keyLimits = new Map([['first', true], ['second', false]]);
+        const keyLimits = new Map<string, boolean | 'unreadable'>([['first', true], ['second', false]]);
+        const vendorQuotaReads: string[] = [];
+        const vendorModelRequests: string[] = [];
         const quotaWrites = new Map<string, ReturnType<typeof QualifiedProviderAccountUsageWriteV4Schema.parse>>();
         const quotaRefreshTimes = new Map<string, number>();
         let quotaCoordinator: ConnectedServiceQuotasCoordinator | null = null;
@@ -8653,7 +8658,9 @@ describe('startDaemonSessionControlRuntime', () => {
                         expect(String(url)).toBe('https://openrouter.ai/api/v1/key');
                         const token = new undici.Headers(init?.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
                         expect(keyLimits.has(token)).toBe(true);
+                        vendorQuotaReads.push(token);
                         const spent = keyLimits.get(token);
+                        if (spent === 'unreadable') return new undici.Response(null, { status: 503 });
                         return new undici.Response(JSON.stringify({ data: {
                             usage: 1, limit: spent ? 1 : null, limit_remaining: spent ? 0 : null, limit_reset: null,
                         } }), { status: 200 });
@@ -8765,6 +8772,7 @@ describe('startDaemonSessionControlRuntime', () => {
                         transport: createProviderConnectionHttpTransport({ openHttp: async ({ headers }) => {
                             if (!vendorRefusal) throw new Error('Expected the vendor response');
                             expect(headers.authorization).toBe(`Bearer key-of-${active}`);
+                            vendorModelRequests.push(active);
                             const bytes = Buffer.from(vendorRefusal.body);
                             let body: Uint8Array | null = bytes;
                             return { status: vendorRefusal.status, headers: { 'content-type': 'application/json' },
@@ -9071,6 +9079,9 @@ describe('startDaemonSessionControlRuntime', () => {
                     checkLimitNow: async (attemptId, resumePromptMode) =>
                         await runtime.checkRuntimeAuthUsageLimitRecovery({ sessionId: 'pool-session', attemptId, resumePromptMode }),
                     resumedPiRequests,
+                    setVendorQuota: (accountId, spent) => { keyLimits.set(accountId, spent); },
+                    vendorQuotaReads,
+                    vendorModelRequests,
                     refreshPoolQuota: async (accountId, spent) => {
                         if (piSignIn) {
                             const now = Date.now();
@@ -9530,6 +9541,59 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(staged).toEqual(notices);
         });
     });
+
+    it.each([
+        { first: true, second: true, recovered: null },
+        { first: false, second: true, recovered: 'first' },
+        { first: true, second: false, recovered: 'second' },
+        { first: 'unreadable', second: 'unreadable', recovered: 'second' },
+    ] as const)('checks a waiting pool on request (first $first, second $second)', async ({ first, second, recovered }) => {
+        await withSessionsOnPool('direct', false, async ({ refuseCurrentAccount, reportFailedTurn, refreshPoolQuota,
+            readLimitWait, enableLimitWait, readActive, setVendorQuota, vendorQuotaReads, checkLimitNow, readRecoveryStatus, vendorModelRequests }) => {
+            const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
+            await refuseCurrentAccount(resetAtMs);
+            expect(await reportFailedTurn()).toMatchObject({ status: 'pool_used_up' });
+            await refreshPoolQuota('second', true);
+            expect(readActive()).toBe('second');
+            await vi.waitFor(() => expect(readLimitWait()).toMatchObject({ status: 'cancelled' }), { timeout: 5000 });
+            await expect(enableLimitWait()).resolves.toMatchObject({ ok: true, status: 'waiting' });
+            const attemptId = readLimitWait()?.runtimeAuthRecoveryAttemptId;
+            if (!attemptId) throw new Error('Expected the projected recovery attempt');
+
+            sendSessionMessageMock.mockClear();
+            vendorQuotaReads.length = 0;
+            setVendorQuota('first', first);
+            setVendorQuota('second', second);
+            const check = await checkLimitNow(attemptId, 'standard');
+            expect(check).toMatchObject({ ok: true });
+            expect(vendorQuotaReads.slice().sort()).toEqual(['first', 'second']);
+            if (recovered) {
+                expect(readActive()).toBe(recovered);
+                expect(sendSessionMessageMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                    idOrPrefix: 'pool-session', pendingAdmissionMode: 'continuation_if_no_queued_user_input',
+                }));
+            } else {
+                expect(readRecoveryStatus()).toBe('waiting');
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+            }
+            if (first === 'unreadable') {
+                // Both model requests also refuse. The current request is replayed on the
+                // other key once before the Session returns to its wait.
+                const dispatched = sendSessionMessageMock.mock.lastCall?.[0];
+                if (!dispatched?.localId) throw new Error('Expected the admitted continuation');
+                vendorModelRequests.length = 0;
+                await refuseCurrentAccount(resetAtMs);
+                expect(await reportFailedTurn(dispatched.idOrPrefix, { text: dispatched.message, localId: dispatched.localId }))
+                    .toMatchObject({ status: 'pool_used_up', preservePoolWait: true });
+                expect(vendorModelRequests).toEqual(['second', 'first']);
+                expect(vendorQuotaReads.slice().sort()).toEqual(['first', 'second']);
+                expect(sendSessionMessageMock).toHaveBeenCalledTimes(1);
+                await vi.waitFor(() => expect({ projection: readLimitWait(), scheduler: readRecoveryStatus() }).toMatchObject({
+                    projection: { status: 'waiting' }, scheduler: 'waiting',
+                }), { timeout: 5000 });
+            }
+        }, true, 'pi');
+    }, 90_000);
 
     const continuation = { idOrPrefix: 'pool-session', message: 'Continue where you left off',
         pendingAdmissionMode: 'continuation_if_no_queued_user_input' };

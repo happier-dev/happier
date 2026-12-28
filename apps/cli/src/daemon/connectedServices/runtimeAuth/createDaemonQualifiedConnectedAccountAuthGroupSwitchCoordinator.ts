@@ -140,7 +140,7 @@ export function createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator(
         probeQuotaSnapshotsForGroup?: (input: Readonly<{
             signal?: AbortSignal;
             serviceId: QualifiedConnectedAccountServiceRef; groupId: string; profileIds: ReadonlyArray<string>; reason: string;
-        }>) => Promise<ConnectedServiceAuthGroupQuotaProbeResult | void>;
+        }>, allowUnprovenUsageLimitRetry?: boolean) => Promise<ConnectedServiceAuthGroupQuotaProbeResult | void>;
         consumeAvailableRecoveryCreditForProfile?: (input: Readonly<{
             serviceId: QualifiedConnectedAccountServiceRef; groupId: string; profileId: string;
             automaticResetContext: Readonly<{ groupId: string; sessionId?: string }>;

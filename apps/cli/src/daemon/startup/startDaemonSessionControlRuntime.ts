@@ -2726,13 +2726,14 @@ export async function startDaemonSessionControlRuntime(
         profileIds: ReadonlyArray<string>;
         reason: string;
       }>,
+      allowUnprovenUsageLimitRetry?: boolean,
     ) => {
       const coordinator = params.getConnectedServiceQuotasCoordinator();
       return coordinator
         ? await coordinator.probeGroupQuotaSnapshots({
             ...input,
             serviceId: buildQualifiedPluginContributionKey(input.serviceId),
-          })
+          }, allowUnprovenUsageLimitRetry)
         : {
             status: 'incomplete' as const,
             requestedProfileCount: input.profileIds.length,
@@ -2802,7 +2803,7 @@ export async function startDaemonSessionControlRuntime(
   // The latest refusal of a pool that pays for a Session's model. The Session's process can't name
   // the account behind the pool, so its failed-turn report is completed from here.
   const modelSourceRefusals = new WeakMap<TrackedSession, {
-    readonly classification: ConnectedServiceRuntimeFailureClassification;
+    classification: ConnectedServiceRuntimeFailureClassification;
     reported: boolean;
     continuedOn: ConnectedServiceProviderOutcomeTarget | null;
     /** The accounts that already refused the message being worked on; each is tried once for it. */
@@ -2866,10 +2867,16 @@ export async function startDaemonSessionControlRuntime(
           expectedCredentialRevision: input.failure.expectedFailureSource?.credentialRevision,
           source: 'structured_provider_error',
         }) : null;
+    let usageLimitRecoveryStartedAtMs: number | undefined;
     if (refusedSession && refusal) {
       const previous = modelSourceRefusals.get(refusedSession);
       const earlier = previous?.usedUp && previous.reported ? undefined : previous;
-      modelSourceRefusals.set(refusedSession, { classification: refusal, reported: false, continuedOn: earlier?.continuedOn ?? null,
+      if (refusal.kind === 'usage_limit' && earlier?.classification.serviceId === refusal.serviceId
+        && earlier.classification.groupId === refusal.groupId) {
+        usageLimitRecoveryStartedAtMs = earlier.classification.usageLimitRecoveryStartedAtMs;
+      }
+      modelSourceRefusals.set(refusedSession, {
+        classification: { ...refusal, usageLimitRecoveryStartedAtMs }, reported: false, continuedOn: earlier?.continuedOn ?? null,
         triedProfileIds: new Set([...(earlier?.triedProfileIds ?? []), input.failure.observedProfileId].filter(id => typeof id === 'string')),
         turnId: refusedSession.activeTurnId ?? earlier?.turnId ?? null,
         resetsAtMs: readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs), usedUp: false });
@@ -2902,6 +2909,10 @@ export async function startDaemonSessionControlRuntime(
     const moved = await coordinator.switchAfterClassifiedFailure({
       ...input.failure,
       serviceId: input.service,
+      ...(usageLimitRecoveryStartedAtMs === undefined ? {} : {
+        usageLimitRecoveryStartedAtMs,
+        allowUnprovenUsageLimitRetry: true,
+      }),
     });
     if (noticeSessionId && moved.status === 'stale_context') {
       // Another Session had moved the pool before this refusal arrived. This one goes on with the pool's current account.
@@ -7295,6 +7306,7 @@ export async function startDaemonSessionControlRuntime(
               request: Parameters<
                 typeof qualifiedAuthGroupQuotaDependencies.probeQuotaSnapshotsForGroup
               >[0],
+              allowUnprovenUsageLimitRetry?: boolean,
             ) => {
               await assertCoordinatorCurrent(request.signal);
               return (
@@ -7305,6 +7317,7 @@ export async function startDaemonSessionControlRuntime(
                       request.serviceId,
                     ),
                   },
+                  allowUnprovenUsageLimitRetry,
                 )) ?? {
                   status: 'incomplete' as const,
                   requestedProfileCount: request.profileIds.length,
@@ -9487,16 +9500,19 @@ export async function startDaemonSessionControlRuntime(
     return await withSessionAccountContext(input.sessionId, async (accountContext) => {
       // A request-time sign-in uses the Session's own wait setting when its pool runs out.
       // Other model sources can keep an already armed wait through the scheduler.
-      if (modelSourceRefusal?.usedUp && !input.requestedSwitch && !input.quotaObserved) {
+      if (modelSourceRefusal?.usedUp && !input.requestedSwitch && !input.quotaObserved
+        && !input.classification.allowUnprovenUsageLimitRetry) {
         const signInPool = admittedSource && (accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
           .getBySessionId(input.sessionId)?.connectedServiceSelections.some(selection =>
             selection.kind === 'group' && selection.serviceId === input.classification.serviceId
               && selection.groupId === input.classification.groupId);
         const accountSettings = accountContext
           ? accountContext.readAccountSettingsSnapshot().settings : getActiveAccountSettingsSnapshot()?.settings;
+        const preservePoolWait = input.classification.kind === 'usage_limit'
+          && (modelSourceRefusal.classification.usageLimitRecoveryStartedAtMs !== undefined
+            || (signInPool && accountSettings?.usageLimitRecoverySettingsV1?.mode === 'auto_wait'));
         return { status: 'pool_used_up' as const, resetsAtMs: modelSourceRefusal.resetsAtMs,
-          ...(signInPool && input.classification.kind === 'usage_limit'
-            && accountSettings?.usageLimitRecoverySettingsV1?.mode === 'auto_wait' ? { preservePoolWait: true as const } : {}) };
+          ...(preservePoolWait ? { preservePoolWait: true as const } : {}) };
       }
       const sessionCredentials =
         accountContext?.bootstrap.credentials ?? params.credentials;
@@ -9708,15 +9724,27 @@ export async function startDaemonSessionControlRuntime(
         const continueAfterRuntimeAuthSwitch: typeof sendContinuation = async continuation => {
           if (!modelSourceRefusal) return await sendContinuation(continuation);
           // The next turn repeats the same message. It can start before this send returns.
-          const { turnId } = modelSourceRefusal;
+          const { turnId, classification, triedProfileIds, resetsAtMs, usedUp } = modelSourceRefusal;
           modelSourceRefusal.turnId = null;
+          if (input.classification.allowUnprovenUsageLimitRetry) {
+            // Check limit now gives the same message one new pass through the pool.
+            Object.assign(modelSourceRefusal, {
+              classification: { ...classification, usageLimitRecoveryStartedAtMs: input.classification.usageLimitRecoveryStartedAtMs },
+              triedProfileIds: new Set<string>(), resetsAtMs: null, usedUp: false,
+            });
+          }
           let sent = false;
           try {
             const result = await sendContinuation(continuation);
             sent = result?.status === 'enqueued';
             return result;
           } finally {
-            if (!sent) modelSourceRefusal.turnId ??= turnId;
+            if (!sent) {
+              modelSourceRefusal.turnId ??= turnId;
+              if (input.classification.allowUnprovenUsageLimitRetry) {
+                Object.assign(modelSourceRefusal, { classification, triedProfileIds, resetsAtMs, usedUp });
+              }
+            }
           }
         };
         let supersedingSourceConverged = false;
@@ -17548,6 +17576,7 @@ export async function startDaemonSessionControlRuntime(
             // Any other turn than the message's own or its repeat is a new message: every account may be tried for it.
             if (refusal && refusal.turnId !== null && refusal.turnId !== input.turnId) {
               Object.assign(refusal, { triedProfileIds: new Set<string>(), resetsAtMs: null, usedUp: false });
+              refusal.classification = { ...refusal.classification, usageLimitRecoveryStartedAtMs: undefined };
             }
             if (refusal) refusal.turnId = input.turnId;
           }

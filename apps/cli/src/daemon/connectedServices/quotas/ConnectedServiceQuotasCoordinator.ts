@@ -2943,7 +2943,7 @@ export class ConnectedServiceQuotasCoordinator {
     groupId: string;
     profileIds: ReadonlyArray<string>;
     reconcileMemberBlockers?: true;
-  }>): Promise<ConnectedServiceAuthGroupQuotaProbeResult> {
+  }>, allowUnprovenUsageLimitRetry?: boolean): Promise<ConnectedServiceAuthGroupQuotaProbeResult> {
     input.signal?.throwIfAborted();
     const serviceId = input.serviceId;
     const groupId = typeof input.groupId === 'string' ? input.groupId.trim() : '';
@@ -3052,9 +3052,10 @@ export class ConnectedServiceQuotasCoordinator {
               staleAfterMs: this.polledQuotaStaleAfterMs,
               usageIdentity: invocation.usageIdentity,
             }), { kind: 'acquired', acquiredAtMs: invocation.acquiredAtMs });
+            // A requested retry must see when this reading was made, even when its meters are unchanged.
             const published = await this.persistQualifiedConnectedAccountQuota({
               storage: admittedStorage, profile: invocation.profile, snapshot, basis: invocation.basis, signal,
-            }).catch(error => {
+            }, allowUnprovenUsageLimitRetry ? 0 : undefined).catch(error => {
               signal.throwIfAborted();
               logger.infoFile('[ConnectedServices] Pool quota usage write failed', { code: readActionErrorCodeV1(error) });
               return false;
@@ -3258,7 +3259,7 @@ export class ConnectedServiceQuotasCoordinator {
         // retains the stored observation and uses Home's revision comparison.
         isCurrent?(): boolean | Promise<boolean>;
       }>;
-  }>): Promise<boolean> {
+  }>, minFreshnessMs = this.quotaPersistenceMinFreshnessMs): Promise<boolean> {
     const { admitted, recoveryReader } = input.storage;
     if (input.trace) input.trace.writeResult = 'refused';
     input.signal?.throwIfAborted();
@@ -3309,7 +3310,7 @@ export class ConnectedServiceQuotasCoordinator {
       previous: this.quotaPersistenceStateByKey.get(key) ?? null,
       next: materialState,
       nowMs: this.now(),
-      minFreshnessMs: this.quotaPersistenceMinFreshnessMs,
+      minFreshnessMs,
       refreshRequestedAt: input.refreshRequestedAt,
     });
     if (!decision.persist) {
