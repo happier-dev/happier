@@ -520,6 +520,7 @@ describe('original CLI Session Action delivery', () => {
             const input = { sessionId, message: 'Shared Bot request',
                 reply: replyWait ? 'wait' : 'none', localId: 'shared-input',
                 ...(replyWait ? {} : { requestedAction: { v: 1, kind: standaloneMcp ? 'steer_now' : 'enqueue' } }) };
+            const unarchiveUrl = `https://home.test/v2/sessions/${sessionId}/unarchive`;
             const restoredInputPath = `/v2/sessions/${sessionId}/messages/by-local-id/restored-input`;
             const replyProgress = { v: 1, mode: 'wait', disposition: 'observing', outcome: { kind: 'pass' } };
             const reads = vi.spyOn(axios, 'get').mockImplementation(async url => {
@@ -558,6 +559,8 @@ describe('original CLI Session Action delivery', () => {
                 if (role === 'outsider' && url.endsWith('/lookup-by-tags')) {
                     return { status: 200, data: { sessions: [] } };
                 }
+                // Taking a Session out of the archive needs more than edit access.
+                if (role === 'archived editor' && url === unarchiveUrl) return { status: 403, data: { error: 'Forbidden' } };
                 if (withdrawn && url === `https://home.test/v1/actions/${actionId}`) {
                     return { status: 409, data: { error: 'invalid_request', code: 'target_unavailable' } };
                 }
@@ -645,7 +648,12 @@ describe('original CLI Session Action delivery', () => {
                         : { status: 'accepted', localId: 'restored-input' } });
                 return;
             }
-            if (role === 'outsider' || role === 'archived editor') {
+            if (role === 'archived editor') {
+                expect(result).toMatchObject({ ok: false, errorCode: 'access_denied', effectAttempted: false });
+                expect(delivered.mock.calls.map(([url]) => url)).toEqual([unarchiveUrl]);
+                return;
+            }
+            if (role === 'outsider') {
                 expect(result).toEqual({ ok: true, result: { status: 'rejected', code: 'session_input_target_unavailable',
                     failureCause: expect.objectContaining({ phase: 'session.message.target_lookup', errorCode: 'session_input_target_unavailable', httpStatus: null }),
                 } });
