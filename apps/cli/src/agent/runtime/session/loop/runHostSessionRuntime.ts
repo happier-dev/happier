@@ -5228,7 +5228,6 @@ async function runHostedSessionRuntime(
         // only holds the report back while it can settle already admitted input.
         const retireAfterInput = deferredFailureProjection.afterInput !== undefined;
         if (retireAfterInput && startupIssue) startupInputRefusal = { code: startupIssue.code, severity: 'error' };
-        const settleBeforeReport = nativeStartupFailure?.afterPending === true && retireAfterInput;
         let pendingReport = nativeStartupFailure?.report;
         const reportRefusal = async () => {
           const report = pendingReport;
@@ -5236,7 +5235,7 @@ async function runHostedSessionRuntime(
           await report?.();
         };
         try {
-          if (!settleBeforeReport || runtimeStopRequested) await reportRefusal();
+          if (!retireAfterInput || runtimeStopRequested) await reportRefusal();
           if (startupInputRefusal && await terminalizeBeforeAgentAdmission()) return;
           if (startupInputRefusal && serveRefusedStartupInputs && !runtimeStopRequested) {
             const providerRefusal = ProviderErrorCodeV1Schema.safeParse(startupInputRefusal.code);
@@ -5244,7 +5243,7 @@ async function runHostedSessionRuntime(
               && !isPersonMustActStartRefusal(startupInputRefusal.code)
               && (!providerRefusal.success || createProviderErrorV1(providerRefusal.data).retryable);
             const serving = serveRefusedStartupInputs(startupInputRefusal, retireAfterInput, retryable,
-              settleBeforeReport ? reportRefusal : undefined).then(async served => {
+              retireAfterInput ? reportRefusal : undefined).then(async served => {
               waitingInputsHeld = served === 'held';
               if (served === 'refused') {
                 // Outcome normalization starts the canonical Pending settlement.

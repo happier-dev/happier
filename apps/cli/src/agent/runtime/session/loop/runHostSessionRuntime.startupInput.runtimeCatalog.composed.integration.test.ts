@@ -26,9 +26,10 @@ it.each([
     { attached: true, blank: true },
     // The person has to change something first, so the message is refused for that reason.
     { attached: true, blank: false, code: 'agent_tool_list_unsupported' },
+    { attached: true, blank: false, code: 'provider_endpoint_unreachable', observeFreshOpen: true },
     { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'first-send' },
     { attached: true, blank: false, code: 'codex_continuation_unreachable', openCode: 'already-pending' },
-])('preserves custody after native-open failure (attached=$attached, blank=$blank, code=$code, openCode=$openCode)', async ({ attached, blank, code = 'agent_startup_rpc_rejected', openCode }) => {
+])('preserves custody after native-open failure (attached=$attached, blank=$blank, code=$code, openCode=$openCode, observeFreshOpen=$observeFreshOpen)', async ({ attached, blank, code = 'agent_startup_rpc_rejected', openCode, observeFreshOpen }) => {
     const text = 'Retain the original first request\nincluding SECOND LINE';
     const fixture = await home.createSession(text, { enqueueImmediately: false, metadata: {
         mcpSelectionV1: { v: 1, managedServersEnabled: false, forceIncludeServerIds: [], forceExcludeServerIds: [] },
@@ -55,7 +56,7 @@ it.each([
         ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
         sessionInput: buildPluginSessionBindingInput({ credentials, directory: fixture.metadata.path,
             ...(openCode ? { resume: providerSessionId } : {}) }),
-        ...(openCode ? { attestSessionOpen: async ({ phase }) => {
+        ...(openCode || observeFreshOpen ? { attestSessionOpen: async ({ phase }) => {
             if (phase === 'refused') pendingAtRefusal.push(...await fixture.readPending());
         } } : {}),
         runtime: { sessions: { open: async (request, context) => {
@@ -127,6 +128,11 @@ it.each([
             return;
         }
         expect(await outcome).toMatchObject({ diagnostic: { code, severity: 'error' } });
+        if (observeFreshOpen) {
+            expect(pendingAtRefusal).toMatchObject([{ localId: fixture.localId, deliveryState: 'blocked',
+                deliveryBlockedReason: 'provider_unavailable_before_acceptance',
+                content: { t: 'plain', v: { content: { type: 'text', text } } } }]);
+        }
         if (blank) {
             const transcript = await fixture.readTranscript();
             expect(transcript).toEqual(expect.arrayContaining([failureTranscriptMessage]));
