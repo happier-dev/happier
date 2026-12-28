@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentRuntimeHandoffSurface } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { CodexSessionHandoffBundleSchema } from './bundle.js';
 import { codexHandoffSurface } from './providerOps.js';
 
 function handoffContext(): import('@happier-dev/plugin-sdk').PluginInvocationContext {
@@ -94,6 +96,61 @@ describe('codex handoff provider surface', () => {
         },
       },
     });
+  });
+
+  it.each(['compressed only', 'with a plain sibling'] as const)('moves a rollout %s between homes', async (source) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-compressed-'));
+    try {
+      const sourceHome = join(root, 'source');
+      const targetHome = join(root, 'target');
+      const sessionId = 'thread-compressed';
+      const plainPath = 'sessions/2026/06/22/rollout-2026-06-22T10-00-00-thread-compressed.jsonl';
+      const compressedPath = plainPath + '.zst';
+      const plain = nativeRolloutContent({ sessionId, body: { event: 'plain version' } });
+      const compressed = zstdCompressSync(nativeRolloutContent({ sessionId, body: { event: 'compressed version' } }));
+      await mkdir(dirname(join(sourceHome, compressedPath)), { recursive: true });
+      await writeFile(join(sourceHome, compressedPath), compressed);
+      if (source === 'with a plain sibling') await writeFile(join(sourceHome, plainPath), plain);
+
+      const exported = await codexHandoffSurface.exportBundle({
+        sessionId, metadata: { path: root }, directory: root, environmentVariables: { CODEX_HOME: sourceHome },
+      }, handoffContext());
+      if (!exported.ok) throw new Error(exported.message);
+      const bundle = CodexSessionHandoffBundleSchema.parse(exported.value.bundle);
+      const [rollout] = bundle.files;
+      const incomingPath = source === 'compressed only' ? compressedPath : plainPath;
+      const incomingBytes = source === 'compressed only' ? compressed : plain;
+      expect(bundle.files.map(file => file.relativePath)).toEqual([incomingPath]);
+      if (!rollout?.contentFile) throw new Error('Expected file-backed history');
+      const receivedPath = join(root, 'received-transfer');
+      const header = Buffer.from('transfer header\n');
+      const exportedBytes = await readFile(rollout.contentFile.filePath);
+      await writeFile(receivedPath, Buffer.concat([header, exportedBytes, Buffer.from('next artifact entry')]));
+      const imported = await codexHandoffSurface.importBundle({
+        bundle: {
+          ...bundle,
+          files: [{
+            ...rollout,
+            contentFile: { ...rollout.contentFile, filePath: receivedPath, offsetBytes: header.length },
+          }],
+        },
+        targetDirectory: root,
+        environmentVariables: { CODEX_HOME: targetHome },
+      }, handoffContext());
+      expect(imported).toMatchObject({ ok: true, value: { providerSessionId: sessionId } });
+      await expect(readFile(join(targetHome, incomingPath))).resolves.toEqual(incomingBytes);
+      if (source === 'compressed only') {
+        const inlineHome = join(root, 'inline-target');
+        await expect(codexHandoffSurface.importBundle({
+          bundle: { ...bundle, files: [{ relativePath: incomingPath, contentBase64: incomingBytes.toString('base64') }] },
+          targetDirectory: root,
+          environmentVariables: { CODEX_HOME: inlineHome },
+        }, handoffContext())).resolves.toMatchObject({ ok: true, value: { providerSessionId: sessionId } });
+        await expect(readFile(join(inlineHome, incomingPath))).resolves.toEqual(compressed);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('keeps Codex runtime selection in the runtime descriptor on import', async () => {

@@ -260,7 +260,7 @@ export async function importCodexSessionBundle(params: Readonly<{
 }>): Promise<ImportedCodexSessionHandoffBundle> {
   throwIfAborted(params.signal);
   const bundle = CodexSessionHandoffBundleSchema.parse(normalizeLegacyCodexHandoffBundle(params.bundle)) as CodexSessionHandoffBundle;
-  const validatedFiles = await validateCodexSessionHandoffFiles(bundle);
+  const validatedFiles = await validateCodexSessionHandoffFiles(bundle, params.signal);
   const codexHome = resolveCodexHome(params.env);
   const runtimeBackendMode = normalizeCodexBackendMode(bundle.affinity?.backendMode) ?? 'appServer';
   const importedRuntimeDescriptor = readCanonicalCodexAgentRuntimeDescriptorV1(bundle.affinity?.runtimeDescriptor);

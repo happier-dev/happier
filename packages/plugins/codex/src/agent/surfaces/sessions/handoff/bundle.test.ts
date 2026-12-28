@@ -1,4 +1,5 @@
-import { access, mkdtemp, mkdir, readFile, realpath, stat, utimes, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { zstdCompressSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -73,6 +74,47 @@ describe('codex session handoff bundle', () => {
     await writeFile(rootPath, longerRoot);
     await importCodexSessionBundle({ bundle, targetPath: '/target', env: { CODEX_HOME: targetHome } });
     expect(await readFile(rootPath)).toEqual(longerRoot);
+  });
+
+  it('refuses to take a history prefix from a compressed ancestor', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-compressed-base-'));
+    try {
+      const dir = join(root, 'sessions', '2026', '03', '08');
+      const parent = Buffer.from(JSON.stringify({ type: 'session_meta', payload: {
+        id: 'parent', session_id: 'parent', history_mode: 'paginated',
+      } }) + '\n');
+      const child = Buffer.from(JSON.stringify({ type: 'session_meta', payload: {
+        id: 'child', session_id: 'child', history_mode: 'paginated',
+        history_base: { thread_id: 'parent', end_ordinal_exclusive: 1, end_byte_offset: parent.length },
+      } }) + '\n');
+      const compressedParent = zstdCompressSync(Buffer.concat([parent, Buffer.from('{"later":"ancestor only"}\n')]));
+      const childName = 'rollout-2026-03-08T10-00-00-child.jsonl';
+      const parentName = 'rollout-2026-03-08T10-00-00-parent.jsonl.zst';
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, childName), child);
+      await writeFile(join(dir, parentName), compressedParent);
+
+      await expect(exportCodexSessionBundle({
+        metadata: {}, remoteSessionId: 'child', env: { CODEX_HOME: root }, activeServerDir: root,
+      })).rejects.toThrow('Codex history base rollout is compressed: parent');
+
+      const targetHome = join(root, 'target');
+      await expect(importCodexSessionBundle({
+        bundle: {
+          agentId: 'codex',
+          remoteSessionId: 'child',
+          files: [
+            { relativePath: `sessions/2026/03/08/${childName}`, contentBase64: child.toString('base64') },
+            { relativePath: `sessions/2026/03/08/${parentName}`, contentBase64: compressedParent.toString('base64') },
+          ],
+        },
+        targetPath: root,
+        env: { CODEX_HOME: targetHome },
+      })).rejects.toThrow('Codex history base rollout is compressed: parent');
+      await expect(access(targetHome)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('fails export when a paginated history base is missing', async () => {

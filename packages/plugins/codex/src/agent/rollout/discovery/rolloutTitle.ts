@@ -65,7 +65,8 @@ export async function readCodexRolloutHead(
       const handle = await open(filePath, 'r');
       try {
         const prefix = await readCodexCompressedRolloutPrefix(
-          handle, CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES, bounds, bounds.includeTitles === false ? 0x0a : undefined,
+          handle.createReadStream({ autoClose: false, signal: bounds.signal }),
+          CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES, bounds, bounds.includeTitles === false ? 0x0a : undefined,
         );
         const head = prefix.length < CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES
           ? prefix : prefix.subarray(0, prefix.lastIndexOf(0x0a) + 1);
