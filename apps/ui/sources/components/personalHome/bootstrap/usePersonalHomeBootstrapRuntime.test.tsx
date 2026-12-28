@@ -754,7 +754,7 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         expect(harness.routerPush).not.toHaveBeenCalled();
     });
 
-    it('retries profile persistence from the recovery strip after verifying a converted Home', async () => {
+    it.each([undefined, 'hpr1.sign-in.renewed'])('retries profile persistence with refresh credential %s after verifying a converted Home', async (refreshCredential) => {
         harness.runtime.installed = true;
         harness.runtime.healthy = true;
         harness.runtime.purpose = { kind: 'generic' };
@@ -763,7 +763,9 @@ describe('usePersonalHomeBootstrapRuntime production composition', () => {
         const matching = await profiles.adoptHomeProfile({ descriptor, source: 'manual' });
         const focused = await profiles.upsertServerProfile({ serverUrl: 'https://home-a.example', source: 'manual' });
         await profiles.setActiveServerId(focused.id);
-        await seedExistingCredentials();
+        const credentials = { token: harness.token, ...(refreshCredential ? { refreshCredential } : {}) };
+        expect(await network.seedCredentials({ serverId: 'srv_home_b_identity' }, credentials)).toBe(true);
+        harness.setCredentials(credentials);
         const setItem = window.localStorage.setItem;
         let refuseAdoption = true;
         let committedAdoptions = 0;

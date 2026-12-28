@@ -9,7 +9,7 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
 import { isPublicRouteForUnauthenticated } from '@/auth/routing/authRouting';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { isTokenOnlyAuthCredentials, TokenStorage } from '@/auth/storage/tokenStorage';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -587,8 +587,7 @@ export function usePersonalHomeBootstrapRuntime(): PersonalHomeBootstrapRuntime 
                         canonicalServerUrl,
                         { serverId: serverIdentityId },
                     );
-                    const token = typeof credentials?.token === 'string' ? credentials.token.trim() : '';
-                    if (!token || !isExactTokenOnlyCredential(credentials, token)) {
+                    if (!credentials || !isTokenOnlyAuthCredentials(credentials)) {
                         throw new Error('Verified Personal Home credentials are unavailable for profile adoption.');
                     }
                     return await adoptPersonalHomeProfileAndComplete({
