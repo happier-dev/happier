@@ -358,6 +358,8 @@ const realModalPrompt = actualModal.prompt.bind(actualModal);
 const realModalAlert = actualModal.alert.bind(actualModal);
 let restoreModalBoundary = () => {};
 const { MachinePathBrowserModal, MachinePathBrowserView } = await import('./MachinePathBrowserModal');
+const { ModalProvider } = await import('@/modal/ModalProvider');
+const { openMachinePathBrowserModal } = await import('./openMachinePathBrowserModal');
 
 describe('MachinePathBrowserModal', () => {
     afterEach(async () => {
@@ -425,6 +427,63 @@ describe('MachinePathBrowserModal', () => {
         restoreModalBoundary = () => { promptSpy.mockRestore(); alertSpy.mockRestore(); confirmSpy.mockRestore(); showSpy.mockRestore(); };
         itemRenderCounts.clear();
         await setFolderActionPolicy('allowed');
+    });
+
+    it.each([
+        {
+            picker: 'Machine',
+            open: (serverId: string) => openMachinePathBrowserModal({
+                machineId: 'machine-1', serverId, allowMachineChange: true, signal: new AbortController().signal,
+            }),
+            readyTestId: getPathBrowserRowTestId('/'),
+        },
+        {
+            picker: 'remote workspace',
+            open: (serverId: string) => openMachinePathBrowserModal({
+                controllerMachineId: 'machine-1',
+                prepare: {
+                    name: 'api-dev', serverId,
+                    run: async () => ({ kind: 'failed', code: 'provider_unavailable', message: null }),
+                },
+            }),
+            readyTestId: 'path-browser-prepare-retry',
+        },
+    ])('settles the $picker picker when all dialogs are hidden', async ({ open, readyTestId }) => {
+        const { serverId } = await setFolderActionPolicy('allowed');
+        const screen = await renderScreen(<ModalProvider />);
+        const result = vi.fn();
+        const cleanup = vi.fn();
+        await act(async () => {
+            void open(serverId).finally(cleanup).then(result);
+        });
+        await waitForTestId(screen, readyTestId);
+        expect(result).not.toHaveBeenCalled();
+
+        await act(async () => actualModal.hideAll());
+
+        expect(screen.findByTestId(readyTestId)).toBeNull();
+        expect(result).toHaveBeenCalledExactlyOnceWith(null);
+        expect(cleanup).toHaveBeenCalledOnce();
+    });
+
+    it('returns a selected folder when all dialogs are hidden after confirmation', async () => {
+        const { serverId } = await setFolderActionPolicy('allowed');
+        const screen = await renderScreen(<ModalProvider />);
+        const result = vi.fn();
+        const cleanup = vi.fn();
+        await act(async () => {
+            void openMachinePathBrowserModal({ machineId: 'machine-1', serverId, allowMachineChange: true })
+                .finally(cleanup).then(result);
+        });
+        await waitForTestId(screen, getPathBrowserRowTestId('/'));
+        await screen.pressByTestIdAsync(getPathBrowserRowTestId('/'));
+        await act(async () => {
+            await screen.pressByTestIdAsync(PATH_BROWSER_CONFIRM_TEST_ID);
+            actualModal.hideAll();
+        });
+
+        expect(result).toHaveBeenCalledExactlyOnceWith({ machineId: 'machine-1', path: '/' });
+        expect(cleanup).toHaveBeenCalledOnce();
     });
 
     it('names the Machine it browses in its header, and offers another only to a caller that takes the choice (TL-A 22:47Z)', async () => {
