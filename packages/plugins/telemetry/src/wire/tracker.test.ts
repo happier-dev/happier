@@ -50,6 +50,21 @@ describe('PostgresWireTracker', () => {
         expect(executions.every(item => item.durationMs >= 0)).toBe(true);
     });
 
+    it('attributes the SELECT after an atomic SQL routine to its own completion', () => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        const routine = "CREATE FUNCTION sample() RETURNS text LANGUAGE SQL BEGIN ATOMIC RETURN 'value'; END";
+        const select = 'SELECT 7 AS value WHERE false';
+        tracker.frontend(frame('Q', `${routine}; ${select}\0`));
+        const description = Buffer.concat([int16(1), Buffer.from('value\0'),
+            int32(0), int16(0), int32(23), int16(4), int32(-1), int16(0)]);
+        tracker.backend(Buffer.concat([frame('C', 'CREATE FUNCTION\0'), frame('T', description), frame('C', 'SELECT 0\0'), ready()]));
+        expect(observations.filter(item => item.kind === 'execution')).toMatchObject([
+            { rawSql: routine, statementIndex: 0, commandTag: 'CREATE FUNCTION', outcome: 'success' },
+            { rawSql: select, statementIndex: 1, commandTag: 'SELECT 0', outcome: 'success' },
+        ]);
+    });
+
     it('resolves named portals in response order and skips failed pipeline operations until Sync', () => {
         const observations: WireObservation[] = [];
         const tracker = connected(observations);

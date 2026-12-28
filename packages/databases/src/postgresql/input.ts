@@ -65,9 +65,36 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
     let set = false;
     let standardStrings = false;
     let standardStringsOn = false;
+    let routine: 'create' | 'create-or' | 'create-replace' | 'header' | 'begin' | 'body-start' | 'body-statement' | undefined;
+    const inRoutineBody = () => routine === 'body-start' || routine === 'body-statement';
+    const routineToken = (keyword?: string) => {
+        switch (routine) {
+            case 'create':
+                if (keyword === 'OR') { routine = 'create-or'; break; }
+                // CREATE and CREATE OR REPLACE accept the same routine kinds.
+            case 'create-replace':
+                routine = keyword === 'FUNCTION' || keyword === 'PROCEDURE' ? 'header' : undefined;
+                break;
+            case 'create-or':
+                routine = keyword === 'REPLACE' ? 'create-replace' : undefined;
+                break;
+            case 'header':
+            case 'begin':
+                if (routine === 'begin' && keyword === 'ATOMIC') routine = 'body-start';
+                else routine = depth === 0 && keyword === 'BEGIN' ? 'begin' : 'header';
+                break;
+            case 'body-start':
+                // PostgreSQL separates body statements with semicolons. CASE END
+                // and aliases named END are inside a statement, never at its start.
+                routine = keyword === 'END' ? undefined : 'body-statement';
+                break;
+        }
+    };
     const token = (value: string, quoted = false) => {
         const upper = value.toUpperCase();
+        if (routine !== undefined) routineToken(quoted ? undefined : upper);
         if (firstWord) {
+            if (!quoted && upper === 'CREATE') routine = 'create';
             copy = !quoted && upper === 'COPY';
             if (copy && mode === 'query') refuse('unsupported_action', 'unsupported_native_result');
             set = mode === 'dump' && !quoted && upper === 'SET'; firstWord = false; return;
@@ -85,7 +112,10 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
         } else if (depth === 0 && (upper === 'FROM' || upper === 'TO')) copyDirection = upper;
         if ((copyWords++ === 0 && upper === 'BINARY') || (copyStdin && (upper === 'CSV' || upper === 'BINARY'))) copyBinary = true;
     };
-    const emit = (kind: PostgresqlLexicalToken['kind'], start: number, end: number) => observe?.token?.({ kind, start, end });
+    const emit = (kind: PostgresqlLexicalToken['kind'], start: number, end: number) => {
+        if (routine !== undefined && kind !== 'word') routineToken();
+        observe?.token?.({ kind, start, end });
+    };
     const flushWord = () => {
         if (word) { token(word); emit('word', wordStart, position); word = ''; }
     };
@@ -195,6 +225,14 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
                 }
                 if (char === ':' && previous !== ':' && /[a-zA-Z_{]/.test(next ?? '')) refuse('unsupported_action', 'unquoted_query_parameter');
                 if (char === ';') {
+                    if (inRoutineBody()) {
+                        const start = position;
+                        advance();
+                        emit('symbol', start, position);
+                        if (depth === 0) routine = 'body-start';
+                        continue;
+                    }
+                    routine = undefined;
                     finishStatement(position);
                     if (mode === 'query') { statementEnd ??= position; ended = true; }
                     else {
@@ -261,7 +299,7 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
                 flushWord();
                 if (directive && !directive.keySeen) refuse('unsupported_action', 'psql_client_command');
                 if (copyData === 'rows' && (dataLine === '\\.' || dataLine === '\\.\r')) copyData = undefined;
-                if (!hasSql || quote || dollar || block || copyData) refuse('invalid_action_input', 'incomplete_sql_input');
+                if (!hasSql || quote || dollar || block || copyData || inRoutineBody()) refuse('invalid_action_input', 'incomplete_sql_input');
                 finishStatement(position);
             }
         },
