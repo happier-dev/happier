@@ -113,8 +113,8 @@ export function TeamNewMembersSourcesView(
   const router = useRouter();
   const authoring = props.onSetSuggestedTask !== undefined;
   const openSource = React.useCallback(
-    (sourceId: string) => router.push(projectSourceRoute(sourceId) as never),
-    [router],
+    (sourceId: string) => router.push(projectSourceRoute(sourceId, props.homeServerId) as never),
+    [router, props.homeServerId],
   );
   return (
     <>
