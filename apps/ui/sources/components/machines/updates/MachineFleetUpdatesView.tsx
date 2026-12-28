@@ -256,7 +256,7 @@ function FleetRolloutReview(
             settled === null
               ? t(`${s}.rollingOut`, { count: rollout.count })
               : settled === 'succeeded'
-                ? t(`${s}.rolledOut`, { count: rollout.count })
+                ? t('workflows.runState.succeeded')
                 : resolveMachineAvailabilityReasonCopy(failure?.errorCode)
                   ?? resolveActionExecutionErrorMessage(failure, t(`${s}.rolloutFailed`), { closedCodesOnly: true })
           }

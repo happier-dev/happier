@@ -33,6 +33,7 @@ const { publishActionOperationObservation } = await import('@/sync/domains/actio
 const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+const { Modal } = await import('@/modal');
 const { MachineFleetUpdatesView } = await import('./MachineFleetUpdatesView');
 const baseline = storage.getState();
 afterEach(async () => {
@@ -60,7 +61,8 @@ it.each(['run now', 'run after an additional review', 'save for later'] as const
     steps: [{ id: 'update', kind: 'package', manager: 'apt', packages: [{ name: 'openssl', version: '1.2' }] }],
     nativeFacts: [{ stepId: 'update', status: 'drifted', facts: {} }], planDigest: 'b'.repeat(64),
   });
-  const admittedRollout = vi.fn(async () => ({ operationId }));
+  const runId = 'fleet-update-run';
+  const admittedRollout = vi.fn(async () => ({ operationId, runId }));
   homes.answer(serverId, '/v1/actions/machines.setup.plan', { select: async body => {
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
     return { body: { v: 1, actionId: 'machines.setup.plan', requestId: envelope.requestId, execution: {
@@ -132,6 +134,10 @@ it.each(['run now', 'run after an additional review', 'save for later'] as const
       }));
       return;
     }
+    if (choice === 'run now') {
+      const how = screen.root.findAll(node => node.props.testID === 'machines.updates.how' && typeof node.props.onChange === 'function')[0]!;
+      await act(async () => how.props.onChange('collect_outcomes'));
+    }
     await press('machines.updates.start');
     if (choice === 'run after an additional review') {
       await vi.waitFor(() => expect(screen.findByTestId('machines.updates.confirmation')).toBeTruthy());
@@ -140,13 +146,28 @@ it.each(['run now', 'run after an additional review', 'save for later'] as const
     }
     await vi.waitFor(() => expect(admittedRollout).toHaveBeenCalledTimes(1));
     expect(rolloutPresses).toBe(choice === 'run now' ? 1 : 2);
+    expect(admittedRollout).toHaveBeenCalledWith(expect.objectContaining({
+      input: expect.objectContaining({ failurePolicy: choice === 'run now' ? 'collect_outcomes' : 'fail_stop' }),
+    }));
     await vi.waitFor(() => expect(progress()).toMatchObject({ kind: 'loading' }));
     await act(async () => publishActionOperationObservation({ serverId: getActiveServerSnapshot().serverId, machineId, observation: 'available', snapshots: [
       ActionOperationSnapshotV1Schema.parse({ version: 1, operationId, revision: 2, actionId,
-        scope: { accountId, machineId }, title: 'Roll out updates', state: 'failed',
-        error: { errorCode: 'machine_offline', error: 'machine_offline' },
+        scope: { accountId, machineId }, title: 'Roll out updates',
+        ...(choice === 'run now'
+          ? { state: 'succeeded', result: { operationId, runId } }
+          : { state: 'failed', error: { errorCode: 'machine_offline', error: 'machine_offline' } }),
         createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported' }),
     ] }));
+    if (choice === 'run now') {
+      await vi.waitFor(() => expect(progress()).toMatchObject({
+        kind: 'success',
+        title: t('workflows.runState.succeeded'),
+        action: { label: t('machineFleetUpdates.showDetails'), onPress: expect.any(Function) },
+      }));
+      await act(async () => progress()?.action.onPress());
+      expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ props: { serverId: homeId, operationId } }));
+      return;
+    }
     await vi.waitFor(() => expect(progress()?.kind).toBe('error'));
     expect(progress()).toMatchObject({
       diagnosticCode: 'machine_offline',

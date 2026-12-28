@@ -68,7 +68,6 @@ export type FleetRollout =
   | Readonly<{
       kind: 'settled';
       operationId: string;
-      count: number;
       state: 'succeeded' | 'failed' | 'cancelled';
       failure?: ActionOperationFailureV1;
     }>
@@ -351,7 +350,6 @@ export function useMachineFleetRollout(
     setState({
       kind: 'settled',
       operationId: state.operationId,
-      count: state.count,
       failure: operationFailure,
       state:
         operationState === 'succeeded'
