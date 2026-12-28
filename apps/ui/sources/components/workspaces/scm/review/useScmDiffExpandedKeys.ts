@@ -121,10 +121,21 @@ export function useScmDiffExpandedKeys(input: Readonly<{
 
     // Inventory edits update the window, not the person's folds. Only a new review/mode or
     // externally supplied collapsed paths reset those choices; use the latest admitted seeds then.
-    const resetSeedsRef = React.useRef({ initialAutoExpandedKeySet, initialCollapsedKeySet });
-    resetSeedsRef.current = { initialAutoExpandedKeySet, initialCollapsedKeySet };
+    const resetSeedsRef = React.useRef({
+        initialAutoExpandedKeySet, initialCollapsedKeySet, collapsedKeys,
+        appliedResetKey: input.resetKey, appliedTooLarge: input.tooLarge,
+    });
+    const resetSeeds = resetSeedsRef.current;
+    resetSeeds.initialAutoExpandedKeySet = initialAutoExpandedKeySet;
+    resetSeeds.initialCollapsedKeySet = initialCollapsedKeySet;
+    resetSeeds.collapsedKeys = collapsedKeys;
     React.useEffect(() => {
-        const { initialAutoExpandedKeySet, initialCollapsedKeySet } = resetSeedsRef.current;
+        const seeds = resetSeedsRef.current;
+        const { initialAutoExpandedKeySet, initialCollapsedKeySet } = seeds;
+        const sameScope = seeds.appliedResetKey === input.resetKey && seeds.appliedTooLarge === input.tooLarge;
+        seeds.appliedResetKey = input.resetKey;
+        seeds.appliedTooLarge = input.tooLarge;
+        if (sameScope && areStringSetsEqual(seeds.collapsedKeys, initialCollapsedKeySet)) return;
         if (!input.tooLarge) {
             setAutoExpandedKeys((prev) => (prev.size === 0 ? prev : new Set()));
             setManualExpandedKeys((prev) => (prev.size === 0 ? prev : new Set()));
