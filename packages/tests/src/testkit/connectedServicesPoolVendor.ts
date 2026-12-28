@@ -40,6 +40,16 @@ function record(value: unknown): Record<string, unknown> {
     ? value as Record<string, unknown> : {};
 }
 
+function claudeConversation(body: Record<string, unknown>, request: IncomingMessage): string | undefined {
+  const header = request.headers['x-claude-code-session-id'];
+  if (typeof header === 'string') return header;
+  const user = record(body.metadata).user_id;
+  if (typeof user !== 'string') return undefined;
+  if (!user.startsWith('{')) return user.match(/_session_([a-f0-9-]+)$/i)?.[1];
+  const id = record(JSON.parse(user)).session_id;
+  return typeof id === 'string' ? id : undefined;
+}
+
 async function readBody(request: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(Buffer.from(chunk));
@@ -104,7 +114,7 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
   const exhaustedApiKeys = new Set<string>();
   const modelGates = new Map<string, { matchesInput: (input: string) => boolean; arrived: () => void; released: Promise<void> }[]>();
   const quotaResets = new Map<string, number>();
-  const turns: Array<{ account: string; input: string; status: number }> = [];
+  const turns: Array<{ account: string; input: string; status: number; conversation?: string }> = [];
   const requests: Array<{ path: string; account: string | undefined; status: number }> = [];
   const server = createServer(tls, (request, response) => {
     response.once('finish', () => {
@@ -147,7 +157,9 @@ export async function startConnectedServicesPoolVendor(tls: { key: Buffer; cert:
       const limited = reset > now;
       const exhausted = exhaustedApiKeys.has(account);
       const status = exhausted && claude ? 400 : limited || exhausted ? 429 : 200;
-      if (usesTools) turns.push({ account, input, status });
+      if (usesTools) turns.push({
+        account, input, status, ...(claude ? { conversation: claudeConversation(body, request) } : {}),
+      });
       if (exhausted && claude) return json(response, 400, {
         type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' },
       });

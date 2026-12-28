@@ -3,11 +3,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import {
   ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema,
 } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -130,14 +131,20 @@ async function openNativePoolFixture(tlsDir: string, registerCleanup: (fn: () =>
       const { latestTurnStatus, lastRuntimeIssue } = await getSession(sessionId);
       throw new Error(`${error.message}; Session state: ${JSON.stringify({ latestTurnStatus, lastRuntimeIssue })}`, { cause: error });
     });
-    const transcript = await fetchJson(`${baseUrl}/v1/sessions/${sessionId}/messages?afterSeq=${before.seq}&roles=agent`, {
+    await expectSessionReply(sessionId, before.seq, account);
+  }
+
+  async function expectSessionReply(sessionId: string, afterSeq: number, account: string) {
+    const transcript = await fetchJson<{ messages: { content: unknown }[] }>(
+      `${baseUrl}/v1/sessions/${sessionId}/messages?afterSeq=${afterSeq}&roles=agent`, {
       headers: { authorization: `Bearer ${owner.auth.token}` },
     });
     expect(transcript.status).toBe(200);
-    expect(JSON.stringify(transcript.data)).toContain(`Answer from ${account}.`);
+    const replies = transcript.data.messages.filter(row => JSON.stringify(row.content).includes(`Answer from ${account}.`));
+    expect(replies, 'stored answer from the selected account').toHaveLength(1);
   }
 
-  return { vendor, machine, owner, setupPool, send, answer, getSession, sawTurn };
+  return { vendor, machine, owner, setupPool, send, answer, expectSessionReply, getSession, sawTurn };
 }
 
 describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account pools', () => {
@@ -190,25 +197,55 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
 
   const refusalOrders = ['session-first', 'run-first', 'during-replacement-answer', 'after-session-completed'] as const;
   const overlappingRefusals = [
-    ...(['claude', 'codex'] as const).flatMap(backend => refusalOrders.map(order => ({ backend, apiKey: false, order }))),
+    ...(['claude', 'codex'] as const).flatMap(backend =>
+      refusalOrders.map(order => ({ backend, apiKey: false, order }))),
     ...(['session-first', 'run-first'] as const).map(order => ({ backend: 'claude' as const, apiKey: true, order })),
   ];
 
-  it.for(overlappingRefusals)('native Run and Session pool recovery ($backend, apiKey=$apiKey, $order)', async ({
+  it.for(overlappingRefusals)('native Run and Session keep their hosts through pool recovery ($backend, apiKey=$apiKey, $order)', async ({
     backend, apiKey, order,
   }) => {
-    const { vendor, owner, setupPool, send, answer, getSession, sawTurn } = box;
+    const { vendor, machine, owner, setupPool, send, answer, expectSessionReply, getSession, sawTurn } = box;
     const name = `overlap-${backend}-${apiKey ? 'key' : 'sign-in'}-${order}`;
     const pool = await setupPool(backend, name, apiKey);
     const sessionId = await pool.spawn();
-    await answer(sessionId, `${name} Session warm-up`, pool.first);
+    let activeRun: string | undefined;
+    onTestFinished(async () => {
+      if (activeRun) await owner.execute('execution.run.stop', { sessionId, runId: activeRun });
+      await owner.execute('session.stop', { sessionId });
+    });
+    const sessionWarmup = `${name} Session warm-up`;
+    const runWarmup = `${name} Run warm-up`;
+    const warmupId = randomUUID();
+    await answer(sessionId, sessionWarmup, pool.first);
     const start = await owner.execute('execution.run.start', {
-      sessionId, intent: 'delegate', instructions: `${name} Run warm-up`,
+      sessionId, intent: 'delegate', instructions: runWarmup, localInputId: warmupId,
       backendTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[backend] },
       permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
     });
     if (!start.ok) throw new Error(`Run admission failed: ${JSON.stringify(start)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(start.result);
+    activeRun = runId;
+    async function readHosts() {
+      const { controlToken, httpPort } = machine.daemon.state;
+      if (!controlToken) throw new Error('The boxed daemon has no control token');
+      const [sessions, runs] = await Promise.all([
+        fetchJson<{ children: { happySessionId: string; pid: number }[] }>(
+          `http://127.0.0.1:${httpPort}/list`, {
+            method: 'POST', headers: { 'x-happier-daemon-token': controlToken },
+          }),
+        owner.execute('machines.runs.list', machine.target),
+      ]);
+      expect(sessions.status).toBe(200);
+      if (!runs.ok) throw new Error(`Run inventory failed: ${JSON.stringify(runs)}`);
+      const run = DaemonExecutionRunListResponseSchema.parse(runs.result).runs.find(row => row.runId === runId);
+      return {
+        session: sessions.data.children.find(row => row.happySessionId === sessionId)?.pid ?? null,
+        run: run?.pid ?? null,
+        runStatus: run?.status ?? null,
+        runError: run?.error?.code ?? null,
+      };
+    }
     function runSend(message: string) {
       const localId = randomUUID();
       return owner.execute('session.message.send', {
@@ -225,22 +262,34 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
       if (!result.ok) throw new Error(`Run read failed: ${JSON.stringify(result)}`);
       return ExecutionRunGetResponseSchema.parse(result.result).run;
     }
-    function runDiagnostics(run: Awaited<ReturnType<typeof readRun>>) {
-      const { status, lifecycle, error, turnInFlight, usageLimitRecovery } = run;
-      return JSON.stringify({ status, lifecycle, error, turnInFlight, usageLimitRecovery });
-    }
-    function runAnswered(input: string, account: string, declinedInputId?: string) {
+    function runAnswered(input: string, localId: string, account: string) {
       return waitForApi(async () => {
-        const run = await readRun();
-        if (run.status !== 'running') throw new Error(`Run stopped during ${input}: ${runDiagnostics(run)}`);
-        const last = run.inputTurns?.last;
-        const declined = declinedInputId && last?.inputIds.includes(declinedInputId) && last.state === 'failed';
-        return run.turnInFlight === false && (sawTurn(account, input, 200) || declined === true);
-      }, { timeoutMs: 60_000, failFast: true, context: `${input} settled using ${account}` }).catch(async error => {
-        throw new Error(`${error.message}; Run state: ${runDiagnostics(await readRun())}`, { cause: error });
-      });
+        const { status, lifecycle, error, turnInFlight, usageLimitRecovery, inputTurns } = await readRun();
+        const last = inputTurns?.last;
+        if (status !== 'running' || (last?.inputIds.includes(localId) && last.state === 'failed')) {
+          throw new Error(`Run did not answer ${input}: ${JSON.stringify({
+            status, lifecycle, error, turnInFlight, usageLimitRecovery, last,
+          })}`);
+        }
+        if (turnInFlight === false && last?.state === 'completed' && last.inputIds.includes(localId)
+          && sawTurn(account, input, 200)) {
+          expect(last.result).toEqual({ kind: 'text', value: `Answer from ${account}.` });
+          return true;
+        }
+        return false;
+      }, { timeoutMs: 60_000, failFast: true, context: `${input} settled using ${account}` });
     }
-    await runAnswered(`${name} Run warm-up`, pool.first);
+    await runAnswered(runWarmup, warmupId, pool.first);
+    const hostsBefore = await readHosts();
+    expect(hostsBefore.session).toBeGreaterThan(0);
+    expect(hostsBefore.run).toBeGreaterThan(0);
+    expect(hostsBefore.runStatus).toBe('running');
+    const before = await getSession(sessionId);
+    const conversation = (input: string) => vendor.turns.find(turn =>
+      turn.account === pool.first && turn.status === 200 && turn.input.includes(input))?.conversation;
+    const sessionConversation = conversation(sessionWarmup);
+    const runConversation = conversation(runWarmup);
+    const overlapStart = vendor.turns.length;
     const sessionInput = `${name} Session overlapping input`;
     const runInput = `${name} Run overlapping input`;
     const sessionReply = vendor.holdModelResponse(pool.first, input => input.includes(sessionInput));
@@ -254,10 +303,10 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
       turn.account === pool.second && turn.status === 200 && isSessionContinuation(turn.input));
     const sessionFinished = async () => sawSessionContinuation() &&
       (await getSession(sessionId)).latestTurnStatus === 'completed';
-    let declinedRunInputId: string;
+    let runInputId: string;
     let generationBeforeRunRefusal: number | undefined;
     try {
-      [, declinedRunInputId] = await Promise.all([send(sessionId, sessionInput), runSend(runInput)]);
+      [, runInputId] = await Promise.all([send(sessionId, sessionInput), runSend(runInput)]);
       let bothArrived = false;
       void Promise.all([sessionReply.arrived, runReply.arrived]).then(() => { bothArrived = true; });
       await waitFor(() => bothArrived, { timeoutMs: 60_000, context: `${name} both requests reach the original account` });
@@ -297,17 +346,57 @@ describe.skipIf(process.platform !== 'linux' || !tlsDir)('boxed native account p
       replacementReply?.release();
     }
 
-    await waitForApi(sessionFinished, { timeoutMs: 60_000, context: `${name} Session finishes on the replacement` });
-    expect(sawTurn(pool.first, sessionInput, refusalStatus)).toBe(true);
-    expect(sawTurn(pool.first, runInput, refusalStatus)).toBe(true);
-    await runAnswered(runInput, pool.second, apiKey ? declinedRunInputId : undefined);
-    const followup = `${name} Run follow-up`;
-    await runSend(followup);
-    await runAnswered(followup, pool.second);
-    const settled = await fetchQualifiedConnectedAccountGroup(pool.group);
-    expect(settled.activeConnectedAccountId).toBe(pool.second);
-    if (generationBeforeRunRefusal !== undefined) expect(settled.generation).toBe(generationBeforeRunRefusal);
-    console.info(`${name}: Session and Run refused on the original account, and the same Run accepted follow-up on the replacement.`);
+    const countReplacementCalls = (from: number, matches: (input: string) => boolean, nativeId?: string) => {
+      const calls = vendor.turns.slice(from).filter(turn => turn.account === pool.second && matches(turn.input));
+      expect(calls.map(turn => turn.status)).toEqual([200]);
+      if (backend === 'claude') {
+        expect(nativeId).toBeDefined();
+        expect(calls[0]?.conversation).toBe(nativeId);
+      }
+    };
+    try {
+      await waitForApi(sessionFinished, { timeoutMs: 60_000, context: `${name} Session finishes on the replacement` });
+      await expectSessionReply(sessionId, before.seq, pool.second);
+      const refusedAt = (input: string) => vendor.turns.slice(overlapStart).findIndex(turn =>
+        turn.account === pool.first && turn.status === refusalStatus && turn.input.includes(input));
+      const sessionRefused = refusedAt(sessionInput);
+      const runRefused = refusedAt(runInput);
+      expect(sessionRefused).toBeGreaterThanOrEqual(0);
+      expect(runRefused).toBeGreaterThanOrEqual(0);
+      expect(runRefused < sessionRefused).toBe(order === 'run-first');
+
+      await runAnswered(runInput, runInputId, pool.second);
+      countReplacementCalls(overlapStart, isSessionContinuation, sessionConversation);
+      countReplacementCalls(overlapStart, input => input.includes(runInput), runConversation);
+
+      const sessionFollowup = `${name} Session follow-up`;
+      const runFollowup = `${name} Run follow-up`;
+      const followupStart = vendor.turns.length;
+      await answer(sessionId, sessionFollowup, pool.second);
+      await runAnswered(runFollowup, await runSend(runFollowup), pool.second);
+      countReplacementCalls(followupStart, input => input.includes(sessionFollowup), sessionConversation);
+      countReplacementCalls(followupStart, input => input.includes(runFollowup), runConversation);
+      const settled = await fetchQualifiedConnectedAccountGroup(pool.group);
+      expect(settled.activeConnectedAccountId).toBe(pool.second);
+      if (generationBeforeRunRefusal !== undefined) expect(settled.generation).toBe(generationBeforeRunRefusal);
+      const hostsAfter = await readHosts();
+      expect(hostsAfter).toEqual(hostsBefore);
+      console.info(`Pool recovery passed ${name} ${JSON.stringify({
+        hostsBefore, hostsAfter, sessionRefused, runRefused, sessionConversation, runConversation,
+        sessionAnswers: 1, runAnswers: 1, sessionFollowups: 1, runFollowups: 1,
+      })}`);
+    } catch (error) {
+      const hostsAfter = await readHosts().catch(() => null);
+      const run = await readRun().catch(() => null);
+      console.info(`Pool recovery failed ${name} ${JSON.stringify({
+        hostsBefore, hostsAfter, runStatus: run?.status, runError: run?.error, lastRunInput: run?.inputTurns?.last,
+        calls: vendor.turns.slice(overlapStart).map(turn => ({
+          account: turn.account, status: turn.status, conversation: turn.conversation,
+          sessionInput: isSessionContinuation(turn.input), runInput: turn.input.includes(runInput),
+        })),
+      })}`);
+      throw error;
+    }
   });
 
   it.for([1, 2])('native Codex finishes the refused turn on the backup API key (%s)', async (trial) => {
