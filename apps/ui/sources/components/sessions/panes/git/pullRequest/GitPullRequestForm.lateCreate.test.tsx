@@ -13,16 +13,17 @@ const openOrReuse = vi.hoisted(() => vi.fn());
 vi.mock('@/sync/ops/sessionScm', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/ops/sessionScm')>(),
     sessionScmPullRequestOpenOrReuse: openOrReuse,
-    sessionScmBranchList: vi.fn(async () => ({ success: true, branches: [] })),
+    sessionScmBranchList: vi.fn(async () => ({ success: true, branches: [{ name: 'release', isCurrent: false }] })),
 }));
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-const { createDeferred, renderScreen, standardCleanup } = await import('@/dev/testkit');
+const { createDeferred, findTestInstanceByTypeWithProps, renderScreen, standardCleanup } = await import('@/dev/testkit');
 const { storage } = await import('@/sync/domains/state/storage');
 const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
 const { scmStatusSync } = await import('@/scm/scmStatusSync');
 const { GitPullRequestForm } = await import('./GitPullRequestForm');
+const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
 
 const provider = { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
     urlSafety: { allowedSchemes: ['https:'] } } as const;
@@ -30,7 +31,7 @@ const snapshot = {
     fetchedAt: 1, projectKey: 'machine-1:/repo',
     repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git', defaultBranch: 'dev',
         remotes: [{ name: 'origin', fetchUrl: 'https://github.com/o/r.git' }] },
-    capabilities: createScmCapabilities({ writeRemotePush: true, writeRemotePublish: true, writePullRequestCreate: true }),
+    capabilities: createScmCapabilities({ writeRemotePush: true, writeRemotePublish: true, writePullRequestCreate: true, writePullRequestDraftCreate: true }),
     branch: { head: 'topic', upstream: 'origin/topic', ahead: 0, behind: 0, detached: false },
     hostingProvider: provider,
     pullRequestStatus: { provider, authState: 'authenticated', openPullRequest: null },
@@ -48,9 +49,11 @@ afterEach(async () => {
 
 describe('a pull request that is created while its form is open somewhere else', () => {
     it.each([
-        ['keeps the text written since', 'Written while it was being created'],
-        ['spends the text that was sent', null],
-    ])('%s', async (_name, later) => {
+        ['keeps the text written since', 'body', 'Written while it was being created'],
+        ['keeps the Draft choice made since', 'draft', true],
+        ['keeps the target branch chosen since', 'base', 'release'],
+        ['spends the text that was sent', null, null],
+    ] as const)('%s', async (_name, changed, later) => {
         const serverId = await homes.addHome({ name: 'Draft Home', serverUrl: 'https://pr-late-create.example.test', accountId: 'draft-account' });
         const machine = createMachineFixture();
         storage.getState().applySessions([createSessionFixture({ id: 's1', serverId, active: true,
@@ -67,15 +70,22 @@ describe('a pull request that is created while its form is open somewhere else',
         expect(openOrReuse).toHaveBeenCalledWith('s1', expect.objectContaining({ title: 'Title sent', body: 'Body sent' }), serverId);
 
         await screen.update(form('details'));
+        const base = () => findTestInstanceByTypeWithProps(screen, ValueFieldSelect, { testID: 'git-pull-request-form-base' })?.props;
         const body = () => screen.findByTestId('git-pull-request-form-body')?.props.value;
         expect(body()).toBe('Body sent');
-        if (later) await act(async () => { screen.changeTextByTestId('git-pull-request-form-body', later); });
+        await act(async () => {
+            if (changed === 'body') screen.changeTextByTestId('git-pull-request-form-body', later);
+            if (changed === 'draft') screen.findByTestId('git-pull-request-form-draft')?.props.onValueChange(later);
+            if (changed === 'base') base()?.onSelect?.(later);
+        });
         await act(async () => {
             answer.resolve({ success: true, reused: false, nextAction: { kind: 'none' }, pullRequest: { provider, number: 7,
                 title: 'Title sent', url: 'https://github.com/o/r/pull/7', baseBranch: 'dev', headBranch: 'topic', state: 'open' } });
             await vi.waitFor(() => expect(projectManager.getSessionProjectScmInFlightOperation('s1')).toBeNull());
         });
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
-        expect(body()).toBe(later ?? '');
+        expect(body()).toBe(changed === null ? '' : changed === 'body' ? later : 'Body sent');
+        if (changed === 'draft') expect(screen.findByTestId('git-pull-request-form-draft')?.props.value).toBe(later);
+        if (changed === 'base') expect(base()?.selectedId).toBe(later);
     });
 });

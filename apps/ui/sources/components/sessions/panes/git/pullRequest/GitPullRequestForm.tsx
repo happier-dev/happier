@@ -143,9 +143,10 @@ function GitPullRequestCheckoutForm(props: GitPullRequestFormProps & Readonly<{ 
                 });
                 const next = resolveGitPullRequestFormAfterCreate(outcome);
                 if (next.openedProviderPage) await openExternalUrl(next.openedProviderPage);
-                // The form can be open elsewhere meanwhile: only the text that was sent is spent.
+                // The form can be open elsewhere meanwhile: only the draft that was sent is spent.
                 if (next.clearDraft) scmDraft.setPullRequest(latest =>
-                    latest?.title === current.title && latest.body === current.body ? null : latest);
+                    latest?.title === current.title && latest.body === current.body
+                        && latest.base === current.base && latest.draft === current.draft ? null : latest);
                 if (next.closeForm && next.created && latestDraftRef.current) props.onCreated(next.created);
                 setResult(next);
             } finally {
