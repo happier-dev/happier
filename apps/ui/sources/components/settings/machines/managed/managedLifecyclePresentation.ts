@@ -290,7 +290,7 @@ export function describeManagedLifecycleState(
           'remove',
         ]), word: t('managedMachines.creation.canceledShort') };
     case 'notCreated':
-      return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal, detail: t('managedMachines.inspect.notCreated') }, ['remove']),
+      return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal, detail: t('managedMachines.inspect.notCreated') }, ['remove', 'createAnother']),
         word: t('managedMachines.inspect.notCreated') };
     // An ended resource can't come back; creating another is its own step through the configurator.
     case 'absent':

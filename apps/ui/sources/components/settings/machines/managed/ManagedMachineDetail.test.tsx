@@ -1354,7 +1354,8 @@ describe('managed Machine detail', () => {
         expect(screen.findByTestId('managed-machine.ended-record')).not.toBeNull();
         await screen.unmount();
     });
-    it('offers Create another on an ended resource, opening its configurator made like the same preset and controller (lab m-life/L#4)', async () => {
+    it.each(['a resource ends', 'creation fails'] as const)('opens Create another after %s with the same preset and controller (lab m-life/L#4)', async outcome => {
+        const failed = outcome === 'creation fails';
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-ended-another.test', scope: 'tab' });
         await setServerProfileIdentityForUrl(target.serverUrl, 'srv_managed_ended_another');
         await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
@@ -1363,12 +1364,20 @@ describe('managed Machine detail', () => {
         const launch = { provider, schemaVersion: 1, name: 'Finite sandbox', choices: {} };
         const machine: ManagedMachineFullV1 = { id: 'ended-another', homeId: 'srv_managed_ended_another', custodianAccountId: 'owner',
             preset: { id: 'preset-sandbox', revision: 2, contentEncryptionMode: 'plain' }, launch, controller, allocation: 'confirmed-absent', creationState: 'active',
-            resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
-            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-            observation: { observedAt: 5, availability: 'absent' } };
+            ...(failed ? {} : { resource: { contributionRef: provider, schemaVersion: 1, value: { resourceId: 'native-id' } },
+                observation: { observedAt: 5, availability: 'absent' } }),
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
         const serverId = resolveServerProfileScopeIdForIdentifier(target.id) || target.id;
-        storage.setState({ machineListByServerId: { [serverId]: [createMachineFixture({ id: controller.machineId,
-            installationId: controller.installationId, updatedAt: Date.now() })] } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: controller.machineId,
+            installationId: controller.installationId, updatedAt: Date.now() })]);
+        if (failed) {
+            const snapshot: ActionOperationSnapshotV1 = { version: 1, operationId: 'rejected-creation', revision: 2,
+                actionId: 'machines.managed.acquire', state: 'failed', scope: { accountId: 'owner', machineId: controller.machineId },
+                title: 'Create Finite sandbox', createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported',
+                domainRef: { kind: 'managedMachine', id: machine.id },
+                error: { errorCode: 'native_trial_auto_stop_required', error: 'native_trial_auto_stop_required' } };
+            operationRpcBoundary.answer = { items: [snapshot], nextCursor: null };
+        }
         setRuntimeFetch(async input => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -1379,6 +1388,14 @@ describe('managed Machine detail', () => {
         const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
             executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
         await flushHookEffects({ cycles: 30 });
+        await waitForHomeGovernance(() => {
+            const progress = screen.tree.findByType(ManagedCreationProgress);
+            expect(progress.props.handlers?.createAnother).toBeTypeOf('function');
+            if (failed) {
+                expect(screen.findByTestId('managed-machine.installation-error')).not.toBeNull();
+                expect(screen.getTextContent()).toContain(t('managedMachines.inspect.notCreated'));
+            }
+        });
         const createAnother = screen.findByTestId('managed-machine.progress:createAnother');
         expect(createAnother).not.toBeNull();
         await act(async () => { createAnother!.props.onPress(); });

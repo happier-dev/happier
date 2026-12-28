@@ -1162,7 +1162,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 fireAndForget(openExternalUrl(recoveryConsoleUrl), { tag: 'ManagedMachineSections.openConsole' });
             } } : {}),
             ...(canRemove ? { remove: reviewRemoval } : {}),
-            // An ended resource's lifecycle offers Create another: the same configurator, made like its preset on its controller.
+            // Lifecycle recovery opens the same configurator, made like its preset on its controller.
             ...(props.current && props.binding?.isCurrent() === true && canManage ? { createAnother: () => router.push(
                 buildManagedMachineConfigurationRoute({ serverId: props.serverId, provisioner: buildQualifiedPluginContributionKey(machine.launch.provider),
                     ...(machine.controller ? { controller: machine.controller } : {}),
