@@ -2872,8 +2872,7 @@ export async function startDaemonSessionControlRuntime(
       modelSourceRefusals.set(refusedSession, { classification: refusal, reported: false, continuedOn: earlier?.continuedOn ?? null,
         triedProfileIds: new Set([...(earlier?.triedProfileIds ?? []), input.failure.observedProfileId].filter(id => typeof id === 'string')),
         turnId: refusedSession.activeTurnId ?? earlier?.turnId ?? null,
-        resetsAtMs: readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs,
-          refusal.retryAfterMs == null ? null : Date.now() + refusal.retryAfterMs), usedUp: false });
+        resetsAtMs: readEarliestTimeMs(earlier?.resetsAtMs, refusal.resetsAtMs), usedUp: false });
     }
     /** Says once per move of the pool that this Session goes on with another account; the notice's id is the pool's generation. */
     const noteNextAccount = (event: Readonly<{ toProfileId: string | null } & Record<string, unknown>>): void => {
@@ -2913,7 +2912,7 @@ export async function startDaemonSessionControlRuntime(
     }
     const refused = refusedSession ? modelSourceRefusals.get(refusedSession) : undefined;
     if (refused && moved.status === 'no_eligible_member') {
-      refused.resetsAtMs = readEarliestTimeMs(refused.resetsAtMs, moved.resetsAtMs);
+      refused.resetsAtMs = moved.resetsAtMs ?? refused.resetsAtMs;
       refused.usedUp = true;
     } else if (refused && 'activeProfileId' in moved && moved.activeProfileId && refused.triedProfileIds.has(moved.activeProfileId)) {
       refused.usedUp = true;
@@ -17394,7 +17393,7 @@ export async function startDaemonSessionControlRuntime(
         const refusal = readModelSourceRefusal(sessionId);
         if (!refusal || refusal.reported) return null;
         refusal.reported = true;
-        return { ...refusal.classification, runtimeIssueFingerprint };
+        return { ...refusal.classification, resetsAtMs: refusal.resetsAtMs, runtimeIssueFingerprint };
       },
       prepareAutomaticResumeAdmission: sessionRunnerRespawnManager.prepareAutomaticResumeAdmission,
       authorizeConnectedServiceRuntimeAuthFailure: async ({ sessionId, classification, requestedSwitch }) =>

@@ -47,6 +47,19 @@ describe('expiry-first selection', () => {
     expect(result.nextQuotaRetry).toEqual({ profileId: 'backup', retryAtMs: 180_000 });
   });
 
+  it('reports the same pool reset when a refused current account has the first quota reset', () => {
+    const input = {
+      nowMs: 2_000, activeProfileId: 'primary', policy: basePolicy,
+      members: [member('primary', 1, 1), member('backup', 2, 2)],
+      memberStatesByProfileId: new Map([['primary', state(0, 120_000)], ['backup', state(0, 180_000)]]),
+    };
+    const refusal = selectConnectedServiceAuthGroupCandidate({ ...input, reason: 'usage_limit' });
+    expect(refusal.selected).toBeNull();
+    expect(refusal.nextQuotaResetAtMs).toBe(120_000);
+    const observation = selectConnectedServiceAuthGroupCandidate({ ...input, allowCurrentProfileRetry: true });
+    expect(observation.nextQuotaResetAtMs).toBe(refusal.nextQuotaResetAtMs);
+  });
+
   it('skips an observed exhausted account until its known reset even after the snapshot ages out', () => {
     const resolve = (nowMs: number) => selectConnectedServiceAuthGroupCandidate({
       nowMs, activeProfileId: 'primary', allowCurrentProfileRetry: true, policy: basePolicy,

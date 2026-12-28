@@ -166,10 +166,7 @@ export function evaluateConnectedServiceAuthGroupQuotaLifecycle(input: Readonly<
     // true, and another account's later reset is not what the Session waits for.
     if (input.previousState.status === 'blocked' && quotaLikeExclusions.some(({ retryAtMs }) =>
       typeof retryAtMs === 'number' && retryAtMs <= input.nowMs)) return noEdge(input.previousState);
-    const resetAtMs = quotaLikeExclusions
-      .map((exclusion) => exclusion.retryAtMs)
-      .filter((value): value is number => typeof value === 'number' && Number.isFinite(value) && value > input.nowMs)
-      .sort((left, right) => left - right)[0] ?? null;
+    const resetAtMs = selection.nextQuotaResetAtMs ?? null;
     if (input.previousState.status === 'blocked' && sameProviderAccountUsageResetClock(input.previousState.resetAtMs, resetAtMs)) {
       return noEdge(input.previousState);
     }

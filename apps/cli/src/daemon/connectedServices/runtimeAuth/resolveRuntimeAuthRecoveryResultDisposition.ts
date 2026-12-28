@@ -119,7 +119,9 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         return { kind: 'retired', reason: outer.status, ...(pool.success ? { multiProviderPoolRecoveryV1: pool.data } : {}) };
     }
     if (outer?.status === 'pool_used_up') {
-        const nextRetryAtMs = resolveEarliestFutureWaitCandidateMs([readNonNegativeNumber(outer.resetsAtMs)], input.nowMs);
+        const nextRetryAtMs = resolveEarliestFutureWaitCandidateMs([
+            readNonNegativeNumber(outer.resetsAtMs) ?? resolveRuntimeAuthRecoveryProviderFloorMs(input),
+        ], input.nowMs);
         if (input.preservePoolWait || outer.preservePoolWait === true) return { kind: 'durable_wait', reason: 'pool_used_up', nextRetryAtMs };
         return { kind: 'terminal', reason: 'pool_used_up', ...(nextRetryAtMs === null ? {} : { nextRetryAtMs }) };
     }

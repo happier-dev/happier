@@ -22,7 +22,7 @@ import { PI_REQUEST_AUTH_PROVIDER_MATERIALIZATIONS } from './purposes.js';
 import { buildPiRequestAuthExtensionSource } from './source.js';
 import { createPiRequestAuthTestWorkspace, PI_REQUEST_AUTH_TEST_PACKAGE_DIRECTORY } from './workspace.testkit.js';
 
-type PiVersion = '0.81.0' | '0.81.1' | '0.82.0' | '0.82.1';
+type PiVersion = '0.81.0' | '0.81.1' | '0.82.0' | '0.82.1' | '1.8.0';
 type ProviderId = 'anthropic' | 'openai-codex';
 
 type Scenario = Readonly<{
@@ -132,6 +132,18 @@ async function loadExactPiModules(version: PiVersion): Promise<ExactPiModules> {
         providers,
         codingAlias: 'pi-coding-agent-0820',
         providerAlias: 'pi-ai-0820',
+      };
+    }
+    case '1.8.0': {
+      const [coding, providers] = await Promise.all([
+        import('pi-coding-agent-180'),
+        import('pi-ai-180/providers/all'),
+      ]);
+      return {
+        coding: coding as unknown as ExactPiModules['coding'],
+        providers: providers as unknown as ExactPiModules['providers'],
+        codingAlias: 'pi-coding-agent-180',
+        providerAlias: 'pi-ai-180',
       };
     }
     case '0.82.1': {
@@ -1028,7 +1040,8 @@ async function runScenario(
   const generated = buildPiRequestAuthExtensionSource({
     purposes: { [scenario.providerId]: PURPOSES[scenario.providerId] },
     requestAuthClientSource: REQUEST_AUTH_CLIENT_SOURCE,
-  });
+  }).replaceAll('"@earendil-works/pi-ai"', JSON.stringify(import.meta.resolve(modules.providerAlias)))
+    .replaceAll('"@earendil-works/pi-ai/providers/all"', JSON.stringify(import.meta.resolve(`${modules.providerAlias}/providers/all`)));
   await writeFile(extensionPath, generated, 'utf8');
 
   const settings = modules.coding.SettingsManager.inMemory({
@@ -1413,6 +1426,38 @@ describe('Pi request-auth exact-version AgentSession composed matrix', () => {
     },
     120_000,
   );
+});
+
+describe('Pi request-auth quota timing', () => {
+  it.each([false, true])('reports a vendor reset only when the vendor supplies one (%s)', async dated => {
+    const resetAtMs = Math.floor(Date.now() / 1000) * 1000 + 60 * 60_000;
+    await runScenario('1.8.0', await loadExactPiModules('1.8.0'), {
+      id: 'vendor-quota-timing',
+      providerId: 'openai-codex',
+      retryEnabled: false,
+      switchAccountOnReport: false,
+      responses: [() => new Response(JSON.stringify({ error: {
+        type: 'usage_limit_reached',
+        message: 'Usage limit reached.',
+        ...(dated ? { resets_at: resetAtMs / 1000 } : {}),
+      } }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': '5' } })],
+      expected: {
+        attempts: 1,
+        lookups: 1,
+        reports: 1,
+        agentSessionRetries: 0,
+        accounts: ['account-a'],
+        evidence: [{
+          httpStatus: 429,
+          limitCategory: 'usage_limit',
+          quotaScope: 'account',
+          evidenceSource: { kind: 'structured' },
+          retryAfterMs: 5000,
+          ...(dated ? { resetAtMs } : {}),
+        }],
+      },
+    });
+  });
 });
 
 describe('Pi selected Provider native model configuration', () => {

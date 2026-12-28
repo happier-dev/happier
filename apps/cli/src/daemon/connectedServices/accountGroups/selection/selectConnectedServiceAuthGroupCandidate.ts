@@ -796,10 +796,31 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       exclude('disabled');
       continue;
     }
+    const readQuotaExhaustion = () => {
+      if (projectedQuotaSnapshot && isQuotaExhausted(projectedQuotaSnapshot)) {
+        const { retryAtMs, hasFutureReset } = resolveQuotaSnapshotExhaustionRetryAtMs(
+          projectedQuotaSnapshot,
+          quotaSnapshot ? state : null,
+          params.nowMs,
+          params.policy,
+        );
+        // Freshness ages out measured headroom. A witnessed future reset still bounds the exhausted window.
+        if (quotaSnapshot || (projectedQuotaSnapshot.capturedAtMs <= params.nowMs && hasFutureReset)) {
+          return { retryAtMs, confirmedResetAtMs: retryAtMs };
+        }
+      }
+      const retryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs);
+      if (retryAtMs === undefined && !params.exhaustedForRequestProfileIds?.has(member.profileId)) return null;
+      const confirmedResetAtMs = typeof retryAtMs === 'number' && (effectiveState?.lastFailureKind === 'usage_limit'
+        || effectiveState?.lastFailureKind === 'rate_limit') ? effectiveState.providerResetsAtMs : undefined;
+      return { retryAtMs: retryAtMs ?? null, confirmedResetAtMs };
+    };
     if (!params.allowCurrentProfileRetry && params.activeProfileId === member.profileId) {
-      const retryAtMs = params.reason === 'usage_limit' || params.reason === 'rate_limit'
+      const limiterFailure = params.reason === 'usage_limit' || params.reason === 'rate_limit';
+      const retryAtMs = limiterFailure
         ? resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs) : null;
-      exclude('current_active', retryAtMs ?? undefined);
+      // The refused account is ineligible for this request, but its next reset can reopen the pool.
+      exclude('current_active', retryAtMs ?? undefined, limiterFailure ? readQuotaExhaustion()?.confirmedResetAtMs : undefined);
       continue;
     }
     const probeRetryAtMs = params.quotaProbeDeferredUntilMsByProfileId?.get(member.profileId);
@@ -834,24 +855,9 @@ export function selectConnectedServiceAuthGroupCandidate(params: Readonly<{
       exclude(snapshotBlocker.reason, snapshotBlocker.retryAtMs);
       continue;
     }
-    if (projectedQuotaSnapshot && isQuotaExhausted(projectedQuotaSnapshot)) {
-      const { retryAtMs, hasFutureReset } = resolveQuotaSnapshotExhaustionRetryAtMs(
-        projectedQuotaSnapshot,
-        quotaSnapshot ? state : null,
-        params.nowMs,
-        params.policy,
-      );
-      // Freshness ages out the measured headroom. A witnessed future reset still bounds the exhausted window.
-      if (quotaSnapshot || (projectedQuotaSnapshot.capturedAtMs <= params.nowMs && hasFutureReset)) {
-        exclude('quota_exhausted', retryAtMs, retryAtMs);
-        continue;
-      }
-    }
-    const persistedQuotaRetryAtMs = resolveQuotaRuntimeExhaustion(effectiveState, params.nowMs, params.usageLimitRecoveryStartedAtMs);
-    if (persistedQuotaRetryAtMs !== undefined || params.exhaustedForRequestProfileIds?.has(member.profileId)) {
-      const confirmedReset = typeof persistedQuotaRetryAtMs === 'number' && (effectiveState?.lastFailureKind === 'usage_limit'
-        || effectiveState?.lastFailureKind === 'rate_limit') ? effectiveState.providerResetsAtMs : undefined;
-      exclude('quota_exhausted', persistedQuotaRetryAtMs ?? null, confirmedReset);
+    const exhaustion = readQuotaExhaustion();
+    if (exhaustion) {
+      exclude('quota_exhausted', exhaustion.retryAtMs, exhaustion.confirmedResetAtMs);
       continue;
     }
 

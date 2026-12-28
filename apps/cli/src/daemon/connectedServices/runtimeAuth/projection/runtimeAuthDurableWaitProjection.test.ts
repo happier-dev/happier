@@ -75,6 +75,40 @@ describe('durable runtime-auth wait presentation', () => {
     }
   });
 
+  it('keeps a pool retry deadline separate from the reset shown in the Session', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'runtime-auth-pool-retry-'));
+    const nowMs = 1_000;
+    const scheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      durableStore: createRecoveryIntentFileStore(join(directory, 'recovery.json')),
+      recover: async () => ({ status: 'no_eligible_member', groupExhausted: true }),
+    });
+    try {
+      const classification = {
+        kind: 'usage_limit' as const, serviceId: readBuiltInLegacyConnectedAccountServiceKeyIngress('openai-codex')!,
+        profileId: 'last-member', groupId: 'pool', resetsAtMs: null, retryAfterMs: 5_000,
+        planType: null, rateLimits: null, source: 'structured_provider_error' as const,
+      };
+      const intake = await scheduler.beginClassifiedFailure({
+        reportId: 'runtime-auth-report:pool-retry', sessionId: 'session', switchesThisTurn: 0, classification,
+      });
+      if (intake.status !== 'scheduled') throw new Error('Expected admitted recovery');
+      await scheduler.settleResultByKey({
+        sessionId: 'session', ...classification, classificationFailureKind: classification.kind,
+        expectedAttemptId: intake.attemptId, classificationResetsAtMs: null,
+        result: { status: 'pool_used_up', resetsAtMs: null, preservePoolWait: true },
+      });
+      const deliveries: unknown[] = [];
+      await scheduler.drainPendingVisibleEvents(async (delivery) => {
+        deliveries.push(buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent));
+      });
+      expect(deliveries).toEqual([expect.objectContaining({ status: 'waiting', nextCheckAtMs: 6_000, resetAtMs: null })]);
+    } finally {
+      scheduler.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   // The Home keeps the field; it merges each delivery into what it already has.
   async function openDueWait(input: Readonly<{ groupId: string | null; onDue: Record<string, unknown> }>) {
     const directory = await mkdtemp(join(tmpdir(), 'runtime-auth-projection-'));
