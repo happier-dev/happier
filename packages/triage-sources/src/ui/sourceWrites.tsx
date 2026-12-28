@@ -179,6 +179,7 @@ export function TriageSourceWrites({
   renderControls = true,
   headerWrite,
   refreshFirstPage,
+  renderWithRefresh,
 }: Readonly<{
   writes: readonly TriageSourceWriteV1[];
   /** The provider's name, as the outcome line names it ("Sentry"). */
@@ -199,6 +200,7 @@ export function TriageSourceWrites({
   renderControls?: boolean;
   /** Opts into the page refresh and resolves true when the source accepts a new first page. */
   refreshFirstPage?: () => Promise<boolean>;
+  renderWithRefresh?: (content: React.ReactElement, refresh: () => Promise<void>) => React.ReactElement;
   /**
    * The id of the one write the entry header draws beside its actions (lab p7Issues/issue: Resolve beside
    * Investigate). The group then offers it to the mounted detail header with its outcome line, and draws nothing in
@@ -416,7 +418,7 @@ export function TriageSourceWrites({
 
   const entry = children?.({ held, settle, controls });
   if (!entry && !(renderControls && controls) && feedback === undefined) return null;
-  return (
+  const content = (
     <Stack gap="small">
       {refresh === undefined ? null : <TriageSourceWriteRefresh refresh={refresh} />}
       {entry}
@@ -424,6 +426,7 @@ export function TriageSourceWrites({
       {feedback}
     </Stack>
   );
+  return refresh === undefined || renderWithRefresh === undefined ? content : renderWithRefresh(content, refresh);
 }
 
 /**
@@ -441,6 +444,7 @@ export function TriageSourceCommentComposer({
   unavailableReason,
   onPublished,
   refreshFirstPage,
+  renderWithRefresh,
   internal,
 }: Readonly<{
   action: PluginUiActionReference;
@@ -457,6 +461,8 @@ export function TriageSourceCommentComposer({
   /** The confirmed comment, with the Action's own result, so the source can show it before the next read. */
   onPublished?: (result: unknown) => void;
   refreshFirstPage?: () => Promise<boolean>;
+  /** Places the composer and lets a local retry use the same first-page refresh as the page. */
+  renderWithRefresh?: (composer: React.ReactElement, refresh: () => Promise<void>) => React.ReactElement;
   /** The entry these comments are about; its private Internal thread sits beside the source. */
   internal: Readonly<{ anchor: TriageEntryRefV1 }>;
 }>): React.ReactElement {
@@ -495,7 +501,8 @@ export function TriageSourceCommentComposer({
   const reason = unavailableReason ?? undefined;
   return (
     <TriageSourceWrites writes={writes} sourceName={sourceName} {...(sourceUrl === undefined ? {} : { sourceUrl })}
-      onSettled={onSettled} renderControls={false} {...(refreshFirstPage === undefined ? {} : { refreshFirstPage })}>
+      onSettled={onSettled} renderControls={false} {...(refreshFirstPage === undefined ? {} : { refreshFirstPage })}
+      {...(renderWithRefresh === undefined ? {} : { renderWithRefresh })}>
       {({ held, settle, controls }) => {
         const fallback = (
           <Card padding="small" testID="triage-source-comment-card">

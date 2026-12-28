@@ -156,7 +156,9 @@ it.each(LINEAR_DETAIL_SECTIONS)('opens only Linear %s and leaves no work after c
   expect(provider.request).toHaveBeenCalledTimes(1);
 });
 
-async function mountComments(answer: Parameters<typeof host>[0], realDetail = false) {
+async function mountComments(answer: Parameters<typeof host>[0], realDetail = false,
+  beforeDetailSettles?: (read: number) => Promise<void>,
+) {
   const provider = host(answer);
   const backend = await createPluginTestkit({ manifest: LINEAR_PLUGIN.manifest,
     module: { activate: LINEAR_PLUGIN.activate, activateAccount }, services: provider.context.services });
@@ -188,8 +190,12 @@ async function mountComments(answer: Parameters<typeof host>[0], realDetail = fa
             pluginId: LINEAR_PLUGIN_ID,
             localId: LINEAR_ACTIONS.detail,
           });
-          detailReads += 1;
-          if (realDetail) return backend.invokeAction(LINEAR_ACTIONS.detail, input!, { surface: 'ui', signal });
+          const read = ++detailReads;
+          if (realDetail) {
+            const result = await backend.invokeAction(LINEAR_ACTIONS.detail, input!, { surface: 'ui', signal });
+            await beforeDetailSettles?.(read);
+            return result;
+          }
           return {
             kind: 'ready',
             entries: [{ id: 'comment-0', title: 'Mara', body: 'Earlier note' }],
@@ -403,9 +409,12 @@ describe('the Linear comment composer', () => {
     expect(document.body.textContent?.match(/Earlier note/g) ?? []).toHaveLength(1);
   });
 
-  it('keeps the draft and withholds publishing after an unconfirmed comment', async () => {
+  it.each(['page refresh', 'local retry'])('requires a successful read after an unconfirmed comment (%s)', async (recovery) => {
     let writes = 0;
-    let detailFails = false;
+    let detailFails = recovery === 'local retry';
+    let delayedReadBody = 'Earlier note';
+    const delayedRead = Promise.withResolvers<void>();
+    const readWaiting = Promise.withResolvers<void>();
     const page = await mountComments(({ operationName }) => {
       if (operationName === 'LinearViewer')
         return { viewer: { id: 'viewer-1' } };
@@ -416,16 +425,38 @@ describe('the Linear comment composer', () => {
       if (operationName === 'LinearDetail') {
         if (detailFails) throw new Error('Comments unavailable');
         return { issue: { ...issue, comments: connectionPage([
-          { id: 'comment-1', body: 'Earlier note', createdAt: '2026-10-02T09:30:00.000Z', user: { name: 'Mara' } },
+          { id: 'comment-1', body: delayedReadBody, createdAt: '2026-10-02T09:30:00.000Z', user: { name: 'Mara' } },
         ]) } };
       }
       return { issue };
-    }, true);
-    await expect(page.fixture.getByText('Earlier note')).resolves.toBeDefined();
+    }, true, async read => {
+      if (recovery === 'page refresh' && read === 2) {
+        readWaiting.resolve();
+        await delayedRead.promise;
+      }
+    });
+    const retry = async () => {
+      if (recovery === 'local retry') {
+        await act(async () => page.fixture.press(await page.fixture.getByRole('button', { name: 'Try again' })));
+      } else {
+        await page.refresh();
+      }
+    };
+    if (recovery === 'local retry') {
+      await expect(page.fixture.getByRole('button', { name: 'Try again' })).resolves.toBeDefined();
+    } else {
+      await expect(page.fixture.getByText('Earlier note')).resolves.toBeDefined();
+    }
     await typeComment('One comment');
     await vi.waitFor(() =>
       expect(page.publishControl()?.presentation.disabled).toBe(false),
     );
+    if (recovery === 'page refresh') {
+      delayedReadBody = 'Read before Publish';
+      await page.refresh();
+      await readWaiting.promise;
+      delayedReadBody = 'Earlier note';
+    }
     await press(page.publishControl(), 'press-1');
 
     await expect(
@@ -441,13 +472,21 @@ describe('the Linear comment composer', () => {
     expect(page.prepared.at(-1)).toBeNull();
     expect(writes).toBe(1);
 
+    if (recovery === 'page refresh') {
+      await act(async () => delayedRead.resolve());
+      await expect(page.fixture.getByText('Read before Publish')).resolves.toBeDefined();
+      expect(page.publishControl()?.presentation.disabled).toBe(true);
+    }
+
+    const readsBeforeRetry = page.reads();
     detailFails = true;
-    await page.refresh();
-    expect(page.reads()).toBe(2);
+    await retry();
+    expect(page.reads()).toBe(readsBeforeRetry + 1);
     expect(page.publishControl()?.presentation.disabled).toBe(true);
     detailFails = false;
-    await page.refresh();
-    expect(page.reads()).toBe(3);
+    await retry();
+    await expect(page.fixture.getByText('Earlier note')).resolves.toBeDefined();
+    expect(page.reads()).toBe(readsBeforeRetry + 2);
     expect(page.publishControl()?.presentation.disabled).toBe(false);
     expect(document.querySelector<HTMLTextAreaElement>('textarea')?.value).toBe('One comment');
     expect(writes).toBe(1);

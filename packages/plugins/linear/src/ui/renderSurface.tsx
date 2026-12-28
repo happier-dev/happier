@@ -72,13 +72,13 @@ function DetailSection({ input, section }: { input: TriageDetailSurfaceInputV1; 
     return <LoadingState title={text('plugins.linear.detail.loading')} />;
   }
   const webUrl = input.observation.locator.webUrl;
-  const composer = section !== 'comments' ? null : <TriageSourceCommentComposer action={commentAction}
+  if (section === 'comments') return <TriageSourceCommentComposer action={commentAction}
     buildInput={(body) => { const parsed = LinearCommentInputSchema.safeParse({ v: 1, ...request, body }); return parsed.success ? parsed.data : null; }}
     sourceName="Linear" {...(webUrl === undefined ? {} : { sourceUrl: webUrl })} onPublished={() => load()}
-    refreshFirstPage={() => load()}
+    refreshFirstPage={load}
+    renderWithRefresh={(composer, retry) => <LinearActivity state={state} load={load} composer={composer} retry={retry} />}
     {...(input.observation.locator.displayPath === undefined ? {} : { destination: input.observation.locator.displayPath })}
     internal={{ anchor: input.observation.entryRef }} />;
-  if (section === 'comments') return <LinearActivity state={state} load={load} composer={composer} />;
   return <>
     {state.failure && <ErrorState title={describeTriageSourceFailureV1(state.failure, text('plugins.linear.detail.unavailable'), text)}
       action={<Button variant="secondary" title={text('plugins.linear.detail.retry')} onPress={() => load(state.continuation ?? undefined)} />} />}
@@ -97,10 +97,11 @@ function DetailSection({ input, section }: { input: TriageDetailSurfaceInputV1; 
  * Linear's comments as the entry's Activity: the shared timeline every source draws, each remark marked by its author,
  * with Linear's paging, the comment box and the agent's card on the same rail.
  */
-function LinearActivity({ state, load, composer }: Readonly<{
+function LinearActivity({ state, load, composer, retry }: Readonly<{
   state: TriagePagedPanelStateV1<Entry, TriageSourceFailureV1>;
   load: (after?: string) => void;
   composer: React.ReactNode;
+  retry: () => Promise<void>;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const { locale } = useSurfaceContext();
@@ -113,7 +114,7 @@ function LinearActivity({ state, load, composer }: Readonly<{
   const readFailed = text('plugins.linear.detail.unavailable', 'Linear issue details are unavailable on this surface.');
   const firstFailure = state.kind === 'unavailable' && state.failure !== null
     ? <ErrorState title={describeTriageSourceFailureV1(state.failure, readFailed, text)}
-        action={<Button variant="secondary" title={text('plugins.linear.detail.retry', 'Try again')} onPress={() => load()} />} />
+        action={<Button variant="secondary" title={text('plugins.linear.detail.retry', 'Try again')} onPress={retry} />} />
     : undefined;
   return <TriageActivityTimeline
     events={events}
