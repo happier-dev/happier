@@ -38,9 +38,11 @@ let parseWindowsScheduledTaskStatusPowerShellJson!: typeof import('../service/in
 let resolveServiceBackend!: typeof import('../service/index.js').resolveServiceBackend;
 let planServiceAction!: typeof import('../service/index.js').planServiceAction;
 let checkRelayRuntimeHealth!: typeof import('../firstPartyRuntime/relayRuntime.js').checkRelayRuntimeHealth;
+let resolveLocalRelayRuntimeDefaults!: typeof import('../firstPartyRuntime/relayRuntime.js').resolveLocalRelayRuntimeDefaults;
 let resolveRelayRuntimeDefaults!: typeof import('../firstPartyRuntime/relayRuntime.js').resolveRelayRuntimeDefaults;
 let installOrUpdateRelayRuntimeLocal!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').installOrUpdateRelayRuntimeLocal;
-let shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot;
+let resolveRelayRuntimeInstallRootMigrationSource!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').resolveRelayRuntimeInstallRootMigrationSource;
+let resolveRelayRuntimeIncumbentPaths!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').resolveRelayRuntimeIncumbentPaths;
 let uninstallRelayRuntimePayloadLocal!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').uninstallRelayRuntimePayloadLocal;
 let waitForRelayRuntimeStartupReceipt!: typeof import('../firstPartyRuntime/relayRuntimeInstall.js').waitForRelayRuntimeStartupReceipt;
 let isLocalRelayPortBindable!: typeof import('../firstPartyRuntime/resolveNonCollidingRelayPort.js').isLocalRelayPortBindable;
@@ -114,9 +116,9 @@ function ensureRelayHostEngineRuntime(): Promise<void> {
       applyServicePlan, buildServiceCommandEnv, buildReadWindowsScheduledTaskStatusPowerShellCommand,
       buildServiceDefinition, parseWindowsScheduledTaskStatusPowerShellJson, resolveServiceBackend, planServiceAction,
     } = serviceMod);
-    ({ checkRelayRuntimeHealth, resolveRelayRuntimeDefaults } = relayRuntimeMod);
+    ({ checkRelayRuntimeHealth, resolveLocalRelayRuntimeDefaults, resolveRelayRuntimeDefaults } = relayRuntimeMod);
     ({
-      installOrUpdateRelayRuntimeLocal, shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot,
+      installOrUpdateRelayRuntimeLocal, resolveRelayRuntimeInstallRootMigrationSource, resolveRelayRuntimeIncumbentPaths,
       uninstallRelayRuntimePayloadLocal, waitForRelayRuntimeStartupReceipt,
     } = relayInstallMod);
     ({ isLocalRelayPortBindable, resolveNonCollidingRelayPort } = portMod);
@@ -571,6 +573,7 @@ async function resolveLocalRelayHealth(params: Readonly<{
 }
 
 async function resolveLocalDesiredRelayUrl(params: Readonly<{
+  defaults: RelayRuntimeDefaults;
   mode: 'user' | 'system';
   channel: PublicReleaseRingId;
   envOverrides?: Record<string, string>;
@@ -578,12 +581,7 @@ async function resolveLocalDesiredRelayUrl(params: Readonly<{
   freshPersonalHome: boolean;
   allowFreshPersonalHomePortReplanning: boolean;
 }>): Promise<string> {
-  const defaults = resolveRelayRuntimeDefaults({
-    platform: process.platform,
-    mode: params.mode,
-    channel: params.channel,
-    homeDir: homedir(),
-  });
+  const { defaults } = params;
   const envPath = join(defaults.configDir, 'server.env');
   const existingEnvText = existsSync(envPath) ? await readFile(envPath, 'utf8').catch(() => '') : '';
   const existingPortRaw = existingEnvText ? String(parseEnvText(existingEnvText).PORT ?? '').trim() : '';
@@ -622,6 +620,7 @@ async function resolveLocalDesiredRelayUrl(params: Readonly<{
       : defaults.serverPort,
     configuredPort,
     explicitConfiguredPort: Boolean(overridePortRaw || (purposePortRaw && !provisionalPersonalHomeDefault)),
+    installRoot: defaults.installRoot,
   });
   const baseEnvText = renderSelfHostServerEnvTextFromResolvedValues({
     port: resolvedPort,
@@ -1578,12 +1577,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
   async function readLocalStatus(parsed: RelayRuntimeTaskParams): Promise<RelayRuntimeStatusSnapshot> {
     const mode = normalizeMode(parsed.mode);
     const channel = normalizeChannel(parsed.channel);
-    const defaults = resolveRelayRuntimeDefaults({
-      platform: process.platform,
-      mode,
-      channel,
-      homeDir: homedir(),
-    });
+    const lane = { platform: process.platform, mode, channel, homeDir: homedir() };
+    const defaults = resolveRelayRuntimeIncumbentPaths(await resolveLocalRelayRuntimeDefaults(lane),
+      await resolveRelayRuntimeInstallRootMigrationSource(lane));
     const serverBinaryName = process.platform === 'win32' ? 'happier-server.exe' : 'happier-server';
     const statePath = join(defaults.installRoot, 'self-host-state.json');
     const installBinaryPath = join(defaults.installRoot, 'bin', serverBinaryName);
@@ -1697,21 +1693,19 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
   }>> {
     const mode = normalizeMode(parsed.mode);
     const channel = normalizeChannel(parsed.channel);
-    const defaults = resolveRelayRuntimeDefaults({
-      platform: process.platform,
-      mode,
-      channel,
-      homeDir: homedir(),
-    });
-    const persistedPurpose = await readPersistedManagedRelayPurpose(defaults);
+    const lane = { platform: process.platform, mode, channel, homeDir: homedir() };
+    const defaults = await resolveLocalRelayRuntimeDefaults(lane);
+    const migration = await resolveRelayRuntimeInstallRootMigrationSource(lane);
+    const incumbent = resolveRelayRuntimeIncumbentPaths(defaults, migration);
+    const persistedPurpose = await readPersistedManagedRelayPurpose(incumbent);
     const mutationLayout = await resolvePersistedLocalPersonalHomeLayout({
-      defaults,
+      defaults: incumbent,
       homeDir: homedir(),
       platform: process.platform,
     });
     const preservedHomeDataPresent = await hasMeaningfulPersonalHomeData(mutationLayout);
     await assertExplicitPersonalHomeMatchesPreservedConfiguration({
-      defaults, requested: parsed.purpose, persisted: persistedPurpose, dataPresent: preservedHomeDataPresent,
+      defaults: incumbent, requested: parsed.purpose, persisted: persistedPurpose, dataPresent: preservedHomeDataPresent,
     });
     let purpose = resolveEffectiveLocalMutationPurpose({
       persisted: persistedPurpose,
@@ -1735,6 +1729,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       parsed = { ...parsed, env: { ...parsed.env, HAPPIER_IROH_RELAY_POLICY: forcedRelays.policy, HAPPIER_IROH_RELAY_URLS: forcedRelays.urls?.join(',') ?? '' } };
     }
     const desiredRelayUrl = await resolveLocalDesiredRelayUrl({
+      defaults: incumbent,
       mode,
       channel,
       envOverrides: parsed.env,
@@ -1747,12 +1742,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     }
     const backend = resolveServiceBackend({ platform: process.platform, mode }) as ServiceBackend;
     const effectiveServiceName = await resolveLocalEffectiveServiceName({ backend, channel, defaults });
-    const shouldTreatStableLaneAsLegacyUnsuffixedInstall = await shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot({
-      platform: process.platform,
-      mode,
-      channel,
-      homeDir: homedir(),
-    });
+    const shouldTreatStableLaneAsLegacyUnsuffixedInstall = migration?.kind === 'legacy-unsuffixed';
     const ignoreStableLaneConflict = await (async () => {
       if (channel === 'stable') return false;
       if (
@@ -1787,7 +1777,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
 
       const legacyWorkingDir = parseServiceDefinitionWorkingDirectory({ backend, definitionText: legacyText });
       const legacyWorkingDirKey = normalizeComparablePathKey(legacyWorkingDir);
-      const installRootKey = normalizeComparablePathKey(defaults.installRoot);
+      const installRootKey = normalizeComparablePathKey(incumbent.installRoot);
       if (legacyWorkingDirKey && installRootKey && legacyWorkingDirKey === installRootKey) return;
 
       const prefix = backend === 'systemd-user' ? ['--user'] : [];
@@ -2056,12 +2046,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
   async function uninstallLocal(parsed: RelayRuntimeTaskParams): Promise<void> {
     const mode = normalizeMode(parsed.mode);
     const channel = normalizeChannel(parsed.channel);
-    const defaults = resolveRelayRuntimeDefaults({
-      platform: process.platform,
-      mode,
-      channel,
-      homeDir: homedir(),
-    });
+    const lane = { platform: process.platform, mode, channel, homeDir: homedir() };
+    const defaults = resolveRelayRuntimeIncumbentPaths(await resolveLocalRelayRuntimeDefaults(lane),
+      await resolveRelayRuntimeInstallRootMigrationSource(lane));
     const persistedPurpose = await readPersistedManagedRelayPurpose(defaults);
     const purpose = resolveEffectiveLocalMutationPurpose({
       persisted: persistedPurpose,
@@ -2476,12 +2463,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         }
         const mode = normalizeMode(parsed.mode);
         const channel = normalizeChannel(parsed.channel);
-        const defaults = resolveRelayRuntimeDefaults({
-          platform: process.platform,
-          mode,
-          channel,
-          homeDir: homedir(),
-        });
+        const lane = { platform: process.platform, mode, channel, homeDir: homedir() };
+        const defaults = resolveRelayRuntimeIncumbentPaths(await resolveLocalRelayRuntimeDefaults(lane),
+          await resolveRelayRuntimeInstallRootMigrationSource(lane));
         const persistedPurpose = await readPersistedManagedRelayPurpose(defaults);
         const mutationLayout = await resolvePersistedLocalPersonalHomeLayout({
           defaults,

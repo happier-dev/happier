@@ -1,3 +1,8 @@
+import { readFile } from 'node:fs/promises';
+import { win32 } from 'node:path';
+
+import { parseWindowsScheduledTaskWrapperPs1 } from '../service/discovery/parseWindowsScheduledTaskWrapperPs1.js';
+
 import { getReleaseRingCatalogEntry, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { DEFAULT_PERSONAL_HOME_PORT } from './personalHome/personalHomeRuntimeSpec.js';
 
@@ -212,6 +217,39 @@ export function resolveRelayRuntimeDefaults(params: Readonly<{
     serverHost: '127.0.0.1',
     serverPort,
     healthPath: '/health',
+  };
+}
+
+export async function resolveLocalRelayRuntimeDefaults(
+  params: Parameters<typeof resolveRelayRuntimeDefaults>[0],
+): Promise<RelayRuntimeDefaults> {
+  const defaults = resolveRelayRuntimeDefaults(params);
+  const platform = params?.platform ?? process.platform;
+  if (platform !== 'win32' || defaults.mode !== 'system' || defaults.channel === 'alpha') return defaults;
+
+  // Released Windows system installs used drive-relative Unix-style paths. The system
+  // service's existing wrapper must own that exact location before we use it.
+  const legacy = resolveRelayRuntimeDefaults({ ...params, platform: 'linux' });
+  const { resolveServiceDefinitionPath } = await import('../service/manager.js');
+  const wrapperPath = resolveServiceDefinitionPath({
+    platform, mode: defaults.mode, homeDir: params?.homeDir ?? '', label: defaults.serviceName,
+  });
+  const drive = win32.parse(wrapperPath).root;
+  const resolveLegacyPath = (path: string) => win32.resolve(drive, path);
+  const installRoot = resolveLegacyPath(legacy.installRoot);
+  const wrapper = await readFile(wrapperPath, 'utf8').catch(() => '');
+  const workingDirectory = parseWindowsScheduledTaskWrapperPs1({
+    contents: wrapper,
+    sourcePath: wrapperPath,
+  })?.workingDirectory;
+  if (!workingDirectory || resolveLegacyPath(workingDirectory).toLowerCase() !== installRoot.toLowerCase()) return defaults;
+
+  return {
+    ...defaults,
+    installRoot,
+    configDir: resolveLegacyPath(legacy.configDir),
+    dataDir: resolveLegacyPath(legacy.dataDir),
+    logDir: resolveLegacyPath(legacy.logDir),
   };
 }
 

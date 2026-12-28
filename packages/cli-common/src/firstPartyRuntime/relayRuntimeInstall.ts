@@ -7,7 +7,7 @@ import { spawnBackgroundSync } from '../process/spawnBackgroundSync.js';
 import { readDatabaseUpgradeOutput } from './databaseUpgradeProgress.js';
 import { runCommandStreaming } from '../process/runCommandStreaming.js';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join, win32 as win32Path } from 'node:path';
+import { basename, dirname, join, posix as posixPath, win32 as win32Path } from 'node:path';
 
 import {
     applyServicePlan,
@@ -20,7 +20,7 @@ import {
     type ServiceSpec,
 } from '../service/index.js';
 
-import { checkRelayRuntimeHealth, resolveRelayRuntimeDefaults } from './relayRuntime.js';
+import { checkRelayRuntimeHealth, resolveLocalRelayRuntimeDefaults, resolveRelayRuntimeDefaults } from './relayRuntime.js';
 import { removeRuntimePayloadPath } from './copyRuntimePayloadTree.js';
 import {
     mergeSelfHostServerEnvText,
@@ -66,7 +66,7 @@ import {
 import { readEffectivePersonalHomeSignupPolicy } from './personalHomeSignupPolicy.js';
 import { withFirstPartyPayloadMutationLock } from './withFirstPartyPayloadMutationLock.js';
 import { expandHomeDirPath } from '../path/expandHomeDirPath.js';
-import { resolveManagedServerLightPathEnvValue } from './personalHome/pathResolvers.js';
+import { resolveManagedServerLightPathEnvValue, resolveSqliteDatabaseFilePath } from './personalHome/pathResolvers.js';
 import { acquirePgliteDirLock } from './pgliteDirectoryLock.js';
 import { readPgliteFormat, recoverPgliteFormatPublication } from './pgliteFormatPublication.js';
 import {
@@ -312,7 +312,7 @@ async function resolveOwnedCurrentLaneRelayRuntimeInstallRootMigrationSource(par
     return existsSync(ownedInstallRoot) ? ownedInstallRoot : null;
 }
 
-async function resolveRelayRuntimeInstallRootMigrationSource(params: Readonly<{
+export async function resolveRelayRuntimeInstallRootMigrationSource(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
     channel: PublicReleaseRingId;
@@ -327,6 +327,29 @@ async function resolveRelayRuntimeInstallRootMigrationSource(params: Readonly<{
         kind: 'legacy-unsuffixed',
         sourceInstallRoot: resolveRelayRuntimeDefaults({ ...params, channel: 'stable' }).installRoot,
     };
+}
+
+export function resolveRelayRuntimeIncumbentPaths(
+    defaults: ReturnType<typeof resolveRelayRuntimeDefaults>,
+    migration: RelayRuntimeInstallRootMigrationSource | null,
+): ReturnType<typeof resolveRelayRuntimeDefaults> {
+    if (!migration) return defaults;
+    const installRoot = migration.sourceInstallRoot;
+    return {
+        ...defaults,
+        installRoot,
+        configDir: join(installRoot, 'config'),
+        dataDir: join(installRoot, 'data'),
+        logDir: join(installRoot, 'logs'),
+    };
+}
+
+function rebaseMovedRelayStoragePath(path: string, from: string, to: string, platform: NodeJS.Platform): string {
+    const paths = platform === 'win32' ? win32Path : posixPath;
+    if (!paths.isAbsolute(path)) return path;
+    const relative = paths.relative(from, path);
+    if (paths.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${paths.sep}`)) return path;
+    return paths.join(to, relative);
 }
 
 async function resolvePersonalHomeRuntimeLayoutForInstallRoot(params: Readonly<{
@@ -385,28 +408,26 @@ async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Re
     const backend = resolveServiceBackend({ platform: params.platform, mode: params.mode });
     if (backend !== 'systemd-user' && backend !== 'launchd-user') return null;
     const serverBinaryName = params.platform === 'win32' ? 'happier-server.exe' : 'happier-server';
-    if (params.assertPersonalHomeStopped) {
-        if (params.runServiceCommands) {
-            const stopSpec = buildRelayRuntimeServiceSpec({
-                serviceName: defaults.serviceName,
-                installRoot: ownedInstallRootKey,
-                serverBinaryPath: join(ownedInstallRootKey, 'bin', serverBinaryName),
-                env: {},
-                stdoutPath: join(ownedInstallRootKey, 'logs', 'server.out.log'),
-                stderrPath: join(ownedInstallRootKey, 'logs', 'server.err.log'),
-            });
-            const stopDefinition = buildServiceDefinition({ backend, homeDir: params.homeDir, spec: stopSpec });
-            const stopPlan = planServiceAction({
-                backend,
-                action: 'stop',
-                label: stopSpec.label,
-                definitionPath: stopDefinition.path,
-                persistent: true,
-            });
-            await applyServicePlan(stopPlan, { runCommands: true }).catch(() => undefined);
-        }
-        await params.assertPersonalHomeStopped();
+    if (params.runServiceCommands) {
+        const stopSpec = buildRelayRuntimeServiceSpec({
+            serviceName: defaults.serviceName,
+            installRoot: ownedInstallRootKey,
+            serverBinaryPath: join(ownedInstallRootKey, 'bin', serverBinaryName),
+            env: {},
+            stdoutPath: join(ownedInstallRootKey, 'logs', 'server.out.log'),
+            stderrPath: join(ownedInstallRootKey, 'logs', 'server.err.log'),
+        });
+        const stopDefinition = buildServiceDefinition({ backend, homeDir: params.homeDir, spec: stopSpec });
+        const stopPlan = planServiceAction({
+            backend,
+            action: 'stop',
+            label: stopSpec.label,
+            definitionPath: stopDefinition.path,
+            persistent: true,
+        });
+        await applyServicePlan(stopPlan, { runCommands: true }).catch(() => undefined);
     }
+    await params.assertPersonalHomeStopped?.();
 
     await mkdir(dirname(defaults.installRoot), { recursive: true });
     await rename(ownedInstallRootKey, defaults.installRoot);
@@ -542,6 +563,7 @@ async function migrateLegacyUnsuffixedRelayRuntimeInstallRootIfNeeded(params: Re
 
 async function rollbackRelayRuntimeInstallRootMigration(
     migration: RelayRuntimeInstallRootMigration,
+    previousEnvText: string | null,
 ): Promise<void> {
     if (!existsSync(migration.migratedInstallRoot)) return;
     if (existsSync(migration.originalInstallRoot)) return;
@@ -572,7 +594,7 @@ async function rollbackRelayRuntimeInstallRootMigration(
             serviceName: migration.serviceName,
             installRoot: migration.originalInstallRoot,
             serverBinaryPath: restoredServerBinaryPath,
-            env: {},
+            env: parseEnvText(previousEnvText ?? ''),
             stdoutPath: migration.stdoutPath,
             stderrPath: migration.stderrPath,
         });
@@ -588,7 +610,7 @@ async function rollbackRelayRuntimeInstallRootMigration(
             definition: restoreServiceDefinition,
             persistent: true,
         });
-        await applyServicePlan(restoreServicePlan, { runCommands: true }).catch(() => undefined);
+        await applyServicePlan(restoreServicePlan, { runCommands: true });
     }
 }
 
@@ -1530,7 +1552,9 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     assertPersonalHomeMutationPrecondition?: () => Promise<void>;
     /** RelayHostEngine-owned legacy service cleanup, executed only after mutation locks are held. */
     cleanupLegacyServiceBeforeInstall?: () => Promise<void>;
-}>, rootMigrationSource: RelayRuntimeInstallRootMigrationSource | null): Promise<Readonly<{ baseUrl: string; version: string | null }>> {
+}>, rootMigrationSource: RelayRuntimeInstallRootMigrationSource | null,
+    defaults: ReturnType<typeof resolveRelayRuntimeDefaults>,
+): Promise<Readonly<{ baseUrl: string; version: string | null }>> {
     const platform = (String(params.platform ?? '').trim() || process.platform) as NodeJS.Platform;
     const homeDir = String(params.homeDir ?? '').trim() || homedir();
     const mode = params.mode === 'system' ? 'system' : 'user';
@@ -1538,12 +1562,6 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
 
     assertRootIfRequired({ platform, mode });
 
-    const defaults = resolveRelayRuntimeDefaults({
-        platform,
-        mode,
-        channel: params.channel,
-        homeDir,
-    });
     if (params.purpose?.kind === 'personal-home') {
         assertPersonalHomeEnvironmentKeys(params.env ?? {});
         if (!params.assertPersonalHomeStopped) {
@@ -1551,10 +1569,9 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         }
     }
     const serviceName = String(params.serviceNameOverride ?? '').trim() || defaults.serviceName;
-    const incumbentInstallRoot = rootMigrationSource?.sourceInstallRoot ?? defaults.installRoot;
-    const incumbentConfigDir = rootMigrationSource && mode === 'user'
-        ? join(incumbentInstallRoot, 'config')
-        : defaults.configDir;
+    const incumbent = resolveRelayRuntimeIncumbentPaths(defaults, rootMigrationSource);
+    const incumbentInstallRoot = incumbent.installRoot;
+    const incumbentConfigDir = incumbent.configDir;
     const incumbentStatePath = join(incumbentInstallRoot, 'self-host-state.json');
     const incumbentConfigEnvPath = join(incumbentConfigDir, 'server.env');
     const installServerBinaryPath = join(defaults.installRoot, 'bin', serverBinaryName);
@@ -1858,23 +1875,42 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             defaultPort: defaults.serverPort,
             configuredPort,
             explicitConfiguredPort: Boolean(overridePortRaw),
+            installRoot: defaults.installRoot,
         });
-        // Personal Home uninstall intentionally retains server.env because it is
-        // the storage-location authority. An omitted-purpose reinstall must
-        // therefore render from those persisted locations rather than silently
-        // relocating the Home back under this install lane's defaults.
-        const renderedDataDir = params.purpose?.kind === 'personal-home'
-            ? String(existingEnv.HAPPIER_SERVER_LIGHT_DATA_DIR ?? existingEnv.HAPPY_SERVER_LIGHT_DATA_DIR ?? '').trim()
-                || defaults.dataDir
-            : defaults.dataDir;
-        const renderedFilesDir = params.purpose?.kind === 'personal-home'
-            ? String(existingEnv.HAPPIER_SERVER_LIGHT_FILES_DIR ?? existingEnv.HAPPY_SERVER_LIGHT_FILES_DIR ?? '').trim()
-                || join(renderedDataDir, 'files')
-            : filesDir;
-        const renderedDbDir = params.purpose?.kind === 'personal-home'
-            ? String(existingEnv.HAPPIER_SERVER_LIGHT_DB_DIR ?? existingEnv.HAPPY_SERVER_LIGHT_DB_DIR ?? '').trim()
-                || join(renderedDataDir, 'pglite')
-            : dbDir;
+        const savedDataDir = resolveManagedServerLightPathEnvValue(
+            existingEnv, 'HAPPIER_SERVER_LIGHT_DATA_DIR', 'HAPPY_SERVER_LIGHT_DATA_DIR',
+        ).trim();
+        let storageSourceRoot = rootMigrationSource?.sourceInstallRoot;
+        if (!storageSourceRoot && mode === 'user' && (defaults.channel === 'preview' || defaults.channel === 'publicdev')) {
+            // An interruption after the rename can leave the released state and old paths
+            // inside the new root. Confirm the moved data exists before rebasing them; a stable
+            // Home installed since then may own the older root.
+            const state = tryParseJsonObject(previousInstallState.previousStateText ?? '');
+            const olderRoot = resolveRelayRuntimeDefaults({ platform, mode, channel: 'stable', homeDir }).installRoot;
+            const movedDataDir = rebaseMovedRelayStoragePath(savedDataDir, olderRoot, defaults.installRoot, platform);
+            if (state && relayRuntimeStateMatchesRequestedLane({ state, channel: defaults.channel, mode })
+                && movedDataDir !== savedDataDir && existsSync(movedDataDir)) {
+                storageSourceRoot = olderRoot;
+            }
+        }
+        const rebaseStoragePath = (path: string): string => storageSourceRoot
+            ? rebaseMovedRelayStoragePath(path, storageSourceRoot, defaults.installRoot, platform)
+            : path;
+        const renderedDataDir = rebaseStoragePath(savedDataDir) || defaults.dataDir;
+        const renderedFilesDir = rebaseStoragePath(resolveManagedServerLightPathEnvValue(
+            existingEnv, 'HAPPIER_SERVER_LIGHT_FILES_DIR', 'HAPPY_SERVER_LIGHT_FILES_DIR',
+        ).trim()) || join(renderedDataDir, 'files');
+        const renderedDbDir = rebaseStoragePath(resolveManagedServerLightPathEnvValue(
+            existingEnv, 'HAPPIER_SERVER_LIGHT_DB_DIR', 'HAPPY_SERVER_LIGHT_DB_DIR',
+        ).trim()) || join(renderedDataDir, 'pglite');
+        const databaseUrl = existingEnv.DATABASE_URL;
+        const sqlitePath = storageSourceRoot && databaseUrl?.startsWith('file:')
+            ? resolveSqliteDatabaseFilePath(databaseUrl, platform)
+            : '';
+        const rebasedSqlitePath = rebaseStoragePath(sqlitePath);
+        const relocatedDatabaseUrl = databaseUrl && rebasedSqlitePath !== sqlitePath
+            ? `file:${rebasedSqlitePath}${databaseUrl.match(/\?.*$/u)?.[0] ?? ''}`
+            : undefined;
         startupReceiptPath = join(renderedDataDir, 'startup-receipt.json');
         const baseEnvText = renderSelfHostServerEnvText({
             port: resolvedPort,
@@ -1920,6 +1956,9 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             baseEnvText,
             existingEnvText,
             overrides: {
+                ...(relocatedDatabaseUrl ? { DATABASE_URL: relocatedDatabaseUrl } : {}),
+                // Keep the managed migration bundle separate from custom storage locations.
+                HAPPIER_SQLITE_MIGRATIONS_DIR: migrationsDir,
                 ...(params.env ?? {}),
                 ...(personalHomeEnv ?? {}),
                 ...(params.purpose ? { [MANAGED_RELAY_PURPOSE_ENV]: params.purpose.kind } : {}),
@@ -2056,7 +2095,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
         const candidateMigrationsDir = provider === 'mysql'
             ? join(defaults.installRoot, 'bin', 'prisma', 'mysql', 'migrations')
             : provider === 'sqlite'
-                ? migrationsDir
+                ? env.HAPPIER_SQLITE_MIGRATIONS_DIR || migrationsDir
                 : join(defaults.installRoot, 'bin', 'prisma', 'migrations');
         candidateIrreversibleMigrations = RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS.filter(
             ({ name }) => existsSync(join(candidateMigrationsDir, name)),
@@ -2322,7 +2361,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             for (const migration of [ownedRootMigration, legacyRootMigration]) {
                 if (!migration) continue;
                 try {
-                    await rollbackRelayRuntimeInstallRootMigration(migration);
+                    await rollbackRelayRuntimeInstallRootMigration(migration, previousInstallState?.previousEnvText ?? null);
                 } catch (rollbackError) {
                     rollbackFailures.push({ phase: 'install_root_restore', error: rollbackError });
                     rollbackCanProceed = false;
@@ -2496,11 +2535,8 @@ export async function installOrUpdateRelayRuntimeLocal(
     const homeDir = String(params.homeDir ?? '').trim() || homedir();
     const mode = params.mode === 'system' ? 'system' : 'user';
     assertRootIfRequired({ platform, mode });
-    const defaults = resolveRelayRuntimeDefaults({
-        platform,
-        mode,
-        channel: params.channel,
-        homeDir,
+    const defaults = await resolveLocalRelayRuntimeDefaults({
+        platform, mode, channel: params.channel, homeDir,
     });
 
     return withFirstPartyPayloadMutationLock({
@@ -2521,7 +2557,7 @@ export async function installOrUpdateRelayRuntimeLocal(
                 if (params.purpose?.kind !== 'personal-home') {
                     await params.cleanupLegacyServiceBeforeInstall?.();
                 }
-                return installOrUpdateRelayRuntimeLocalUnderMutationLocks(params, rootMigrationSource);
+                return installOrUpdateRelayRuntimeLocalUnderMutationLocks(params, rootMigrationSource, defaults);
             };
             if (params.purpose?.kind === 'personal-home') {
                 // A user-mode legacy migration renames the complete install root, including its
