@@ -6,7 +6,7 @@ import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/acti
 import { projectSessionHandoffFailureDetails } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { SessionHandoffSourceStoppedV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SessionHandoffCancellationDetailsV1Schema, SessionHandoffSourceStoppedV1Schema } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 
 /** The receiving Machine's typed refusal of a bare handoff that its isolation policy would sandbox (CLI `sessionHandoff/handlers.ts`). */
 export const SESSION_HANDOFF_SANDBOX_PRESET_REQUIRED = 'handoff_target_requires_sandbox_preset';
@@ -44,6 +44,7 @@ export type ExecuteSessionHandoffActionResult =
       effectAttempted?: boolean;
       details?: Extract<OpenProjectResultV1, { kind: 'refused' }>;
       recovery?: ReturnType<typeof SessionHandoffSourceStoppedV1Schema.parse>;
+      cancellation?: ReturnType<typeof SessionHandoffCancellationDetailsV1Schema.parse>;
       workspacePreparation?: Extract<WorkspaceSyncPrepareBetweenResultV1, { ok: false }>;
     }>;
 
@@ -70,6 +71,9 @@ export async function executeSessionHandoffAction(
   );
   if (!actionResult.ok) {
     const handoffDetails = projectSessionHandoffFailureDetails(SESSION_HANDOFF_ACTION_ID_V1, actionResult);
+    const cancellation = actionResult.errorCode === 'cancelled'
+      ? SessionHandoffCancellationDetailsV1Schema.safeParse(handoffDetails).data
+      : undefined;
     const recovery = SessionHandoffSourceStoppedV1Schema.safeParse(readRecord(actionResult.details).handoffRecovery).data;
     const detail = args.workspaceAction?.kind === 'linked_workspace'
       ? WorkspaceSyncPrepareBetweenResultV1Schema.safeParse(actionResult.details)
@@ -81,6 +85,7 @@ export async function executeSessionHandoffAction(
       ...(actionResult.effectAttempted === undefined ? {} : { effectAttempted: actionResult.effectAttempted }),
       ...(handoffDetails && 'kind' in handoffDetails ? { details: handoffDetails } : {}),
       ...(recovery ? { recovery } : {}),
+      ...(cancellation ? { cancellation } : {}),
       ...(normalizeNonEmptyString(actionResult.errorCode) ? { errorCode: actionResult.errorCode } : {}),
       ...(detail?.success && !detail.data.ok ? { workspacePreparation: detail.data } : {}),
     };

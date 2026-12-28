@@ -1347,6 +1347,8 @@ const sessionHandoffTranslationExtensions = {
       partialLinked: 'Alcuni file sono stati sincronizzati, ma la prossima area di lavoro collegata richiede attenzione. La sessione non è stata ripresa nella destinazione. Apri i dettagli per vedere il collegamento bloccato.',
     },
     cancelled: {
+      cleanupUnconfirmed: "Il trasferimento è stato annullato. Alcuni file potrebbero essere ancora sull’altro computer.",
+      tooLate: "La sessione si sta avviando sull’altro computer. Il trasferimento non può più essere interrotto.",
       title: 'Trasferimento della sessione annullato',
       message: 'Il trasferimento è stato annullato prima del completamento. Non viene trasferito altro.',
     },

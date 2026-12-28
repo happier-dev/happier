@@ -9848,6 +9848,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             partialLinked: 'Einige Dateien wurden synchronisiert, aber der nächste verknüpfte Workspace benötigt Aufmerksamkeit. Die Session wurde am Ziel nicht fortgesetzt. In den Details steht, welcher Link blockiert ist.',
         },
         cancelled: {
+            cleanupUnconfirmed: "Die Übergabe wurde abgebrochen. Auf dem anderen Computer können noch Dateien liegen.",
+            tooLate: "Die Session startet auf dem anderen Computer. Die Übergabe lässt sich jetzt nicht mehr abbrechen.",
             title: 'Übergabe der Session abgebrochen',
             message: 'Die Übergabe wurde abgebrochen, bevor sie abgeschlossen war. Es wird nichts mehr übertragen.',
         },

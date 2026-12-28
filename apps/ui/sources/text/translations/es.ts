@@ -1348,6 +1348,8 @@ const sessionHandoffTranslationExtensions = {
       partialLinked: 'Se sincronizaron algunos archivos, pero el siguiente espacio de trabajo vinculado necesita atención. La sesión no se reanudó en el destino. Abre los detalles para ver el vínculo bloqueado.',
     },
     cancelled: {
+      cleanupUnconfirmed: "La transferencia se canceló. Es posible que queden archivos en el otro ordenador.",
+      tooLate: "La sesión se está iniciando en el otro ordenador. Ya no se puede detener la transferencia.",
       title: 'Transferencia de la sesión cancelada',
       message: 'La transferencia se canceló antes de completarse. No se está transfiriendo nada más.',
     },

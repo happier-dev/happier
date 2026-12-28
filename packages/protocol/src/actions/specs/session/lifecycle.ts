@@ -37,6 +37,7 @@ import { SessionHandoffAbortRequestSchema, SessionHandoffCommitRequestSchema, Se
 import { SessionHandoffStateTransferSchema } from '../../../sessions/control/handoff/handoffTypes.js';
 import {
   SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE,
+  SessionHandoffCancellationDetailsV1Schema,
   SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE,
   SessionHandoffSourceStoppedV1Schema,
   SessionHandoffSourceExportFailureDetailsV1Schema,
@@ -132,6 +133,8 @@ export function projectSessionHandoffFailureDetails(
 ) {
   if (actionId !== SESSION_HANDOFF_ACTION_ID_V1) return undefined;
   switch (failure.errorCode) {
+    case 'cancelled':
+      return SessionHandoffCancellationDetailsV1Schema.safeParse(failure.details).data;
     case SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE: {
       const details = SessionHandoffSourceExportFailureDetailsV1Schema.safeParse(failure.details);
       if (details.success) return details.data;

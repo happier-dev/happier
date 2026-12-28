@@ -1353,6 +1353,8 @@ const sessionHandoffTranslationExtensions = {
       partialLinked: '部分文件已同步，但下一处关联工作区需要处理。会话未在目标位置恢复。请打开详情查看受阻的关联。',
     },
     cancelled: {
+      cleanupUnconfirmed: "交接已取消。另一台电脑上可能还有部分文件。",
+      tooLate: "会话正在另一台电脑上启动，交接已无法停止。",
       title: '会话移交已取消',
       message: '移交在完成前已取消。没有其他内容正在传输。',
     },

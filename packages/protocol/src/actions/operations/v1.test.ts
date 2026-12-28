@@ -49,6 +49,20 @@ const baseSnapshot = {
 } as const;
 
 describe('Action operation v1 contract', () => {
+  it('keeps handoff cancellation details for current observers and preserves the older reader shape', () => {
+    const details = {
+      warning: 'session_handoff_cancellation_unconfirmed',
+      interruptedCommand: 'indeterminate',
+    };
+    const snapshot = ActionOperationSnapshotV1Schema.parse({
+      ...baseSnapshot, actionId: 'session.handoff', state: 'cancelled', startedAt: 110, settledAt: 120, result: details,
+    });
+    expect(readActionOperationTerminalResultV1(snapshot)).toMatchObject({ errorCode: 'cancelled', details });
+    const legacy = projectActionOperationSnapshotForV1Reader(snapshot);
+    expect(legacy.result).toBeUndefined();
+    expect(readActionOperationTerminalResultV1(legacy)).toMatchObject({ errorCode: 'cancelled' });
+  });
+
   it('replays the retained result of cancelled isolation setup', () => {
     const cancelled = { ...baseSnapshot, actionId: 'machines.agentIsolation.set', state: 'cancelled', startedAt: 110, settledAt: 120 };
     const result = { kind: 'failed', operationId: cancelled.operationId, code: 'cancelled',

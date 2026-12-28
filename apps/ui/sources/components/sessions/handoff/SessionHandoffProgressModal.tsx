@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierProgress } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SessionHandoffProgressCheckpointSchema, SessionHandoffActionResultV1Schema, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { SESSION_HANDOFF_PROGRESS_FULL_TIMELINE, SESSION_HANDOFF_PROGRESS_FULL_TIMELINE_WITH_SOURCE_SCAN, SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE, resolveSessionHandoffProgressTimeline, type SessionHandoffProgressCheckpoint, type SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SESSION_HANDOFF_PROGRESS_FULL_TIMELINE, SESSION_HANDOFF_PROGRESS_FULL_TIMELINE_WITH_SOURCE_SCAN, SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE, SessionHandoffCancellationDetailsV1Schema, resolveSessionHandoffProgressTimeline, type SessionHandoffProgressCheckpoint, type SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -567,10 +567,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         }
     }, [status]);
 
-    // One effective terminal reading: the legacy status channel when present,
-    // otherwise the live Action operation the production opener subscribes to.
-    // A terminal (failed/cancelled) operation must never keep presenting as
-    // active progress with a running spinner.
+    // A cancelled Action operation can arrive after the last in-progress handoff status.
     const terminalResult = SessionHandoffActionResultV1Schema.safeParse(requestResult ?? operation?.result);
     const workspaceOutcome = terminalResult.success ? terminalResult.data.workspace : undefined;
     const outcomeLabel = workspaceOutcome ? translateWorkspaceOutcome(workspaceOutcome) : null;
@@ -578,8 +575,14 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const workspaceCleanupWarning = workspaceOutcome?.kind !== 'none' ? workspaceOutcome?.cleanupWarning : undefined;
     const hasLegacyStatus = effectiveStatus !== undefined;
     const operationFailed = !hasLegacyStatus && operation?.state === 'failed';
-    const operationCancelled = !hasLegacyStatus && (requestCancelled || operation?.state === 'cancelled');
-    const isFailureState = effectiveStatus?.status === 'failed' || effectiveStatus?.status === 'aborted' || effectiveStatus?.status === 'awaiting_recovery' || operationFailed || Boolean(requestFailure);
+    const operationCancelled = requestCancelled || operation?.state === 'cancelled';
+    const cancellationDetails = operationCancelled
+        ? SessionHandoffCancellationDetailsV1Schema.safeParse(operation?.result).data ?? observedRequestFailure?.cancellation
+        : undefined;
+    const stopTooLate = operation?.state === 'running' && operation.cancellation === 'unsupported'
+        && operation.domainRef?.kind === 'handoff';
+    const isFailureState = !operationCancelled && (effectiveStatus?.status === 'failed' || effectiveStatus?.status === 'aborted'
+        || effectiveStatus?.status === 'awaiting_recovery' || operationFailed || Boolean(requestFailure));
     const presentedFailure = isFailureState && !creationPending && operation?.actionId === SESSION_HANDOFF_ACTION_ID_V1 && operation.state === 'failed'
         ? operation
         : undefined;
@@ -615,7 +618,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         ? (hasSeenSourceScanRef.current ? FULL_TIMELINE_WITH_SOURCE_SCAN : FULL_TIMELINE)
         : canonicalTimelineForCheckpoint;
     const currentCheckpointIndex = currentCheckpoint ? timeline.indexOf(currentCheckpoint) : -1;
-    const hasStoppedSource = requestFailure?.recovery?.kind === 'session_handoff_source_stopped'
+    const hasStoppedSource = Boolean(cancellationDetails?.handoffRecovery)
+        || requestFailure?.recovery?.kind === 'session_handoff_source_stopped'
         || (operationFailed && operation?.error?.handoffRecovery?.kind === 'session_handoff_source_stopped');
     const operationFailureCode = operationFailed || requestFailure ? requestFailure?.errorCode ?? operation?.error?.errorCode : null;
     // The Session itself says where it is now. Once that changed, what failed is only its start there.
@@ -623,7 +627,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const movedTo = isFailureState && changedPlace && !isActionOutcomeUnknownErrorCodeV1(operationFailureCode)
         ? route ? keepMachineNameTogether(route.machine) : sessionMachineName
         : null;
-    const isAwaitingRecovery = !movedTo && (effectiveStatus?.status === 'awaiting_recovery' || hasStoppedSource);
+    const isAwaitingRecovery = !operationCancelled && !movedTo && (effectiveStatus?.status === 'awaiting_recovery' || hasStoppedSource);
     const canOpenSource = Boolean((movedTo || hasStoppedSource) && sourceSessionId && serverId);
     const sourceResumeAvailable = useSessionResumeRequestAvailable(sourceSessionId ?? '', canOpenSource ? serverId : null);
     const router = useRouter();
@@ -674,6 +678,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const resolvedMessage =
         message
         ?? (creationFailed ? t('sessionHandoff.failure.nothingMoved') : creationPending ? t('sessionHandoff.progress.message') : null)
+        ?? (operationCancelled ? t(cancellationDetails?.warning
+            ? 'sessionHandoff.cancelled.cleanupUnconfirmed' : 'sessionHandoff.cancelled.message') : null)
         ?? (movedUnanswered ? t('sessionHandoff.failure.moved') : null)
         ?? ((isCompleted || outcomeLabel || sourceCleanupWarning) && !isFailureState
             ? t(sourceCleanupWarning && !outcomeLabel ? 'sessionHandoff.failure.moved' : 'sessionHandoff.progress.completedMessage')
@@ -695,8 +701,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                         : operationFailureCode === SESSION_HANDOFF_AGENT_VERSION_UNSUPPORTED
                         ? t('sessionHandoff.failure.targetAgentVersion')
                         : failurePresentation?.message ?? t('sessionHandoff.failure.message'))
-                    : operationCancelled
-                        ? t('sessionHandoff.cancelled.message')
+                    : stopTooLate
+                        ? t('sessionHandoff.cancelled.tooLate')
                         : operation?.state === 'running' && operation.progress?.kind === 'phase' && operation.progress.phase === 'workspace_copy'
                             ? t('sessionHandoff.progress.timeline.transferBlobs')
                             : t('sessionHandoff.progress.message'));
@@ -722,7 +728,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const operationTechnicalPhase = operationProgress?.kind === 'phase'
         ? operationProgress.phase
         : operationProgressLabel;
-    const hasTechnicalDetails = Boolean(operation || currentCheckpoint || summaryChips.length > 0 || progressStats.length > 0 || currentDetailLabel
+    const operationTechnicalError = cancellationDetails?.interruptedCommand ?? (operationFailed ? operation?.error?.error : undefined);
+    const hasTechnicalDetails = Boolean(operation || operationTechnicalError || currentCheckpoint || summaryChips.length > 0 || progressStats.length > 0 || currentDetailLabel
         || (isFailureState && (review || failureTechnicalDetails)));
     const [detailsExpanded, setDetailsExpanded] = React.useState(false);
     const resumeInFlightRef = React.useRef(false);
@@ -966,7 +973,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                                     {failureTechnicalDetails}
                                 </Text>
                             ) : null}
-                            {operation ? (
+                            {operation || operationTechnicalError ? (
                                 <View testID="session-handoff-operation-technical-details" style={styles.progressSection}>
                                     {operationTechnicalPhase ? (
                                         <Text testID="session-handoff-operation-technical-phase" style={styles.progressMetaText}>
@@ -978,12 +985,12 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
                                             {formatAppDataBytes(determinateOperationProgress.current, { kind: 'storage' })} / {formatAppDataBytes(determinateOperationProgress.total, { kind: 'storage' })}
                                         </Text>
                                     ) : null}
-                                    {operationFailed && operation.error ? (
+                                    {operationTechnicalError ? (
                                         <Text
                                             testID="session-handoff-operation-error"
                                             style={styles.progressMetaText}
                                         >
-                                            {operation.error.error}
+                                            {operationTechnicalError}
                                         </Text>
                                     ) : null}
                                 </View>

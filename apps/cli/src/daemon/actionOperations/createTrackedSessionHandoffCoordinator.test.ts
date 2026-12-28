@@ -29,6 +29,7 @@ import { getActiveProjectAccountRowsSnapshot, readProjectAccountRows, subscribeA
 import { createPlainProjectAccountRefRow, projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { createDaemonWorkspaceSyncRuntime } from '@/daemon/startup/createDaemonWorkspaceSyncRuntime';
+import { createDeferred } from '@/testkit/async/deferred';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
@@ -336,6 +337,41 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       }
     });
   });
+  it('settles Stop while Checking when the capability request rejects', async () => {
+    const sessionId = `c${'g'.repeat(24)}`;
+    handoffSourceHttpBoundary(sessionId);
+    const checking = createDeferred();
+    const start = vi.fn(async () => ({ ok: false as const, errorCode: 'unexpected', error: 'unexpected' }));
+    const scope = { accountId: 'account', machineId: 'source', sessionId };
+    const store = createActionOperationStore();
+    const action = getActionSpec('session.handoff');
+    const operationId = 'checking-stop';
+    const runner = createActionOperationRunner({ store, generateOperationId: () => operationId,
+      resolveAction: () => ({ actionId: action.id, title: action.title, operation: action.operation }) });
+    const coordinate = createTrackedSessionHandoffCoordinator({
+      expectedAccountServerId: 'server-1', readCredentials: async () => ({ token: 'owner-token', encryption: null }),
+      callMachine: async ({ method, signal }) => {
+        expect(method).toBe(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET);
+        checking.resolve();
+        await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+        throw createRpcCallError({ error: 'Capability request interrupted', errorCode: 'SOCKET_RPC_ABORTED' });
+      },
+      workspaceSyncAdapter: createWorkspaceSyncHandoffAdapter({ sync: {} as never,
+        bootstrap: async () => { throw new Error('Unexpected workspace bootstrap'); } }),
+    });
+    const input = { sessionId, targetMachineId: 'target', targetPath: '/target', stateTransfer: 'transfer' };
+    const result = runner.observe({ actionId: action.id, scope, requestId: operationId, input, response: 'terminal',
+      cancellation: 'supported', execute: ({ signal, publishOwnerUpdate }) =>
+        coordinate({ operationId, actionInput: input, start, signal, publishOwnerUpdate }),
+    });
+    await Promise.race([checking.promise, result.then(() => { throw new Error('Capability request never began'); })]);
+    await expect(runner.requestCancellation(scope, operationId, { assertCurrent: async () => {} }))
+      .resolves.toEqual({ kind: 'requested' });
+    await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+    expect(store.get(scope, operationId)?.state).toBe('cancelled');
+    expect(start).not.toHaveBeenCalled();
+  });
+
   it('refuses an ordinary same-Account transfer to a bare sandbox Machine before starting the source', async () => {
     await withTempDir('handoff-own-bare-sandbox-', async activeServerDir => {
       const sessionId = `c${'g'.repeat(24)}`;

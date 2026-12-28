@@ -1382,6 +1382,8 @@ const sessionHandoffTranslationExtensions = {
       message: 'Não foi possível concluir a transferência. Você pode tentar novamente.',
     },
     cancelled: {
+      cleanupUnconfirmed: "A transferência foi cancelada. Alguns ficheiros podem ainda estar no outro computador.",
+      tooLate: "A sessão está a iniciar no outro computador. Já não é possível parar a transferência.",
       title: 'Transferência da sessão cancelada',
       message: 'A transferência foi cancelada antes de ser concluída. Nada mais está sendo transferido.',
     },

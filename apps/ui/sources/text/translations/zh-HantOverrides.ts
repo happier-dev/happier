@@ -1343,6 +1343,8 @@ const sessionHandoffTranslationExtensions = {
       moved: '工作階段已移動。',
     },
     cancelled: {
+      cleanupUnconfirmed: "交接已取消。另一台電腦上可能還有部分檔案。",
+      tooLate: "工作階段正在另一台電腦上啟動，交接已無法停止。",
       title: '工作階段移交已取消',
       message: '移交在完成前已取消。沒有其他內容正在傳輸。',
     },

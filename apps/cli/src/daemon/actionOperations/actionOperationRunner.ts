@@ -640,7 +640,7 @@ export function createActionOperationRunner(deps: Readonly<{
                 return (interrupted && readActionOperationTerminalResultV1(interrupted)) ?? executionResult;
               }
             }
-            deps.store.cancel(operationId, failureResult);
+            deps.store.cancel(operationId, projectSessionHandoffFailureDetails(action.actionId, executionResult) ?? failureResult);
           } else if (executionResult.ok) {
             deps.store.succeed(operationId, executionResult.result, completedBirth);
             settleReviewedIsolationPredecessors({ store: deps.store, scope: request.scope, action, operationId,

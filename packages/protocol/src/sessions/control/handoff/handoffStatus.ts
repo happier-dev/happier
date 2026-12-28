@@ -6,9 +6,17 @@ import {
   SessionHandoffTransportStrategySchema,
 } from './handoffTypes.js';
 
-/** A failed tracked handoff may carry the source's confirmed stop. */
+/** A settled tracked handoff may carry the source's confirmed stop. */
 export const SessionHandoffSourceStoppedV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('session_handoff_source_stopped'),
+}));
+
+export const SESSION_HANDOFF_CANCELLATION_UNCONFIRMED_CODE = 'session_handoff_cancellation_unconfirmed';
+
+export const SessionHandoffCancellationDetailsV1Schema = lazyZodSchema(() => z.strictObject({
+  interruptedCommand: z.optional(z.literal('indeterminate')),
+  warning: z.optional(z.literal(SESSION_HANDOFF_CANCELLATION_UNCONFIRMED_CODE)),
+  handoffRecovery: z.optional(SessionHandoffSourceStoppedV1Schema),
 }));
 
 const claudeTranscriptLookupCodes = [

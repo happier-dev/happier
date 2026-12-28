@@ -102,10 +102,12 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
           ...(externalAction ? { externalAction, authorityCeiling: 'account_automation' as const } : {}),
           ...(signal ? { signal } : {}),
         });
+        signal?.throwIfAborted();
         const failure = readMachineRpcFailureReply(result);
         if (failure) throw failure;
         return result;
       } catch (error) {
+        signal?.throwIfAborted();
         if (isRpcError(error) && isRpcMachineAdmissionUnavailable(error.rpcErrorCode, error.failureCause)) {
           throw createRpcCallError({ error: 'Machine unavailable', errorCode: 'machine_unavailable',
             failureCause: error.failureCause, effectAttempted: false });

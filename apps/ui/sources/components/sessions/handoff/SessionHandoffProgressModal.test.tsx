@@ -203,6 +203,43 @@ describe('SessionHandoffProgressModal', () => {
         expect(chrome.footer.props).toMatchObject({ terminal: true, canCancel: false });
     });
 
+    it('shows the cleanup warning on a cancelled handoff reopened from Activity', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const operation = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'stopped-move', actionId: 'session.handoff', title: 'Move session',
+            scope: { accountId: 'account', machineId: 'source', sessionId: 'session' }, requestId: 'request',
+            state: 'cancelled', cancellation: 'supported', createdAt: 1, startedAt: 1, settledAt: 2, revision: 2,
+            result: { warning: 'session_handoff_cancellation_unconfirmed', interruptedCommand: 'indeterminate' },
+        });
+        const setChrome = vi.fn();
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={setChrome}
+            operation={operation}
+            status={{ handoffId: 'stopped-move', status: 'in_progress', phase: 'staging_target', recoveryActions: [] }} />);
+        const message = screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel;
+        expect(message).toContain('sessionHandoff.cancelled.cleanupUnconfirmed');
+        expect(setChrome.mock.lastCall?.[0].title).toBe('sessionHandoff.cancelled.title');
+        await expandProgressDetails(screen);
+        expect(screen.findByTestId('session-handoff-operation-error')).not.toBeNull();
+    });
+
+    it('shows that the handoff cannot be stopped once the target is starting', async () => {
+        const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
+        const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+        const operation = ActionOperationSnapshotV1Schema.parse({
+            version: 1, operationId: 'finishing-move', actionId: 'session.handoff', title: 'Move session',
+            scope: { accountId: 'account', machineId: 'source', sessionId: 'session' }, requestId: 'request',
+            domainRef: { kind: 'handoff', id: 'handoff', targetMachineId: 'target' },
+            state: 'running', cancellation: 'unsupported', createdAt: 1, startedAt: 1, revision: 2,
+        });
+        const setChrome = vi.fn();
+        const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={setChrome}
+            operation={operation} serverId="home" />);
+        expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
+            .toContain('sessionHandoff.cancelled.tooLate');
+        expect(setChrome.mock.lastCall?.[0].footer.props).toMatchObject({ terminal: false, canCancel: false });
+    });
+
     it('shows how to recover when the receiving Machine requires a sandbox preset', async () => {
         const { SessionHandoffProgressModal } = await import('./SessionHandoffProgressModal');
         const screen = await renderScreen(<SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()}

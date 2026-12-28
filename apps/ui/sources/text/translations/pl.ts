@@ -1348,6 +1348,8 @@ const sessionHandoffTranslationExtensions = {
       message: 'Nie udało się ukończyć przekazania. Możesz spróbować ponownie.',
     },
     cancelled: {
+      cleanupUnconfirmed: "Przenoszenie zostało anulowane. Na drugim komputerze mogły pozostać pliki.",
+      tooLate: "Sesja uruchamia się na drugim komputerze. Przenoszenia nie można już zatrzymać.",
       title: 'Przekazywanie sesji anulowane',
       message: 'Przekazywanie zostało anulowane przed jego ukończeniem. Nic więcej nie jest przesyłane.',
     },

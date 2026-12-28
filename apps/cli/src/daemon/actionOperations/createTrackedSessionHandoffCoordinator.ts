@@ -270,6 +270,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
     }
     const source = await resolveSource(credentials, sessionId, hostInput.signal);
+    hostInput.signal.throwIfAborted();
     if (!source.ok) return source;
     if (requester && (source.sourceMachineId !== requester.attribution.machineId || !await requester.isCurrent())) {
       return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
@@ -870,6 +871,13 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       await releaseMemberCapture();
     }
     };
-    return requester ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, coordinate) : await coordinate();
+    try {
+      return requester ? await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, coordinate) : await coordinate();
+    } catch (error) {
+      if (hostInput.signal.aborted && error === hostInput.signal.reason) {
+        return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+      }
+      throw error;
+    }
   };
 }

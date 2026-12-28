@@ -30,6 +30,7 @@ import { SessionForkStrategySchema } from '../../sessions/fork.js';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '../actionIds.js';
 import {
   SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE,
+  SessionHandoffCancellationDetailsV1Schema,
   SESSION_HANDOFF_TARGET_IDENTITY_CONFLICT_CODE,
   SessionHandoffSourceExportFailureDetailsV1Schema,
   SessionHandoffSourceStoppedV1Schema,
@@ -762,6 +763,8 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
     const isolationRefusal = isolation?.success && isolation.data.kind === 'failed'
       && (snapshot.state === 'cancelled' ? isolation.data.code === 'cancelled'
         : snapshot.error?.errorCode === (isolation.data.setup?.failure?.kind ?? isolation.data.code));
+    const handoffCancellation = snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1 && snapshot.state === 'cancelled'
+      && SessionHandoffCancellationDetailsV1Schema.safeParse(snapshot.result).success;
     const backupSettlement = snapshot.state === 'failed' || snapshot.state === 'cancelled';
     const backup = backupSettlement && isDeploymentBackupActionIdV1(snapshot.actionId)
       ? DeploymentBackupFailureResultV1Schema.safeParse(snapshot.result) : null;
@@ -781,7 +784,7 @@ export const ActionOperationSnapshotV1Schema: z.ZodMiniObject<{
     if (!setupRunLink && (!rebootRefusal?.success || rebootRefusal.data.kind === 'accepted')
       && (!adoptionContinuation?.success || adoptionContinuation.data.kind !== 'partial')
       && !readCommittedServiceAdoptionContinuationV1(snapshot) && !projectOpenReceipt && !spawnRefusal
-      && !backupFailure && !restore?.success && !linkProvisioned?.success && !contributedRefusal && !isolationRefusal && !reachabilityReceipt) {
+      && !handoffCancellation && !backupFailure && !restore?.success && !linkProvisioned?.success && !contributedRefusal && !isolationRefusal && !reachabilityReceipt) {
       context.addIssue({ code: 'custom', path: ['result'], message: 'Results must match their operation settlement or typed continuation.' });
     }
   }
@@ -887,7 +890,9 @@ export function readActionOperationTerminalResultV1(snapshot: ActionOperationSna
     };
   }
   if (snapshot.state === 'cancelled') {
-    const details = projectDeploymentBackupFailureResultV1(snapshot.actionId, 'cancelled', snapshot.result);
+    const details = snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1
+      ? SessionHandoffCancellationDetailsV1Schema.safeParse(snapshot.result).data
+      : projectDeploymentBackupFailureResultV1(snapshot.actionId, 'cancelled', snapshot.result);
     return { ok: false, errorCode: 'cancelled', error: 'cancelled', ...(details ? { details } : {}), ...metadata };
   }
   return null;
@@ -910,6 +915,7 @@ export function projectActionOperationSnapshotForV1Reader(snapshot: ActionOperat
     // Keep newer typed refusals on the full owner read, outside the released V1 shape.
     ...(result !== undefined && !(snapshot.state === 'failed' && (snapshot.actionId === 'session.spawn_new'
       || parseQualifiedPluginContributionKey(snapshot.actionId)))
+      && !(snapshot.actionId === SESSION_HANDOFF_ACTION_ID_V1 && snapshot.state === 'cancelled')
       && !(snapshot.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && snapshot.state !== 'succeeded')
       && !((snapshot.state === 'failed' || snapshot.state === 'cancelled') && snapshot.actionId === 'machines.agentIsolation.set')
       ? { result } : {}),

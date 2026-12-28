@@ -10347,6 +10347,8 @@ const enSessionHandoff = {
       'Some files synchronized, but the next linked workspace needs attention. The session did not resume on the target. Open details to see the blocked link.',
   },
   cancelled: {
+    cleanupUnconfirmed: "The handoff was cancelled. Some files may still be on the other computer.",
+    tooLate: "The session is starting on the other computer. The handoff can no longer be stopped.",
     title: 'Session handoff cancelled',
     message:
       'The handoff was cancelled before it completed. Nothing else is being transferred.',

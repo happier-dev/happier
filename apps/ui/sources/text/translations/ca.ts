@@ -1348,6 +1348,8 @@ const sessionHandoffTranslationExtensions = {
       message: 'No s’ha pogut completar la transferència. Pots tornar-ho a provar.',
     },
     cancelled: {
+      cleanupUnconfirmed: "S’ha cancel·lat la transferència. És possible que encara hi hagi fitxers a l’altre ordinador.",
+      tooLate: "La sessió s’està iniciant a l’altre ordinador. Ja no es pot aturar la transferència.",
       title: 'Transferència de la sessió cancel·lada',
       message: 'La transferència es va cancel·lar abans de completar-se. No es transmet res més.',
     },
