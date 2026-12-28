@@ -43,7 +43,7 @@ export type LocalVoiceRuntimeController = Readonly<{
   appendAgentContextUpdate: (sessionId: string, update: string) => void;
   appendAgentAutomaticUiContextUpdate: (sessionId: string, update: string) => void;
   isAgentActive: (sessionId: string) => boolean;
-  readSpokenPictureDestination: (sessionId: string) => string | undefined;
+  readSpokenPictureDestination: (sessionId: string) => Promise<string | undefined>;
   setMuted: (sessionId: string, muted: boolean) => Promise<void>;
   prepareTypedTurn: (params: Readonly<{
     controlSessionId: string;
@@ -82,7 +82,7 @@ export function createLocalVoiceRuntimeController(): LocalVoiceRuntimeController
     appendAgentAutomaticUiContextUpdate: (sessionId, update) => {
       loadedLocalVoiceEngine?.appendLocalVoiceAgentAutomaticUiContextUpdate(sessionId, update);
     },
-    readSpokenPictureDestination: sessionId => loadedLocalVoiceEngine?.readLocalVoiceSpokenPictureDestination(sessionId),
+    readSpokenPictureDestination: async sessionId => loadedLocalVoiceEngine?.readLocalVoiceSpokenPictureDestination(sessionId),
     isAgentActive: (sessionId) => loadedLocalVoiceEngine?.isLocalVoiceAgentActive(sessionId) ?? false,
     setMuted: async (sessionId, muted) => await runWithLocalVoiceEngine((engine) => engine.setLocalVoiceMuted(sessionId, muted)),
     prepareTypedTurn: ({ controlSessionId, text }) => {

@@ -478,11 +478,14 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
         ]);
     };
     const share = async () => {
+        const asked = confirm.mock.calls.length;
         await screen.pressByTestIdAsync('computer-voice-share');
+        await vi.waitFor(() => expect(confirm.mock.calls.length).toBe(asked + 1));
         const body = confirm.mock.lastCall?.[1];
         expect(body).toContain(voiceImageDestination
             ? t('computerUse.picker.accessSeeHint', { agent: voiceImageDestination })
             : t('computerUse.picker.voiceShareTextOnly', { agent: t('settingsVoice.mode.local') }));
+        await vi.waitFor(() => expect(visual.readComputerShare()).toBeTruthy());
         markHeldPicture();
     };
     const ask = (text: string) => f.transport.sendTurn(f.controlSessionId, text, { signal, turnOrigin: 'person', includeSharedPicture: true });
@@ -499,6 +502,7 @@ async function createSharedPictureFixture(imageInput: 'supported' | 'unsupported
     });
     return {
         daemon, share, markHeldPicture, ask, type, say, pending: f.pending!,
+        shareQuestions: () => confirm.mock.calls.length,
         readShownPicture: () => visual.readComputerShare()?.marks.read(),
         transport: f.transport, controlSessionId: f.controlSessionId,
         /** What Retry asks of the Agent before the person can speak. */
@@ -874,6 +878,40 @@ describe('Voice streaming through retained initialization, execution transport a
             await close();
         }
     });
+    it.each(['supported', 'unsupported'] as const)('asks about a share made before the Run is ready only when the Run says whether it takes pictures (%s)', async imageInput => {
+        const f = await createSharedPictureFixture(imageInput);
+        const answer = f.daemon.answer;
+        let ready = () => {};
+        try {
+            await f.transport.stop(f.controlSessionId);
+            const started = new Promise<void>(resolve => { ready = resolve; });
+            let starts = 0;
+            f.daemon.answer = async function (method, input) {
+                if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START
+                    || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) { starts++; await started; }
+                return await answer.call(this, method, input);
+            };
+            const starting = f.transport.ensureRunning(f.controlSessionId);
+            await vi.waitFor(() => expect(starts).toBe(1));
+            // The person shares while the call already listens and its Run still starts.
+            const sharing = f.share();
+            await new Promise(resolve => setTimeout(resolve, 50));
+            expect(f.shareQuestions()).toBe(0);
+            ready();
+            await Promise.all([starting, sharing]);
+            expect(starts).toBe(1);
+
+            await f.say('What is on it?');
+            const heard = JSON.stringify(f.daemon.bodies.at(-1));
+            if (imageInput === 'supported') expect(heard).toContain('input_image');
+            else expect(heard).not.toContain('input_image');
+        } finally {
+            ready();
+            f.daemon.answer = answer;
+            await f.close();
+        }
+    });
+
     it.each(['supported', 'unsupported'] as const)('discloses and sends a shared drawing only to the admitted image model (%s)', async imageInput => {
         const { daemon, share, ask, close } = await createSharedPictureFixture(imageInput);
         try {

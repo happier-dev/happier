@@ -1620,8 +1620,10 @@ export async function stopLocalVoiceAgent(sessionId: string): Promise<void> {
   await voiceAgentSessions.stop(sessionId);
 }
 
-export function readLocalVoiceSpokenPictureDestination(sessionId: string): string | undefined {
+export async function readLocalVoiceSpokenPictureDestination(sessionId: string): Promise<string | undefined> {
   if (sessionId !== VOICE_AGENT_GLOBAL_SESSION_ID) return undefined;
+  // The call listens before its Run is ready; an earlier answer would say "no pictures" for a model that takes them.
+  await voiceAgentSessions.ensureRunning(sessionId);
   const handle = voiceAgentSessions.readVoiceAgentHandle(sessionId);
   return handle?.accountLifetime.isCurrent() && !handle.signal?.aborted ? handle.voiceImageDestination : undefined;
 }

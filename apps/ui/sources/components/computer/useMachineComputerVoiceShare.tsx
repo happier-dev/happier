@@ -204,7 +204,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             const session = sessionAddress && readLocalVoicePictureDestination(sessionAddress);
             const availableAccess = session ? 'see' : resolveComputerAccess(selection?.access ?? selection?.approvalDisplay.access);
             const defaultAccess = readVoiceVisualPreferences(accountLifetime.scope).defaultAccess;
-            const pictureDelivery = readVoiceSharePictureDelivery();
+            const pictureDelivery = await readVoiceSharePictureDelivery();
+            if (!pictureDelivery || lifetime.signal.aborted) return;
             const reviewShare = (access: typeof availableAccess) => registered.reviewComputerShare({
                 source: { machineId: scope.machineId, target, provider }, access, processingDestination: session?.title ?? pictureDelivery.destination ?? processingDestination,
                 ...(!session && pictureDelivery.destination ? { imageDestination: pictureDelivery.destination } : {}), ...(targetTitle ? { title: targetTitle } : {}),

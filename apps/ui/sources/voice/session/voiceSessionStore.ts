@@ -476,17 +476,21 @@ export function readMountedLocalVoiceVisualFeature() {
   return address && scope && registeredVisualFeature ? { address, scope, registration: registeredVisualFeature } : null;
 }
 
-/** Read the turn's image recipient for a share question. Hosted adapters also support visual composer turns. */
-export function readVoiceSharePictureDelivery(): Readonly<{ destination?: string; seesPictures: boolean }> {
+/**
+ * Read the turn's image recipient for a share question. Hosted adapters also support visual composer turns.
+ * Waits for a call that is still starting; null when it did not start, so there is nothing to ask.
+ */
+export async function readVoiceSharePictureDelivery(): Promise<Readonly<{ destination?: string; seesPictures: boolean }> | null> {
   const { adapterId, sessionId } = lastAttemptSnapshot;
   const adapter = adapterId && sessionId ? getVoiceAdapterRegistry().get(adapterId) : null;
-  const destination = sessionId ? adapter?.readSpokenPictureDestination?.(sessionId) : undefined;
+  let destination: string | undefined;
+  try {
+    destination = sessionId ? await adapter?.readSpokenPictureDestination?.(sessionId) : undefined;
+  } catch {
+    return null; // The call itself says why it could not start.
+  }
   const visual = sessionId ? adapter?.resolveVisualTurn?.(sessionId) : null;
   return { destination, seesPictures: !!(destination || visual?.nativeDestination || visual?.helper) };
-}
-
-export function canVoiceSeePictures(): boolean {
-  return readVoiceSharePictureDelivery().seesPictures;
 }
 
 /** Surfaces preparing work for this attempt share its optional registration. */

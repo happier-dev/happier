@@ -199,7 +199,11 @@ function BrowserSharing({ feature, signal, attemptId, processor, canUseBrowserTo
             nextChoices.set(row.key, {
                 item: { id: row.key, title, ...(row.title && address ? { subtitle: address } : {}) },
                 async share() {
-                    const pictureDelivery = readVoiceSharePictureDelivery();
+                    setSharing(true);
+                    const pictureDelivery = await readVoiceSharePictureDelivery();
+                    if (signal.aborted) return;
+                    setSharing(false);
+                    if (!pictureDelivery) return;
                     const picker = feature.mountVoiceBrowserPicker({
                         accountLifetime, machineId, processingDestination: session?.title ?? pictureDelivery.destination ?? processor,
                         ...(!session && pictureDelivery.destination ? { imageDestination: pictureDelivery.destination } : {}),

@@ -129,13 +129,13 @@ describe('voiceSessionStore', () => {
     ]);
     try {
       expect(readShareable('own-model')).not.toBeNull();
-      expect(store.canVoiceSeePictures()).toBe(true);
+      expect(await store.readVoiceSharePictureDelivery()).toMatchObject({ seesPictures: true });
       expect(readShareable('run-by-agent')).toBeNull();
       // Words that go to the Session itself reach an Agent without the tools of Voice.
       expect(readShareable('local_conversation')).toBeNull();
       // A Voice agent has them: it reads what is shared, and gets no picture of it.
       expect(readShareable('local_conversation', VOICE_AGENT_GLOBAL_SESSION_ID)).not.toBeNull();
-      expect(store.canVoiceSeePictures()).toBe(false);
+      expect(await store.readVoiceSharePictureDelivery()).toMatchObject({ seesPictures: false });
     } finally {
       resetVoiceAdapterRegistryForTests();
     }
