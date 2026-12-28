@@ -2359,6 +2359,54 @@ it('keeps the repo draft available to copy when checkout write admission refuses
   expect(repoHeadline(studio.root).hasAttribute('contenteditable')).toBe(false);
 });
 
+it('copies a refused checkout image replacement with its new SVG', async () => {
+  const svg = (color: string) => new TextEncoder().encode(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M1 1L4 4" fill="${color}"/></svg>`);
+  const original = createDesignPackageAssetV1('image/svg+xml', svg('red'));
+  const replacement = svg('blue');
+  const work = repoWork('In Git', 58);
+  const frame = work.frames[FRAME]!;
+  frame.layerTree.roots.push('picture');
+  frame.layerTree.nodes.picture = { kind: 'element', namespace: 'html', tag: 'img', children: [],
+    attributes: { 'data-name': 'Cover photo' }, styles: {}, assetId: original.assetId };
+  work.assets.push(original.assetId);
+  const head = { ...repoOpen(work, '1'), media: encodeDesignRepoActionMedia({ assets: [original], fontFaces: [] }) };
+  let refused: unknown;
+  let staged: ReturnType<typeof decodeDesignPackageV1> | undefined;
+  const studio = await mountStudio({ subPath: REPO_PATH, artifactUpload: {
+    stage({ arguments: [input] }) {
+      staged = decodeDesignPackageV1(decodeBase64(input.base64));
+      return input.uploadHandle;
+    },
+    async create() { return { artifactId: 'draft-copy' }; },
+  }, async workAction(id, value) {
+    if (id === DESIGN_ACTION_IDS.read) return head;
+    if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+    refused = value;
+    throw new PluginError({ code: 'access_denied' });
+  } });
+  const row = [...studio.root.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+    .find(item => item.textContent?.includes('Cover photo'))!;
+  await act(async () => row.click());
+  await act(async () => button(studio.root, 'Replace image').click());
+  const uploads = await openInsertPanel(studio.root, 'uploads');
+  const picker = uploads.querySelector<HTMLInputElement>('input[aria-label="Replace image file"]')!;
+  const file = new File([Uint8Array.from(replacement)], 'replacement.svg', { type: 'image/svg+xml' });
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => Uint8Array.from(replacement).buffer });
+  Object.defineProperty(picker, 'files', { value: [file] });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  expect(refused).toMatchObject({ operations: expect.arrayContaining([expect.objectContaining({ op: 'set_asset', nodeId: 'picture' })]) });
+  expect(studio.root.querySelector('[role=alert]')?.textContent).toContain('read-only');
+  await act(async () => button(studio.root, 'Save copy to Happier Home').click());
+  expect(staged).toBeDefined();
+  const copy = DesignWorkV1Schema.parse(JSON.parse(staged!.snapshot));
+  const picture = copy.frames[FRAME]!.layerTree.nodes.picture;
+  expect(picture).toMatchObject({ kind: 'element', assetId: expect.any(String) });
+  if (picture?.kind !== 'element') throw new Error('Expected the copied picture');
+  expect(picture.assetId).not.toBe(original.assetId);
+  expect(new TextDecoder().decode(staged!.assets.get(picture.assetId ?? '')?.bytes)).toContain('fill="blue"');
+});
+
 it('keeps offline recovery on the exact checkout and consumes the canonical Project destination', async () => {
   const project = { projectKey: 'pricing-project', name: 'Pricing', checkout: {
     serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/projects/pricing',

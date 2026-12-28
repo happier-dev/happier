@@ -4275,11 +4275,27 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const suppliedAsset = alreadyOpened ? undefined : asset;
       const existingCheckoutAsset = repo && suppliedAsset && suppliedAsset.assetId === workAssetId && snapshot.assets.includes(workAssetId);
       const expectedFrameRevision = repo || retrying ? frame.frameRevision : frameBasis?.frameRevision ?? frame.frameRevision;
-      if (await writeLayers(snapshot, frameId, expectedFrameRevision, operations, refuse, {
+      const write: LayerWriteOptions = {
         asset: suppliedAsset,
         ...(existingCheckoutAsset ? { existingCheckoutAsset: true } : {}),
         ...(suppliedAsset && pickedFile ? { pickedFile } : {}),
-      })) {
+      };
+      let saved: boolean;
+      try {
+        saved = await writeLayers(snapshot, frameId, expectedFrameRevision, operations, refuse, write);
+      } catch (error) {
+        const draftFrame = work.frames[frameId];
+        if (repo && replace && asset && draftFrame && !stopped()) {
+          try {
+            // Keep the new picture and its bytes in the draft offered by Copy.
+            work = foldLayerWrite(frameId, { ...write, snapshot: work, operations, expectedFrameRevision }, draftFrame.frameRevision + 1);
+          } catch {
+            // A replacement that cannot apply locally still reports the original save failure.
+          }
+        }
+        throw error;
+      }
+      if (saved) {
         advanceWaitingFrame(frameId, frameBasis);
         inserted = replace ? [replace] : layers.flatMap(tree => tree.roots);
       }
