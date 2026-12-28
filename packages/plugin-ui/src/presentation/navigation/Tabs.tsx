@@ -41,7 +41,7 @@ import {
   type HappierRetainedScrollAnchorsInternal,
   type HappierRetainedScrollInternal,
 } from '../../presentationHost/scrollActivity.js';
-import { HappierScrollHeadContextInternal, type HappierScrollHeadInternal } from '../layout/scrollHead.js';
+import { HappierScrollHeadContextInternal, type HappierScrollHeadClaim, type HappierScrollHeadInternal } from '../layout/scrollHead.js';
 import { happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { hasWebFocusableElement } from '../interaction/webFocusableElements.js';
 import { HappierPressable } from '../interaction/Pressable.js';
@@ -641,13 +641,13 @@ export function HappierTabs(props: Readonly<{
   // With its row drawn here, the lead and the row are offered to the selected panel's primary scroll area so they
   // scroll as one page (the row pinned); drawn above the panel only while no scroll area there claims them.
   const enclosingHead = useContext(HappierScrollHeadContextInternal);
-  const [headClaims, setHeadClaims] = useState(0);
-  const claimHead = useMemo(() => () => {
-    setHeadClaims((count) => count + 1);
-    return () => { setHeadClaims((count) => count - 1); };
+  const [headClaims, setHeadClaims] = useState<readonly HappierScrollHeadClaim[]>([]);
+  const claimHead = useCallback((scroll: HappierScrollHeadClaim) => {
+    setHeadClaims(claims => [...claims, scroll]);
+    return () => { setHeadClaims(claims => claims.filter(claim => claim !== scroll)); };
   }, []);
   const headOffered = !hideStrip && props.lead !== undefined;
-  const headClaimed = headOffered && headClaims > 0;
+  const headClaimed = headOffered && headClaims.length > 0;
   const stripNode = <View style={props.trailing === undefined ? undefined : { flexDirection: trailingBeforeTabs ? 'row-reverse' : 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }}>
       {/* The strip's one hairline across the full width; the selected tab's underline lands on it (lab `.tabs`). */}
       {pageStrip ? null : <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, backgroundColor: props.theme.colors.divider }} />}
@@ -769,7 +769,7 @@ export function HappierTabs(props: Readonly<{
       {trailingBeforeTabs ? null : props.trailing}
       </View>;
   const panelHead: HappierScrollHeadInternal | null = headOffered
-    ? { lead: props.lead, strip: stripNode, selection: selectedValue ?? '', claim: claimHead } : enclosingHead;
+    ? { lead: props.lead, strip: stripNode, selection: selectedValue ?? '', claimed: headClaims[0], claim: claimHead } : enclosingHead;
   // A strip drawn over bounded panels is the band their content scrolls beneath: the panels' primary scrollers shade
   // the strip's foot, never the pane header above it (and the actions between). Elsewhere the strip scrolls with its
   // content, or is drawn by the host, and the enclosing scope keeps the shade.
