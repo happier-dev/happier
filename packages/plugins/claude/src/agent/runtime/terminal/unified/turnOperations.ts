@@ -1092,8 +1092,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
           modelId: readAssistantModelId(row),
         });
       }
-      // ONE raw channel, two provider-clean sources: goal status + workflow activity.
-      goalRuntime.source.observeTranscriptMessage(row);
+      // The independent file follower supplies live Goal usage before transcript visibility filtering.
+      if (!observation.orderedSource) goalRuntime.source.observeTranscriptMessage(row);
       params.observeTodoWrite?.(row);
       workflowRuntime.observeTranscriptMessage(row, { historicalReplay: observation.historicalReplay });
       if (pendingStopReply?.turnId === state.activeTurnId

@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 import {
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV, HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON_ENV,
 } from '@happier-dev/plugin-sdk/connected-accounts';
+import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol';
 import { createAgentNativeHomeReadService } from '@/agent/runtime/nativeHomeFileService';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
 
@@ -490,6 +491,23 @@ it('shows Claude terminal progress once with Thinking hidden, in the same order 
     } finally { await active.dispose(); }
   }));
 
+
+it('counts Goal tokens once when the terminal transcript is also followed by the app', () =>
+  withTerminal(async engine => {
+    const session = await openSession(engine, 'Work on the goal');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.replay!([
+        { type: 'attachment', attachment: { type: 'goal_status', met: false, condition: 'Verify the configuration' } },
+        { type: 'assistant', message: { id: 'goal-turn', role: 'assistant', model: 'claude-opus-5-6',
+          stop_reason: 'end_turn', usage: { input_tokens: 2, output_tokens: 5 }, content: [{ type: 'text', text: 'Configuration verified.' }] } },
+      ]);
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => expect(readSessionWorkStateV1FromMetadata(session.readMetadata())?.items)
+        .toContainEqual(expect.objectContaining({ kind: 'goal', title: 'Verify the configuration', tokensUsed: 7 })));
+    } finally { await session.dispose(); }
+  }));
 
 it('asks for ordinary, outside, and protected writes before and after reopening the terminal', () =>
   withTerminal(async engine => {
