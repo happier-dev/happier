@@ -6820,8 +6820,8 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
     }
   });
 
-  it.each(['pane_dead', 'startup_refusal'] as const)(
-    'settles an admitted input and its existing waiter after definitive readiness failure: %s',
+  it.each(['pane_dead', 'startup_refusal', 'conversation'] as const)(
+    'distinguishes definitive readiness failure from conversation above the composer: %s',
     async (evidence) => {
       vi.useFakeTimers();
       vi.setSystemTime(1_000);
@@ -6832,12 +6832,19 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
         ...(failed && evidence === 'pane_dead' ? { paneDead: true } : {}),
         observedAt: Date.now(),
       }));
+      const heldSessionDiagnostic = 'Error: Session 726be323-041a-4f51-aa76-0c5a6fe4bb22 is running as a '
+        + 'background session (726be323). Run `claude attach 726be323` to open it, or `claude stop '
+        + '726be323` first to resume it here. Add --fork-session to branch off a copy instead.';
+      // PTY capture joins physical rows even when a word or ID spans the edge.
+      const wrappedDiagnostic = heldSessionDiagnostic.match(/.{1,80}/g)!.join('\n');
       terminalHost.service.captureInputState = vi.fn(async () => ({
         stable: true,
         observedAt: Date.now(),
-        currentInput: failed && evidence === 'startup_refusal'
-          ? 'Claude is running as a background session. Stop it first.'
-          : 'Loading Claude...',
+        currentInput: !failed ? 'Loading Claude...' : evidence === 'startup_refusal'
+          ? wrappedDiagnostic
+          : evidence === 'conversation'
+            ? `● What does it mean when Claude says a session is running as a background session?\n${IDLE_COMPOSER}`
+            : 'Loading Claude...',
       }));
       const operations = createClaudeUnifiedTerminalProviderOperations({
         ctx: createPluginContextFixture(terminalHost.service, createEventsFixture().service),
@@ -6868,6 +6875,13 @@ describe('createClaudeUnifiedTerminalTurnOperations', () => {
 
         failed = true;
         await vi.advanceTimersByTimeAsync(1_000);
+        if (evidence === 'conversation') {
+          expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledWith(
+            expect.anything(), expect.objectContaining({ text: 'protected original prompt' }),
+          );
+          expect(observed.filter(event => event.kind === 'input-rejected')).toEqual([]);
+          return;
+        }
         expect(waiterState).toBe('rejected');
         await waiter;
         expect(waiterError).toMatchObject({
