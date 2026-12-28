@@ -1178,6 +1178,43 @@ it('keeps both drafts after opening New Chat twice from the current Switcher', a
   });
 });
 
+it('raises a Side Chat by click after its draft finishes behind another window', async () => {
+  await withSeedLifecycle('side-chat-send-behind-window', false, async h => {
+    const earlier = h.registerSession(createSessionFixture({ id: 'earlier-side-chat', serverId: h.scope.serverId }));
+    await act(async () => { expect(await h.existingAction(earlier)).toEqual({ status: 'applied' }); });
+    const windowSelector = '[data-testid="side-chat-window"]';
+    const first = h.container.querySelector<HTMLElement>(windowSelector)!;
+    expect(first).not.toBeNull();
+    const frame = (window: HTMLElement) => window.closest<HTMLElement>('[style*="translate3d"]');
+    const order = (window: HTMLElement) => Number(frame(window)!.style.zIndex);
+    const press = async (window: HTMLElement) => {
+      await act(async () => window.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })));
+    };
+
+    await h.open();
+    await h.send();
+    await vi.waitFor(() => expect(h.submitted).toHaveLength(1));
+    await press(first);
+    await act(async () => h.heldStart.resolve(undefined));
+    const sentId = await h.waitForSession(0);
+    const sent = await vi.waitFor(() => {
+      const match = [...h.container.querySelectorAll<HTMLElement>(windowSelector)].find(window => window !== first);
+      expect(match).toBeDefined();
+      return match!;
+    });
+    expect(order(first)).toBeGreaterThan(order(sent));
+
+    await press(sent);
+    expect(order(sent)).toBeGreaterThan(order(first));
+    await press(first);
+    expect(order(first)).toBeGreaterThan(order(sent));
+    await act(async () => {
+      expect(await h.existingAction({ sessionId: sentId, serverId: h.scope.serverId })).toEqual({ status: 'applied' });
+    });
+    expect(order(sent)).toBeGreaterThan(order(first));
+  });
+});
+
 it('sends the first turn to the reconnected renderer with the original record pin', async () => {
   await withSeedLifecycle('side-chat-reconnected-send', false, async h => {
     await h.open();

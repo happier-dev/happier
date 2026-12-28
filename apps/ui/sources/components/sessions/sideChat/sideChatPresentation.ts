@@ -172,11 +172,11 @@ export function createSideChatPresentation(
 
     function show(chat: SideChat) {
         const others = desktop ? chats.filter(entry => entry.address.sessionId !== chat.address.sessionId) : EMPTY_CHATS;
-        update([
-            ...others.map(entry => !chat.collapsed && chat.placement === 'docked' && entry.placement === 'docked' && !entry.collapsed
-                ? { ...entry, collapsed: true } : entry),
-            chat,
-        ]);
+        const next = others.map(entry => !chat.collapsed && chat.placement === 'docked' && entry.placement === 'docked' && !entry.collapsed
+            ? { ...entry, collapsed: true } : entry);
+        const above = next.findIndex(entry => entry.zOrder > chat.zOrder);
+        next.splice(above < 0 ? next.length : above, 0, chat);
+        update(next);
     }
 
     const presentation = {
