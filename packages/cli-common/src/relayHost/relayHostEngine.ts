@@ -1573,7 +1573,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     return params.defaults.serviceName;
   };
 
-  async function readLocalStatus(parsed: RelayRuntimeTaskParams): Promise<RelayRuntimeStatusSnapshot> {
+  async function readLocalRelayLane(parsed: RelayRuntimeTaskParams) {
     const mode = normalizeMode(parsed.mode);
     const channel = normalizeChannel(parsed.channel);
     const lane = { platform: process.platform, mode, channel, homeDir: homedir() };
@@ -1630,6 +1630,11 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         baseUrl = `http://${defaults.serverHost}:${plannedPort}`;
       }
     }
+    return { channel, defaults, version, backend, service, installed, runtimePurpose, envText, baseUrl };
+  }
+
+  async function readLocalStatus(parsed: RelayRuntimeTaskParams): Promise<RelayRuntimeStatusSnapshot> {
+    const { channel, defaults, version, backend, service, installed, runtimePurpose, envText, baseUrl } = await readLocalRelayLane(parsed);
     const healthy = service.active === true
       ? await resolveLocalRelayHealth({
         baseUrl,
@@ -1822,16 +1827,16 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     for (const otherChannel of listOtherRelayChannels(channel)) {
       if (otherChannel === 'stable' && shouldTreatStableLaneAsLegacyUnsuffixedInstall) continue;
       if (otherChannel === 'stable' && ignoreStableLaneConflict) continue;
-      const otherStatus = await readLocalStatus({
+      const otherLane = await readLocalRelayLane({
         ...parsed,
         channel: getReleaseRingPublicLabel(otherChannel),
       });
       const otherLaneOccupiesDesiredUrl =
-        otherStatus.baseUrl === desiredRelayUrl
+        otherLane.baseUrl === desiredRelayUrl
         && (
-          otherStatus.installed
-          || otherStatus.service.active === true
-          || otherStatus.service.enabled === true
+          otherLane.installed
+          || otherLane.service.active === true
+          || otherLane.service.enabled === true
         );
       if (otherLaneOccupiesDesiredUrl) {
         throw createRelayLaneConflictError({

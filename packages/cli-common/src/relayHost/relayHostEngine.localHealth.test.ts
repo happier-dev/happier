@@ -469,7 +469,7 @@ describe('RelayHostEngine (local health)', () => {
     });
   });
 
-  it('auto-selects a non-colliding URL when another relay lane already uses the default local base URL', async () => {
+  it('installs beside an active relay lane without requesting its health', async () => {
     await withTemporaryHome(async (homeDir) => {
       const stableDefaults = resolveRelayRuntimeDefaults({
         platform: 'linux',
@@ -484,9 +484,10 @@ describe('RelayHostEngine (local health)', () => {
         homeDir,
       });
 
+      const stablePort = await reserveUnusedPort();
       await mkdir(stableDefaults.configDir, { recursive: true });
       await mkdir(stableDefaults.installRoot, { recursive: true });
-      await writeFile(join(stableDefaults.configDir, 'server.env'), 'PORT=3005\nHAPPIER_SERVER_HOST=127.0.0.1\n', 'utf8');
+      await writeFile(join(stableDefaults.configDir, 'server.env'), `PORT=${stablePort}\nHAPPIER_SERVER_HOST=127.0.0.1\n`, 'utf8');
       await writeFile(join(stableDefaults.installRoot, 'self-host-state.json'), JSON.stringify({ version: '0.1.2' }), 'utf8');
 
       await mkdir(previewDefaults.installRoot, { recursive: true });
@@ -502,6 +503,19 @@ describe('RelayHostEngine (local health)', () => {
         };
       });
 
+      vi.doMock('node:child_process', async () => {
+        const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+        return {
+          ...actual,
+          spawnSync: (cmd: string, args?: readonly string[]) => {
+            if (cmd === 'systemctl' && args?.includes('show') && args.includes(`${stableDefaults.serviceName}.service`)) {
+              return { status: 0, stdout: 'ActiveState=active\nSubState=running\nUnitFileState=enabled\nLoadState=loaded\n', stderr: '' };
+            }
+            return { status: 0, stdout: 'LoadState=not-found\n', stderr: '' };
+          },
+        };
+      });
+
       const { createRelayHostEngine } = await import('./relayHostEngine.js');
       const engine = createRelayHostEngine({
         localInstallPolicy: {
@@ -514,14 +528,22 @@ describe('RelayHostEngine (local health)', () => {
         installRemoteComponent: async () => ({ binaryPath: '$HOME/.happier/happier-server/current/happier-server', versionId: 'publicdev-1' }),
       });
 
-      const result = await engine.installOrUpdate({
-        target: { kind: 'local' },
-        channel: 'preview',
-        mode: 'user',
-        selfHostRelayBinaryOverride: previewBinaryPath,
-      });
+      const server = await startRelayHealthServer({ port: stablePort, healthPath: stableDefaults.healthPath });
+      const healthRequest = vi.fn();
+      server.on('request', healthRequest);
+      try {
+        const result = await engine.installOrUpdate({
+          target: { kind: 'local' },
+          channel: 'preview',
+          mode: 'user',
+          selfHostRelayBinaryOverride: previewBinaryPath,
+        });
 
-      expect(result.relayUrl).not.toBe('http://127.0.0.1:3005');
+        expect(result.relayUrl).not.toBe(`http://127.0.0.1:${stablePort}`);
+        expect(healthRequest).not.toHaveBeenCalled();
+      } finally {
+        await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      }
     });
   });
 
