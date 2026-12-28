@@ -15,10 +15,18 @@ export function designHistorySteps(entry: DesignLayerHistoryEntry): readonly Des
 }
 
 export function createDesignLayerHistory<Entry = DesignLayerHistoryEntry>() {
-  const stacks: Record<DesignHistoryDirection, Entry[]> = { undo: [], redo: [] };
+  type Stacks = Record<DesignHistoryDirection, Entry[]>;
+  type Overlap = (entry: Entry, direction: DesignHistoryDirection) => boolean;
+  let stacks: Stacks = { undo: [], redo: [] };
+  let awaitingReplay: Readonly<{ mutationId: string; stacks: Stacks }> | undefined;
+  const retain = (overlaps: Overlap): Stacks => ({
+    undo: stacks.undo.filter(entry => !overlaps(entry, 'undo')),
+    redo: stacks.redo.filter(entry => !overlaps(entry, 'redo')),
+  });
   return {
     peek: (direction: DesignHistoryDirection) => stacks[direction].at(-1),
     record(entry: Entry, replay?: Readonly<{ direction: DesignHistoryDirection; entry: Entry }>) {
+      awaitingReplay = undefined;
       if (replay) {
         stacks[replay.direction] = stacks[replay.direction].filter(found => found !== replay.entry);
         stacks[replay.direction === 'undo' ? 'redo' : 'undo'].push(entry);
@@ -27,9 +35,15 @@ export function createDesignLayerHistory<Entry = DesignLayerHistoryEntry>() {
         stacks.redo = [];
       }
     },
-    invalidate(predicate: (entry: Entry, direction: DesignHistoryDirection) => boolean) {
-      stacks.undo = stacks.undo.filter(entry => !predicate(entry, 'undo'));
-      stacks.redo = stacks.redo.filter(entry => !predicate(entry, 'redo'));
+    invalidate(overlaps: Overlap, possibleReplay?: Readonly<{ mutationId: string; overlaps: Overlap }>) {
+      // A revision push alone cannot identify a replay. Keep the matching steps out of the visible history until its receipt.
+      awaitingReplay = possibleReplay && { mutationId: possibleReplay.mutationId, stacks: retain(possibleReplay.overlaps) };
+      stacks = retain(overlaps);
+    },
+    confirmObservedReplay(mutationId: string) {
+      if (awaitingReplay?.mutationId !== mutationId) return;
+      stacks = awaitingReplay.stacks;
+      awaitingReplay = undefined;
     },
   };
 }
@@ -48,7 +62,7 @@ export async function reconcileObservedDesignSaves(input: Readonly<{
   readHistoricalWork?: (revision: ArtifactRevisionV1) => Promise<ObservedDesignRevision | undefined | null>;
   isCurrent: () => boolean;
   recordRestore: (priorBodyVersion: number, work: DesignWorkV1) => void;
-  invalidateOverlaps: (previous: DesignWorkV1, opened: DesignWorkV1) => void;
+  invalidateOverlaps: (previous: DesignWorkV1, saved: ObservedDesignRevision, previousBodyVersion: number) => void;
 }>): Promise<void> {
   const { bodyVersion, headerVersion } = input.opened.revision;
   const versions = [input.opened];
@@ -68,7 +82,7 @@ export async function reconcileObservedDesignSaves(input: Readonly<{
       && saved.savedBy?.kind === 'agent' && saved.savedBy.accountId === input.selfAccountId) {
       input.recordRestore(beforeVersion, saved.work);
     } else {
-      input.invalidateOverlaps(before, saved.work);
+      input.invalidateOverlaps(before, saved, beforeVersion);
     }
     before = saved.work;
     beforeVersion = saved.revision.bodyVersion;

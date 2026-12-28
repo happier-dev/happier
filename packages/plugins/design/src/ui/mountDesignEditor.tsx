@@ -442,12 +442,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     'frameId' in entry && designHistoryOverlaps(entry, previous, opened, acceptedFrameId);
   const layerHistory = createDesignLayerHistory<EditorHistoryEntry>();
   /** The agent's last mounted edit as the history entry that reverses it, offered as Undo in its Side Chat. */
-  let agentEdit: Readonly<{ entry: DesignLayerHistoryEntry; mutationId: string;
+  let agentEdit: Readonly<{ entry: DesignLayerHistoryEntry; mutationId: string; bodyVersion?: number;
     published: NonNullable<PluginUiContextEnrichmentV1['agentEdit']> }> | undefined;
   function offerAgentEdit(entry: DesignLayerHistoryEntry, frameRevision: number, title: string, state: 'applied' | 'undone') {
     const mutationId = globalThis.crypto.randomUUID();
     // The basis is the one this edit produced, so the Action refuses the call once anyone changed the frame again.
-    agentEdit = { entry, mutationId, published: {
+    agentEdit = { entry, mutationId, bodyVersion: artifact?.revision.bodyVersion, published: {
       title, detail: artifact ? say('plugins.design.ui.savedAsRevision', 'Saved as version {bodyVersion}', { bodyVersion: artifact.revision.bodyVersion }) : say('plugins.design.ui.savedToTheCheckout', 'Saved to the checkout'), state,
       action: DESIGN_ACTION_IDS.edit, input: { ...mutationBasis(), frameId: entry.frameId, expectedFrameRevision: frameRevision,
         mutationId, operations: projectNativeJsonValueForTransport(entry.inverse), ...(entry.allowLocked ? { allowLocked: true } : {}) },
@@ -2990,9 +2990,16 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       previous, previousBodyVersion, opened, selfAccountId: input.selfAccountId,
       readHistoricalWork: input.readHistoricalWork, isCurrent: () => !!root && !input.signal.aborted,
       recordRestore: (bodyVersion, work) => layerHistory.record({ restore: { bodyVersion, work } }),
-      invalidateOverlaps: (before, after) => {
+      invalidateOverlaps: (before, saved, beforeVersion) => {
+        const after = saved.work;
         const assetsChanged = !pluginJsonValuesEqual(before.assets, after.assets);
-        layerHistory.invalidate(entry => 'restore' in entry ? assetsChanged : historyLost(entry, before, after));
+        const offered = agentEdit;
+        const possibleReplay = offered && offered.bodyVersion === beforeVersion && saved.revision.bodyVersion === beforeVersion + 1
+          && after.frames[offered.entry.frameId]?.frameRevision === saved.revision.bodyVersion
+          ? { mutationId: offered.mutationId,
+              overlaps: (entry: EditorHistoryEntry) => 'restore' in entry ? assetsChanged : historyLost(entry, before, after, offered.entry.frameId) }
+          : undefined;
+        layerHistory.invalidate(entry => 'restore' in entry ? assetsChanged : historyLost(entry, before, after), possibleReplay);
       },
     });
   }
@@ -3767,6 +3774,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const restore = undo && 'restore' in undo && undo.restore.bodyVersion === revision.bodyVersion - 1 ? undo : undefined;
         // The revision watcher already loaded this edit. Replace its whole-version step with the receipt's inverse.
         if (!restore && !replaying) return;
+        if (replaying && typeof mutationId === 'string' && result.rebased === false) layerHistory.confirmObservedReplay(mutationId);
         observed = { restore };
       }
       if (replaying) {

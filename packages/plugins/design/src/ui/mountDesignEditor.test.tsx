@@ -1254,7 +1254,16 @@ describe('hosted Design editor mounted observation', () => {
             await click('Apply alt text');
             expect(persisted.frames[frameId]!.layerTree.nodes[imageId]).toMatchObject({ attributes: { alt: 'Green cover illustration' } });
         } else {
-            const actionInput = { ...command.command.input, operations, mutationId: 'mounted-duplicate' };
+            const withEarlierStep = !combined;
+            if (withEarlierStep) {
+                const earlier = { ...command.command.input, mutationId: 'earlier-layer-edit',
+                    operations: [{ op: 'set_styles', nodeId: layerId, styles: { opacity: '0.5' } }] };
+                const result = await designActions[DESIGN_ACTION_IDS.edit].run(earlier, actionContext);
+                await act(async () => receive?.({ action: DESIGN_ACTION_IDS.edit, input: earlier, result: JSON.parse(JSON.stringify(result)) }));
+            }
+            const beforeDuplicate = persisted.frames[frameId]!.layerTree;
+            const actionInput = { ...command.command.input, expectedRevision: currentRevision,
+                expectedFrameRevision: persisted.frames[frameId]!.frameRevision, operations, mutationId: 'mounted-duplicate' };
             const result = await executeAction(DESIGN_ACTION_IDS.edit, actionInput);
             expect(result).toMatchObject({ designCheck: { action: DESIGN_ACTION_IDS.lint,
                 input: { ref: actionInput.ref, revision: currentRevision, frameId,
@@ -1282,16 +1291,32 @@ describe('hosted Design editor mounted observation', () => {
                 const settled = await designActions[DESIGN_ACTION_IDS.edit].run(input, actionContext);
                 if (pushFirst) await act(async () => receiveRevision?.(currentRevision));
                 await act(async () => receive?.({ action, input, result: JSON.parse(JSON.stringify(settled)) }));
+                if (!pushFirst) await act(async () => receiveRevision?.(currentRevision));
             };
             const canvasButton = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
             await runOffer();
-            expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
+            expect(persisted.frames[frameId]!.layerTree).toEqual(beforeDuplicate);
             expect(offer()).toMatchObject({ title: '1 layer changed', state: 'undone' });
-            // One history: the canvas now offers Redo for the change the Side Chat reversed.
-            expect([canvasButton('Undo').disabled, canvasButton('Redo').disabled]).toEqual([true, false]);
+            // Replaying the latest step leaves the previous same-frame edit available.
+            expect([canvasButton('Undo').disabled, canvasButton('Redo').disabled]).toEqual([false, false]);
             await runOffer();
             expect(persisted.frames[frameId]!.layerTree).toEqual(edited);
             expect(offer()).toMatchObject({ state: 'applied' });
+            await runOffer();
+            await act(async () => canvasButton('Undo').click());
+            expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
+            await act(async () => canvasButton('Redo').click());
+            expect(persisted.frames[frameId]!.layerTree).toEqual(beforeDuplicate);
+            await act(async () => canvasButton('Redo').click());
+            expect(persisted.frames[frameId]!.layerTree).toEqual(edited);
+            // An intervening save still makes the Side Chat's next command stale.
+            const stale = offer();
+            expect(stale).toMatchObject({ state: 'applied' });
+            await designActions[DESIGN_ACTION_IDS.edit].run({ ...stale.input, mutationId: 'newer-edit', operations }, actionContext);
+            const newer = persisted;
+            await expect(designActions[DESIGN_ACTION_IDS.edit].run(stale.input, actionContext)).rejects.toMatchObject({ code: 'version_mismatch' });
+            expect(persisted).toBe(newer);
+            return;
             }
             if (combined) {
                 expect(persisted.themeModes.find(mode => mode.id === 'light')?.tokens['--sc-agent-button-height']).toBe('56px');
@@ -1319,16 +1344,6 @@ describe('hosted Design editor mounted observation', () => {
         expect(persisted.themeModes).toEqual(work.themeModes);
         expect(undo!.disabled).toBe(true);
         expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit)).toHaveLength(2);
-        if (!fixesAlt && !combined) {
-            // The canvas Undo turned the same offer into Redo. A newer edit to the frame makes that call stale, and the
-            // Action refuses it without touching the newer edit.
-            const stale = publishCurrentUiContext.mock.lastCall?.[0]?.agentEdit;
-            expect(stale).toMatchObject({ state: 'undone' });
-            await designActions[DESIGN_ACTION_IDS.edit].run({ ...stale.input, mutationId: 'newer-edit', operations }, actionContext);
-            const newer = persisted;
-            await expect(designActions[DESIGN_ACTION_IDS.edit].run(stale.input, actionContext)).rejects.toMatchObject({ code: 'version_mismatch' });
-            expect(persisted).toBe(newer);
-        }
         if (combined) {
             await act(async () => { detach?.(); detach = mount(); });
             expect(persisted.frames[frameId]!.layerTree).toEqual(work.frames[frameId]!.layerTree);
