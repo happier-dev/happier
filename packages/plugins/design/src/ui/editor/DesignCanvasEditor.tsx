@@ -1260,7 +1260,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       }
     },
     paste(event) {
-      if (!editable || !event.clipboardData) return;
+      if (playing || !editable || !event.clipboardData) return;
       const image = Array.from(event.clipboardData.files).find(file => file.type.startsWith('image/'));
       if (image && props.onInsertImage) {
         event.preventDefault();

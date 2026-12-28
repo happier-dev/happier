@@ -4470,6 +4470,31 @@ describe('Studio editing commands', () => {
         expect(f.writes()).toHaveLength(4);
     });
 
+    it('keeps text and image paste out of Play and saves a paste after stopping', async () => {
+        const f = await studio();
+        const button = (label: string) => [...f.host.querySelectorAll('button')].find(item => item.textContent?.trim() === label)!;
+        const original = Object.keys(f.nodes());
+        await act(async () => button('Play').click());
+        const stop = button('Stop');
+        stop.focus();
+        const text = new Map([['text/plain', 'Pasted layer']]);
+        const image = new File(['<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0L10 10"/></svg>'], 'shape.svg', { type: 'image/svg+xml' });
+        const handled: boolean[] = [];
+        await act(async () => { handled.push(f.clipboard('paste', text, [], stop)); });
+        await act(async () => { handled.push(f.clipboard('paste', new Map(), [image], stop)); });
+        expect(handled).toEqual([false, false]);
+        expect(f.writes()).toHaveLength(0);
+        await f.reload();
+        expect(Object.keys(f.nodes())).toEqual(original);
+        await act(async () => button('Play').click());
+        await act(async () => button('Stop').click());
+        await act(async () => { f.clipboard('paste', text); });
+        expect(f.writes()).toHaveLength(1);
+        await f.reload();
+        expect(Object.keys(f.nodes())).toEqual(expect.arrayContaining(original));
+        expect(Object.values(f.nodes()).filter(node => node.kind === 'text' && node.text === 'Pasted layer')).toHaveLength(1);
+    });
+
     it('copies and pastes layers, imports HTML/SVG/plain text, and refuses an unsafe fragment', async () => {
         const f = await studio();
         const copied = new Map<string, string>();
