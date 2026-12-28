@@ -4,6 +4,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { ProviderConnectionIdSchema, ProviderMachineIdSchema } from './ids.js';
 import { SHARED_CONNECTION_REFUSAL_CODES_V1, type SharedConnectionRefusalCodeV1 } from './sharedConnectionRefusalV1.js';
 import type { ProviderBindingCompatibilityV1 } from './compatibility/v1.js';
+import { EnvVarRequirementSchema } from '../profiles/environmentVariables.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
 import { MachineAvailabilityDiagnosticV1Schema } from '../machines/machineAccessV1.js';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
@@ -126,6 +127,11 @@ const ERROR_DEFAULTS = {
   provider_profile_migration_conflict: [false, 'review_profile_migration'],
 } as const satisfies Record<ProviderErrorCodeV1, readonly [boolean, ProviderRecoveryActionV1]>;
 
+export const MissingPresetSecretV1Schema = lazyZodSchema(() => z.strictObject({
+  presetName: z.string().check(z.minLength(1)),
+  requirementName: EnvVarRequirementSchema.shape.name,
+}));
+
 export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   code: ProviderErrorCodeV1Schema,
@@ -141,6 +147,7 @@ export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
   reason: z.optional(ProviderConnectionInvalidReasonV1Schema),
   /** The Saved Secret owner's admission reason behind a credential refusal, carried unchanged. */
   savedSecretReason: z.optional(SavedSecretOperationAdmissionFailureReasonV1Schema),
+  missingPresetSecret: z.optional(MissingPresetSecretV1Schema),
   credentialKindRecovery: z.optional(ConnectedServiceCredentialKindRecoverySchema),
   action: ProviderRecoveryActionV1Schema,
 }).check(z.superRefine((value, ctx) => {
@@ -167,6 +174,10 @@ export const ProviderErrorV1Schema = lazyZodSchema(() => z.strictObject({
   if (value.savedSecretReason !== undefined && value.code !== 'provider_secret_missing'
     && value.code !== 'provider_secret_unavailable' && value.code !== 'provider_binding_changed') {
     ctx.addIssue({ code: 'custom', path: ['savedSecretReason'], message: 'Saved Secret reason is credential-refusal only' });
+  }
+  if (value.missingPresetSecret !== undefined && (value.code !== 'provider_secret_missing'
+    || value.savedSecretReason !== 'reference_missing' || value.sourceProfileId === undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['missingPresetSecret'], message: 'Preset secret details require a missing reference in a selected Preset' });
   }
 })));
 export type ProviderErrorV1 = z.infer<typeof ProviderErrorV1Schema>;
@@ -215,6 +226,7 @@ export function createProviderErrorV1(
     usageLimitResetAtMs?: number | null;
     reason?: ProviderConnectionInvalidReasonV1;
     savedSecretReason?: SavedSecretOperationAdmissionFailureReasonV1;
+    missingPresetSecret?: ProviderErrorV1['missingPresetSecret'];
     credentialKindRecovery?: ConnectedServiceCredentialKindRecovery;
     modelLoadAvailable?: boolean;
   }> = {},

@@ -34,8 +34,9 @@ function workflowSessionStartupRefusalError(
   refusal: Extract<SessionSpawnNewResultV1, { type: 'error' }>, occurredAt: number,
 ): WorkflowSessionCompositionError {
   const launch = 'launchError' in refusal ? refusal.launchError : undefined;
-  const code = launch?.code ?? ('providerError' in refusal ? refusal.providerError?.code : undefined) ?? refusal.code;
-  const providerCause = 'providerError' in refusal ? readSessionRuntimeFailureCause(refusal.providerError, 'client_start') : undefined;
+  const provider = 'providerError' in refusal ? refusal.providerError : undefined;
+  const code = launch?.code ?? provider?.code ?? refusal.code;
+  const providerCause = provider ? readSessionRuntimeFailureCause(provider, 'client_start') : undefined;
   // Target placement supplies a redacted, user-facing explanation for this refusal.
   const targetCliRefusal = launch?.code === 'agent_cli_target_unavailable'
     && launch.failureCause?.actionCause?.phase === 'session.target.prepare' ? launch : undefined;
@@ -50,7 +51,7 @@ function workflowSessionStartupRefusalError(
     return new WorkflowSessionCompositionError(withdrawn, withdrawn, undefined, undefined, undefined, actionFailureCause);
   }
   // A refused Agent keeps its runtime issue; the installer's reason stands beside it.
-  if (actionFailureCause && !launch && !('providerError' in refusal && refusal.providerError)
+  if (actionFailureCause && !launch && !provider
     && !('agentId' in refusal && refusal.agentId)) {
     return new WorkflowSessionCompositionError(code, code, undefined, undefined, undefined, actionFailureCause);
   }
@@ -61,7 +62,9 @@ function workflowSessionStartupRefusalError(
     ...('agentId' in refusal && refusal.agentId ? { agentId: refusal.agentId } : {}) });
   const message = launch?.spawnFailure?.errno === WINDOWS_TERMINAL_ACCESS_FAILURE.spawnFailure.errno
     ? WINDOWS_TERMINAL_ACCESS_FAILURE.errorMessage : code;
-  return new WorkflowSessionCompositionError(code, message, undefined, undefined, runtimeIssueV1, actionFailureCause);
+  const details = provider?.missingPresetSecret
+    ? { code: 'provider_secret_missing' as const, missingPresetSecret: provider.missingPresetSecret } : undefined;
+  return new WorkflowSessionCompositionError(code, message, details, undefined, runtimeIssueV1, actionFailureCause);
 }
 
 /** Both live observation and cold recovery consume the original operation's typed result. */

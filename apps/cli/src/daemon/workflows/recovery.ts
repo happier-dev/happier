@@ -73,7 +73,7 @@ export type WorkflowInvocationRecoveryObservation = (
   | Readonly<{ kind: 'completed'; result: JsonValue; resultHeld?: true; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'skipped'; code?: string; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'needs_attention'; code: string; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
-  | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
+  | Readonly<{ kind: 'failed'; code: string; result?: JsonValue; message?: string; reasonDetails?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['details']; failureCause?: ActionFailureCauseV1; runtimeIssueV1?: NonNullable<WorkflowProgressEnvelopeV1['reason']>['runtimeIssueV1']; usage?: WorkflowUsageV1 }>
   | Readonly<{ kind: 'cancelled'; code?: string; usage?: WorkflowUsageV1 }>
   /** `unrequested`: nobody stopped it, but its own computer proves that nothing of it can still work. */
   | Readonly<{ kind: 'stopped'; code: string; unrequested?: true }>
@@ -556,6 +556,7 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
           ? { result: observation.result } : {}),
         ...(observation.kind !== 'unresolved' && observation.usage ? { usage: observation.usage } : {}),
         ...(observation.kind !== 'completed' && observation.code ? { reason: observation.code,
+          ...(observation.kind === 'failed' && observation.reasonDetails ? { reasonDetails: observation.reasonDetails } : {}),
           ...('failureCause' in observation && observation.failureCause ? { failureCause: observation.failureCause } : {}),
           ...((observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.runtimeIssueV1
             ? projectWorkflowRuntimeIssueFact(observation.runtimeIssueV1, observation.message)

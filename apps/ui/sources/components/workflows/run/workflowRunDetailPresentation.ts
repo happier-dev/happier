@@ -19,7 +19,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowWorkspaceProblem, formatWorkflowConversationProblem, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowStepSignInRefusal, describeWorkflowWorkspaceProblem, formatWorkflowReasonDetails, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -369,8 +369,8 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             // The continued Session may live on another Machine than the Run's, so this names neither.
             ?? (execution?.kind !== 'action' && params.progress.blockKind === 'step' && params.progress.reason.code === 'machine_offline'
                 ? t('session.machineOfflineCannotResume') : null)
-            // A refused conversation names the setting that does not match.
-            ?? (reason?.details ? formatWorkflowConversationProblem(reason.details) : null)
+            // Private refusal details can identify the setting that needs review.
+            ?? (reason?.details ? formatWorkflowReasonDetails(reason.details) : null)
             ?? contributedRemedy
             ?? startupRecovery?.cause
             ?? issue.summary
@@ -1012,7 +1012,7 @@ export function describeWorkflowInvocationCause(params: Readonly<{
         if (params.blockKind === 'step') return t('workflows.recovery.uncertainEffects', { block: params.blockLabel });
     }
     if (params.reasonDetails && (params.reasonDetails.code === params.reasonCode || params.reasonCode === 'conversation_workspace_mismatch')) {
-        return formatWorkflowConversationProblem(params.reasonDetails);
+        return formatWorkflowReasonDetails(params.reasonDetails);
     }
     if (params.lifecycle === 'skipped' && params.reasonCode === 'no_changes_in_scope') return t('reviewWalkthrough.detail.noChangesToReview');
     if (params.lifecycle === 'skipped' && params.reasonCode === 'condition_false' && params.blockLabel !== null) {

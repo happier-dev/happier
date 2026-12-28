@@ -531,6 +531,23 @@ describe('managed workflow Run presentation', () => {
         expect(formatWorkflowRunFailureCauseLine(projectWorkflowRunFailure(params)!))
             .toBe(t('workflows.recovery.causeNotRecorded'));
     });
+    it('names the missing Saved Secret and its Preset on a failed Agent step', () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const code = 'provider_secret_missing';
+        const presetName = 'Unconfigured Preset';
+        const requirementName = 'TOKEN';
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({
+            kind: 'happier.workflow-progress.v1', blockKind: 'step',
+            invocationPath: { blockId: 'work', scope: [] }, attempt: '0', logicalInvocationRecordId: invocation.id,
+            reason: { code, details: { code, missingPresetSecret: { presetName, requirementName } } },
+        });
+        expect(projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null }).failureCause)
+            .toMatchObject({ kind: 'reported_failure', headline: expect.stringContaining(requirementName) });
+        expect(describeWorkflowInvocationCause({
+            lifecycle: 'failed', blockLabel: 'Work', reasonCode: code, reasonDetails: progress.reason?.details,
+        })).toContain(presetName);
+    });
     it.each([1_900_000_000_000, null])('presents the source runtime issue and only a reported reset (%s)', resetAtMs => {
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted' });
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });

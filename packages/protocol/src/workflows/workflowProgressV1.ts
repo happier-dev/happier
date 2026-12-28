@@ -24,6 +24,7 @@ import { ActionOperationSnapshotV1Schema } from '../actions/operations/v1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, isReviewRecordStepActionIdV1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readRecord } from '../inputs/inputRecords.js';
+import { MissingPresetSecretV1Schema } from '../providers/errors.js';
 import { AgentStartRefusalV1Schema } from '../account/settings/admitAgentStartV1.js';
 import { PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { AGENT_START_REFUSAL_CODES_V1 } from '../account/settings/agentStartRefusalCodesV1.js';
@@ -747,6 +748,15 @@ export const WorkflowConversationUnavailableDetailsV1Schema = lazyZodSchema(() =
 }));
 export type WorkflowConversationUnavailableDetailsV1 = z.infer<typeof WorkflowConversationUnavailableDetailsV1Schema>;
 
+export const WorkflowReasonDetailsV1Schema = lazyZodSchema(() => z.union([
+  WorkflowConversationUnavailableDetailsV1Schema,
+  z.strictObject({
+    code: z.literal('provider_secret_missing'),
+    missingPresetSecret: MissingPresetSecretV1Schema,
+  }),
+]));
+export type WorkflowReasonDetailsV1 = z.infer<typeof WorkflowReasonDetailsV1Schema>;
+
 export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('happier.workflow-progress.v1'),
   invocationPath: WorkflowInvocationPathV1Schema,
@@ -799,7 +809,7 @@ export const WorkflowProgressEnvelopeV1Schema = lazyZodSchema(() => z.strictObje
   workspace: zMini.optional(WorkflowWorkspaceProgressV1Schema),
   reason: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)), message: z.optional(z.string()),
     failureCause: z.optional(ActionFailureCauseV1Schema),
-    details: z.optional(WorkflowConversationUnavailableDetailsV1Schema),
+    details: z.optional(WorkflowReasonDetailsV1Schema),
     /** Exact failed input's source-owned issue; no issue or reset is inferred. */
     runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) })),
   previousAttemptRecordId: zMini.optional(WorkflowInvocationRecordIdSchema),
@@ -991,7 +1001,7 @@ export const WorkflowInvocationFactV1Schema = lazyZodSchema(() => z.strictObject
   reasonMessage: z.optional(z.string()),
   observedAgentTurns: z.optional(z.number().check(z.int(), z.nonnegative())),
   failureCause: z.optional(ActionFailureCauseV1Schema),
-  reasonDetails: z.optional(WorkflowConversationUnavailableDetailsV1Schema),
+  reasonDetails: z.optional(WorkflowReasonDetailsV1Schema),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
   sessionPermissionPending: z.optional(z.boolean()),
   execution: z.optional(WorkflowExecutionCorrespondenceV1Schema),

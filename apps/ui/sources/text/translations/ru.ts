@@ -9248,6 +9248,7 @@ export const ru: TranslationStructure = {
     startSecretLinkedToVault: ({ name }: { name: string }) => `${name} связан с хранилищем, которое нельзя прочитать на этом компьютере. Сохраните само значение в разделе «Секреты» или запустите на другом своём компьютере.`,
     startSecretNotShareable: ({ name }: { name: string }) => `Сохранённый секрет для ${name} нельзя отправить на этот компьютер. В разделе «Секреты» сохраните свой секрет как общий и выберите его.`,
     startSecretUnavailable: ({ name }: { name: string }) => `Сохранённый секрет для ${name} недоступен. Выберите другой и запустите снова.`,
+    startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `Выберите сохранённый секрет для ${requirementName} в пресете «${presetName}» и запустите снова.`,
     startPresetAccountsConflict: 'В этом пресете указаны два аккаунта для агента, который использует только один. Оставьте в пресете один из них.',
     startRoleUnavailable: 'Эта роль больше недоступна. Выберите другую в разделе «Запустить от имени».',
     startingSession: "Запуск сессии...",

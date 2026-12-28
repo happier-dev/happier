@@ -22,6 +22,7 @@ import { mergeProjectLaunchLayers } from '@/workspaces/projectSetup/projectLaunc
 import { captureLaunchProfileSecretBindings, LaunchSecretReferenceOverlayError } from '../agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 
 type AdmittedPresetEnvironment = SpawnProfileEnvironment & Readonly<{
+  presetName: string;
   extraEnvironmentVariables: readonly { name: string }[];
   literalSecretValues: readonly string[];
 }>;
@@ -63,7 +64,7 @@ function projectValues(profile: AccountSettingsProfilesSnapshot['visibleProfiles
     ok: true, options, ...(admittedPreset ? { admittedPreset } : {}),
     environment: mergeProjectLaunchLayers(undefined, values, options.environmentVariables),
     admittedEnvironment: {
-      ...declaration, extraEnvironmentVariables,
+      ...declaration, presetName: profile.name, extraEnvironmentVariables,
       literalSecretValues: extraEnvironmentVariables.filter(entry => entry.isSecret && entry.value.length > 0)
         .map(entry => entry.value),
     },

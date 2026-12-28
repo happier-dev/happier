@@ -14266,6 +14266,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a Session start refusal for a missing Saved Secret reference
+can carry the selected Preset's display name and the required environment
+variable name in `providerError.missingPresetSecret`. The two fields contain
+names alone. Workflow Agent steps keep the same names in their private progress
+reason details. Current readers accept earlier results and progress without
+these details. Earlier strict 0.3 readers can reject the enriched result or
+progress, so update the daemon and App together.
+
 In unreleased 0.3, the bot traffic result can report `requestTracesEnabled`.
 SEO keeps the previous wording when an older Collector omits the field.
 Earlier strict development readers need matching source to accept the field.

@@ -11,7 +11,7 @@ import {
     readWorkflowProjectFilesCopyProblemCopyV1,
     type WorkflowOperationErrorCodeV1,
     type WorkflowTargetUnavailableReasonV1,
-    type WorkflowConversationUnavailableDetailsV1,
+    type WorkflowReasonDetailsV1,
     type WorkflowRunSummaryV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionContentUnavailableReasonV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -33,6 +33,7 @@ import { DiscussionErrorCodeV1Schema } from '@happier-dev/protocol/discussions/a
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { formatExactTurnAutomationError, readWorkflowAuthorizationProblemCopy } from '@/components/automations/automationErrorFormatting';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { presentMissingPresetSecret } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatApprovalDecisionFailureLabel } from '@/components/approvals/approvalStatusLabel';
@@ -510,7 +511,7 @@ function resolveWorkflowProblemCopy(
     }
     if (failure?.errorCode === 'workflow_conversation_unavailable' && failure.details) {
         return { ...present(code, workflowProblemShape('workflow_conversation_unavailable')),
-            message: formatWorkflowConversationProblem(failure.details) };
+            message: formatWorkflowReasonDetails(failure.details) };
     }
     if (failure?.errorCode === 'target_unavailable' && failure.details && 'reason' in failure.details
         && failure.details.reason !== undefined) {
@@ -764,8 +765,10 @@ export function formatWorkflowRunMissedCause(run: Pick<WorkflowRunSummaryV1, 'st
 }
 
 /** The same typed refusal is shown for an Action and a persisted invocation failure. */
-export function formatWorkflowConversationProblem(details: WorkflowConversationUnavailableDetailsV1): string {
-    return t(`workflows.problem.conversationChecks.${details.reason}`);
+export function formatWorkflowReasonDetails(details: WorkflowReasonDetailsV1): string {
+    return details.code === 'provider_secret_missing'
+        ? presentMissingPresetSecret(details.missingPresetSecret)
+        : t(`workflows.problem.conversationChecks.${details.reason}`);
 }
 
 export function formatWorkflowVisibilityTeamFailure(code: string | null | undefined): string {

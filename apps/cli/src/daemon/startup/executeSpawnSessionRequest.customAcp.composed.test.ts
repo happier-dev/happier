@@ -6,6 +6,7 @@ import { beginSessionLaunchSecretRedaction } from '@/plugins/runtime/providerBin
 import { HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createPreparedSessionStart } from '@/testkit/preparedSessionStart';
+import { readWorkflowSessionStartupError } from '@/daemon/workflows/workflowSessionStartupFailure';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
@@ -4922,9 +4923,21 @@ describe('Custom ACP fresh daemon launch composition', () => {
         id: 'guest-preset', name: 'Guest Preset', envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
       }) },
     });
-    const storedProfile = { revision: 1, content: sealProfileRecordContentV1({
-      writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record: profile,
-    }) };
+    const unconfigured = ProfileRecordV1Schema.parse({
+      v: 1, id: 'unconfigured-preset', enabled: true, secretBindings: {},
+      definition: { kind: 'legacy', profile: AIBackendProfileSchema.parse({
+        id: 'unconfigured-preset', name: 'Unconfigured Preset',
+        envVarRequirements: [
+          { name: 'TOKEN', kind: 'secret', required: true },
+          { name: 'WORK_REGION', kind: 'config', required: true },
+        ],
+      }) },
+    });
+    const requesterProfiles = [profile, unconfigured].map(record => ({
+      id: record.id, revision: 1, content: sealProfileRecordContentV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'plain' }), mode: 'plain', material: null, record,
+      }),
+    }));
     const installation = await readOrCreateInstallationIdentity();
     const attribution = { accountId: requesterAccountId, serverId: 'df38-home', machineId: 'df38-machine',
       installationId: installation.installationId };
@@ -4967,7 +4980,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
       if (path === '/v1/account/entity-rows/profiles/transfer') return homeResponse({ status: 'absent' });
       if (path === '/v1/account/authoring-memory/lastUsedProfile') return homeResponse({ status: 'absent' });
       if (path === '/v1/account/entity-rows/profiles') return homeResponse({ status: 'listed',
-        rows: actor === requesterAccountId ? [{ id: profile.id, ...storedProfile }] : [],
+        rows: actor === requesterAccountId ? requesterProfiles : [],
         nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl: { status: 'absent' } });
       if (path === '/v1/account/saved-secrets/resources/materials') {
         materialAccounts.push(actor);
@@ -4992,12 +5005,14 @@ describe('Custom ACP fresh daemon launch composition', () => {
       const path = new URL(String(url)).pathname;
       if (path === PROFILE_RECORD_READ_ROUTE_V1) {
         const request = ProfileRowReadRequestV1Schema.parse(body);
-        expect(request).toEqual({ id: profile.id, includeTransferControl: true });
+        expect(request.includeTransferControl).toBe(true);
         expect(AxiosHeaders.from(config?.headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+        const row = requesterProfiles.find(candidate => candidate.id === request.id);
+        if (!row) throw new Error('Requester Preset is not in this fixture');
         // This requester has a stored legacy row without an active transfer,
         // which sends the real client through the retained catalog opener.
         return homeResponse(ProfileRowReadWithTransferV1Schema.parse({
-          row: { status: 'present', ...storedProfile },
+          row: { status: 'present', revision: row.revision, content: row.content },
           transferControl: { status: 'absent' },
         }));
       }
@@ -5089,7 +5104,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           return spawnResult;
         } finally { await context.dispose(); }
       } });
-      const invoke = async (creationKey: string) => {
+      const invoke = async (creationKey: string, profileId = profile.id) => {
         const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, attribution, homeServerIdentityId: 'srv_df38_owner',
           boundary: { serverId: attribution.serverId, serverHttpBaseUrl: configuration.serverUrl, happyHomeDir: storage.home },
           verifyMachineAdmissionCurrent: signal => verifyRequesterSessionMachineAdmissionCurrent({
@@ -5125,7 +5140,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           return await createActionExecutor(deps).execute('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             creationKey, executionTarget: { serverId: attribution.serverId, machineId: attribution.machineId },
             directory: { kind: 'managed' }, agentTarget: launch.options.agentTarget,
-            profileId: profile.id, connectedServices: { v: 2, bindingsByServiceId: {} },
+            profileId, connectedServices: { v: 2, bindingsByServiceId: {} },
           }), { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, signal: sourceLifetime.signal });
         } finally {
           sourceLifetime.abort();
@@ -5173,6 +5188,40 @@ describe('Custom ACP fresh daemon launch composition', () => {
         launch: receiveFailure?.errorDetail?.kind === 'launch_error' ? receiveFailure.errorDetail.code : undefined,
       });
       expect(runnerSecretDigest, diagnostic).toBe(createHash('sha256').update(material[requesterAccountId]).digest('hex'));
+
+      const { publishSnapshot } = observeSettledOperation();
+      const scope = { accountId: requesterAccountId, machineId: attribution.machineId };
+      const operationId = 'missing-preset-secret-operation';
+      const operations = createHostActionOperationRuntime({
+        machineId: attribution.machineId, publishSnapshot, resolveAccountId: async () => requesterAccountId,
+        generateOperationId: () => operationId, supportsCoreCancellation: () => true,
+      });
+      const creationKey = 'missing-preset-secret';
+      await operations.observeExecution({
+        actionId: 'session.spawn_new', input: createPreparedSessionStart(creationKey), actionRequestId: creationKey,
+        execute: async operation => {
+          operation.operationAcceptance!.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
+          return invoke(creationKey, unconfigured.id);
+        },
+      });
+      const snapshot = operations.store.get(scope, operationId);
+      const missingPresetSecret = { presetName: 'Unconfigured Preset', requirementName: 'TOKEN' };
+      expect(snapshot).toMatchObject({
+        state: 'failed',
+        result: {
+          type: 'error', code: 'spawn_failed',
+          providerError: {
+            code: 'provider_secret_missing', sourceProfileId: unconfigured.id, savedSecretReason: 'reference_missing',
+            missingPresetSecret,
+          },
+        },
+      });
+      if (!snapshot) throw new Error('Expected the retained start operation');
+      expect(readWorkflowSessionStartupError(snapshot)).toMatchObject({
+        code: 'provider_secret_missing', details: { code: 'provider_secret_missing', missingPresetSecret },
+      });
+      expect(births).toBe(1);
+      expect(materialAccounts).not.toContain('df38-owner');
     } finally {
       storage.runnerSpawn = null;
       storage.runnerBootstrapPath = '';

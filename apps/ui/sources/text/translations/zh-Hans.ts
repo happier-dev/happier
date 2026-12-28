@@ -9186,6 +9186,7 @@ export const zhHans: TranslationStructure = {
     startSecretLinkedToVault: ({ name }: { name: string }) => `${name} 链接到保管库，无法在这台电脑上读取。请将值本身保存到“机密”，或在你自己的另一台电脑上启动。`,
     startSecretNotShareable: ({ name }: { name: string }) => `${name} 的已保存机密无法发送到这台电脑。请在“机密”中将你自己的机密保存为共享机密，然后选择它。`,
     startSecretUnavailable: ({ name }: { name: string }) => `${name} 的已保存机密不可用。请选择其他机密并重新启动。`,
+    startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `请在预设“${presetName}”中为 ${requirementName} 选择一个已保存的机密，然后重新启动。`,
     startPresetAccountsConflict: '此预设为同一个代理指定了多个账号，而它一次只能使用一个。请在预设中只保留一个。',
     startRoleUnavailable: '此角色已不可用。请在“启动身份”中选择其他角色。',
     startingSession: "正在启动会话...",

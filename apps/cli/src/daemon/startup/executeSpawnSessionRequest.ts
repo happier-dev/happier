@@ -1008,7 +1008,7 @@ export async function executeSpawnSessionRequest(
                     if (!(error instanceof LaunchSecretReferenceOverlayError)) throw error;
                     return await refuseSpawn(buildProviderSpawnErrorResult(createLaunchSecretReferenceOverlayProviderErrorV1(
                         error,
-                        { sourceProfileId: valuesPresetId },
+                        { sourceProfileId: valuesPresetId, presetName: profileResolution.admittedEnvironment?.presetName },
                     )));
                 }
             } else if (options.secretReferenceOverlay) {

@@ -3,6 +3,7 @@ import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/me
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
@@ -30,6 +31,10 @@ import { t } from '@/text';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
+
+export function presentMissingPresetSecret(details: NonNullable<ProviderErrorV1['missingPresetSecret']>): string {
+    return t('newSession.startPresetSecretMissing', details);
+}
 
 /** Read the creation owner's refusal directly or inside its Action settlement. */
 export function readSessionSpawnNewFailure(result: unknown): Extract<SessionSpawnNewResultV1, { type: 'error' }> | null {
@@ -418,6 +423,8 @@ function resolveSessionSpawnNewResultFailureBody(
             ? 'errors.agentIsolationMemberSetupAskManager' : 'errors.agentIsolationMemberSetupOpenSecurity');
     }
     if (result.type === 'error' && result.code === 'spawn_failed' && result.providerError) {
+        const missingPresetSecret = result.providerError.missingPresetSecret;
+        if (missingPresetSecret) return presentMissingPresetSecret(missingPresetSecret);
         const unreadableKey = describeOwnUnreadableKey(result.providerError);
         if (unreadableKey) return unreadableKey;
         const presentation = presentProviderError(result.providerError);

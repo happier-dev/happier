@@ -34,12 +34,20 @@ export function createLaunchSecretReferenceOverlayProviderErrorV1(
     connectionId?: string;
     machineId?: string;
     sourceProfileId?: string;
+    presetName?: string;
     failureCause?: ActionFailureCauseV1;
   }> = {},
 ): ProviderErrorV1 {
   const reason = typeof refusal === 'string' ? refusal : refusal.reason;
   const failureCause = typeof refusal === 'string' ? undefined : refusal.failureCause;
-  const details = failureCause ? { ...context, failureCause } : context;
+  const { presetName, ...providerContext } = context;
+  const details = {
+    ...providerContext,
+    ...(failureCause ? { failureCause } : {}),
+    ...(reason === 'reference_missing' && refusal instanceof LaunchSecretReferenceOverlayError
+      && presetName !== undefined && providerContext.sourceProfileId !== undefined
+      ? { missingPresetSecret: { presetName, requirementName: refusal.requirementName } } : {}),
+  };
   return reason === 'undeclared_requirement' ? createProviderErrorV1('provider_settings_invalid', details)
     : createSavedSecretProviderErrorV1(reason, details);
 }

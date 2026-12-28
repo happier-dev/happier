@@ -8,12 +8,34 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 
 installReactNativeWebMock();
 const { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } = await import('@/text');
-const { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } = await import('./sessionSpawnFailurePresentation');
+const { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewOperationFailureMessage, resolveSessionSpawnNewResultFailureMessage } = await import('./sessionSpawnFailurePresentation');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { applyProviderCatalogSnapshot, resetProviderCatalogSnapshotsForTests } = await import('@/sync/store/settings/providerCatalogSnapshot');
 const { createPresentedFirstTurnSettlement } = await import('@/components/sessions/new/modules/presentedFirstTurnSettlement');
 
 describe('Provider causes in Session-start failures', () => {
+    it('names the missing Saved Secret and its Preset when rereading a failed start', async () => {
+        const presetName = 'Unconfigured Preset';
+        const requirementName = 'TOKEN';
+        const operation = { result: JSON.parse(JSON.stringify({
+            type: 'error', code: 'spawn_failed', retryable: false,
+            providerError: {
+                v: 1, code: 'provider_secret_missing', retryable: false, action: 'add_secret',
+                sourceProfileId: 'unconfigured-preset', savedSecretReason: 'reference_missing',
+                missingPresetSecret: { presetName, requirementName },
+            },
+        })) };
+        try {
+            for (const language of SUPPORTED_LANGUAGE_CODES) {
+                await preloadTranslations(language);
+                setPreferredLanguageFromSettings(language);
+                const message = resolveSessionSpawnNewOperationFailureMessage(operation);
+                expect(message, language).toContain(requirementName);
+                expect(message, language).toContain(presetName);
+                if (language === 'en') expect(message).toContain('start again');
+            }
+        } finally { setPreferredLanguageFromSettings('en'); }
+    });
     it('keeps codes in string messages and only in Details for alert messages', async () => {
         await preloadTranslations('en');
         setPreferredLanguageFromSettings('en');

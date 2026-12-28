@@ -75,6 +75,7 @@ function failedOperationObservation(operation: ActionOperationSnapshotV1, sessio
     ...(startup?.failureCause ?? operation.error?.failureCause
       ? { failureCause: startup?.failureCause ?? operation.error?.failureCause } : {}),
     ...(startup?.runtimeIssueV1 ? { runtimeIssueV1: startup.runtimeIssueV1 } : {}),
+    ...(startup?.details ? { reasonDetails: startup.details } : {}),
     ...(message ? { message } : {}) };
 }
 

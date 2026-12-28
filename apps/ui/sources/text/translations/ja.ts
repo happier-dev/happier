@@ -9795,6 +9795,7 @@ localTailscale: {
     startSecretLinkedToVault: ({ name }: { name: string }) => `${name} は保管庫にリンクされており、このコンピューターでは読み取れません。値そのものを「シークレット」に保存するか、自分の別のコンピューターで開始してください。`,
     startSecretNotShareable: ({ name }: { name: string }) => `${name} の保存済みシークレットはこのコンピューターに送信できません。「シークレット」で自分のシークレットを共有として保存し、選択してください。`,
     startSecretUnavailable: ({ name }: { name: string }) => `${name} の保存済みシークレットは利用できません。別のものを選んで、もう一度開始してください。`,
+    startPresetSecretMissing: ({ presetName, requirementName }: { presetName: string; requirementName: string }) => `プリセット「${presetName}」で ${requirementName} の保存済みシークレットを選び、もう一度開始してください。`,
     startPresetAccountsConflict: 'このプリセットでは、一度に1つしか使えないエージェントに複数のアカウントが指定されています。プリセットで1つだけ残してください。',
     startRoleUnavailable: 'このロールは利用できなくなりました。別のロールを選んでください。',
     startingSession: "セッションを開始中...",
