@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -101,6 +101,10 @@ test('Runner admission derives exact closed-ZIP bounds while generic extraction 
       }),
       error => error === cancellation.signal.reason,
     );
+    if (process.platform === 'linux') {
+      const open = await Promise.all((await readdir('/proc/self/fd')).map((fd) => readlink(`/proc/self/fd/${fd}`).catch(() => '')));
+      assert.ok(!open.includes(artifact.path), 'a cancelled admission closes the archive');
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
