@@ -220,8 +220,8 @@ describe('workflow prompt reference scope', () => {
 
 
 describe('Workflow observation reference scope', () => {
-    it('offers text values and explicit paths without numeric, boolean, list or whole JSON selections', () => {
-        const draft = { ...createWorkflowEditorDraft({ draftId: 'text-observation', blocks: [
+    it('offers text, numbers and explicit paths without boolean, list or whole JSON selections', () => {
+        const draft = { ...createWorkflowEditorDraft({ draftId: 'typed-observation', blocks: [
             { kind: 'code', id: 'check', input: [], code: 'return {};', output: buildWorkflowResultFieldsContract([
                 { name: 'revision', type: 'text', required: true },
                 { name: 'state', type: 'choice', choices: ['open', 'closed'], required: true },
@@ -233,7 +233,7 @@ describe('Workflow observation reference scope', () => {
             step('text-result'),
         ] }), inputs: [
             { name: 'revision', valueType: 'string' as const, required: true },
-            { name: 'attempt', valueType: 'number' as const, enum: [1, 2], required: true },
+            { name: 'attempt', valueType: 'number' as const, required: true },
             { name: 'enabled', valueType: 'boolean' as const, required: true },
             { name: 'payload', valueType: 'json' as const, required: true },
         ] };
@@ -246,9 +246,12 @@ describe('Workflow observation reference scope', () => {
         const direct = options.filter(option => option.opensPath !== true).map(option => option.reference);
         expect(direct).toEqual([
             { kind: 'input', name: 'revision' },
+            { kind: 'input', name: 'attempt' },
             { kind: 'trigger_event', event, path: ['revision'] },
+            { kind: 'trigger_event', event, path: ['attempt'] },
             { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['revision'] },
             { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['state'] },
+            { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['count'] },
             { kind: 'result', producer: { blockId: 'text-result', scope: { kind: 'current' } }, path: [] },
         ]);
         expect(options.filter(option => option.opensPath === true).map(option => option.reference)).toEqual([

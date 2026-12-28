@@ -1,6 +1,6 @@
 import { watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { readdir, realpath, stat } from 'node:fs/promises';
-import { join, posix, win32 } from 'node:path';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
+import { basename, join, posix, win32 } from 'node:path';
 import {
     arePluginMachineMaterializationRefsEqual,
     computeCanonicalDomainSeparatedDigest,
@@ -193,6 +193,11 @@ function checkpointKey(stateKey: string): string {
 
 const SCAN_STAT_CONCURRENCY = 16;
 
+async function readFolderFileInfo(directoryPath: string, name: string): Promise<BigIntStats | null> {
+    const info = await lstat(join(directoryPath, name), { bigint: true });
+    return info.isFile() ? info : null;
+}
+
 function snapshotFile(info: BigIntStats): FileSnapshot {
     return {
         sizeBytes: Number(info.size),
@@ -208,6 +213,7 @@ function isNewFolderFile(previous: FileSnapshot | undefined, current: FileSnapsh
 
 async function scanDirectorySnapshot(directoryPath: string): Promise<Record<string, FileSnapshot>> {
     const entries = await readdir(directoryPath, { withFileTypes: true });
+    // Avoid metadata reads for known non-files. The entry may have changed since readdir.
     const fileEntries = entries.filter((entry) => entry.isFile());
     const snapshot: Record<string, FileSnapshot> = {};
     if (fileEntries.length === 0) return snapshot;
@@ -220,8 +226,8 @@ async function scanDirectorySnapshot(directoryPath: string): Promise<Record<stri
             nextIndex = index + 1;
             const entry = fileEntries[index]!;
             try {
-                const info = await stat(join(directoryPath, entry.name), { bigint: true });
-                if (info.isFile()) {
+                const info = await readFolderFileInfo(directoryPath, entry.name);
+                if (info) {
                     snapshot[entry.name] = snapshotFile(info);
                 }
             } catch {
@@ -290,13 +296,12 @@ export function createFolderArrivalEventSourceAdapter(
         if (existingTimer) clearTimeout(existingTimer);
         state.settledQueue.delete(filename);
 
-        const fullPath = join(state.directoryPath, filename);
         const timer = setTimeout(() => {
             void (async () => {
                 const isCurrent = () => liveWatchers.get(state.basis) === state && state.settleTimers.get(filename) === timer;
                 try {
                     if (!isCurrent()) return;
-                    const settled = await stat(fullPath, { bigint: true }).then(
+                    const settled = await readFolderFileInfo(state.directoryPath, filename).then(
                         info => ({ kind: 'entry' as const, info }),
                         (error: unknown) => error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
                             ? { kind: 'entry' as const, info: null } : { kind: 'gap' as const },
@@ -308,7 +313,7 @@ export function createFolderArrivalEventSourceAdapter(
                         state.observationGap = true;
                     } else {
                         const info = settled.info;
-                        state.settledQueue.set(filename, info?.isFile() ? {
+                        state.settledQueue.set(filename, info ? {
                             file: snapshotFile(info),
                             changeTimeNs: String(info.ctimeNs),
                             arrivedAt: now(),
@@ -336,7 +341,7 @@ export function createFolderArrivalEventSourceAdapter(
                     }
                     return;
                 }
-                if (typeof rawFilename !== 'string' || !rawFilename || rawFilename.includes('/') || rawFilename.includes('\\')) return;
+                if (typeof rawFilename !== 'string' || !rawFilename || basename(rawFilename) !== rawFilename) return;
                 scheduleSettleCheck(sourceInstanceId, state, rawFilename);
             });
             watcher.on('error', () => {

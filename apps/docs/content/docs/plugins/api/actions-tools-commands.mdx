@@ -136,6 +136,10 @@ field, the definition's reference is:
 }
 ```
 
+If the Code step can omit the field, add `"optional": true` to the reference.
+An omitted optional result or Workflow input lets later steps run without
+replacing the last saved reading.
+
 Validate with `workflow.validate` and save with `workflow.definition.create` or
 `workflow.definition.update`. Configure a trigger separately with
 `workflow.trigger.add`, using the Event declaration and source selected for

@@ -90,7 +90,7 @@ import {
     type WorkflowEditorViewState,
 } from '@/sync/domains/workflows/workflowEditorDraft';
 import type { WorkflowStarterSessionTarget } from '@happier-dev/protocol/workflows/builtins/examples';
-import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, restoreWorkflowBlock, setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, findWorkflowBlock, restoreWorkflowBlock, setWorkflowDefaultField, setWorkflowStepExecutionField, walkWorkflowBlocks, type WorkflowBlockRemoval } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowDraftEditInputV1Schema, WorkflowMountedDraftV1Schema, type WorkflowDraftEditInputV1, type WorkflowDraftMutationResultV1 } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import type { WorkflowMountedDraftActions } from '@/sync/ops/actions/workflowAuthoringAction';
 import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
@@ -171,6 +171,7 @@ import { isSideChatOpenPresented } from '@/components/sessions/sideChat/sideChat
 import { useDetailsPaneAvailable } from '@/components/appShell/panes/details/detailsPaneAvailability';
 import { useWorkflowAgentRevision } from '../authoring/useWorkflowAgentRevision';
 import type { WorkflowTestStepRequest, WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { buildWorkflowAgentAuthoringSeed } from '@/sync/domains/workflows/workflowAgentAuthoringSeed';
 import { glassSurfaceBackgroundColor } from '@/components/ui/glass/glassSurfacePaint';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
@@ -581,6 +582,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const stageDraftDuringRender = (next: WorkflowEditorDraft | null) => writeDraft(next, draftStore.stage);
     React.useLayoutEffect(() => { draftStore.publish(); });
     const draftId = useWorkflowEditorSelector(draftStore, (value) => value?.draftId ?? null);
+    const debugBlockId = debugRun === null ? null : workflowEditorBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
+    const debugBlockRemoved = useWorkflowEditorSelector(draftStore, draft =>
+        debugBlockId !== null && draft !== null && findWorkflowBlock(draft, debugBlockId) === null);
     /** The body reads a present draft; between this screen's write and its re-render it keeps the last one. */
     const bodyDraftStore = React.useMemo((): WorkflowEditorDraftStore => {
         let shown: WorkflowEditorDraft | null = null;
@@ -1219,8 +1223,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const reviewIsTestStep = reviewSource === undefined
         ? testStep !== null
         : reviewSource.kind === 'inline' && reviewSource.testStep !== undefined;
-    const testStepProject = debugRunSeed !== null && testStep?.seed?.seededFromRunId === debugRunSeed.sourceRunId
-        ? debugRunSeed.project : undefined;
+    const testStepProject = testStep?.sourceProject;
     const startRun = React.useCallback(async (
         inputs: Readonly<Record<string, JsonValue>> | undefined,
         roleOverrides?: WorkflowRunComposerModalProps['roleOverrides'],
@@ -1372,6 +1375,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     fromOccurrencePath: admittedTestStep.fromOccurrencePath,
                     ...(admittedTestStep.seed === undefined ? {} : { seed: admittedTestStep.seed }),
                     ...(testStep?.sourceInputs === undefined ? {} : { sourceInputs: testStep.sourceInputs }),
+                    ...(testStepProject === undefined ? {} : { sourceProject: testStepProject }),
                 },
             });
             return;
@@ -1417,12 +1421,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             setInputSheetOpen(true);
             return;
         }
-        const debugInputs = debugRunSeed !== null && request.seed?.seededFromRunId === debugRunSeed.sourceRunId
-            && request.seed.sourceAttemptId === debugRun?.sourceAttemptId ? debugRunSeed.inputs : undefined;
+        const debugSource = debugRunSeed !== null && request.seed?.seededFromRunId === debugRunSeed.sourceRunId
+            ? debugRunSeed : undefined;
+        const debugInputs = request.seed?.sourceAttemptId === debugRun?.sourceAttemptId ? debugSource?.inputs : undefined;
+        const sourceProject = request.sourceProject ?? debugSource?.project;
         const sourceInputs = request.sourceInputs ?? debugInputs;
         setTestDraft(false);
         setTestStep({
             ...request,
+            ...(sourceProject === undefined ? {} : { sourceProject }),
             values: sourceInputs === undefined ? reviewInputSeed.values : takeWorkflowReviewDirectory(draft, sourceInputs).values,
             rawTextValues: {},
         });
@@ -3368,13 +3375,16 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         <View testID="workflow-editor-debug-run-notice">
                             <ItemGroup title={t('workflows.run.debugRun.title')}>
                                 <Item
-                                    title={debugChildSource === undefined
-                                        ? t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })
-                                        : t('workflows.run.failedStepOnlySentence', { step: debugRunSeed.stepLabel })}
-                                    subtitle={debugRunSeed.testStep !== undefined ? undefined : t('workflows.run.debugRun.reuseNote')}
+                                    title={debugBlockRemoved
+                                        ? t('workflows.editor.removedBlock', { block: debugRunSeed.stepLabel })
+                                        : debugChildSource === undefined
+                                            ? t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })
+                                            : t('workflows.run.failedStepOnlySentence', { step: debugRunSeed.stepLabel })}
+                                    subtitle={debugBlockRemoved || debugRunSeed.testStep !== undefined ? undefined : t('workflows.run.debugRun.reuseNote')}
                                     subtitleLines={0}
                                     showChevron={false}
-                                    rightElement={saved === null || debugRunSeed.testStep !== undefined ? undefined : (
+                                    rightElement={saved === null || debugRunSeed.testStep !== undefined
+                                        || (debugBlockRemoved && rerunFromHere.retainedRequest === null) ? undefined : (
                                         <RoundButton testID="workflow-editor-debug-rerun" size="small"
                                             title={t('workflows.run.debugRun.rerunFromHere')}
                                             loading={rerunPending} disabled={rerunPending}
@@ -3402,8 +3412,12 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         </View>
                     ),
                     onBackToRun: () => {
-                        if (!debugRunSeedState.lifetime?.isCurrent()) return;
-                        router.push(createWorkflowRunRoute(debugRunSeed.sourceRunId, debugRunSeedState.lifetime.scope.serverId) as never);
+                        const lifetime = debugRunSeedState.lifetime;
+                        if (!lifetime?.isCurrent()) return;
+                        const route = debugBlockRemoved && debugRun !== null
+                            ? createWorkflowInvocationRoute(debugRun.runId, debugRun.sourceAttemptId, lifetime.scope.serverId)
+                            : createWorkflowRunRoute(debugRunSeed.sourceRunId, lifetime.scope.serverId);
+                        router.push(route as never);
                     },
                 })}
                 {...(reviewedRunSeed === null ? {} : {

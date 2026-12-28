@@ -19,6 +19,7 @@ import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/w
 import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
@@ -88,6 +89,7 @@ export type WorkflowTestStepSource = Readonly<{
   fromOccurrencePath: WorkflowInvocationPathV1;
   seed?: Readonly<{ seededFromRunId: string; sourceAttemptId: string }>;
   sourceInputs?: WorkflowRunGetResultV1['acceptedContext']['inputs'];
+  sourceProject?: WorkflowProjectTargetV1;
 }>;
 
 /** Device pins are read again for each Test step request. */
@@ -243,19 +245,8 @@ export function WorkflowStepIoOverlay(
     props.onTestStep !== undefined && canTestWorkflowStepOccurrence(draft, occurrence),
   );
   const invocationId = cut ? cut.sourceAttemptId : found?.fact.id;
-  // A partial Test is a result to inspect. The original admitted cut remains the replay source.
-  const seedSource = previousSource
-    ? sameStrictJsonValue(previousSource.fromOccurrencePath, occurrence) ? previousSource : undefined
-    : invocationId && props.runId && props.canSeedRun
-      ? {
-          seed: { seededFromRunId: props.runId, sourceAttemptId: invocationId },
-          sourceInputs: props.runDetail?.run.id === props.runId ? props.runDetail.acceptedContext.inputs : undefined,
-        }
-      : undefined;
-  const seed = seedSource?.seed;
-  const sourceInputs = seedSource?.sourceInputs;
   const sourceUnresolved = props.runId !== null && previousSource == null && !cut
-    && (props.runDetail?.run.id !== props.runId || (!invocationId && props.runHistory.pending));
+    && (selectedDetail === null || (!invocationId && props.runHistory.pending));
   const testStepBusy = props.testStepPending === true || (sourceUnresolved && props.runHistory.failure === null);
   const livePins = useWorkflowPinnedOutputs(
     props.pinScope?.scope ?? null,
@@ -444,7 +435,19 @@ export function WorkflowStepIoOverlay(
           label={t('workflows.run.stepIo.testStep')}
           busy={testStepBusy}
           disabled={testStepBusy || sourceUnresolved}
-          onPress={() =>
+          onPress={() => {
+            // A partial Test is a result to inspect. The original admitted cut remains the replay source.
+            const retainedSource = previousSource && sameStrictJsonValue(previousSource.fromOccurrencePath, occurrence)
+              ? previousSource : undefined;
+            const selectedRunId = props.runId;
+            const selectedSeed = !previousSource && invocationId && selectedRunId && props.canSeedRun
+              ? { seededFromRunId: selectedRunId, sourceAttemptId: invocationId } : undefined;
+            const acceptedContext = selectedSeed ? selectedDetail?.acceptedContext : undefined;
+            const seed = retainedSource?.seed ?? selectedSeed;
+            const sourceInputs = retainedSource?.sourceInputs ?? acceptedContext?.inputs;
+            const acceptedProject = acceptedContext?.workspaceTarget?.project;
+            const sourceProject = retainedSource?.sourceProject
+              ?? (acceptedProject === undefined ? undefined : projectAcceptedWorkflowRunTarget(acceptedProject));
             props.onTestStep?.({
               fromOccurrencePath: occurrence,
               mockOutputs: filterWorkflowTestStepMockOutputs({
@@ -454,8 +457,9 @@ export function WorkflowStepIoOverlay(
               }),
               ...(seed === undefined ? {} : { seed }),
               ...(sourceInputs === undefined ? {} : { sourceInputs }),
-            })
-          }
+              ...(sourceProject === undefined ? {} : { sourceProject }),
+            });
+          }}
           testID={`${id}-test-step`}
         />
       ) : null}

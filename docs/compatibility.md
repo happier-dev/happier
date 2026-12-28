@@ -2503,9 +2503,12 @@ observations can still compare with each other. The checkpoint retains the
 original JSON type, and object key order does not affect the comparison.
 Existing text observations remain readable and keep their reservation keys.
 
-For machine claims and observation reservations, Home takes the reading of the
-trigger's most recently created successful Run, even when an older Run finishes
-later.
+For observation reservations, Home uses the trigger's most recently created
+successful Run with a reading, even when an older Run finishes later. If an
+optional Workflow input or an explicitly optional result field is absent, the
+daemon continues the Run without reserving or recording a reading. Saved
+definitions using an optional result for the observation need a matching 0.3
+validator and daemon. The reference and checkpoint formats are unchanged.
 
 Load matching 0.3 Protocol, daemon and SDK readers before using the revised
 checkpoint contract. Earlier development readers expected a text observation

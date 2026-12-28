@@ -459,7 +459,7 @@ function validateValueReference(
   options?: Readonly<{ allowUnrunProducer?: boolean; allowOptionalResult?: boolean; allowSessionContext?: boolean; conditionOperand?: boolean; allowStructuredTriggerEvent?: boolean; allowMetricSeriesRange?: boolean; conversationProducer?: boolean }>,
 ): void {
   if (reference.kind === 'result' && reference.optional === true && !options?.allowOptionalResult) {
-    state.issues.push(issue('invalid_reference_scope', path, 'Optional results require an Agent input or an entire Action field.', blockId));
+    state.issues.push(issue('invalid_reference_scope', path, 'Optional results require an Agent input, an entire Action field, or an observation fingerprint.', blockId));
     return;
   }
   switch (reference.kind) {
@@ -1454,6 +1454,7 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?:
     state.positions.push(definition.blocks.length);
     validateValueReference(state, definition.observationFingerprint, '/observationFingerprint', undefined, {
       allowStructuredTriggerEvent: true,
+      allowOptionalResult: true,
     });
     state.levels.pop();
     state.positions.pop();

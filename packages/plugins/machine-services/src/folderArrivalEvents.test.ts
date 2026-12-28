@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { watch, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, readdir, rename, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rename, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -379,6 +379,54 @@ describe('settled machine-local folder file-arrival observer', () => {
             expect(reconnectResult.nextEligibleAt).toBeNull();
         } finally {
             sub2.dispose();
+        }
+    });
+
+    it.each([
+        { entry: 'a regular file', filename: process.platform === 'win32' ? 'report.txt' : 'receipts\\report.txt', eligible: true },
+        ...(process.platform === 'win32' ? [] : [{ entry: 'a file symlink', filename: 'report-link.txt', eligible: false }]),
+    ])('applies the same file eligibility to $entry live and after an interruption', async ({ filename, eligible }) => {
+        const dir = await makeTempWatchDir();
+        const target = join(await makeTempWatchDir(), 'target.txt');
+        await writeFile(target, 'outside the watched folder');
+        const placeEntry = (name: string) => eligible
+            ? writeFile(join(dir, name), 'arrived')
+            : symlink(target, join(dir, name));
+
+        const { context } = createMemoryStorageContext();
+        const definition = makeDefinition(dir, 50);
+        const live = createFolderArrivalEventSourceAdapter();
+        const args = { context, definition, definitions: [definition], source: live.decode(definition)!, isCurrent: async () => true };
+        const wake = vi.fn(async () => {});
+        const subscription = live.subscribeWake!(wake);
+        try {
+            const baseline = await live.observe(args);
+            await live.save({ ...args, checkpoint: baseline.checkpoint! });
+
+            await placeEntry(filename);
+            await vi.waitFor(() => expect(wake).toHaveBeenCalled());
+            const settled = await live.observe(args);
+            expect.soft(settled.observations.map(observation => observation.payload)).toEqual(
+                eligible ? [expect.objectContaining({ relativePath: filename })] : [],
+            );
+            if (settled.checkpoint) await live.save({ ...args, checkpoint: settled.checkpoint });
+        } finally {
+            subscription.dispose();
+        }
+
+        const offlineName = `offline-${filename}`;
+        await placeEntry(offlineName);
+        const restarted = createFolderArrivalEventSourceAdapter();
+        const restartedSubscription = restarted.subscribeWake!(async () => {});
+        try {
+            const recovered = await restarted.observe(args);
+            expect(recovered.observations).toEqual([]);
+            expect(recovered.status?.code).toBe(eligible ? 'observation_gap' : undefined);
+            expect(Object.keys(recovered.checkpoint!.value.files).sort()).toEqual(
+                eligible ? [filename, offlineName].sort() : [],
+            );
+        } finally {
+            restartedSubscription.dispose();
         }
     });
 

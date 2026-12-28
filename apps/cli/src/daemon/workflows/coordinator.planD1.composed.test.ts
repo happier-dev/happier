@@ -1075,6 +1075,72 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
     expect(failedSettled).toEqual([{ blockId: 'boom', lifecycle: 'failed' }]);
   });
 
+  it.each(['optional input', 'optional Code output', 'required Code output'] as const)(
+    'handles an omitted %s on a saved Workflow schedule', async (reference) => {
+      const triggerId = AutomationTriggerIdSchema.parse('7dc5735c-2924-4a63-ae9a-bd025ab40fdd');
+      const workflowRevision = { headerVersion: 1, bodyVersion: 1 };
+      const automationId = 'head-check-schedule';
+      const workspace = { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() };
+      const definition: WorkflowDefinitionV1 = {
+        version: 1,
+        inputs: [{ name: 'head', valueType: 'string', required: false },
+          { name: 'scheduledFor', valueType: 'number', required: true }],
+        observationFingerprint: reference === 'optional input'
+          ? { kind: 'input', name: 'head' }
+          : { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } },
+              path: ['head'], ...(reference === 'optional Code output' ? { optional: true } : {}) },
+        blocks: [
+          { kind: 'code', id: 'check', input: [{ kind: 'input', name: 'scheduledFor' }],
+            code: 'return input === 2000 ? {} : { head: "a" };' },
+          { kind: 'code', id: 'body', input: [], code: 'return { ran: true };' },
+        ],
+      };
+      let lastReading: JsonValue | undefined;
+      const runOccurrence = async (scheduledFor: number) => {
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } });
+        const cause = { kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0, occurrenceKey,
+          occurredAt: scheduledFor, evidence: { scheduledFor } } as const;
+        const evidence = resolveAutomationWorkflowOccurrenceSeed({ automationId, cause, openedEvidence: null });
+        const inputs = bindAutomationWorkflowInputs({ definition, evidence,
+          ...(scheduledFor === 2000 ? {} : { constants: { head: 'a' } }) });
+        const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
+          context: { source: { kind: 'automation', automationId, definitionId: 'head-check',
+            revision: workflowRevision, savedBy: null }, inputs, machineId: workspace.machineId,
+            executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+            authorization: { principal: { kind: 'host' } } },
+          effects: { resolveTargetAvailability: async () => true },
+          admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+        });
+        if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+        const store = createInMemoryWorkflowCoordinatorStore();
+        const coordinator = createTestWorkflowCoordinator({
+          store,
+          resolveWorkspace: async () => ({ ok: true, workspace }),
+          executeStep: async () => { throw new Error('Expected only Code steps'); },
+        });
+        const result = await coordinator.run({ ...accepted.snapshot, runId: occurrenceKey,
+          automationCause: cause, workflowRevision, reserveObservation: async reading => reading !== lastReading });
+        if (result.state === 'succeeded' && result.observationFingerprint !== undefined) {
+          lastReading = result.observationFingerprint;
+        }
+        return { result, body: store.list().find(row => row.blockId === 'body') };
+      };
+
+      expect(await runOccurrence(1000)).toMatchObject({
+        result: { state: 'succeeded', observationFingerprint: 'a' }, body: { lifecycle: 'completed', result: { ran: true } },
+      });
+      const omitted = await runOccurrence(2000);
+      if (reference === 'required Code output') {
+        expect(omitted.result).toMatchObject({ state: 'failed', reason: 'invalid_reference_scope' });
+        expect(omitted.body).toBeUndefined();
+      } else {
+        expect(omitted).toMatchObject({ result: { state: 'succeeded' }, body: { lifecycle: 'completed', result: { ran: true } } });
+        expect(omitted.result).not.toHaveProperty('observationFingerprint');
+      }
+      expect(await runOccurrence(3000)).toMatchObject({ result: { state: 'skipped', skippedReason: 'unchanged' } });
+    },
+  );
+
   it('D1-R1: consumes observationFingerprint via persistent checkpoint handoff (skip unchanged, bypass, revision change, uncommitted on failure)', async () => {
     const definition = {
       version: 1 as const,

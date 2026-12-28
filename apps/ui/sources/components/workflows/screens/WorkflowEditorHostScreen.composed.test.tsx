@@ -8311,13 +8311,31 @@ it('takes an authored Group and Always step through Run admission into Debug', a
 
 describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
     const fromOccurrencePath = { blockId: 'analyze', scope: [] };
-    const storeDebugSeed = async () => {
+    const storeDebugSeed = async (occurrence = fromOccurrencePath) => {
         const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
         return storeWorkflowDebugRunSeed({ sourceRunId: 'source-run', definitionId: SAVED_TRIGGER_WORKFLOW_ID,
-            fromOccurrencePath, sourceAttemptId: 'source-attempt', stepLabel: 'Analyze',
+            fromOccurrencePath: occurrence, sourceAttemptId: 'source-attempt', stepLabel: 'Analyze',
             inputs: { topic: 'Release notes' }, project: { machineId: 'machine-1', directory: '/repo' },
             executionTarget: { kind: 'session' } as never });
     };
+
+    it('opens the read-only attempt from Debug when its step has been removed', async () => {
+        await prepareRunAdmissionFixture();
+        const debugRunSeedId = await storeDebugSeed({ blockId: 'removed-review', scope: [] });
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId }} />);
+        try {
+            await vi.waitFor(() => expect(readBodyProps()?.saveStatus.kind).toBe('saved'));
+            expect(screen.findByTestId('workflow-editor-debug-rerun')).toBeNull();
+            expect(screen.getTextContent()).toContain('workflows.editor.removedBlock');
+            await screen.pressByTestIdAsync('workflow-editor-back-to-run');
+            const { createWorkflowInvocationRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
+            const serverId = getStorage().getState().profileScope!.serverId;
+            expect(routerSpy.push).toHaveBeenLastCalledWith(createWorkflowInvocationRoute('source-run', 'source-attempt', serverId));
+        } finally {
+            await screen.unmount();
+        }
+    });
 
     it('links child Debug to the selected frozen attempt and the child Workflow despite a shared step ID', async () => {
         await prepareRunAdmissionFixture();

@@ -1341,11 +1341,21 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           ? definition.blocks.findIndex((b) => b.id === observationFingerprintRef.producer.blockId)
           : -1;
         const evaluateObservationFingerprint = async (): Promise<void> => {
-          if (observationFingerprintRef === undefined || resolvedObservationFingerprint !== undefined) return;
-          const fingerprint = await resolveWorkflowValueReference(
-            observationFingerprintRef,
-            createResolutionRuntime(inputs, root, deps.store, deps.sessionContext),
-          );
+          const reference = observationFingerprintRef;
+          if (reference === undefined || resolvedObservationFingerprint !== undefined) return;
+          let fingerprint: WorkflowJsonValue;
+          try {
+            fingerprint = await resolveWorkflowValueReference(
+              reference,
+              createResolutionRuntime(inputs, root, deps.store, deps.sessionContext),
+            );
+          } catch (error) {
+            if (!(error instanceof WorkflowInputResolutionError) || error.code !== 'missing_reference') throw error;
+            if (reference.kind === 'result' && reference.optional) return;
+            if (reference.kind === 'input' && !Object.hasOwn(inputs, reference.name)
+              && definition.inputs.some(input => input.name === reference.name && !input.required)) return;
+            throw error;
+          }
           // A check without a reading has nothing to compare: the Run goes on.
           if (fingerprint === null || fingerprint === '') return;
           resolvedObservationFingerprint = fingerprint;

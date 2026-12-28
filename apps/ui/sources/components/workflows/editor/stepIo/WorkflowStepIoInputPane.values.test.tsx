@@ -714,6 +714,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     });
 
     const runDetail = {
+      run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: scope.accountId }),
       definition,
       authoredDefinition: definition,
       acceptedContext: {

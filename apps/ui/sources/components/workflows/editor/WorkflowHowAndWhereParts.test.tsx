@@ -281,12 +281,12 @@ describe('Workflow observation fingerprint authoring', () => {
     await screen.unmount();
   });
 
-  it('chooses, replaces and clears a typed binding through the definition draft owner', async () => {
+  it('chooses, replaces and clears a text or number observation', async () => {
     const { createWorkflowEditorReadable } = await import('./workflowEditorDraftStore');
     const { WorkflowMoreSettings } = await import('./WorkflowMoreSettings');
     const store = createWorkflowEditorReadable<WorkflowEditorDraft>({ ...createWorkflowEditorDraft({ draftId: 'fingerprint', blocks: [] }), inputs: [
       { name: 'revision', valueType: 'string' as const, required: true },
-      { name: 'head', valueType: 'string' as const, required: true },
+      { name: 'count', valueType: 'number' as const, required: true },
     ] });
     const screen = await renderScreen(<WorkflowMoreSettings draftStore={store} onChange={next => store.set(next)}
       documentEditable authoringFacts={undefined} testIDPrefix="wf" />);
@@ -300,8 +300,8 @@ describe('Workflow observation fingerprint authoring', () => {
     };
     await choose('revision');
     expect(store.get().observationFingerprint).toEqual({ kind: 'input', name: 'revision' });
-    await choose('head');
-    expect(store.get().observationFingerprint).toEqual({ kind: 'input', name: 'head' });
+    await choose('count');
+    expect(store.get().observationFingerprint).toEqual({ kind: 'input', name: 'count' });
     await screen.pressByTestIdAsync('wf-more-settings-observation-clear');
     expect(Object.hasOwn(store.get(), 'observationFingerprint')).toBe(false);
     await screen.unmount();

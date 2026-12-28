@@ -421,9 +421,9 @@ export function listWorkflowConditionValueOptions(
   }
   // Non-result observations resolve before the body, so producer workspaces and invocation-local facts are unavailable.
   if (typeof consumerBlockId !== 'string') {
-    // The automatic-run owner compares text only. Structured values remain reachable through an explicit path.
+    // Structured values remain reachable through an explicit path.
     return [...inputs, ...events, ...results].flatMap((option): WorkflowConditionValueOption[] => {
-      if (option.opensPath === true || option.facts.type === 'text'
+      if (option.opensPath === true || option.facts.type === 'text' || option.facts.type === 'number'
         || (option.facts.type === 'choice' && (option.facts.choices?.length ?? 0) > 0)) return [option];
       if (option.facts.type !== 'unknown') return [];
       if (option.reference.kind === 'input') return [{ ...option, opensPath: true }];

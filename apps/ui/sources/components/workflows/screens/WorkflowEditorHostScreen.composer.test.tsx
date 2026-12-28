@@ -1950,6 +1950,11 @@ describe('editor workflow composer', () => {
         const branchForRun = (runId: string) => runId === latestRunId ? 'release'
             : runId === earlierRunId ? 'maintenance' : 'accepted-branch';
         const project = { machineId: 'machine-1', directory: '/source-run-project' };
+        const lastRunProject = { ...project, directory: '/release-checkout' };
+        const earlierRunProject = { ...project, directory: '/maintenance-checkout' };
+        const currentProject = { ...project, directory: '/current-checkout' };
+        const projectForRun = (runId: string) => runId === latestRunId ? (reopened ? earlierRunProject : lastRunProject)
+            : runId === earlierRunId ? earlierRunProject : project;
         const reviewBlock = { kind: 'wait', id: 'review', document: { text: 'Review input', references: [], attachments: [] } } satisfies WorkflowBlock;
         const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'branch', valueType: 'string', required: false, default: 'main' }], blocks: [
             { kind: 'wait', id: 'prepare', document: { text: 'Prepare input', references: [], attachments: [] } },
@@ -1983,7 +1988,7 @@ describe('editor workflow composer', () => {
             definition, authoredDefinition: definition, checkpoint: null,
             acceptedContext: { startedBy: 'user', source: { kind: 'inline' }, inputs: { branch: branchForRun(runId) }, machineId: project.machineId,
                 executionTarget: { kind: 'session' }, origin: { kind: 'direct' }, materializedLeaves: [], frozenChildren: {},
-                workspaceTarget: { project: { ...project, checkoutRootPath: project.directory } } },
+                workspaceTarget: { project: { ...projectForRun(runId), checkoutRootPath: projectForRun(runId).directory } } },
         });
         runStart.mockImplementation(async request => ({ admission: 'created', run: detailFor(request.runId).run }));
         const unexpectedOperations: string[] = [];
@@ -2052,11 +2057,11 @@ describe('editor workflow composer', () => {
                 await screen.pressByTestIdAsync('workflow-editor-run-now');
                 await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
             };
-            if (!useDebug) {
+            if (scenario !== 'debug replay') {
                 const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
-                await act(async () => screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.({
-                    machineId: machine.id, directory: project.directory,
-                }));
+                await act(async () => screen.root.findByType(WorkflowEditorBody).props.onChangeProjectTarget?.(currentProject));
+            }
+            if (!useDebug) {
                 if (scenario === 'Last run inputs') {
                     await openRunNow();
                     const input = screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
@@ -2110,12 +2115,13 @@ describe('editor workflow composer', () => {
             }
             if (!reopened) await act(async () => { pinWorkflowOutput(scope, definitionId, pin); });
             await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-step-io-test-step')).not.toBeNull());
-            async function testReview(count: number) {
+            async function testReview(count: number, expectedInput?: string) {
+                await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
                 await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
                 await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
-                if (!useDebug || scenario === 'Earlier run with Debug open') {
+                if (expectedInput !== undefined) {
                     const input = screen.root.findByType(WorkflowRunComposer).findByType(AgentInput);
-                    expect(input.props.value).toBe(scenario === 'Last run inputs' || reopened ? 'release' : 'maintenance');
+                    expect(input.props.value).toBe(expectedInput);
                     if (nested) await act(async () => invokeTestInstanceHandler(input, 'onChangeText', 'manual'));
                 }
                 await screen.pressByTestIdAsync('workflow-run-inputs-run');
@@ -2124,18 +2130,20 @@ describe('editor workflow composer', () => {
             }
             if (reopened) {
                 await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${latestRunId}`));
-                const repeated = await testReview(1);
+                const repeated = await testReview(1, 'release');
                 expect(repeated.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath,
                     seed: historicalSeed } });
                 expect(repeated.source).not.toHaveProperty('testStep.mockOutputs');
+                expect(runStart.mock.calls[0]?.[1]).toMatchObject(earlierRunProject);
                 return;
             }
-            const first = await testReview(1);
+            const recordedRunId = scenario === 'Last run inputs' ? latestRunId : earlierRunId;
+            const first = await testReview(1, scenario === 'debug replay' ? undefined : branchForRun(recordedRunId));
             if (scenario !== 'debug replay') {
-                const recordedRunId = scenario === 'Last run inputs' ? latestRunId : earlierRunId;
                 expect(first.inputs).toEqual({ branch: nested ? 'manual' : branchForRun(recordedRunId) });
                 expect(first.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath,
                     seed: { seededFromRunId: recordedRunId, sourceAttemptId: `test-review-${recordedRunId}` } } });
+                expect(runStart.mock.calls[0]?.[1]).toMatchObject(projectForRun(recordedRunId));
                 if (scenario === 'Earlier run with Debug open') {
                     const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
                     const overlay = () => screen.root.findByType(WorkflowStepIoOverlay);
@@ -2143,11 +2151,11 @@ describe('editor workflow composer', () => {
                     await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${first.runId}`));
 
                     await act(async () => { unpinWorkflowOutput(scope, definitionId, pin.occurrencePath); });
-                    await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowRunComposer)).toHaveLength(0));
-                    const repeated = await testReview(2);
+                    const repeated = await testReview(2, 'maintenance');
                     expect(repeated.source).toMatchObject({ kind: 'inline', testStep: { fromOccurrencePath: occurrencePath,
                         seed: { seededFromRunId: earlierRunId, sourceAttemptId: `test-review-${earlierRunId}` } } });
                     expect(repeated.source).not.toHaveProperty('testStep.mockOutputs');
+                    expect(runStart.mock.calls[1]?.[1]).toMatchObject(earlierRunProject);
                     await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${repeated.runId}`));
 
                     await act(async () => overlay().props.onSelectRun(earlierRunId));
@@ -2155,11 +2163,29 @@ describe('editor workflow composer', () => {
                     await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${earlierRunId}`));
                 }
                 if (scenario === 'Last run inputs') {
+                    const { WorkflowStepIoOverlay } = await import('../editor/stepIo/WorkflowStepIoOverlay');
+                    const overlay = () => screen.root.findByType(WorkflowStepIoOverlay);
+                    await vi.waitFor(() => expect(overlay().props.runDetail?.run.id).toBe(first.runId));
+                    const repeated = await testReview(2, 'release');
+                    expect(repeated.source).toMatchObject({ kind: 'inline', testStep: {
+                        seed: { seededFromRunId: latestRunId, sourceAttemptId: `test-review-${latestRunId}` },
+                    } });
+                    expect(runStart.mock.calls[1]?.[1]).toMatchObject(lastRunProject);
+
+                    await act(async () => overlay().props.onSelectRun(earlierRunId));
+                    await vi.waitFor(() => expect(overlay().props.runDetail?.run.id).toBe(earlierRunId));
+                    const earlier = await testReview(3, 'maintenance');
+                    expect(earlier.source).toMatchObject({ kind: 'inline', testStep: {
+                        seed: { seededFromRunId: earlierRunId, sourceAttemptId: `test-review-${earlierRunId}` },
+                    } });
+                    expect(runStart.mock.calls[2]?.[1]).toMatchObject(earlierRunProject);
+
                     await screen.pressByTestIdAsync('workflow-editor-step-io-close');
                     await openRunNow();
                     await screen.pressByTestIdAsync('workflow-run-inputs-run');
-                    await vi.waitFor(() => expect(startRequests()).toHaveLength(2));
-                    expect(startRequests()[1]?.inputs).toEqual({ branch: 'my-next-branch' });
+                    await vi.waitFor(() => expect(startRequests()).toHaveLength(4));
+                    expect(startRequests()[3]?.inputs).toEqual({ branch: 'my-next-branch' });
+                    expect(runStart.mock.calls[3]?.[1]).toMatchObject(currentProject);
                 }
                 return;
             }
@@ -2178,6 +2204,7 @@ describe('editor workflow composer', () => {
             expect(unexpectedOperations).toEqual([]);
             expect(second.source).toHaveProperty('testStep.seed', seed);
 
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(`Result for ${second.runId}`));
             await screen.pressByTestIdAsync('workflow-editor-step-io-test-step');
             await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
             await dismissReview();

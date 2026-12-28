@@ -294,7 +294,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
     });
 
     it.each([
-        'older first', 'newer first', 'same reading after success', 'success without a reading', 'changed reading',
+        'older first', 'newer first', 'same reading after success', 'success without a reading', 'changed reading', 'number changes',
     ] as const)(
         'keeps the newest successful observation across overlapping claims (%s)', async (order) => {
             const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
@@ -315,7 +315,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                 return { ...run, accountCurrentness };
             }
             const starts: string[] = [];
-            async function execute(run: Awaited<ReturnType<typeof claim>>, snapshot: string | undefined, agent?: () => Promise<void>) {
+            async function execute(run: Awaited<ReturnType<typeof claim>>, snapshot: string | number | undefined, agent?: () => Promise<void>) {
                 const cause = decodeAutomationRunCause(run);
                 const previous = run.lastSucceededRun;
                 const opened = previous && openWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
@@ -336,7 +336,9 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                     runId: run.id,
                     definition: snapshot === undefined
                         ? { ...observationDefinition, inputs: [], observationFingerprint: undefined }
-                        : observationDefinition,
+                        : typeof snapshot === 'number'
+                            ? { ...observationDefinition, inputs: [{ name: 'snapshot', valueType: 'number', required: true }] }
+                            : observationDefinition,
                     inputs: snapshot === undefined ? {} : { snapshot }, automationCause: cause,
                     executionTarget: { kind: 'session' },
                     authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
@@ -361,6 +363,23 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                     state: result.state, custodyState: 'settled',
                     ...(result.state === 'skipped' ? { errorCode: result.skippedReason } : {}) });
                 return result;
+            }
+
+            if (order === 'number changes') {
+                const outcomes = [
+                    [1, { state: 'succeeded', observationFingerprint: 1 }],
+                    [1, { state: 'skipped', skippedReason: 'unchanged' }],
+                    [3, { state: 'succeeded', observationFingerprint: 3 }],
+                    [2, { state: 'succeeded', observationFingerprint: 2 }],
+                ] as const;
+                const runIds: string[] = [];
+                for (const [tick, [reading, expected]] of outcomes.entries()) {
+                    const run = await claim(tick);
+                    runIds.push(run.id);
+                    expect(await execute(run, reading)).toMatchObject(expected);
+                }
+                expect(starts).toEqual([runIds[0], runIds[2], runIds[3]]);
+                return;
             }
 
             if (order === 'success without a reading' || order === 'changed reading') {
