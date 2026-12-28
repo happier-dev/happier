@@ -1,4 +1,4 @@
-import { readClaudeAssistantModelId } from '@happier-dev/protocol/agents/claude';
+import { formatClaudeShellOutputMarkdown, readClaudeAssistantModelId, readClaudeShellRow } from '@happier-dev/protocol/agents/claude';
 import { readReleasedOutputNonTranscriptRecordTypes } from '@happier-dev/agents/definitions/released-output-transcript-record-reader';
 import { createEmptyCanonicalTurnDiffSuppressionState, rememberSuppressedEmptyCanonicalTurnDiffCallId, shouldSuppressEmptyCanonicalTurnDiffToolResult } from '@happier-dev/protocol/sessions/messages/emptyCanonicalTurnDiffSuppression';
 import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
@@ -495,16 +495,34 @@ function normalizeRawMessageFromRaw(
 
     if (raw.role === 'user' && isSessionToolAnswerDeliveryMeta(raw.meta)) return null;
 
-
-
     if (raw.role === 'user') {
+        // 0.2 CLIs relay the rows Claude writes for a `!` shell command verbatim; current CLIs project
+        // them first. Text typed in an app can look the same, so only CLI rows are parsed. Remove this
+        // reader once 0.2 rows are no longer readable history.
+        const sentFrom = raw.meta?.sentFrom;
+        const shellRow = sentFrom === undefined || sentFrom === 'cli' ? readClaudeShellRow(raw.content.text) : null;
+        if (shellRow?.kind === 'output') {
+            const text = formatClaudeShellOutputMarkdown(`${shellRow.stdout}${shellRow.stderr}`);
+            if (text === null) return null;
+            return {
+                id,
+                ...(seq !== undefined ? { seq } : {}),
+                localId,
+                createdAt,
+                role: 'agent',
+                content: [{ type: 'text', text, uuid: id, parentUUID: null }],
+                ...(sidechainId ? { sidechainId } : {}),
+                isSidechain: Boolean(sidechainId),
+                meta: raw.meta,
+            };
+        }
         return {
             id,
             ...(seq !== undefined ? { seq } : {}),
             localId,
             createdAt,
             role: 'user',
-            content: raw.content,
+            content: shellRow ? { ...raw.content, text: shellRow.command } : raw.content,
             ...(sidechainId ? { sidechainId } : {}),
             isSidechain: Boolean(sidechainId),
             meta: readImportedUserMeta(raw, localId),

@@ -271,7 +271,7 @@ describe('Claude external transcript continuity evidence', () => {
         const live = await readAfterClaudeExternalSessionTranscript({ ...params, cursor });
         expect(live.items).toMatchObject([
             { raw: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: {
-                type: 'message', message: outputText,
+                type: 'message', message: `\`\`\`\n${outputText}\`\`\``,
             } } } },
             { raw: { role: 'source_observation', content: { uuid: output.uuid } } },
             { raw: { role: 'source_observation', content: { uuid: prompt.uuid } } },

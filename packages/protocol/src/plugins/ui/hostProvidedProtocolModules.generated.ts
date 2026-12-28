@@ -759,6 +759,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/agents/claude/sessionRetention': () => import('../../agents/claude/sessionRetention.js'),
     '@happier-dev/protocol/agents/claude/settings-policy': () => import('../../agents/claude/settingsPolicy.js'),
     '@happier-dev/protocol/agents/claude/settingsPolicy': () => import('../../agents/claude/settingsPolicy.js'),
+    '@happier-dev/protocol/agents/claude/shellRows': () => import('../../agents/claude/shellRows.js'),
     '@happier-dev/protocol/agents/codex/native-home-policy': () => import('../../agents/codex/nativeHomePolicy.js'),
     '@happier-dev/protocol/agents/codex/nativeHomePolicy': () => import('../../agents/codex/nativeHomePolicy.js'),
     '@happier-dev/protocol/agents/codex/oauth-profile': () => import('../../agents/codex/oauthProfile.js'),

@@ -374,6 +374,10 @@ function projectClaudeJsonlLine(params: ClaudeJsonlLineRecordParams & Readonly<{
         return { items: [], withheldEveryPart: true };
     }
 
+    if (classification.lifecycle.kind === 'shell_output' && classification.semanticParts.length === 0) {
+        return { items: [], withheldEveryPart: true };
+    }
+
     const items: AgentExternalSessionTranscriptItem[] = [];
     const row = classification.row;
     const response = isRecord(row.message) ? row.message : null;
