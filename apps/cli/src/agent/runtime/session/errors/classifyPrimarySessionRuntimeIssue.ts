@@ -415,6 +415,7 @@ function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
 export function buildUsageLimitDetailsFromRuntimeAuthClassification(
   classification: Readonly<Record<string, unknown>> | null,
   measured: SessionRuntimeUsageLimitDetailsV1 | null,
+  failureCause?: SessionRuntimeIssueV1['failureCause'],
 ): SessionRuntimeUsageLimitDetailsV1 | null {
   if (!classification) return null;
   const kind = normalizeNonEmptyString(classification.kind);
@@ -442,7 +443,8 @@ export function buildUsageLimitDetailsFromRuntimeAuthClassification(
   const actionKind = normalizeNonEmptyString(action?.kind);
   const actionUrl = actionKind === 'open_url' ? normalizeUrl(action?.url) : null;
   const actionLabelKey = normalizeNonEmptyString(action?.labelKey);
-  const requiresManualIntervention = measured?.recoveryDecision === 'manual_intervention';
+  const requiresManualIntervention = measured?.recoveryDecision === 'manual_intervention'
+    || (kind === 'usage_limit' && failureCause?.providerErrorCode === 'billing_error');
   return {
     v: 1,
     resetAtMs: requiresManualIntervention ? null : normalizeNonNegativeInteger(classification.resetsAtMs),
@@ -771,7 +773,7 @@ export function classifyPrimarySessionRuntimeIssue(
   const declaredUsageLimit = declaredSource || source === 'usage_limit'
     ? SessionRuntimeUsageLimitDetailsV1Schema.safeParse(readRecord(readRecord(input.error)?.details)?.usageLimit).data ?? null
     : null;
-  const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit)
+  const usageLimit = buildUsageLimitDetailsFromRuntimeAuthClassification(runtimeAuthClassification, declaredUsageLimit, failureCause.data)
     ?? declaredUsageLimit
     ?? (source === 'usage_limit'
       ? buildUsageLimitDetailsFromProviderFailure(input.error, occurredAt, failureCause.data?.resetAtMs) : null);

@@ -332,6 +332,10 @@ export function isCodexAuthenticationError(error: unknown): boolean {
     || classification?.kind === 'refresh_failed';
 }
 
+export function isCodexNativeBillingQuotaFailure(codexErrorInfo: string | null, message: string | null): boolean {
+  return codexErrorInfo === 'usageLimitExceeded' && message === 'Quota exceeded. Check your plan and billing details.';
+}
+
 export function classifyCodexConnectedServiceAuthFailure(
   input: ClassifyCodexConnectedServiceAuthFailureInput,
 ): CodexConnectedServiceRuntimeFailureClassification | null {
@@ -367,8 +371,7 @@ export function classifyCodexConnectedServiceAuthFailure(
   const spendLimit = readCodexSpendLimitCode(codexErrorInfo) !== undefined;
   const nativeCredentialLimit = spendLimit
     || (codexErrorInfo === 'rateLimitExceeded' && !/\busage\s+limit\s+for\b/iu.test(text))
-    || (codexErrorInfo === 'usageLimitExceeded'
-      && readString(record?.message) === 'Quota exceeded. Check your plan and billing details.');
+    || isCodexNativeBillingQuotaFailure(codexErrorInfo, readString(record?.message));
   if (nativeCredentialLimit || isStructuredUsageLimitCode(codexErrorInfo) || isStructuredUsageLimitCode(structuredCode)) {
     return buildClassification(input, {
       kind: 'usage_limit',

@@ -795,6 +795,31 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     },
   );
 
+  it.each([
+    { groupId: null, recoverability: 'manual', value: { message: 'Quota exceeded. Check your plan and billing details.', codexErrorInfo: 'usageLimitExceeded' } },
+    { groupId: 'pool-a', recoverability: 'switch_account', value: { turn: { error: {
+      message: 'unexpected status 429 Too Many Requests: {"error":{"type":"insufficient_quota","code":"insufficient_quota"}}',
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } },
+    } } } },
+  ] as const)('publishes the Codex API key billing refusal with $recoverability recovery', async ({ groupId, recoverability, value }) => {
+    const { createCodexAppServerTurnFailure } = await import('../../../../../../../packages/plugins/codex/src/agent/runtime/appServer/turns/failure');
+    const { CODEX_OPENAI_API_KEY_SERVICE_ID } = await import('../../../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys');
+    const error = createCodexAppServerTurnFailure({
+      value,
+      sourceAccountIdentity: { serviceId: CODEX_OPENAI_API_KEY_SERVICE_ID, profileId: 'spent', groupId },
+    });
+    const issue = classifyPrimarySessionRuntimeIssue({ provider: 'codex', cause: 'status_error', error });
+    const published = SessionRuntimeIssueV1Schema.parse(projectRuntimeIssueForServer(issue));
+    expect(published).toMatchObject({
+      source: 'usage_limit',
+      failureCause: { providerErrorCode: 'billing_error' },
+      usageLimit: {
+        quotaScope: 'account', recoverability, recoveryDecision: 'manual_intervention',
+        resetAtMs: null, retryAfterMs: null,
+      },
+    });
+  });
+
   it('sanitizes runtime auth classification metadata before surfacing session-visible usage-limit details', () => {
     const error = new Error('provider limit reached') as Error & {
       runtimeAuthClassification: {

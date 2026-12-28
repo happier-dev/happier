@@ -33,6 +33,33 @@ describe('overload recovery countdown', () => {
     afterAll(() => { restoreAppState?.(); });
     afterEach(async () => { await act(async () => { appState.emit('active'); }); vi.useRealTimers(); });
     const futureReset = () => Date.now() + 60 * 60 * 1000;
+    it('says the OpenAI API key has spent its credit when Codex reports a billing refusal', async () => {
+        const { createCodexAppServerTurnFailure, readCodexAppServerFailureCause } = await import('../../../../../../packages/plugins/codex/src/agent/runtime/appServer/turns/failure');
+        const { CODEX_OPENAI_API_KEY_SERVICE_ID } = await import('../../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys');
+        const error = createCodexAppServerTurnFailure({
+            value: { message: 'Quota exceeded. Check your plan and billing details.', codexErrorInfo: 'usageLimitExceeded' },
+            sourceAccountIdentity: { serviceId: CODEX_OPENAI_API_KEY_SERVICE_ID, profileId: 'spent' },
+        });
+        const issue = SessionRuntimeIssueV1Schema.parse({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit',
+            agentId: 'codex', occurredAt: Date.now(), sanitizedPreview: 'Usage limit reached',
+            failureCause: readCodexAppServerFailureCause(error),
+            usageLimit: { v: 1, recoverability: 'manual', quotaScope: 'account', resetAtMs: null, retryAfterMs: null,
+                recoveryDecision: 'manual_intervention' },
+        });
+        const presentation = buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: issue, latestTurnStatus: 'failed',
+            settings: { v: 1, mode: 'auto_wait' }, translate: translateUsageLimitRecoveryPresentationKey,
+        });
+        if (!presentation) throw new Error('Expected the usage limit card');
+        const { secondaryActions: _actions, ...banner } = presentation.banner;
+        const screen = await renderScreen(<SessionUsageLimitRecoveryBanner {...banner} runtimeIssue={issue}
+            waiting={presentation.waiting} onActionPress={vi.fn()} />);
+        expect(screen.getTextContent()).toContain(t('session.runtimeFailure.providerCreditExhausted'));
+        expect(screen.getTextContent()).not.toContain(t('usage.board.plans.resetNotGiven').slice(1));
+        expect(screen.getTextContent()).not.toContain(t('session.usageLimitRecovery.banner.waitingTitle'));
+        expect(screen.findByTestId('session-usageLimit-recovery-enable')).toBeNull();
+    });
     it('shows the typed quota cause and reset, opens account recovery, and discloses the request ID only under Details', async () => {
         const resetAtMs = futureReset();
         const runtimeIssue = SessionRuntimeIssueV1Schema.parse({

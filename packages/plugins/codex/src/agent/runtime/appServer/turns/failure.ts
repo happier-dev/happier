@@ -34,6 +34,7 @@ import {
 
 import {
   classifyCodexConnectedServiceAuthFailure,
+  isCodexNativeBillingQuotaFailure,
   isCodexWorkspaceRoutingUnauthorizedFailure,
   type CodexConnectedServiceRuntimeFailureClassification,
 } from '../../../auth/services/runtime/auth/failure.js';
@@ -92,6 +93,7 @@ const CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES = new Set([
   'CyberPolicy',
   'ContextWindowExceeded',
   'UsageLimitExceeded',
+  'billing_error',
   'Unauthorized',
   'Other',
   'HttpConnectionFailed',
@@ -820,13 +822,20 @@ export function createCodexAppServerTurnFailure(
     !isCodexWorkspaceRoutingUnauthorizedFailure(params.value) &&
     !authContext.profileId &&
     !authContext.groupId;
-  const sanitizedClassification =
-    sanitizeCodexAppServerRuntimeAuthClassification(runtimeAuthClassification);
+  // Codex can flatten OpenAI's insufficient_quota into this native enum and
+  // sentence. The same enum also represents renewable ChatGPT plan limits.
+  const creditExhausted = params.sourceAccountIdentity?.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID
+    && runtimeAuthClassification?.kind === 'usage_limit'
+    && (upstreamDiagnosticCode === 'insufficient_quota'
+      || isCodexNativeBillingQuotaFailure(payload?.codexErrorInfo ?? null, payload?.message ?? null));
+  const sanitizedClassification = sanitizeCodexAppServerRuntimeAuthClassification(creditExhausted
+    ? { ...runtimeAuthClassification, quotaScope: 'account', resetsAtMs: null, retryAfterMs: null }
+    : runtimeAuthClassification);
   const refusedModelId = readCodexAppServerRefusedModelId({ runtimeAuthClassification });
   const applicationRejection = readJsonRpcApplicationRejection(params.value);
   const providerErrorCode =
     readCodexSpendLimitCode(payload?.codexErrorInfo) ??
-    upstreamDiagnosticCode ??
+    (creditExhausted ? 'billing_error' : upstreamDiagnosticCode) ??
     [...CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES].find(
       (code) =>
         normalizeCodexErrorInfo(code) ===
