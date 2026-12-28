@@ -1827,6 +1827,17 @@ describe('AskUserQuestionView', () => {
         expectAlert(screen, 'errors.failedToSendMessage');
     });
 
+    it('says that the answer waits for approval, not that it failed', async () => {
+        sessionAllowWithAnswers.mockRejectedValueOnce(new HappyError('approval_request_created', false, { code: 'approval_request_created',
+            details: { kind: 'approval_request_created', artifactId: 'approval-1', actionId: 'session.user_action.answer' } }));
+
+        const screen = await renderView(makeTool());
+        await chooseOptionAndSubmit(screen, 'A');
+
+        expect(screen.findAllByType(WebAlertModal).map(node => node.props.config))
+            .toEqual([expect.objectContaining({ type: 'alert', title: 'approvals.status.open' })]);
+    });
+
     it('uses permission approval when answers-in-permission capability is unavailable but the matching request is still active', async () => {
         supportsAnswersInPermission = false;
         activeAskUserQuestionRequest = { tool: 'AskUserQuestion', kind: 'user_action' };

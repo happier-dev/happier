@@ -63,6 +63,7 @@ import { resolveResourceProposalLabels } from '@/components/approvals/resourcePr
 import { useResourceProposalCheck } from '@/components/approvals/resourceProposal/useResourceProposalCheck';
 import { CapabilityEnableApproval } from '@/components/sessions/capabilities/CapabilityEnableApproval';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { ToolOutcomeStatus } from '../presentation/ToolOutcomeStatus';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
 import {
@@ -126,6 +127,7 @@ type ApprovalPromptCardProps<TApproval extends ApprovalRequest | TargetActionApp
  * lifecycle restriction, so a stopped Session never takes the person's answer away. A request only its own
  * requester may decide doesn't use that grant, which is about the owner's requests: they need only work in the Session.
  * What a person asked for themselves is theirs to answer or take back, even where they may only view, as in the Inbox.
+ * An Embed's visitor uses the owner's key and still isn't the owner: the Home takes a request's answer from a person only.
  */
 function resolveArtifactDecisionAccess(
     props: Pick<ApprovalPromptCardProps<ApprovalRequest>, 'canApprove' | 'canApprovePermissions' | 'disabledReason'>,
@@ -133,6 +135,7 @@ function resolveArtifactDecisionAccess(
     interaction: Readonly<{ canSendMessages: boolean; canApproveActions?: boolean; canApprovePermissions: boolean }>,
     requester: Readonly<{ viewerIsRequester: boolean; viewerAskedDirectly: boolean }> = { viewerIsRequester: false, viewerAskedDirectly: false },
 ): Readonly<{ canApprove: boolean; disabledReason: TranscriptPermissionDisabledReason | undefined }> {
+    if (isEmbedWindowContext()) return { canApprove: false, disabledReason: 'readOnly' };
     if (requester.viewerAskedDirectly || requester.viewerIsRequester && interaction.canSendMessages) return { canApprove: sourceHasActions, disabledReason: undefined };
     const presentationAllowsApproval = props.disabledReason === 'inactive'
         ? props.canApprove !== false

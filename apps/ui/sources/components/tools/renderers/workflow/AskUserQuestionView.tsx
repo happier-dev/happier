@@ -49,6 +49,7 @@ import { SleepingComputerNotice } from '@/components/tools/shell/permissions/Sle
 import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 import {
     clearPermissionAnswerUnconfirmed,
+    describeAnswerAwaitingApproval,
     markPermissionAnswerUnconfirmed,
     permissionAnswerRequestKey,
     readPermissionActionDisposition,
@@ -431,14 +432,17 @@ function isDismissedQuestion(tool: ToolViewProps['tool']): boolean {
 
 /** Why an answer did not go out, in words: the failure's own code belongs to Technical details. */
 function describeQuestionResponseFailure(error: unknown): string {
-    return resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'), {
+    return readPermissionActionDisposition(error) === 'awaitingApproval' ? describeAnswerAwaitingApproval() : resolveActionExecutionErrorMessage(error, t('errors.failedToSendMessage'), {
         retryIntent: 'send-question-answer',
     });
 }
 
 function reportQuestionResponseFailure(error: unknown, requestKey: string): void {
-    if (readPermissionActionDisposition(error) === 'outcomeUnknown') {
+    const disposition = readPermissionActionDisposition(error);
+    if (disposition === 'outcomeUnknown') {
         markPermissionAnswerUnconfirmed(requestKey, error);
+    } else if (disposition === 'awaitingApproval') {
+        Modal.alert(describeQuestionResponseFailure(error));
     } else {
         alertActionFailure({ code: readActionErrorCodeV1(error), reason: describeQuestionResponseFailure(error) });
     }

@@ -40,6 +40,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readActionExecutionFailureRecord, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
     clearPermissionAnswerUnconfirmed,
+    describeAnswerAwaitingApproval,
     isPermissionAnswerUnconfirmed,
     markPermissionAnswerUnconfirmed,
     permissionAnswerRequestKey,
@@ -561,7 +562,7 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
             if (isMounted.current && permissionActionInFlight.current?.token === token) {
                 setStoredActionFailure((previousDisplay) => ({
                     requestIdentity,
-                    reason: resolveActionExecutionErrorMessage(
+                    reason: disposition === 'awaitingApproval' ? describeAnswerAwaitingApproval() : resolveActionExecutionErrorMessage(
                         (error instanceof Error && readActionExecutionFailureRecord(error.cause)) || error,
                         '',
                         executionRun === undefined ? { closedCodesOnly: true } : undefined,
@@ -828,6 +829,11 @@ const PermissionFooterBody: React.FC<PermissionFooterProps & Readonly<{ planAppr
             actions={executionRun === undefined ? actions : null}
             testIDPrefix="permission-footer"
         />
+    ) : actionFailure?.failure.disposition === 'awaitingApproval' && isPending ? (
+        <HappierBodyEdgeContext.Provider value>
+            <SurfaceStateCard testID="permission-footer.awaiting-approval" kind="info" size="line" iconName="clock"
+                accessibilitySemantics="status" title={actionFailure.reason} />
+        </HappierBodyEdgeContext.Provider>
     ) : actionFailure && isPending ? (
         // The footer draws its own edge (its answer buttons), so the line's glyph stands on it.
         <HappierBodyEdgeContext.Provider value>
