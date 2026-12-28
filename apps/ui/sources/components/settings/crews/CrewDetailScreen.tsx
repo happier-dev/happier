@@ -61,7 +61,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     onStart: (crewId: string) => void;
 }>) {
     const router = useRouter();
-    const roles = useRoleCatalog(serverId);
+    const roles = useRoleCatalog(serverId, binding ?? undefined, !serverId || binding !== null);
     const depthLimit = useSetting('workDepthLimit');
     const { result: opened, retry } = useCrewDetail(api, crewId, ready);
     useCrewChanges({ binding, ready: ready && crewId !== null }, retry, crewId);
@@ -92,7 +92,7 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
     if (crewDraftId && scope && !seed) return <ItemList testID="settings.crews.detail">
         <SurfaceStateCard kind="error" title={t('crews.draftUnavailable')} action={{ label: t('common.close'), onPress: close }} />
     </ItemList>;
-    if (initial) return <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
+    if (initial && (!serverId || binding)) return <CrewEditor initial={initial} api={api} scope={scope} depthLimit={depthLimit} roleEntries={roleEntries}
         initialOwner={fromTeam ? { kind: 'team', teamId: fromTeam.teamId } : undefined}
         prepareCreate={(body, owner) => prepareTeamArtifactDraft({
             body, owner, scope, collect: collectCrewTeamReferencesV1, parse: value => CrewArtifactV1Schema.parse(value),

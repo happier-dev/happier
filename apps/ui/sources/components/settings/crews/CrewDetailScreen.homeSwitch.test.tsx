@@ -3,7 +3,11 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { CREW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { roleArtifactSharingAdapterV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactSharingV1';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createLockedArtifactHttpHandler } from '@/dev/testkit/harness/lockedArtifactBoundary';
@@ -67,6 +71,65 @@ it('discards an in-progress Crew edit when the same detail id opens on another H
     expect(previous.readPlainBody(crewId)).toBe(JSON.stringify(oldCrew));
 });
 
+
+it('shows only Roles readable on the Team Crew Home before creation and on reopen', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const addressed = createArtifactStoreBoundary({ ownerAccountId: () => 'team-member', encryptionMode: 'plain' });
+    const focused = createArtifactStoreBoundary({ ownerAccountId: () => 'focused-account', encryptionMode: 'plain' });
+    const addRole = (boundary: typeof addressed, id: string, name: string, ownerAccountId: string) => {
+        const role = { name, instructions: roleInstructionsFromTextV1('Review the delivery.'), runsAs: { kind: 'session' },
+            workspaceWrites: 'allow', secondOpinion: 'off', enabled: true };
+        boundary.replaceStoredRow({
+            id, ownerAccountId, access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            kindHint: deriveArtifactStoredKindV1({ kind: roleArtifactSharingAdapterV1.kind }),
+            header: encodePlainArtifactStoredContent({ kind: roleArtifactSharingAdapterV1.kind, title: name }),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(role) }),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+    };
+    const teamRole = '11111111-1111-4111-8111-111111111111';
+    const focusedRole = '22222222-2222-4222-8222-222222222222';
+    const privateRole = '33333333-3333-4333-8333-333333333333';
+    addRole(addressed, teamRole, 'Delivery reviewer', 'team-member');
+    addRole(addressed, privateRole, 'Private reviewer', 'another-member');
+    addRole(focused, focusedRole, 'Focused reviewer', 'focused-account');
+    const promptLibraries = { addressed: createPromptLibraryCatalogBoundary(), focused: createPromptLibraryCatalogBoundary() };
+    const served = await serveActionHomes({
+        homes: [
+            { key: 'addressed', serverUrl: 'https://crew-team-addressed.test', accountId: 'team-member', currentAccount: true },
+            { key: 'focused', serverUrl: 'https://crew-team-focused.test', accountId: 'focused-account', currentAccount: true },
+        ],
+        route: async request => {
+            const init = { method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) };
+            const onAddressed = request.home === 'addressed';
+            return await (onAddressed ? addressed : focused).handle(request.path + request.url.search, init)
+                ?? await promptLibraries[onAddressed ? 'addressed' : 'focused'].handle(request.path, init) ?? undefined;
+        },
+    });
+    onTestFinished(served.dispose);
+    const serverId = served.homes.addressed!.id;
+    const fromTeam = { serverId, teamId: 'delivery-team' };
+    const screen = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={null} fromTeam={fromTeam} />);
+    const roleIds = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'crew.add.session.choose')
+        ?.props.items.map((row: { id: string }) => row.id) ?? [];
+    const assertRoles = async () => {
+        await vi.waitFor(() => expect(roleIds()).toContain(teamRole));
+        expect(roleIds()).not.toContain(focusedRole);
+        expect(roleIds()).not.toContain(privateRole);
+    };
+    await assertRoles();
+    await act(async () => screen.changeTextByTestId('crew.name', 'Team delivery'));
+    await screen.pressByTestIdAsync('crew.create');
+    const createdId = () => served.httpRequests.find(request =>
+        request.home === 'addressed' && request.method === 'POST' && request.path === '/v1/artifacts'
+        && (request.body as { owner?: { teamId?: string } } | undefined)?.owner?.teamId === fromTeam.teamId
+    )?.body as { id: string } | undefined;
+    await vi.waitFor(() => expect(createdId()?.id).toBeTruthy());
+    await screen.update(<CrewDetailScreen serverId={serverId} crewId={createdId()!.id} fromTeam={fromTeam} />);
+    await vi.waitFor(() => expect(screen.findByTestId('crew.name')?.props.value).toBe('Team delivery'));
+    await assertRoles();
+});
 
 it('rereads an open Crew after its own or a coarse wake, and skips a different Crew', async () => {
     onTestFinished(await installRealActionExecutorModuleLoader());

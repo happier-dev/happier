@@ -90,7 +90,7 @@ export function useCrewChanges({ binding, ready }: Pick<ReturnType<typeof useSco
 
 export function useCrewCatalog({ api, ready, binding, execute }: ReturnType<typeof useScopedCrewActions>, serverId?: string) {
     const start = useStartCrewSession({ binding, execute });
-    const roles = useRoleCatalog(serverId);
+    const roles = useRoleCatalog(serverId, binding ?? undefined, !serverId || binding !== null);
     const presets = useHomeAiLaunchProfileCatalog(binding?.scope ?? null);
     const collection = useCrewCollection(api, ready);
     const locked = useProjectCrewReferences(binding?.scope ?? null, collection.lockedArtifactIds ?? NO_LOCKED_ARTIFACTS);
