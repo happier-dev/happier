@@ -261,6 +261,8 @@ type SessionViewProps = Readonly<{
     contentOverride?: React.ReactNode;
     /** Drawn under the Session header on every surface (a cockpit phone's top page strip). */
     headerAccessory?: React.ReactNode;
+    /** Publishes cockpit navigation for the same presentation that can show the header's page tabs. */
+    navigationPublication?: React.ReactNode;
     /** Seats the existing composer once in the session slot or its sheet, under these providers. */
     renderComposer?: SessionComposerRenderer;
     safeAreaTopMode?: 'internal' | 'external';
@@ -1919,73 +1921,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         setProgramsOpen,
     ]);
 
-    // Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones.
-    // Phone: pulling the title down opens All tabs; the opener lives in a leaf so this screen never
-    // subscribes to the workspace's tab set.
-    const openAllTabsRef = React.useRef<(() => void) | null>(null);
-    const handlePullAllTabs = React.useCallback(() => { openAllTabsRef.current?.(); }, []);
-    const mayRenameFromHeader = !sessionWithheld && stableSessionForHeader?.access?.capabilities.renameSession === true;
-    const sessionHeader = React.useMemo(() => showTopHeader ? (
-        <View ref={programsOverflowAnchorRef} collapsable={false} style={{ zIndex: 1000 }} {...pane.overlayFocusReturnCaptureProps}>
-            {isTablet ? null : (
-                <SessionAllTabsOpenerBridge sessionId={sessionId} serverId={currentSessionRouteServerId || null} openRef={openAllTabsRef} />
-            )}
-            <SessionViewLiveStatusPaneHeader
-                {...headerProps}
-                rightElement={headerRightElement}
-                rename={mayRenameFromHeader
-                    ? { sessionId, serverId: currentSessionRouteServerId || null,
-                        presentation: isTablet && Platform.OS === 'web' ? 'inline' : 'prompt' }
-                    : undefined}
-                editBotFace={mayRenameFromHeader
-                    ? { sessionId, serverId: currentSessionRouteServerId || null, accountLifetime: sessionAccountBinding } : undefined}
-                agentIdentity={headerProps.agentId ? (
-                    // An accepted Make this a bot / regular session acknowledges itself on the mark (lab `b-promote`).
-                    <BotMarkerFeedback kind="mark" session={{ serverId: currentSessionRouteServerId, sessionId }}>
-                        <SessionAgentCatalogIdentityIcon
-                            agentId={headerProps.agentId}
-                            machineId={headerMachineTarget?.machineId ?? null}
-                            serverId={currentSessionRouteServerId}
-                            color={theme.colors.chrome.header.foreground}
-                            size={HEADER_BAND_IDENTITY_MARK_PX}
-                        />
-                    </BotMarkerFeedback>
-                ) : null}
-                // Wide headers show the root-first breadcrumb; a phone header names only who it reports to,
-                // one tappable line, as the desktop peek does (DA3 D15).
-                lineage={sessionWithheld ? undefined
-                    : <SessionLineageBreadcrumb sessionId={sessionId} serverId={currentSessionRouteServerId || null} presentation={isTablet ? 'breadcrumb' : 'manager'} />}
-                // A Session that runs in a sandbox names it after the folder and opens its detail (lab firstsend-chip).
-                sandbox={sessionWithheld ? undefined
-                    : <SessionHeaderSandboxChip sessionId={sessionId} serverId={currentSessionRouteServerId || null} />}
-                onBackPress={handleBackPress}
-                showBackButton={!isTablet}
-                includeTopInset={headerSafeAreaTopMode !== 'external'}
-                onPullAllTabs={isTablet ? undefined : handlePullAllTabs}
-            />
-            {isTablet ? null : <PhoneOpenTabsRail />}
-            {/* The Session's own page tabs touch the content they switch, under the app's open-tabs rail. */}
-            {sessionWithheld ? null : props.headerAccessory}
-        </View>
-    ) : null, [
-        props.headerAccessory,
-        handlePullAllTabs,
-        sessionId,
-        currentSessionRouteServerId,
-        handleBackPress,
-        headerMachineTarget?.machineId,
-        headerProps,
-        headerRightElement,
-        headerSafeAreaTopMode,
-        isTablet,
-        sessionAccountBinding,
-        mayRenameFromHeader,
-        sessionWithheld,
-        pane.overlayFocusReturnCaptureProps,
-        showTopHeader,
-        theme.colors.chrome.header.foreground,
-    ]);
-
     const handleBlockedSurfaceAction = React.useCallback(async (
         intent: SessionBlockedSurfaceActionIntent,
     ) => {
@@ -2076,6 +2011,76 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         return null;
     })();
 
+    const presentsSessionNavigation = sessionStateSurface === null || sessionStateSurface.state === 'loading';
+
+    // Header - always shown on desktop/Mac, hidden in landscape mode only on actual phones.
+    // Phone: pulling the title down opens All tabs; the opener lives in a leaf so this screen never
+    // subscribes to the workspace's tab set.
+    const openAllTabsRef = React.useRef<(() => void) | null>(null);
+    const handlePullAllTabs = React.useCallback(() => { openAllTabsRef.current?.(); }, []);
+    const mayRenameFromHeader = !sessionWithheld && stableSessionForHeader?.access?.capabilities.renameSession === true;
+    const sessionHeader = React.useMemo(() => showTopHeader ? (
+        <View ref={programsOverflowAnchorRef} collapsable={false} style={{ zIndex: 1000 }} {...pane.overlayFocusReturnCaptureProps}>
+            {isTablet ? null : (
+                <SessionAllTabsOpenerBridge sessionId={sessionId} serverId={currentSessionRouteServerId || null} openRef={openAllTabsRef} />
+            )}
+            <SessionViewLiveStatusPaneHeader
+                {...headerProps}
+                rightElement={headerRightElement}
+                rename={mayRenameFromHeader
+                    ? { sessionId, serverId: currentSessionRouteServerId || null,
+                        presentation: isTablet && Platform.OS === 'web' ? 'inline' : 'prompt' }
+                    : undefined}
+                editBotFace={mayRenameFromHeader
+                    ? { sessionId, serverId: currentSessionRouteServerId || null, accountLifetime: sessionAccountBinding } : undefined}
+                agentIdentity={headerProps.agentId ? (
+                    // An accepted Make this a bot / regular session acknowledges itself on the mark (lab `b-promote`).
+                    <BotMarkerFeedback kind="mark" session={{ serverId: currentSessionRouteServerId, sessionId }}>
+                        <SessionAgentCatalogIdentityIcon
+                            agentId={headerProps.agentId}
+                            machineId={headerMachineTarget?.machineId ?? null}
+                            serverId={currentSessionRouteServerId}
+                            color={theme.colors.chrome.header.foreground}
+                            size={HEADER_BAND_IDENTITY_MARK_PX}
+                        />
+                    </BotMarkerFeedback>
+                ) : null}
+                // Wide headers show the root-first breadcrumb; a phone header names only who it reports to,
+                // one tappable line, as the desktop peek does (DA3 D15).
+                lineage={sessionWithheld ? undefined
+                    : <SessionLineageBreadcrumb sessionId={sessionId} serverId={currentSessionRouteServerId || null} presentation={isTablet ? 'breadcrumb' : 'manager'} />}
+                // A Session that runs in a sandbox names it after the folder and opens its detail (lab firstsend-chip).
+                sandbox={sessionWithheld ? undefined
+                    : <SessionHeaderSandboxChip sessionId={sessionId} serverId={currentSessionRouteServerId || null} />}
+                onBackPress={handleBackPress}
+                showBackButton={!isTablet}
+                includeTopInset={headerSafeAreaTopMode !== 'external'}
+                onPullAllTabs={isTablet ? undefined : handlePullAllTabs}
+            />
+            {isTablet ? null : <PhoneOpenTabsRail />}
+            {/* The Session's own page tabs touch the content they switch, under the app's open-tabs rail. */}
+            {presentsSessionNavigation ? props.headerAccessory : null}
+        </View>
+    ) : null, [
+        props.headerAccessory,
+        presentsSessionNavigation,
+        handlePullAllTabs,
+        sessionId,
+        currentSessionRouteServerId,
+        handleBackPress,
+        headerMachineTarget?.machineId,
+        headerProps,
+        headerRightElement,
+        headerSafeAreaTopMode,
+        isTablet,
+        sessionAccountBinding,
+        mayRenameFromHeader,
+        sessionWithheld,
+        pane.overlayFocusReturnCaptureProps,
+        showTopHeader,
+        theme.colors.chrome.header.foreground,
+    ]);
+
     const cockpitSurfaceOverride = sessionStateSurface === null && Boolean(props.contentOverride);
 
     return (
@@ -2083,6 +2088,7 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         <SessionBrowserContextRuntimeProvider runtime={sessionBrowserContextRuntime}>
         <SessionExternalSessionRuntimeProvider value={externalSessionRuntime}>
         <SessionSurfaceTestIdsProvider>
+            {presentsSessionNavigation ? props.navigationPublication : null}
             <SessionSurfaceActivationHost
                 sessionId={sessionId}
                 serverId={session?.serverId ?? currentSessionRouteServerId}

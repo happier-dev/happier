@@ -58,6 +58,7 @@ export function PresentedDetailNavigationProvider(props: Readonly<{ children: Re
     return <chrome.Provider>{props.children}<PresentedDetailActionOwner /></chrome.Provider>;
 }
 export const usePresentedDetailNavigationChrome = chrome.useValue;
+export const usePublishPresentedDetailNavigation = chrome.usePublish;
 
 export function detailNavigationCustomizer(model: Pick<PresentedDetailNavigationModel,
     'pageKind' | 'title' | 'items' | 'companionItems' | 'desktopAddress' | 'companionAddress' | 'phoneAddress'>,
@@ -74,10 +75,10 @@ export function detailNavigationCustomizer(model: Pick<PresentedDetailNavigation
 }
 
 /** Domain hosts supply their catalog and effects; placement, Action delivery and chrome have one adapter. */
-export function usePresentedDetailNavigation(input: Readonly<{
+type DetailNavigationInput = Readonly<{
     pageKind: string; identity: string; scope: ServerAccountScope | null;
     items: readonly DetailPageNavigationItem[]; activeId: string; title?: string;
-    phone: boolean; presented: boolean;
+    phone: boolean;
     customizer?: DetailNavigationCustomizerProps | ((device: 'desktop' | 'phone') => DetailNavigationCustomizerProps);
     selectPage: (id: string) => void;
     companion?: Readonly<{ items?: readonly DetailPageNavigationItem[]; activeId: string | null;
@@ -91,7 +92,15 @@ export function usePresentedDetailNavigation(input: Readonly<{
     sessionId?: string;
     rootHosted?: boolean;
     openedFrom?: PluginCompanionOpenedFrom;
-}>) {
+}>;
+
+export function usePresentedDetailNavigation(input: DetailNavigationInput & Readonly<{ presented: boolean }>) {
+    const navigation = useDetailNavigationModel(input);
+    usePublishPresentedDetailNavigation(navigation.model, input.presented);
+    return navigation;
+}
+
+export function useDetailNavigationModel(input: DetailNavigationInput) {
     const { pageKind, identity, items, phone } = input;
     const workspaceStart = useWorkspaceStartPresentation()?.start;
     const desktopAddress = React.useMemo<DetailNavigationAddress>(() => ({ pageKind, device: 'desktop', section: 'pages' }), [pageKind]);
@@ -177,8 +186,6 @@ export function usePresentedDetailNavigation(input: Readonly<{
         rootHosted: input.rootHosted, registerSide: input.registerSide, ...(input.openedFrom ? { openedFrom: input.openedFrom } : {}) }),
     [customization, identity, input.scope, input.activeId, readColumn, bindMainColumn, phoneChrome, input.chromeRevision, input.sessionId,
         input.rootHosted, input.registerSide, input.openedFrom, desktop, desktopCompanions, phonePlacement.placements, input.companion?.activeId]);
-    // Focus and visibility gate the publication inside usePublish, by subscription.
-    chrome.usePublish(model, input.presented);
     return React.useMemo(() => ({ model, pages, companions, placements, desktop, desktopCompanions, phonePlacement,
         desktopAddress, companionAddress, phoneAddress, readColumn, openNavigationCustomizer }),
     [model, pages, companions, placements, desktop, desktopCompanions, phonePlacement,

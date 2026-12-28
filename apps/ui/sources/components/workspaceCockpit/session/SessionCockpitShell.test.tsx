@@ -73,9 +73,13 @@ vi.mock('react-native-safe-area-context', async () =>
     (await import('@/dev/testkit/mocks/safeAreaContext')).createSafeAreaContextMock(safeAreaInsetsMock));
 
 vi.mock('@/components/sessions/shell/SessionView', () => ({
-    SessionView: (props: Record<string, unknown> & { contentOverride?: React.ReactNode }) => React.createElement(
+    SessionView: (props: Record<string, unknown> & {
+        contentOverride?: React.ReactNode;
+        navigationPublication?: React.ReactNode;
+    }) => React.createElement(
         'SessionView',
         props,
+        props.navigationPublication,
         props.contentOverride ?? null,
     ),
 }));

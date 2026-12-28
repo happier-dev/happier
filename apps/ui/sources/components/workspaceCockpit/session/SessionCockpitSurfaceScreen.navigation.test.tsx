@@ -244,13 +244,17 @@ vi.mock('react-native-safe-area-context', async () =>
 vi.mock('@/components/sessions/shell/SessionView', async () => {
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     return {
-    SessionView: (props: Record<string, unknown> & { contentOverride?: React.ReactNode }) => {
+    SessionView: (props: Record<string, unknown> & {
+        contentOverride?: React.ReactNode;
+        navigationPublication?: React.ReactNode;
+    }) => {
         const [composerDraft, setComposerDraft] = React.useState('');
         const pane = useAppPaneScope(typeof props.scopeId === 'string' ? props.scopeId : 'session:session-1');
         const onBackPress = useSessionRouteBack(useDestinationRouter());
         return React.createElement(
             'SessionView',
             { ...props, composerDraft, setComposerDraft, pane, onBackPress },
+            props.navigationPublication,
             props.contentOverride ?? null,
         );
     },
