@@ -196,7 +196,7 @@ function HatchPattern(props: Readonly<{ id: string; color: string }>) {
   </Pattern>;
 }
 
-function HatchSwatch(props: Readonly<{ ink: string; style?: ViewStyle }>) {
+function HatchSwatch(props: Readonly<{ ink: string; style?: HappierPortableStyle }>) {
   const id = `hatch-${useId().replace(/:/gu, '')}`;
   return <Svg width="100%" height="100%" style={props.style}><Defs><HatchPattern id={id} color={props.ink} /></Defs>
     <Rect width="100%" height="100%" fill={`url(#${id})`} /></Svg>;
