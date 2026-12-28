@@ -1471,6 +1471,31 @@ describe('Discussion repository', () => {
         expect(requests.map(url => url.search)).toEqual(['?afterSeq=100', '?afterSeq=120']);
     });
 
+    it('leaves a readable thread as it was when one exact message read is no longer wanted', async () => {
+        const id = 'discussion-a';
+        const row = { ...storedSummary(id), messageSeq: 2 };
+        const entered = createDeferred<void>();
+        const pending = createDeferred<Response>();
+        const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+            const url = new URL(path, 'https://home.invalid');
+            if (!url.pathname.endsWith('/messages')) return response({ discussion: row });
+            if (url.searchParams.get('messageId') === 'message-1') { entered.resolve(); return pending.promise; }
+            return messagePageResponse(init, row, { messages: [storedMessage(id, 2)], hasMoreOlder: true, messageSeq: 2 });
+        }) });
+        try {
+            await repository.refreshDiscussion(id);
+            const controller = new AbortController();
+            const opening = repository.openMessage(message(1).messageRef, controller.signal);
+            await entered.promise;
+            controller.abort();
+            await expect(opening).resolves.toBeNull();
+            expect(repository.getSnapshot().threads[id]).toMatchObject({ status: 'ready', errorCode: null, messages: [{ id: 'message-2' }] });
+        } finally {
+            pending.resolve(response({ messages: [], hasMoreOlder: false, messageSeq: 2 }));
+            repository.clear();
+        }
+    });
+
     it('refreshes accepted and declined proposals on older retained pages from the existing Discussion change', async () => {
         const proposal = storedProposalMessage('discussion-a', 3).content.v;
         let decided = false;

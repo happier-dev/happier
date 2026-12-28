@@ -6,7 +6,7 @@ import { canonicalSessionDraftAddressV2 } from '@happier-dev/protocol/drafts/ses
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { discussionMutationBlocksComposer, type DiscussionRepository, type DiscussionRepositorySnapshot, type DiscussionRepositoryStatus } from '@/sync/ops/discussions/discussionRepository';
-import { useDiscussionAttachmentSettlement, type DiscussionAttachmentSendSubmission } from './useDiscussionAttachmentDrafts';
+import type { DiscussionAttachmentSendSubmission } from './useDiscussionAttachmentDrafts';
 import type { DiscussionDraft, DiscussionDraftAddress } from './useDiscussionDraft';
 import type { DiscussionRecipientSelection } from './useDiscussionRecipientSelection';
 import { readDiscussionPublicGuest } from './discussionTimelineProjection';
@@ -82,7 +82,6 @@ export function useDiscussionPost(input: Readonly<{
         repository.dismissFailure(mutation.localId);
         setLocalId(null);
     }, [draft, mutation, repository]);
-    const trackAttachments = useDiscussionAttachmentSettlement(mutations);
     const send = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission) => {
         if (discussionId === null || !canPost || sendDisabled) { attachments?.settle('failed', 'canceled'); return; }
         const replyTarget = draft.replyTarget ?? undefined;
@@ -98,10 +97,9 @@ export function useDiscussionPost(input: Readonly<{
         const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId, localId: id,
             ...(replyTarget ? { replyTarget } : {}) }, { content, composed: textContent, retainedCurrentness: deferredCurrentness });
         setLocalId(id);
-        const posted = repository.post({ discussionId, localId: id, content, ...readDiscussionMentionedParticipantIdsV1(content),
+        await repository.post({ discussionId, localId: id, content, ...readDiscussionMentionedParticipantIdsV1(content),
             ...(replyTarget ? { replyTarget } : {}), draftSubmission: { ...draftSubmission, keepComposerOnReconnect },
-            ...(attachments ? { attachmentSources: attachments.sources } : {}) });
-        await (attachments ? trackAttachments(id, attachments, posted) : posted);
-    }, [canPost, sendDisabled, discussionId, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, publicReviewName, recipientSelection, repository, trackAttachments]);
+            ...(attachments ? { attachmentSources: attachments.sources, settleAttachments: attachments.settle } : {}) });
+    }, [canPost, sendDisabled, discussionId, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, publicReviewName, recipientSelection, repository]);
     return { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send };
 }

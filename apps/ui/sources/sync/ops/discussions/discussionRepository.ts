@@ -68,7 +68,13 @@ export type DiscussionDraftSubmission = Readonly<{
     keepComposerOnReconnect?: true;
 }>;
 
-type CreateIntent = Readonly<{
+type AttachmentIntent = Readonly<{
+    /** Sources and tray settlement live with the in-memory attempt, never in the persisted snapshot. */
+    attachmentSources?: readonly PreparedAttachmentSource[];
+    settleAttachments?: (status: DiscussionMutationStatus, errorCode?: string) => void;
+}>;
+
+type CreateIntent = AttachmentIntent & Readonly<{
     kind: 'create';
     creationLocalId: string;
     messageLocalId: string;
@@ -81,11 +87,9 @@ type CreateIntent = Readonly<{
     participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][];
     replyTarget?: DiscussionReplyTargetV1;
     draftSubmission: DiscussionDraftSubmission;
-    /** Process-local capture only; mutation snapshots persist immutable content descriptors. */
-    attachmentSources?: readonly PreparedAttachmentSource[];
 }>;
 
-type PostIntent = Readonly<{
+type PostIntent = AttachmentIntent & Readonly<{
     kind: 'post';
     discussionId: string;
     localId: string;
@@ -94,7 +98,6 @@ type PostIntent = Readonly<{
     mentionedSessionIds?: readonly string[];
     replyTarget?: DiscussionReplyTargetV1;
     draftSubmission: DiscussionDraftSubmission;
-    attachmentSources?: readonly PreparedAttachmentSource[];
 }>;
 
 type MutationIntent = CreateIntent | PostIntent;
@@ -644,10 +647,15 @@ export function createDiscussionRepository(options: Readonly<{
         }
     };
     const updateMutation = (localId: string, value: DiscussionRepositoryMutation | null) => {
+        const previous = snapshot.mutations[localId];
+        const settle = intents.get(localId)?.settleAttachments;
         const mutations = { ...snapshot.mutations };
         if (value) mutations[localId] = value;
         else delete mutations[localId];
         publish({ ...snapshot, mutations });
+        if (value && (value.status !== previous?.status || value.errorCode !== previous?.errorCode)) {
+            settle?.(value.status, value.errorCode);
+        }
     };
     const markMutationObservedSuccess = (localId: string) => {
         const current = snapshot.mutations[localId];
@@ -1160,7 +1168,7 @@ export function createDiscussionRepository(options: Readonly<{
             if (!isCurrentOperation(operationEpoch) || signal?.aborted) return { ok: false as const };
             const retained = snapshot.threads[discussionId] ?? emptyThread();
             const outcome = await client.get(discussionId, signal);
-            if (!isCurrentOperation(operationEpoch)) return { ok: false as const };
+            if (!isCurrentOperation(operationEpoch) || signal?.aborted && outcome.kind !== 'succeeded') return { ok: false as const };
             return settleSummaryRead(discussionId, outcome.kind === 'succeeded'
                 ? { kind: 'succeeded', value: outcome.value.discussion } : outcome, retained, changeRevision);
         })();
@@ -1269,7 +1277,8 @@ export function createDiscussionRepository(options: Readonly<{
     const readMessagePage = async (discussionId: string, query: Parameters<DiscussionRepositoryClient['read']>[1], signal?: AbortSignal): Promise<readonly DiscussionOpenedMessageV1[] | null> => {
         const operationEpoch = captureOperation(discussionId);
         const outcome = await client.read(discussionId, query, signal);
-        if (!isCurrentOperation(operationEpoch)) return null;
+        // A read that its caller gave up says nothing about the retained thread.
+        if (!isCurrentOperation(operationEpoch) || signal?.aborted && outcome.kind !== 'succeeded') return null;
         return settleMessageRead(discussionId, outcome);
     };
 
@@ -1532,7 +1541,8 @@ export function createDiscussionRepository(options: Readonly<{
         let intent = initialIntent;
         const operationEpoch = accessLossEpoch;
         recordMutation(intent, 'sending');
-        const outcome = await client.create({ ...intent, onResolvedParticipants: participants => {
+        const { settleAttachments: _settleAttachments, ...input } = intent;
+        const outcome = await client.create({ ...input, onResolvedParticipants: participants => {
             // The front door owns resolution. Retain its concrete choice in the
             // existing mutation intent before approval or an uncertain write.
             if (operationEpoch !== accessLossEpoch) return;
@@ -1580,7 +1590,8 @@ export function createDiscussionRepository(options: Readonly<{
         recordMutation(intent, 'sending');
         const context = readMutationKeyContext(intent.discussionId);
         // The link is read when sending, so a retry follows what the link allows now.
-        const pending = client.post({ ...intent, publicReviewLink: snapshot.threads[intent.discussionId]?.summary?.publicReviewLinkV1 }, signal, context);
+        const { settleAttachments: _settleAttachments, ...input } = intent;
+        const pending = client.post({ ...input, publicReviewLink: snapshot.threads[intent.discussionId]?.summary?.publicReviewLinkV1 }, signal, context);
         const posts = pendingPosts.get(intent.discussionId) ?? new Set();
         posts.add(pending);
         pendingPosts.set(intent.discussionId, posts);

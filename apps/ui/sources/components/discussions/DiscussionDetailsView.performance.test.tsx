@@ -306,6 +306,129 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void,
         setArchived: (value: boolean) => { archived = value; } };
 }
 
+it('loads the recipient roster when sending a restored Doc margin draft without opening Send to', async () => {
+    const { ArtifactPassageThreadReply } = await import('@/components/artifacts/ArtifactPassageThreadReply');
+    const { serverId, scope, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const discussionId = 'committed-thread';
+    const route = `/v1/discussions/${discussionId}/participants`;
+    const content = (text: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text }] });
+    expect((await client.create({ creationLocalId: 'margin-recipient', messageLocalId: 'root', title: 'Review',
+        content: content('Initial comment') })).kind).toBe('succeeded');
+    const binding = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+    const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime: binding.getCurrent().get(serverId)! });
+    await act(async () => { await repository.refreshSummary(discussionId); });
+    writeDiscussionSessionDraft({ scope, address: { kind: 'discussion', discussionId },
+        patch: { text: 'Please review', recipients: [{ kind: 'account', accountId: 'person-0' }] } });
+    const screen = await renderScreen(<AppPaneProvider><ArtifactPassageThreadReply serverId={serverId}
+        discussionId={discussionId} resolveAccountLabel={() => null} resolveSessionLabel={() => null} onOpen={() => {}} /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(screen.root.findByType(DiscussionComposer).props.disabled).toBe(false));
+    expect(homes.requestsFor(route)).toHaveLength(0);
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await vi.waitFor(() => expect(fixture.messages).toHaveLength(2));
+    expect(fixture.messages[1]?.content).toMatchObject({ t: 'plain', v: { parts: expect.arrayContaining([
+        { t: 'mention', participant: { kind: 'account', accountId: 'person-0' } },
+    ]) } });
+    expect(homes.requestsFor(route)).toHaveLength(1);
+});
+
+it.each(['on the current page', 'above the current page'])('shows a reply’s channel destination when its ancestor is %s', async (location) => {
+    const { serverId, scope, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const discussionId = 'committed-thread';
+    const route = `/v1/discussions/${discussionId}/messages`;
+    const content = (text: string) => ({ v: 1 as const, parts: [{ t: 'text' as const, text }] });
+    expect((await client.create({ creationLocalId: 'channel-reply', messageLocalId: 'root', title: 'Review',
+        content: content('Thread root') })).kind).toBe('succeeded');
+    const source = { ...fixture.messages[0]!, id: 'inbound-email', localId: 'inbound-email', seq: 2,
+        content: { t: 'plain' as const, v: { ...content('An invoice question'), externalSource: { kind: 'channel' as const,
+            providerPluginId: 'happier.channel.email', conversationDisplayName: 'billing@example.test' } } } };
+    const reply = { ...fixture.messages[0]!, id: 'intermediate-reply', localId: 'intermediate-reply', seq: 3,
+        content: { t: 'plain' as const, v: content('I am checking') },
+        replyTarget: { kind: 'message' as const, messageId: source.id } };
+    fixture.messages.push(source, reply);
+    homes.answer(serverId, `GET ${route}`, { select: (_input, request) => {
+        const requested = new URL(request.url).searchParams.get('messageId');
+        const messages = requested ? fixture.messages.filter(row => row.id === requested)
+            : location === 'above the current page' ? [reply] : fixture.messages;
+        return { body: { messages, hasMoreOlder: !requested && location === 'above the current page', messageSeq: 3 } };
+    } });
+    writeDiscussionSessionDraft({ scope, address: { kind: 'discussion', discussionId },
+        patch: { text: 'Here is the answer', replyTarget: { kind: 'message', messageId: reply.id } } });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId }} active /></AppPaneProvider>);
+
+    await vi.waitFor(() => {
+        expect(screen.findHostByTestId('session-discussion-reply-outward')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('billing@example.test');
+    });
+    expect(homes.requestsFor(`${route}?messageId=${source.id}`)).toHaveLength(location === 'above the current page' ? 1 : 0);
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await vi.waitFor(() => expect(fixture.messages).toHaveLength(4));
+    expect(fixture.messages[3]?.replyTarget).toEqual({ kind: 'message', messageId: reply.id });
+    expect(homes.requestsFor(route).filter(request => request.method === 'POST')).toHaveLength(1);
+});
+
+it.each(['gallery', 'failed preview'] as const)('opens the exact Discussion PNG from the %s and keeps folders expandable', async (surface) => {
+    const { serverId, scope, client, fixture } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const { decodeBase64, encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+    const { hashBinaryContent } = await import('@/sync/encryption/binaryContent');
+    const { DiscussionMessageAttachments } = await import('./DiscussionMessageAttachments');
+    const save = vi.spyOn(await import('@/sync/runtime/files/saveFileBytes'), 'saveFileBytes').mockResolvedValue(undefined);
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('attachment-gallery');
+    const discussionId = 'committed-thread';
+    const messageId = 'committed-root';
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lSgAAAAASUVORK5CYII=';
+    const bytes = decodeBase64(png);
+    const file = { blobId: 'e8eb80ae-7e18-4bbe-8c0e-c9d762787a86', mime: 'image/png',
+        sizeBytes: bytes.length, sha256: hashBinaryContent(bytes) };
+    const attachments = [
+        { kind: 'file' as const, id: file.blobId, name: 'invoice.png', file },
+        { kind: 'folder' as const, id: 'b307695c-61ce-4d3e-80d6-2a551abc1375', name: 'notes', directories: [],
+            entries: [{ relativePath: 'details.txt', file: { ...file, mime: 'text/plain', blobId: '538d1bb3-b24e-481d-8fe1-8418225f6b7b' } }] },
+    ];
+    expect((await client.create({ creationLocalId: 'image-read', messageLocalId: 'root', title: 'Invoice',
+        content: { v: 1, parts: [{ t: 'text', text: 'Invoice' }] } })).kind).toBe('succeeded');
+    fixture.messages[0]!.content = { t: 'plain', v: { v: 1, parts: attachments.map(attachment => ({ t: 'attachment', attachment })) } };
+    const binding = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+    const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime: binding.getCurrent().get(serverId)! });
+    await repository.refreshDiscussion(discussionId);
+    const route = `/v1/discussions/${discussionId}/messages/${messageId}/attachments/${file.blobId}`;
+    let unavailable = surface === 'failed preview';
+    homes.answer(serverId, `GET ${route}`, { select: () => unavailable
+        ? { status: 409, body: { error: 'binary_content_unavailable' } }
+        : { body: { blobId: file.blobId, content: { t: 'plain', v: encodeBase64(bytes) } } } });
+    const screen = await renderScreen(<DiscussionMessageAttachments messageId={messageId} attachments={attachments}
+        reader={{ client, repository, discussionId }} />);
+    try {
+        const path = `message-attachments-inline-image:${file.blobId}`;
+        if (surface === 'gallery') {
+            await vi.waitFor(() => expect(screen.findByTestId(`message-attachments-inline-image-preview:${file.blobId}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(path);
+            const gallery = show.mock.lastCall?.[0]?.props?.items;
+            expect(gallery).toHaveLength(1);
+            await act(async () => gallery[0].openFile());
+        } else {
+            const { t } = await import('@/text');
+            await vi.waitFor(() => expect(screen.findByTestId(path)?.props.accessibilityHint)
+                .toBe(t('files.sessionMedia.previewUnavailableA11y')));
+            unavailable = false;
+            await screen.pressByTestIdAsync(path);
+        }
+        await vi.waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ fileName: 'invoice.png', bytes })));
+        expect(show).toHaveBeenCalledTimes(surface === 'gallery' ? 1 : 0);
+        expect(screen.getTextContent()).toContain('notes');
+        expect(screen.getTextContent()).not.toContain('notes/details.txt');
+        const folder = screen.root.findAll(node => typeof node.props.onPress === 'function')
+            .find(node => node.findAll(child => child.props.children === 'notes').length > 0);
+        expect(folder).toBeDefined();
+        await act(async () => folder!.props.onPress());
+        expect(screen.getTextContent()).toContain('notes/details.txt');
+    } finally {
+        save.mockRestore();
+        show.mockRestore();
+    }
+});
+
 it('reads check-in settings once when the Discussion menu opens and zero times while closed', async () => {
     const { serverId, client } = await prepareDiscussionHome();
     const created = await client.create({ creationLocalId: 'check-in-thread', messageLocalId: 'check-in-root', title: 'Human discussion',
@@ -730,6 +853,89 @@ it('retains a busy post cause through the real Action and retries the same messa
     await vi.waitFor(() => expect(Object.values(repository.getSnapshot().mutations).every(mutation => mutation.status === 'observed_success')).toBe(true));
     expect(bodies.at(-1)).toEqual(bodies[0]);
     await screen.unmount();
+});
+
+it('requires a title for a standalone Discussion with only a file', async () => {
+    const { serverId } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const screen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'new', address: { serverId } }} active standaloneSurface /></AppPaneProvider>);
+    const composer = () => screen.root.findByType(AgentInput).props;
+    try {
+        await vi.waitFor(() => expect(composer().onAttachmentsAdded).toBeTypeOf('function'));
+        await act(async () => composer().onAttachmentsAdded!([], { sources: [
+            { kind: 'memory', name: 'notes.txt', bytes: new TextEncoder().encode('notes') },
+        ] }));
+        expect(composer().attachmentRowItems).toEqual([expect.objectContaining({ label: 'notes.txt' })]);
+        await act(async () => composer().onSend!());
+        expect(screen.findByTestId('session-discussion-title-required')).not.toBeNull();
+        expect(homes.requestsFor('/v1/discussions/upload')).toHaveLength(0);
+        expect(homes.requestsFor('/v1/discussions').filter(request => request.method === 'POST')).toHaveLength(0);
+    } finally {
+        await screen.unmount();
+    }
+});
+
+it('settles only the uploaded files when an unconfirmed Discussion send is retried after reopening', async () => {
+    const { readBinaryUploadFrameV1, decodeDiscussionUploadMetadataV1 } = await import('@happier-dev/transfers');
+    const { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } = await import('@happier-dev/protocol/server/http/requestBodyBoundsV1');
+    const { serverId, scope, fixture, client } = await prepareDiscussionHome(undefined, { signedInActions: true });
+    const discussionId = 'committed-thread';
+    expect((await client.create({ creationLocalId: 'attachment-retry', messageLocalId: 'root', title: 'Review',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root' }] } })).kind).toBe('succeeded');
+    const binding = await renderHook(() => useServerCredentialAccountScopeBindings([serverId]));
+    const repository = getDiscussionRepository({ scope, address: { serverId }, client, accountLifetime: binding.getCurrent().get(serverId)! });
+    const attempts: unknown[] = [];
+    homes.answer(serverId, 'POST /v1/discussions/upload', { select: async (_input, { init }) => {
+        const bytes = new Uint8Array(await new Response(init?.body).arrayBuffer());
+        const metadata = await readBinaryUploadFrameV1((async function* () { yield bytes; })(), {
+            metadataMaxBytes: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
+            decodeMetadata: decodeDiscussionUploadMetadataV1,
+            onMetadata: async value => value.attachments,
+            onSegment: async (_index, chunks) => { for await (const _chunk of chunks) { /* consume the wire segment */ } },
+        });
+        if (metadata.operation !== 'post') throw new Error('Expected an existing Discussion post');
+        const request = metadata.input;
+        attempts.push(request);
+        if (attempts.length === 1) return { dispatchThenFail: true };
+        const message = { ...fixture.messages[0]!, id: 'uploaded-message', localId: request.localId,
+            seq: fixture.messages.length + 1, content: request.content };
+        fixture.messages.push(message);
+        return { body: { message, messageSeq: message.seq } };
+    } });
+    const view = <AppPaneProvider><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId }} active /></AppPaneProvider>;
+    const first = await renderScreen(view);
+    const addFile = async (screen: typeof first, name: string) => {
+        const composer = screen.root.findByType(AgentInput);
+        await act(async () => composer.props.onAttachmentsAdded!([], { sources: [{ kind: 'memory', name, bytes: new TextEncoder().encode(name) }] }));
+    };
+    const attachments = (screen: typeof first) => screen.root.findByType(AgentInput).props.attachmentRowItems;
+    await vi.waitFor(() => expect(first.root.findByType(AgentInput).props.onAttachmentsAdded).toBeTypeOf('function'));
+    await addFile(first, 'submitted.txt');
+    await act(async () => first.root.findByType(AgentInput).props.onSend!());
+    expect(attachments(first)).toEqual([expect.objectContaining({ label: 'submitted.txt' })]);
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    const mutation = () => Object.values(repository.getSnapshot().mutations)[0];
+    await vi.waitFor(() => expect(mutation()).toMatchObject({ status: 'outcome_unknown' }));
+    await first.unmount();
+    const { useDiscussionAttachmentDrafts } = await import('./useDiscussionAttachmentDrafts');
+    const tray = await renderHook(() => useDiscussionAttachmentDrafts({
+        scope, address: { kind: 'discussion', discussionId }, enabled: true, maxFileBytes: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
+    }));
+    await act(async () => {
+        await tray.getCurrent().addWebFiles([], { sources: [{ kind: 'memory', name: 'next-draft.txt', bytes: new TextEncoder().encode('next draft') }] });
+    });
+    const reopened = await renderScreen(view);
+    try {
+        await vi.waitFor(() => expect(attachments(reopened)).toHaveLength(2));
+        await act(async () => { await repository.retry(mutation()!.localId); });
+        await vi.waitFor(() => expect(mutation()).toMatchObject({ status: 'observed_success' }));
+        expect(attempts).toHaveLength(2);
+        expect(attempts[1]).toEqual(attempts[0]);
+        expect(attachments(reopened)).toEqual([expect.objectContaining({ label: 'next-draft.txt' })]);
+    } finally {
+        await reopened.unmount();
+    }
 });
 
 it.each(['linked message', 'summary round', 'open details', 'open phone details'] as const)('loads Discussion Runs only on demand (%s)', async demand => {

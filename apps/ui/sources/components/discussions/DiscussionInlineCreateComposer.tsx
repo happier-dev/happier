@@ -95,6 +95,14 @@ export function DiscussionInlineCreateComposer(
               testID={`${props.testID}.open`}
               onPress={props.onOpenDiscussion}
             />
+          ) : mutation.status === 'outcome_unknown' ? (
+            <RoundButton
+              size="small"
+              display="inverted"
+              title={t('common.retry')}
+              testID={`${props.testID}.retry`}
+              onPress={create.retry}
+            />
           ) : mutation.status === 'failed' ? (
             <RoundButton
               size="small"

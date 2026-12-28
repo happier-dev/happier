@@ -66,6 +66,8 @@ describe('Task Discussion first comment', () => {
         expect(await create(requestFor(anchor, outsider.id))).toEqual({ ok: false, error: 'discussion_task_share_required' });
         expect(await listDiscussions({ anchorTask: anchor.entry, actorAccountId: owner.id, authentication })).toEqual({ ok: true,
             value: { discussions: [], nextCursor: null } });
+        expect(await create({ ...requestFor(anchor, member.id), participants: [{ kind: 'account', accountId: member.id }] }))
+            .toEqual({ ok: false, error: 'discussion_task_share_required' });
         const first = await create(requestFor(anchor, member.id));
         expect(first).toMatchObject({ ok: true, value: { discussion: { ownerAccountId: owner.id, messageSeq: 1 } } });
         if (!first.ok) throw new Error(first.error);

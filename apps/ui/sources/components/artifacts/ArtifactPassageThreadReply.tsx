@@ -69,7 +69,7 @@ function Reply(props: Readonly<{
         const grant = roster?.grants.find(entry => entry.principal.kind === 'account' && entry.principal.accountId === participant.accountId);
         return props.resolveAccountLabel(participant.accountId) ?? grant?.display.name ?? grant?.display.username ?? t('session.collaboration.unnamed');
     }, [props.resolveAccountLabel, props.resolveSessionLabel, roster?.grants]);
-    const recipients = useDiscussionRecipientSelection({ draft, roster, label });
+    const recipients = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participants.ensureRoster, label });
     const viewerProfile = useShareViewerProfile(binding.scope);
     const postable = summary?.archivedAt === null && summary.capabilities.postMessages;
     const { mutation, composerDisabled, sendDisabled, send, dismissRefusal } = useDiscussionPost({ scope: binding.scope, discussionId, repository,

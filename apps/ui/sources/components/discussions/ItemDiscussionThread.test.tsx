@@ -29,11 +29,14 @@ import { storage } from '@/sync/domains/state/storage';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { flushSessionDraftLocally, resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
+import { AgentInput } from '@/components/sessions/agentInput';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 
 import { t } from '@/text';
 
+import { DiscussionComposer } from './DiscussionComposer';
 import { ItemDiscussionThread } from './ItemDiscussionThread';
+import { buildDiscussionAccountMentionPayload } from './discussionComposerDocument';
 import { seedDiscussionDraft } from './useDiscussionDraft';
 
 const credentials = vi.hoisted(() => ({
@@ -150,6 +153,22 @@ function thread(id: string): DiscussionOpenedSummaryV1 {
       leave: false,
     },
   } as DiscussionOpenedSummaryV1;
+}
+
+function createdInActivity(input: { creationLocalId: string; messageLocalId: string; content: unknown }) {
+  const discussion = thread('created-thread');
+  const firstMessage = {
+    ...discussion.latestMessage,
+    discussionId: discussion.id,
+    localId: input.messageLocalId,
+    content: input.content,
+    mentionedAccountIds: [],
+  };
+  return {
+    kind: 'succeeded' as const,
+    value: { v: 1, serverId: credentials.serverId,
+      discussion: { ...discussion, creationLocalId: input.creationLocalId, latestMessage: firstMessage }, firstMessage },
+  };
 }
 
 const listed = (discussions: readonly DiscussionOpenedSummaryV1[]) =>
@@ -418,35 +437,7 @@ describe('ItemDiscussionThread', () => {
     discussionApi.list.mockImplementation(() => listed([]));
     let confirm!: () => void;
     const confirmed = new Promise<void>((resolve) => { confirm = resolve; });
-    discussionApi.create.mockImplementation(
-      async (input: {
-        creationLocalId: string;
-        messageLocalId: string;
-        content: unknown;
-      }) => confirmed.then(() => ({
-        kind: 'succeeded' as const,
-        value: {
-          v: 1,
-          serverId: credentials.serverId,
-          discussion: {
-            ...thread('created-thread'),
-            creationLocalId: input.creationLocalId,
-          },
-          firstMessage: {
-            id: 'created-thread-1',
-            discussionId: 'created-thread',
-            localId: input.messageLocalId,
-            seq: 1,
-            authorAccountId: credentials.accountId,
-            accountActor: null,
-            producerV1: null,
-            content: input.content,
-            mentionedAccountIds: [],
-            createdAt: 1,
-          },
-        },
-      })),
-    );
+    discussionApi.create.mockImplementation(async input => confirmed.then(() => createdInActivity(input)));
     const onPosted = vi.fn();
     const { screen } = await mount({ onPosted });
     await act(async () => {
@@ -464,6 +455,86 @@ describe('ItemDiscussionThread', () => {
     expect(onPosted).toHaveBeenCalledOnce();
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
     expect(composerInput(screen).props.value).toBe(next);
+  });
+
+  it('sends a file as an item’s first Activity comment without a title', async () => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    const onPosted = vi.fn();
+    discussionApi.create.mockImplementation(async input => createdInActivity(input));
+    const { screen } = await mount({ onPosted });
+    const composer = screen.findByType(AgentInput);
+    await act(async () => {
+      await composer.props.onAttachmentsAdded([], { sources: [{ kind: 'memory', name: 'notes.txt', bytes: new Uint8Array([1, 2, 3]) }] });
+    });
+    expect(screen.findByType(AgentInput).props.hasSendableAttachments).toBe(true);
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await flushHookEffects();
+    expect(discussionApi.create).toHaveBeenCalledWith(expect.objectContaining({
+      anchor: { kind: 'task', entry: TASK },
+      content: { v: 1, parts: [expect.objectContaining({ t: 'attachment', attachment: expect.objectContaining({ name: 'notes.txt' }) })] },
+    }), undefined);
+    expect(discussionApi.create).toHaveBeenCalledOnce();
+    expect(onPosted).toHaveBeenCalledOnce();
+    expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
+  });
+
+  it('retries an unconfirmed first Activity comment with its original identity', async () => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    discussionApi.create
+      .mockResolvedValueOnce({ kind: 'failed', errorCode: 'outcome_unknown' })
+      .mockImplementationOnce(async input => createdInActivity(input));
+    const onPosted = vi.fn();
+    const { screen } = await mount({ onPosted });
+    await act(async () => { changeTextTestInstance(composerInput(screen), 'First comment'); });
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await flushHookEffects({ cycles: 4 });
+    expect(screen.findByTestId(`${ID}.first.needsPerson`)).not.toBeNull();
+    await screen.pressByTestIdAsync(`${ID}.first.retry`);
+    await flushHookEffects({ cycles: 4 });
+    expect(discussionApi.create.mock.calls).toHaveLength(2);
+    const [first, retry] = discussionApi.create.mock.calls.map(([request]) => request);
+    expect(retry).toMatchObject({
+      creationLocalId: first.creationLocalId,
+      messageLocalId: first.messageLocalId,
+      content: first.content,
+    });
+    expect(onPosted).toHaveBeenCalledOnce();
+    expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
+  });
+
+  it.each(['task-teammate', 'outsider'])('leaves Task sharing to the Home when sending an Activity mention to %s', async accountId => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    discussionApi.create.mockImplementation(async input => input.mentionedAccountIds?.includes('outsider')
+      ? { kind: 'failed', errorCode: 'discussion_task_share_required' } : createdInActivity(input));
+    const onPosted = vi.fn();
+    const { screen } = await mount({ onPosted });
+    const composer = () => screen.findByType(DiscussionComposer).props;
+    const tokenText = '@Recipient';
+    await act(async () => composer().onChange({
+      ...composer().value, text: `${tokenText} can you review?`,
+      mentions: [{ ...buildDiscussionAccountMentionPayload(accountId, 'Recipient'), tokenText, start: 0, end: tokenText.length }],
+    }));
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await flushHookEffects();
+    expect(discussionApi.create).toHaveBeenCalledOnce();
+    const request = discussionApi.create.mock.calls[0]?.[0];
+    expect(request.participants ?? []).toEqual([]);
+    expect(request.content.parts).toContainEqual(expect.objectContaining({ t: 'mention',
+      participant: { kind: 'account', accountId } }));
+    if (accountId === 'outsider') {
+      expect(onPosted).not.toHaveBeenCalled();
+      expect(screen.getTextContent()).toContain(t('session.collaboration.discussion.controls.taskShareRequired'));
+      await screen.pressByTestIdAsync(`${ID}.first.dismiss`);
+      await act(async () => composer().onChange({ ...composer().value, text: 'Can you review?', mentions: [] }));
+      await screen.pressByTestIdAsync('new-session-composer-send');
+      await flushHookEffects();
+      expect(discussionApi.create).toHaveBeenCalledTimes(2);
+      expect(discussionApi.create.mock.calls[1]?.[0]).toMatchObject({
+        content: { v: 1, parts: [{ t: 'text', text: 'Can you review?' }] }, mentionedAccountIds: [],
+      });
+    }
+    expect(onPosted).toHaveBeenCalledOnce();
+    expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
   });
 
   it('opens the thread another device created first instead of leaving the refusal in place', async () => {

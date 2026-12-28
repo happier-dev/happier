@@ -20,6 +20,8 @@ import { areServerProfileIdentifiersEquivalent } from '../features/payload/capab
 import { DiscussionInitialParticipantsV1Schema } from '../discussions/participants.js';
 import { DiscussionListQueryV1Schema } from '../discussions/query.js';
 
+export const DEFAULT_DOC_PASSAGE_DISCUSSION_TITLE_V1 = 'Document comments';
+
 export const DocReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   ref: PromptDocArtifactRefV1Schema,
   revision: z.optional(ArtifactRevisionV1Schema),
@@ -327,7 +329,7 @@ export function prepareDocDiscussionMutationV1(actionId: 'doc.comment.reply' | '
     return { actionId: 'discussion.create' as const, input: DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.create'].parse({
       creationLocalId: deriveDocCommentDiscussionCreationLocalIdV1({ ref: { ...target.ref, serverId: target.ref.serverId ?? serverId }, localId: request.localId }),
       anchor: { kind: 'doc', doc: { ref: target.ref, revision: target.revision } },
-      title: 'Document comments', firstMessage: { localId: request.localId, content, replyTarget },
+      title: DEFAULT_DOC_PASSAGE_DISCUSSION_TITLE_V1, firstMessage: { localId: request.localId, content, replyTarget },
       ...(isComment ? { participants: request.participants, expectedItemEncryptionMode: request.expectedItemEncryptionMode } : {}),
     }) };
   }

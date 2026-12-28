@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderHook } from '@/dev/testkit';
 import { t } from '@/text';
-import { useDiscussionAttachmentDrafts, useDiscussionAttachmentSettlement } from './useDiscussionAttachmentDrafts';
+import { useDiscussionAttachmentDrafts } from './useDiscussionAttachmentDrafts';
 
 describe('Discussion shared attachment intake', () => {
     it('settles and patches only the captured Home when a retained manager binds a new key with the same source', async () => {
@@ -92,31 +92,5 @@ describe('Discussion shared attachment intake', () => {
         expect(restored.getCurrent().drafts[0]?.source).toMatchObject({ name: 'next.txt' });
         act(() => restored.getCurrent().clearDrafts());
         await restored.unmount();
-    });
-    it('settles a tracked send through every later mutation transition, including a Retry that commits', async () => {
-        const calls: Array<readonly [string, string | undefined]> = [];
-        const submission = { sources: [], settle: (status: string, errorCode?: string) => { calls.push([status, errorCode]); } };
-        type Mutations = Parameters<typeof useDiscussionAttachmentSettlement>[0];
-        const hook = await renderHook((mutations: Mutations) => useDiscussionAttachmentSettlement(mutations), { initialProps: {} as Mutations });
-        let committed: (value: { kind: string }) => void = () => {};
-        act(() => { void hook.getCurrent()('post-1', submission, new Promise<{ kind: string }>(resolve => { committed = resolve; })); });
-        expect(calls).toEqual([]);
-        await hook.rerender({ 'post-1': { status: 'sending' } });
-        await hook.rerender({ 'post-1': { status: 'failed', errorCode: 'offline' } });
-        await hook.rerender({ 'post-1': { status: 'failed', errorCode: 'offline' } });
-        await hook.rerender({ 'post-1': { status: 'sending' } });
-        await hook.rerender({ 'post-1': { status: 'observed_success' } });
-        // Acknowledged and gone: nothing more to settle, and an unrelated send is not this tray's.
-        await hook.rerender({ 'post-2': { status: 'failed', errorCode: 'offline' } });
-        expect(calls).toEqual([['sending', undefined], ['failed', 'offline'], ['sending', undefined], ['observed_success', undefined]]);
-        await act(async () => { committed({ kind: 'failed' }); });
-        await hook.unmount();
-    });
-    it('settles a committed send even when its mutation is acknowledged before a render observes it', async () => {
-        const calls: string[] = [];
-        const hook = await renderHook(() => useDiscussionAttachmentSettlement({}));
-        await act(async () => { await hook.getCurrent()('post-2', { sources: [], settle: (status: string) => { calls.push(status); } }, Promise.resolve({ kind: 'succeeded' })); });
-        expect(calls).toEqual(['observed_success']);
-        await hook.unmount();
     });
 });

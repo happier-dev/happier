@@ -1148,7 +1148,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const postable = discussion?.archivedAt === null && discussion.capabilities.postMessages;
     const replyMessageId = draft.replyTarget?.kind === 'message' ? draft.replyTarget.messageId : null;
     // A reply under an inbound channel message is sent out to that conversation too; the composer says so first.
-    const outwardReply = React.useMemo(() => resolveDiscussionOutwardReply(replyMessageId, messageById), [replyMessageId, messageById]);
+    const replyDestination = React.useMemo(() => resolveDiscussionOutwardReply(replyMessageId, messageById), [replyMessageId, messageById]);
+    const outwardReply = replyDestination.kind === 'outward' ? replyDestination.source : null;
+    const missingReplyAncestorId = replyDestination.kind === 'missing' ? replyDestination.messageId : null;
+    const replyDestinationUnavailable = replyDestination.kind === 'missing' || replyDestination.kind === 'unavailable';
+    React.useEffect(() => {
+        if (!props.active || !postable || !discussionId || !missingReplyAncestorId) return;
+        const controller = new AbortController();
+        void repository.openMessage({ kind: 'discussion', discussion: { serverId: props.target.address.serverId, discussionId },
+            messageId: missingReplyAncestorId }, controller.signal);
+        return () => controller.abort();
+    }, [props.active, props.target.address.serverId, postable, discussionId, missingReplyAncestorId, repository]);
     // A reply to a public link's guest goes out through the link; the link's own setting decides who reads it.
     const repliedMessage = replyMessageId ? messageById.get(replyMessageId) : undefined;
     const guestReply = repliedMessage ? readDiscussionPublicGuest(repliedMessage) : null;
@@ -1176,7 +1186,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         router, setDraftPassage, sourceRefused, threadRoot, viewer]);
     const { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, send } = useDiscussionPost({ scope: props.scope,
         discussionId, repository, mutations: snapshot.mutations, messages, draft, draftAddress,
-        canPost: discussion?.capabilities.postMessages === true, threadStatus: thread?.status, recipientSelection,
+        canPost: discussion?.capabilities.postMessages === true && !replyDestinationUnavailable, threadStatus: thread?.status, recipientSelection,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner'),
         ...(props.onMessagePosted === undefined ? {} : { onObservedSuccess: props.onMessagePosted }) });
     const guestName = guestReply ? guestReply.name ?? t('teams.role.guest') : null;
@@ -2024,6 +2034,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     action={{ testID: 'session-discussion-recipients-removed-ok', label: t('common.ok'),
                         onPress: () => setRecipients(recipientSelection.selectedRecipients) }}
                 /></View> : null}
+            {replyDestinationUnavailable && postable ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
+                    size="line" kind="warning" accessibilitySemantics="status" title={discussionFailureLabel('discussion_content_unavailable')}
+                /></View> : null}
             {(outwardReply || guestReply) && discussion.archivedAt === null && discussion.capabilities.postMessages
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
                     testID="session-discussion-reply-outward"
@@ -2048,7 +2061,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
             roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available',
             disabled: composerDisabled,
-            isSendDisabled: sendDisabled,
+            isSendDisabled: sendDisabled || replyDestinationUnavailable,
             onSend: (content, attachments) => void send(content, attachments), onChange: draft.setComposer, draftAddress,
             prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientChoices, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
     />;

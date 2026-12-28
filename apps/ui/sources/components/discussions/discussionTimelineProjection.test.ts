@@ -274,9 +274,11 @@ describe('external channel provenance', () => {
         const reply = { id: 'm-reply', content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'On it' }] },
             replyTarget: { kind: 'message' as const, messageId: 'm-ext' } };
         const byId = new Map<string, unknown>([['m-ext', root], ['m-reply', reply]]) as Parameters<typeof resolveDiscussionOutwardReply>[1];
-        expect(resolveDiscussionOutwardReply('m-ext', byId)?.conversationDisplayName).toBe('billing@acme.example');
-        expect(resolveDiscussionOutwardReply('m-reply', byId)?.conversationDisplayName).toBe('billing@acme.example');
-        expect(resolveDiscussionOutwardReply(null, byId)).toBeNull();
+        const outward = { kind: 'outward', source: expect.objectContaining({ conversationDisplayName: 'billing@acme.example' }) };
+        expect(resolveDiscussionOutwardReply('m-ext', byId)).toMatchObject(outward);
+        expect(resolveDiscussionOutwardReply('m-reply', byId)).toMatchObject(outward);
+        expect(resolveDiscussionOutwardReply(null, byId)).toEqual({ kind: 'local' });
+        expect(resolveDiscussionOutwardReply('m-reply', new Map([['m-reply', reply]]))).toEqual({ kind: 'missing', messageId: 'm-ext' });
     });
 });
 

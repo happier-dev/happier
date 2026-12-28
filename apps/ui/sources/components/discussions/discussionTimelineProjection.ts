@@ -408,20 +408,28 @@ export function resolveDiscussionMessageSpeakerKind(
  * The external conversation a reply would leave Happier for: replies under an inbound channel message, at any
  * depth, are sent out to that conversation by its connection.
  */
+type DiscussionOutwardReply =
+  | { kind: 'local' }
+  | { kind: 'outward'; source: DiscussionExternalSourceV1 }
+  | { kind: 'missing'; messageId: string }
+  | { kind: 'unavailable' };
+
 export function resolveDiscussionOutwardReply(
   messageId: string | null,
   messageById: ReadonlyMap<string, DiscussionExternalSourceCarrier & Partial<Pick<DiscussionOpenedMessageV1, 'replyTarget'>>>,
-): DiscussionExternalSourceV1 | null {
+): DiscussionOutwardReply {
   const visited = new Set<string>();
-  for (let id = messageId; id !== null && !visited.has(id);) {
+  for (let id = messageId; id !== null;) {
+    if (visited.has(id)) return { kind: 'unavailable' };
     visited.add(id);
     const message = messageById.get(id);
-    if (!message) return null;
+    if (!message) return { kind: 'missing', messageId: id };
+    if (!message.content) return { kind: 'unavailable' };
     const source = readDiscussionExternalSource(message);
-    if (source) return source;
+    if (source) return { kind: 'outward', source };
     id = message.replyTarget?.kind === 'message' ? message.replyTarget.messageId : null;
   }
-  return null;
+  return { kind: 'local' };
 }
 
 export type DiscussionMessageSpeakerLabelResolvers = Readonly<{

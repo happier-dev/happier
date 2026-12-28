@@ -127,14 +127,15 @@ export const DiscussionMessageAttachments = React.memo(
       for (const attachment of props.attachments) {
         if (attachment.kind === 'file') {
           const removed = removedBlobIds?.has(attachment.file.blobId);
-          if (!removed && isPicture(attachment)) continue;
-          chips.push({
-            name: attachment.name,
-            path: attachment.id,
-            mimeType: attachment.file.mime,
-            sizeBytes: attachment.file.sizeBytes,
-            removed,
-          });
+          if (removed || !isPicture(attachment)) {
+            chips.push({
+              name: attachment.name,
+              path: attachment.id,
+              mimeType: attachment.file.mime,
+              sizeBytes: attachment.file.sizeBytes,
+              removed,
+            });
+          }
           if (removed) continue;
           files.set(attachment.id, {
             attachmentId: attachment.id,
@@ -208,6 +209,11 @@ export const DiscussionMessageAttachments = React.memo(
       [resources],
     );
 
+    const downloadPath = React.useCallback((path: string) => {
+      const file = files.get(path);
+      if (file) void download(file);
+    }, [download, files]);
+
     const open = React.useCallback(
       (path: string) => {
         const target = files.get(path);
@@ -258,7 +264,7 @@ export const DiscussionMessageAttachments = React.memo(
             previewSource={previewSource}
             attachments={pictures}
             numbers={imageNumbers}
-            onOpenPath={open}
+            onOpenPath={downloadPath}
             fileOpenEnabled
             mediaPreviewEnabled
           />
