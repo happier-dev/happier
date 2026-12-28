@@ -8,7 +8,7 @@ import {
   type HappierInputFieldDescriptor,
 } from '../presentation/form/InputField.js';
 import { HappierFormActions } from '../presentation/form/Fields.js';
-import { Button, useButtonFace } from './Button.js';
+import { Button, IconButton, useButtonFace } from './Button.js';
 import type { HappierPressableStyleState } from '../presentation/interaction/Pressable.js';
 import { Row, Stack } from './Layout.js';
 import { Menu, Popover, type MenuItem } from './Overlay.js';
@@ -109,7 +109,7 @@ export type PropertyEditor =
       kind: 'date';
       value: string | null;
     }> & PropertyCommit<string | null>
-  /** Free names (labels, people by handle) typed as one comma-separated line. */
+  /** Free names with individual removal and a comma-separated line for additions. */
   | Readonly<{
       kind: 'list';
       value: readonly string[];
@@ -747,8 +747,8 @@ function PropertyChoiceMenu(
   );
 }
 
-function fieldDraft(editor: FieldEditor): string {
-  if (editor.kind === 'list') return editor.value.join(', ');
+function fieldText(editor: FieldEditor): string {
+  if (editor.kind === 'list') return '';
   if (editor.kind === 'number')
     return editor.value === null ? '' : String(editor.value);
   return editor.value ?? '';
@@ -770,14 +770,14 @@ function PropertyFieldPopover(
   const translate = usePluginTranslation();
   const { editor, item } = props;
   const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState<Readonly<{ text: string; names: readonly string[] }>>({ text: '', names: [] });
   const [issue, setIssue] = useState<string | null>(null);
   const write = usePropertyCommit();
   const saving = write.busy;
   const openWith = (next: boolean) => {
     if (next && props.disabled) return;
     if (next) {
-      setDraft(fieldDraft(editor));
+      setDraft({ text: fieldText(editor), names: editor.kind === 'list' ? editor.value : [] });
       setIssue(null);
     }
     if (!saving) setOpen(next);
@@ -792,14 +792,10 @@ function PropertyFieldPopover(
     if (await write.commit(() => (editor.onCommit as (value: unknown) => unknown)(next))) setOpen(false);
   };
   const save = () => {
-    const text = draft.trim();
+    const text = draft.text.trim();
     if (editor.kind === 'list') {
-      void commit(
-        text
-          .split(',')
-          .map((name) => name.trim())
-          .filter((name) => name.length > 0),
-      );
+      const additions = text.split(',').map((name) => name.trim()).filter((name) => name.length > 0);
+      void commit([...draft.names, ...additions]);
       return;
     }
     if (text.length === 0) {
@@ -838,10 +834,13 @@ function PropertyFieldPopover(
       );
       return;
     }
-    void commit(editor.kind === 'text' ? draft : text);
+    void commit(editor.kind === 'text' ? draft.text : text);
   };
-  const changed = draft !== fieldDraft(editor);
+  const changed = editor.kind === 'list'
+    ? draft.text !== '' || draft.names.length !== editor.value.length || draft.names.some((name, index) => name !== editor.value[index])
+    : draft.text !== fieldText(editor);
   const saveLabel = translate('happier.plugin-ui.propertyList.save', 'Save');
+  const removeLabel = editor.kind === 'list' ? translate('happier.plugin-ui.propertyList.remove', 'Remove') : '';
   return (
     <Popover
       open={open}
@@ -863,9 +862,9 @@ function PropertyFieldPopover(
         {write.notice}
         <HappierInputField
           field={descriptor}
-          value={draft}
+          value={draft.text}
           onChange={(next) => {
-            setDraft(next === undefined || next === null ? '' : String(next));
+            setDraft((current) => ({ ...current, text: next === undefined || next === null ? '' : String(next) }));
             setIssue(null);
           }}
           disabled={saving}
@@ -875,10 +874,22 @@ function PropertyFieldPopover(
             ? {}
             : { controlTestID: `${props.testID}.input` })}
         />
-        {editor.kind === 'list' && editor.tones !== undefined && editor.value.length > 0 ? (
+        {editor.kind === 'list' && draft.names.length > 0 ? (
           <Stack gap="xsmall">
-            {editor.value.map((name) => (
-              <PropertyNameTone key={name} name={name} tones={editor.tones!} disabled={saving} />
+            {draft.names.map((name) => (
+              <Row key={name} gap="small" align="center">
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  {editor.tones === undefined
+                    ? <Row><Badge value={name} /></Row>
+                    : <PropertyNameTone name={name} tones={editor.tones} disabled={saving} />}
+                </View>
+                <IconButton
+                  icon={<Icon name="close" size="small" />}
+                  accessibilityLabel={`${removeLabel}, ${name}`}
+                  disabled={saving}
+                  onPress={() => setDraft((current) => ({ ...current, names: current.names.filter((saved) => saved !== name) }))}
+                />
+              </Row>
             ))}
           </Stack>
         ) : null}

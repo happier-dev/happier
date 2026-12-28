@@ -2,6 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { Button, defineUiSurface, Text } from '@happier-dev/plugin-ui';
@@ -824,6 +825,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
   taskFieldChoices?: TriageTaskFieldChoicesV1;
   rereadFails?: boolean;
   recoveryValues?: TriageTaskFieldsV1;
+  writeTask?: (edit: ReturnType<typeof TriageEditTaskActionInputV1Schema.parse>) => Promise<Readonly<{ values: TriageTaskFieldsV1; version: number }>>;
   version?: number;
   snapshotCapabilities?: TriageTaskCapabilitiesV1;
   /** Mount the detail as the PRs & Issues page does: a tabbed source's report story and the action row's ⋯. */
@@ -908,7 +910,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
         ...(options.peopleDirectory === undefined ? {} : { peopleDirectory: options.peopleDirectory }) }),
       // Host Action transport is the genuine boundary; field drafts and capability decisions stay real.
       handlers: { openExternalLink: async ({ url }) => { opened.push(url); },
-        notify: async ({ message }) => { notifications.push(message); }, executeAction: ({ action, input }) => {
+        notify: async ({ message }) => { notifications.push(message); }, executeAction: async ({ action, input }) => {
         if (typeof action === 'string') {
           if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
             new AbortController().signal).then(resolved => ({ status: resolved ? 'applied' : 'unavailable' }));
@@ -936,7 +938,11 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
             if (edit.expectedVersion !== undefined && edit.expectedVersion !== sourceVersion) {
               return { kind: 'refused', reason: 'task_version_conflict' };
             }
-            if (sourceVersion !== undefined) {
+            if (options.writeTask) {
+              const updated = await options.writeTask(edit);
+              sourceValues = updated.values;
+              sourceVersion = updated.version;
+            } else if (sourceVersion !== undefined) {
               sourceValues = { ...sourceValues, ...edit.fields };
               sourceVersion++;
             }
@@ -1398,6 +1404,54 @@ it('tells a task as calm sections, Notes then Blocked by, with no counted wizard
   expect(story!.textContent).not.toMatch(/\dBlocked by/);
 });
 
+it('keeps a personal label containing a comma when adding and reopening task labels', async () => {
+  const scope = { serverId: 'fixture-home', accountId: 'account-me' };
+  const rows = new Map<string, { value: unknown; version: number }>();
+  const port: AccountJsonKvCollectionPort = {
+    read: async key => rows.get(key) ?? { value: null, version: -1 },
+    list: async prefix => [...rows].filter(([key]) => key.startsWith(prefix)).map(([key, row]) => ({ key, ...row })),
+    mutate: async mutations => {
+      const current = await Promise.all(mutations.map(async ({ key, version }) => ({ key, version, row: await port.read(key) })));
+      const errors = current.filter(({ version, row }) => row.version !== version).map(({ key, row }) => ({ key, ...row }));
+      if (errors.length > 0) return { success: false, errors };
+      return { success: true, results: mutations.map(({ key, value, version }) => {
+        rows.set(key, { value, version: version + 1 });
+        return { key, version: version + 1 };
+      }) };
+    },
+  };
+  const run = (actionId: 'tasks.internal.create' | 'tasks.internal.edit' | 'tasks.internal.read', input: unknown) =>
+    executeInternalTaskAction({ actionId, input, scope, port, requireCurrent: () => {}, createId: () => '17' });
+  const created = await run('tasks.internal.create', { fields: { title: 'Update the guide', labels: ['release, blocker'] } });
+  if (created.status !== 'applied' || !('todo' in created)) throw new Error('Expected the task to be created');
+  const { fixture, sourceValues } = await mountEditor({
+    internal: true, fields: ['labelIds'],
+    values: { labelIds: created.todo.labels ?? [] }, version: created.todo.version,
+    writeTask: async edit => {
+      const taskId = edit.entryRef.entryId;
+      const result = await run('tasks.internal.edit', { taskId, expectedVersion: edit.expectedVersion, fields: { labels: edit.fields.labelIds } });
+      if (result.status !== 'applied') throw new Error('Expected the labels to be saved');
+      const read = await run('tasks.internal.read', { taskId });
+      if (read.status !== 'applied' || !('todo' in read)) throw new Error('Expected to read the saved task');
+      return { values: { labelIds: read.todo.labels ?? [] }, version: read.todo.version };
+    },
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, release, blocker' })); });
+  const input = [...document.querySelectorAll<HTMLInputElement>('input')].at(-1)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, [input.value, 'docs'].filter(Boolean).join(', '));
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save' })); });
+  expect(sourceValues().labelIds).toEqual(['release, blocker', 'docs']);
+
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Labels, release, blocker, docs' })); });
+  await expect(fixture.getByRole('button', { name: 'Remove, docs' })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Remove, release, blocker' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Save' })); });
+  expect(sourceValues().labelIds).toEqual(['docs']);
+});
+
 it.each(['refused', 'uncertain'] as const)('shows a %s label colour outcome without reporting it applied', async labelOutcome => {
   const { fixture, colored, rereads } = await mountEditor({ fields: ['labelIds'], values: { labelIds: ['bug'] },
     labelColors: [], viewerAccountId: 'account-me', labelOutcome });
@@ -1468,8 +1522,8 @@ it('draws Blue and Purple labels in the theme\'s own hues, not its accent or inf
 it.each(['refused', 'uncertain'] as const)('says a %s typed field change and leaves the read values in place', async outcome => {
   const { fixture, saved, reads } = await mountEditor({ fields: ['labelIds'], values: { labelIds: ['bug'] },
     refuse: outcome === 'refused', uncertain: outcome === 'uncertain' });
-  await typeAndSave(fixture, 'Labels, bug', 'bug, ui');
-  expect(saved.map(input => input.fields)).toEqual([{ labelIds: ['bug', 'ui'] }]);
+  await typeAndSave(fixture, 'Labels, bug', 'ui, docs');
+  expect(saved.map(input => input.fields)).toEqual([{ labelIds: ['bug', 'ui', 'docs'] }]);
   expect(document.body.textContent).toContain(outcome === 'refused' ? 'This change is not available for this task.'
     : `${createTriageSourceV1Fixture().descriptor.displayName} may have saved`);
   expect(reads()).toBe(outcome === 'uncertain' ? 2 : 1);
