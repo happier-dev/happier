@@ -2270,13 +2270,20 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     const channel = normalizeChannel(params.parsed.channel);
     const mode = normalizeMode(params.parsed.mode);
 
+    const phase = 'relay.runtime.install';
+    const wrapSshFailure = async (error: unknown): Promise<never> => {
+      const { OpenSshExecutionError } = await import('../ssh/openSshRunner.js');
+      if (!(error instanceof OpenSshExecutionError)) throw error;
+      const { sshCommandFailure } = await import('../systemTasks/ssh/sshCommandFailure.js');
+      throw sshCommandFailure(error, undefined, phase);
+    };
     const installedCli = await deps.installRemoteComponent({
       componentId: 'happier-cli',
       channel,
       ssh: params.ssh,
       knownHostsMode,
       ...(params.parsed.signal ? { signal: params.parsed.signal } : {}),
-    });
+    }).catch(wrapSshFailure);
 
     const localServerOverride = typeof params.parsed.selfHostRelayBinaryOverride === 'string'
       ? params.parsed.selfHostRelayBinaryOverride.trim()
@@ -2289,7 +2296,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
           knownHostsMode,
           localBinaryPath: localServerOverride,
           ...(params.parsed.signal ? { signal: params.parsed.signal } : {}),
-        })
+        }).catch(wrapSshFailure)
       : null;
 
     const purpose = params.parsed.purpose;
@@ -2303,7 +2310,6 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
     } : {};
 
     const { buildRemoteBootstrapCommand } = await loadRemoteBootstrapCommandBuilder();
-    const phase = 'relay.runtime.install';
     const result = await deps.runRemoteText({
       phase,
       ssh: params.ssh,
@@ -2325,12 +2331,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
         },
       }),
       ...(params.parsed.signal ? { signal: params.parsed.signal } : {}),
-    }).catch(async (error: unknown) => {
-      const { OpenSshExecutionError } = await import('../ssh/openSshRunner.js');
-      if (!(error instanceof OpenSshExecutionError)) throw error;
-      const { sshCommandFailure } = await import('../systemTasks/ssh/sshCommandFailure.js');
-      throw sshCommandFailure(error, undefined, phase);
-    });
+    }).catch(wrapSshFailure);
     const envelope = parseJsonLinesBestEffort<{
       ok?: unknown;
       kind?: unknown;

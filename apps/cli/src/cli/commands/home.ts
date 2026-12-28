@@ -903,7 +903,7 @@ export async function handleHomeCommand(
           },
         },
         json,
-        visible: false,
+        visible: !json,
         signal,
         sleep: deps.sleep,
         onPrompt: async (prompt, message) => {
@@ -1292,8 +1292,8 @@ export async function handleHomeCommand(
           ssh: { target, auth: 'agent', ...sshHostTrust },
         },
       },
-      json: false,
-      visible: false,
+      json,
+      visible: !json,
       signal,
       sleep: deps.sleep,
       onPrompt: async (prompt, message) => {

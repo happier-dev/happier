@@ -399,6 +399,7 @@ async function buildSshRunner(ssh: SystemTaskSshConnectionConfig, signal?: Abort
     copyLocalDirectoryToRemote: async (localPath: string, remotePath: string) => {
       ensureTrustedHostKeySeeded(ssh, knownHostsMode, writeKnownHostsTextSync);
       await transferOpenSshFile({
+        timeoutMs: null,
         scpBin: 'scp',
         direction: 'upload',
         recursive: true,
@@ -749,7 +750,7 @@ export async function runRelayHostSubcommand(
                 ...(options.signal ? { signal: options.signal } : {}),
               }, {
                 resolveRemoteReleaseTarget: async () => await resolveRemoteReleaseTarget(),
-                runRemoteText: async ({ remoteCommand }) => await runner.runRemoteText(remoteCommand),
+                runRemoteText: async ({ remoteCommand, timeoutMs }) => await runner.runRemoteText(remoteCommand, timeoutMs),
                 copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
                   await runner.copyLocalDirectoryToRemote(localPath, remotePath);
                 },

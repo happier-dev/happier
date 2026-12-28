@@ -1,3 +1,4 @@
+import type { SshCommandFailurePhase } from '@happier-dev/protocol/ssh/commandFailure';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -22,7 +23,7 @@ import { MachineAdministratorEstablishFrameSchema, MachineEffectInternalRecordSc
 
 /** OS/SSH transport only; requests carry transient stdin and optional live stdout. */
 export type DedicatedDaemonBootstrapExec = (request: Readonly<{
-  command: string; input?: string; signal?: AbortSignal; timeoutMs?: number | null;
+  command: string; input?: string; signal?: AbortSignal; timeoutMs?: number | null; phase?: SshCommandFailurePhase;
   onStdoutChunk?: (chunk: string) => void; includeStdoutInError?: boolean;
 }>) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
 

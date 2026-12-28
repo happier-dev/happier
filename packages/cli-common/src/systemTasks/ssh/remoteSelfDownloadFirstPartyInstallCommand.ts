@@ -22,7 +22,7 @@ import {
   buildRemoteFirstPartyPromotionCommand,
   buildRemoteManagedGuestCliStagingCommand,
   pruneRemoteFirstPartyVersions,
-  readNewerRemoteFirstPartyVersion,
+  readReusableRemoteFirstPartyVersion,
   readRemoteFirstPartyPromotionMetadata,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
@@ -48,21 +48,22 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   remoteHomeDir?: string;
   plan: RemoteSelfDownloadFirstPartyInstallPlan;
   keepNewer?: boolean;
-  runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+  runRemoteText: (command: string, timeoutMs?: number | null) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
   onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
   /** Caller already verified in the staging command that versionsDir is absent and not a symlink. */
   versionsDirKnownAbsent?: boolean;
 }>): Promise<Readonly<{ status: number; stdout: string; stderr: string; keptVersion?: string }>> {
   const layout = resolveRemoteFirstPartyInstallLayout({ ...params, versionId: params.plan.versionId });
   if (params.keepNewer && !params.versionsDirKnownAbsent) {
-    const keptVersion = await readNewerRemoteFirstPartyVersion({
-      layout, candidateVersion: params.plan.versionId, runRemoteText: params.runRemoteText,
+    const keptVersion = await readReusableRemoteFirstPartyVersion({
+      layout, candidateVersion: params.plan.versionId, reuseSameVersion: params.componentId === 'happier-cli',
+      runRemoteText: params.runRemoteText,
     });
     if (keptVersion) return { status: 0, stdout: '', stderr: '', keptVersion };
   }
   const prune = () => pruneRemoteFirstPartyVersions({ layout, runRemoteText: params.runRemoteText });
   const preRetainedVersionCount = params.versionsDirKnownAbsent ? 0 : (await prune()).retainedVersionCount;
-  const result = await params.runRemoteText(params.plan.command);
+  const result = await params.runRemoteText(params.plan.command, null);
   throwIfGuestCliLibatomicMissing(result);
   if (params.onPromotionBranch) {
     const metadata = readRemoteFirstPartyPromotionMetadata(result.stdout);

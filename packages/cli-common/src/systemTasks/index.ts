@@ -38,7 +38,7 @@ export {
 } from './ssh/remoteBootstrapCommandBuilder.js';
 export { normalizeRemoteBootstrapCliJsonResult, readRemoteBootstrapAuthStatusRefusal } from './executors/remoteEnrollMachineFlowExecutor.js';
 export { installRemoteFirstPartyComponentPayload } from './kinds/remoteFirstPartyPayloadInstaller.js';
-export { createOpenSshRemoteCliTransport } from './ssh/openSshRemoteCliTransport.js';
+export { createOpenSshRemoteCliTransport, REMOTE_CLI_PAYLOAD_PHASE_LABELS } from './ssh/openSshRemoteCliTransport.js';
 export { sshCommandError, sshCommandFailure } from './ssh/sshCommandFailure.js';
 export { resolveSshEndpoint } from './ssh/resolveSshEndpoint.js';
 export { normalizeScpRemotePath } from './ssh/scpRemotePath.js';

@@ -17,7 +17,7 @@ import { REMOTE_RELEASE_ARCHITECTURES, buildRemoteManagedGuestCliInstallRootComm
 import { buildRemoteSelfDownloadFirstPartyInstallCommand, executeRemoteSelfDownloadFirstPartyInstallPlan, resolveRemoteSelfDownloadFirstPartyInstallPlan,
   type RemoteSelfDownloadFirstPartyInstallPlan } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
-type RemoteText = (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+type RemoteText = (command: string, timeoutMs?: number | null) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
 type ManagedGuestCliHomeTransport = Readonly<{
   signal?: AbortSignal;
   /** Scoped transport for the selected Home only. */
@@ -357,7 +357,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: ManagedGues
         ...(directStage ? [
           `curl -q --silent --fail --globoff --location --max-redirs 0 --proto '=https' -- ${safeBashSingleQuote(url.href)} > "$stage/archive" 2>/dev/null`,
         ] : []),
-      ].join('; '));
+      ].join('; '), archiveCacheDir || directStage ? null : undefined);
       const [stage, ...stageFlags] = staged.stdout.trim().split('\n');
       const cacheStatus = stageFlags.includes('cached') ? 'cached' : undefined;
       versionsDirKnownAbsent = stageFlags.includes('versions_absent');

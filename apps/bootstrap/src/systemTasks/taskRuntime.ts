@@ -149,6 +149,7 @@ export async function uploadBootstrapSshFile(params: Readonly<{
     remotePath: normalizeScpRemotePath(remotePath),
     recursive,
     signal,
+    timeoutMs: null,
     serverAliveIntervalSec: 15,
     serverAliveCountMax: 3,
   });

@@ -51,7 +51,7 @@ export async function runOpenSshCommand(params: Readonly<{
   args: readonly string[];
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-  /** `null` explicitly disables the process timeout after irreversible-operation admission. */
+  /** `null` leaves command completion to SSH, with cancellation through the supplied signal. */
   timeoutMs?: number | null;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -260,7 +260,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
   signal?: AbortSignal;
-  /** `null` explicitly disables the process timeout after irreversible-operation admission. */
+  /** `null` leaves command completion to SSH, with cancellation through the supplied signal. */
   timeoutMs?: number | null;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -328,7 +328,7 @@ export async function transferOpenSshFile(params: Readonly<{
   serverAliveCountMax?: number;
   recursive?: boolean;
   signal?: AbortSignal;
-  timeoutMs?: number;
+  timeoutMs?: number | null;
 }>): Promise<void> {
   const invocation = buildOpenScpCommand({
     scpBin: params.scpBin ?? 'scp',

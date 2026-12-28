@@ -218,8 +218,8 @@ function buildRelayHostEngineDeps(params: Readonly<{
           arch: normalizeRemoteReleaseArch(parsed?.arch),
         };
       },
-      runRemoteText: async ({ ssh, remoteCommand, knownHostsMode, signal }) => {
-        const result = await runRemoteTextCapture(ssh, remoteCommand, knownHostsMode, signal);
+      runRemoteText: async ({ ssh, remoteCommand, knownHostsMode, signal, timeoutMs }) => {
+        const result = await runRemoteTextCapture(ssh, remoteCommand, knownHostsMode, signal, timeoutMs);
         return result;
       },
       copyLocalDirectoryToRemote: async ({ ssh, localPath, remotePath, knownHostsMode, signal }) => {

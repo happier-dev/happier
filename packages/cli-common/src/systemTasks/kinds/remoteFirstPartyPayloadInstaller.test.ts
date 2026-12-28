@@ -13,6 +13,7 @@ import { buildRemoteSelfDownloadFirstPartyInstallCommand, resolveRemoteSelfDownl
 import { createHash, randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createCliPayloadFixture as createPayloadRootFixture } from '../testkit/createCliPayloadFixture.js';
+import { createRelayHostEngine } from '../../relayHost/relayHostEngine.js';
 import { DEFAULT_COMMAND_CAPTURE_MAX_BYTES } from '../../process/commandCaptureBudget.js';
 import { prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity } from '../ssh/managedGuestCliSupplier.js';
 
@@ -881,6 +882,50 @@ exec "${nativeRm}" "$@"
         copyLocalDirectoryToRemote: async () => { throw failure; },
         preparePayload: async () => ({ componentId: 'happier-cli', channel: 'stable', versionId: '1.2.3', payloadRoot: fixture.payloadRoot, source: null, cleanup: async () => {} }),
       })).rejects.toBe(failure);
+    } finally { await fixture.cleanup(); }
+  });
+
+  it('sends and promotes a released CLI only once when provisioning the destination again', async () => {
+    const fixture = await createPayloadRootFixture();
+    let installedVersion = '';
+    let transfers = 0;
+    let promotions = 0;
+    const versionId = '0.3.0-alpha.1225';
+    try {
+      const provision = () => installRemoteFirstPartyComponentPayload({
+        componentId: 'happier-cli', channel: 'alpha',
+      }, {
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async ({ remoteCommand }) => {
+          if (remoteCommand.endsWith('--version; fi')) return { status: 0, stdout: installedVersion, stderr: '' };
+          if (remoteCommand.includes('self __install-payload')) {
+            promotions += 1;
+            installedVersion = versionId;
+          }
+          return { status: 0, stdout: '', stderr: '' };
+        },
+        copyLocalDirectoryToRemote: async () => { transfers += 1; },
+        preparePayload: async () => ({
+          componentId: 'happier-cli', channel: 'alpha', versionId, payloadRoot: fixture.payloadRoot,
+          source: 'fixture', cleanup: async () => {},
+        }),
+      });
+      await provision();
+      const canonicalServerUrl = 'http://127.0.0.1:41234';
+      const engine = createRelayHostEngine({
+        installRemoteComponent: provision,
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        copyLocalDirectoryToRemote: async () => { throw new Error('Unexpected Home archive upload'); },
+        runRemoteText: async () => ({
+          status: 0, stderr: '',
+          stdout: JSON.stringify({ ok: true, kind: 'relay_host_install', data: { relayUrl: canonicalServerUrl, mode: 'user' } }),
+        }),
+      });
+      await expect(engine.installOrUpdate({
+        target: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
+        channel: 'alpha', mode: 'user', purpose: { kind: 'personal-home', canonicalServerUrl },
+      })).resolves.toMatchObject({ relayUrl: canonicalServerUrl });
+      expect({ transfers, promotions }).toEqual({ transfers: 1, promotions: 1 });
     } finally { await fixture.cleanup(); }
   });
 

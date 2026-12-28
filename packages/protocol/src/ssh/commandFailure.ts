@@ -47,7 +47,7 @@ export function readGuestCliLibatomicInstallCommand(message: unknown): GuestCliL
 // Presentation vocabulary only; these labels cannot select or execute a command.
 const phases = ['ssh.command', 'preflight.platform', 'server.configure', 'auth.status', 'daemon.status',
     'daemon.service.list', 'daemon.service.install', 'daemon.service.uninstallAll', 'daemon.service.start',
-    'daemon.service.stop', 'daemon.service.restart', 'relay.runtime.install', 'relay.host.uninstall'] as const;
+    'daemon.service.stop', 'daemon.service.restart', 'remote.cli.install', 'relay.runtime.install', 'relay.host.uninstall'] as const;
 export type SshCommandFailurePhase = typeof phases[number];
 const launchctlReasons = ['launchctl_io_error', 'launchctl_domain_unsupported', 'launchctl_service_missing'] as const;
 const openSshExecutionReasons = ['aborted', 'timed_out', 'input_limit_exceeded', 'output_limit_exceeded', 'spawn_failed', 'command_failed'] as const;

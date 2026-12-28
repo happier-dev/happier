@@ -242,7 +242,7 @@ const relocationInspectionNone = success('inspect', {
   relocationRecovery: { status: 'none' },
 });
 
-function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCommandDeps {
+function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject, beforeResult?: () => void): HomeCommandDeps {
   const descriptor = {
     v: 1 as const,
     homeServerIdentityId: 'srv_home1',
@@ -250,7 +250,7 @@ function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCo
     revision: 4,
     endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
   };
-  return createDeps([
+  const { deps, poll } = createDeps([
     homeStatus,
     relocationInspectionNone,
     success('relocation-task', { action: 'personalHome.relocate', personalHome }),
@@ -259,7 +259,22 @@ function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCo
     readRelocationSourceProfile: async () => ({ profileId: 'home-profile', name: 'My Home', descriptor }),
     publishRelocationDescriptor: async ({ descriptor: next }) => next,
     readRelocationDescriptor: async () => descriptor,
-  }).deps;
+  });
+  if (!beforeResult) return deps;
+  const defaultPoll = poll.getMockImplementation()!;
+  const createRunner = deps.createRunner;
+  return { ...deps, createRunner: (...args) => {
+    const runner = createRunner(...args);
+    return { ...runner, poll: async request => {
+      if (request.taskId !== 'task-3') return await defaultPoll();
+      if (request.cursor === 0) return {
+        events: [{ protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: request.taskId, tsMs: 1, type: 'progress', stepId: 'ssh.payload.transfer', message: 'Transferring the remote Happier payload' }],
+        nextCursor: 1, result: null, pendingPrompt: null,
+      };
+      beforeResult();
+      return await defaultPoll();
+    } };
+  } };
 }
 
 const emptyInspection = success('inspect', {
@@ -1457,6 +1472,18 @@ describe('handleHomeCommand', () => {
       expect(output.text()).toContain('Personal Home relocation is pending');
       expect(output.text()).toContain('--recovery-action return_to_source');
       expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('prints SSH install progress during a text relocation before the result settles', async () => {
+    const output = captureConsoleText();
+    try {
+      await handleHomeCommand(['relocate', '--target', 'dev@example.test', '--yes'], createRelocationOutcomeDeps({
+        operationId: 'relocation-fixed', status: 'committed',
+        destinationMachineId: 'dev@example.test', sourceDescriptorRevision: 4,
+      }, () => expect(output.text()).toContain('Transferring the remote Happier payload')));
     } finally {
       output.restore();
     }

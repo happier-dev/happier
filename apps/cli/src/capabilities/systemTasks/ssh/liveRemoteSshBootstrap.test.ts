@@ -1660,7 +1660,7 @@ describe('createLiveRemoteSshBootstrapTaskKind', () => {
           throw new Error('Unexpected prompt');
         },
       }),
-    ).rejects.toMatchObject({ code: 'ssh_command_failed', message: expect.stringMatching(/^The SSH command failed\. \(phase ssh\.command; exitStatus 255;/u) });
+    ).rejects.toMatchObject({ code: 'ssh_command_failed', message: expect.stringMatching(/^The SSH command failed\. \(phase remote\.cli\.install; exitStatus 255;/u) });
   });
 
   it.each([

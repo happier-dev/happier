@@ -34,7 +34,7 @@ import {
   normalizeRemoteReleaseArch,
   normalizeRemoteReleaseOs,
   pruneRemoteFirstPartyVersions,
-  readNewerRemoteFirstPartyVersion,
+  readReusableRemoteFirstPartyVersion,
   readRemoteFirstPartyPromotionMetadata,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
@@ -75,9 +75,11 @@ export interface RemoteFirstPartyInstallDeps {
   runRemoteText: (params: Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     remoteCommand: string;
+    timeoutMs?: number | null;
     knownHostsMode?: 'app' | 'system';
     signal?: AbortSignal;
   }>) => Promise<RemoteFirstPartyCommandResult>;
+  cleanupRemoteText?: (command: string) => Promise<RemoteFirstPartyCommandResult>;
   copyLocalDirectoryToRemote: (params: Readonly<{
     ssh: SystemTaskSshConnectionConfig;
     localPath: string;
@@ -92,6 +94,7 @@ export interface RemoteFirstPartyInstallDeps {
     arch: 'x64' | 'arm64';
     versionId?: string;
     userAgent?: string;
+    signal?: AbortSignal;
   }>) => Promise<PreparedFirstPartyComponentPayload>;
   resolveSelfDownloadInstallPlan?: (params: Readonly<{
     componentId: FirstPartyComponentId;
@@ -299,11 +302,14 @@ export async function installRemoteFirstPartyComponentPayload(
     throw new SystemTaskExecutionError('guest_cli_identity_unavailable', 'Managed installation requires its selected Home URL.');
   }
   const remoteHomeDir = normalizeRemoteFirstPartyHomeDir(params.remoteHomeDir, channel);
+  const runInstallText = (remoteCommand: string, timeoutMs?: number | null) => resolvedDeps.runRemoteText({
+    remoteCommand, ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(params.signal ? { signal: params.signal } : {}),
+  });
   const pruneRemoteVersions = async (): Promise<Readonly<{ retainedVersionCount: number }>> => {
     const layout = resolveRemoteFirstPartyInstallLayout({ componentId: params.componentId, channel, versionId: 'current', remoteHomeDir });
     return await pruneRemoteFirstPartyVersions({
       layout,
-      runRemoteText: (remoteCommand) => resolvedDeps.runRemoteText({ remoteCommand, ...(params.signal ? { signal: params.signal } : {}) }),
+      runRemoteText: runInstallText,
     });
   };
   params.signal?.throwIfAborted();
@@ -348,7 +354,7 @@ export async function installRemoteFirstPartyComponentPayload(
           }), 'staging');
         } finally { await rm(localStage, { recursive: true, force: true }).catch(reportTempDirCleanupFailure); }
       },
-      runRemoteText: remoteCommand => resolvedDeps.runRemoteText({ remoteCommand, ...(params.signal ? { signal: params.signal } : {}) }),
+      runRemoteText: runInstallText,
     });
   }
   let versionId: string | undefined;
@@ -358,7 +364,7 @@ export async function installRemoteFirstPartyComponentPayload(
     const source = await resolveManagedGuestCliSource({
       homeUrl: cliHomeUrl, guestCli, channel,
       binaryPath: resolveRemoteInstalledFirstPartyBinaryPath({ componentId: params.componentId, channel, remoteHomeDir }),
-      runRemoteText: remoteCommand => resolvedDeps.runRemoteText({ remoteCommand, ...(params.signal ? { signal: params.signal } : {}) }),
+      runRemoteText: runInstallText,
       signal: params.signal, localPayloadAvailable: !!localCliPayloadRoot, localPayloadVersion,
     });
     if (source.kind === 'public-release') {
@@ -379,14 +385,14 @@ export async function installRemoteFirstPartyComponentPayload(
       os: target.os,
       arch: target.arch,
       ...(versionId ? { versionId } : {}),
-      runRemoteText: remoteCommand => resolvedDeps.runRemoteText({ remoteCommand, ...(params.signal ? { signal: params.signal } : {}) }),
+      runRemoteText: runInstallText,
       ...(params.remoteHomeDir ? { remoteHomeDir } : {}),
     }).catch(rethrowGuestPayloadFailure);
     params.onPhase?.('transfer');
     const installResult = await executeRemoteSelfDownloadFirstPartyInstallPlan({
       componentId: params.componentId, channel, remoteHomeDir, plan,
       keepNewer: !params.requireHomePayload && versionId === undefined,
-      runRemoteText: (remoteCommand) => resolvedDeps.runRemoteText({ remoteCommand, ...(params.signal ? { signal: params.signal } : {}) }),
+      runRemoteText: runInstallText,
     });
     if (installResult.status !== 0) {
       assertRemotePayloadCommandSucceeded(installResult, 'promotion');
@@ -420,6 +426,7 @@ export async function installRemoteFirstPartyComponentPayload(
       arch: target.arch,
       ...(versionId ? { versionId } : {}),
       userAgent: 'happier-bootstrap',
+      ...(params.signal ? { signal: params.signal } : {}),
     }).catch(rethrowGuestPayloadFailure);
   }
 
@@ -431,8 +438,10 @@ export async function installRemoteFirstPartyComponentPayload(
       const layout = resolveRemoteFirstPartyInstallLayout({ componentId: params.componentId, channel, versionId: prepared.versionId, remoteHomeDir });
       const candidateVersion = localCliPayloadRoot ? await readLocalCliPayloadVersion(prepared.payloadRoot) : prepared.versionId;
       if (candidateVersion) {
-        const keptVersion = await readNewerRemoteFirstPartyVersion({
+        const keptVersion = await readReusableRemoteFirstPartyVersion({
           layout, candidateVersion,
+          // Local builds can have distinct bytes under the same package version.
+          reuseSameVersion: params.componentId === 'happier-cli' && !localCliPayloadRoot,
           runRemoteText: remoteCommand => resolvedDeps.runRemoteText({ remoteCommand, signal: params.signal }),
         });
         if (keptVersion) return { binaryPath: layout.binaryPath, versionId: keptVersion, source: null };
@@ -484,6 +493,7 @@ export async function installRemoteFirstPartyComponentPayload(
           // Keep the shared installer's extraction trap separate from upload cleanup.
           `(${installCommand})`,
         ].join('; '),
+        timeoutMs: null,
         ...(params.signal ? { signal: params.signal } : {}),
       });
       if (params.onPromotionBranch) {
@@ -498,9 +508,9 @@ export async function installRemoteFirstPartyComponentPayload(
     } catch (error) {
       // Promotion's remote trap cannot clean a transfer that never reaches it.
       // Cleanup must survive cancellation and preserve the original failure.
-      await resolvedDeps.runRemoteText({
-        remoteCommand: cleanupStagingCommand,
-      }).catch(() => undefined);
+      await (resolvedDeps.cleanupRemoteText
+        ? resolvedDeps.cleanupRemoteText(cleanupStagingCommand)
+        : resolvedDeps.runRemoteText({ remoteCommand: cleanupStagingCommand })).catch(() => undefined);
       throw error;
     } finally {
       await scpReadyPayload.cleanup().catch(reportTempDirCleanupFailure);
