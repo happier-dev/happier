@@ -235,7 +235,7 @@ export type TriageListWindowStoreV1 = Readonly<{
     subscribeRow(key: string, listener: () => void): () => void;
     /** Fold an exact read; source-change observations can reconcile membership, while exact-only opens do not acquire it. */
     publishObservation(observation: CorpusQualifiedObservationV1, keepViewerFacts?: boolean,
-        options?: Readonly<{ reconcileMembership: true }>): TriageListRowV1 | null;
+        options?: Readonly<{ reconcileMembership: true; taskEntry?: InternalTaskListProjection['entries'][number] }>): TriageListRowV1 | null;
     /** The only way a consumer causes provider work. */
     refresh(trigger: TriageRefreshTriggerV1): Promise<void>;
     /** Re-read known changed lanes through the same scheduler, without enumerating unrelated sources. */
@@ -1671,7 +1671,18 @@ export function createTriageListWindowStore(deps: Readonly<{
             if (lane === undefined) return null;
             const key = triageEntryRowKey(observation.entryRef);
             const previous = foldBaseline.entries.get(key)?.row ?? null;
+            const taskProjection = lane.taskProjection;
+            const updateTaskEntry = (entry?: InternalTaskListProjection['entries'][number]) => {
+                if (taskProjection === undefined) {
+                    if (entry !== undefined) lane.taskProjection = { sourceInstanceId: observation.sourceInstanceId, entries: [entry] };
+                    return;
+                }
+                const entries = taskProjection.entries.filter(value => triageEntryRowKey(value.entryRef) !== key);
+                if (entry !== undefined) entries.push(entry);
+                lane.taskProjection = { ...taskProjection, entries };
+            };
             if (options?.reconcileMembership && observation.outcome.kind === 'absent') {
+                updateTaskEntry();
                 lane.observations = lane.observations.filter(value => triageEntryRowKey(value.entryRef) !== key);
                 if (lane.walkObservations !== undefined) lane.walkObservations = lane.walkObservations.filter(value => triageEntryRowKey(value.entryRef) !== key);
                 rebuild();
@@ -1690,6 +1701,7 @@ export function createTriageListWindowStore(deps: Readonly<{
             if (row === null) return null;
             const replacement = row.observations.find(value => value.sourceInstanceId === observation.sourceInstanceId);
             if (replacement === undefined) return null;
+            if (options?.taskEntry !== undefined) updateTaskEntry(options.taskEntry);
             const qualified = { ...replacement, entryRef: observation.entryRef };
             const replace = (observations: readonly CorpusQualifiedObservationV1[]) => [
                 ...observations.filter(value => triageEntryRowKey(value.entryRef) !== key), qualified,

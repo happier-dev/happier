@@ -14,6 +14,13 @@ import {
   type TriageListEntriesInputV1,
   type TriageListEntriesResultV1,
 } from '../../actions/listEntriesProtocol.js';
+import { createTriageListEntriesActionHandler } from '../../actions/listEntries.js';
+import { createTriageReobserveEntryActionHandler } from '../../actions/reobserveEntry.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1Schema } from '../../actions/reobserveEntryProtocol.js';
+import type { TriageDataActionContext } from '../../actions/dataContext.js';
+import { PLUGIN_MANIFEST } from '../../manifest.js';
+import { getInternalTask, type TaskList } from '../../internalTasks/source.js';
+import { projectSessionWorkTasksV1 } from '../../sessions/work/sessionWorkTasksSection.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../../reviews/source.js';
@@ -657,6 +664,90 @@ it('pushes one external Task transition into both mounted projections with one r
   expect(listener).toBeUndefined();
 });
 
+
+it('updates Session Work on exact Task link, unlink, claim and removal pushes', async () => {
+  const scope = createSharedScope();
+  const taskScope = { accountId: 'account-a', serverId: 'home-a' };
+  const selectedSession = { ...taskScope, sessionId: 'session-a' };
+  const link = { title: 'Session', linkedAt: 12, session: selectedSession };
+  const task = { id: 'task-a', ownerAccountId: taskScope.accountId, title: 'First Task',
+    state: 'unstarted', done: false, createdAt: 1, updatedAt: 10, version: 1 } as const;
+  const unrelated = { ...task, id: 'task-b', title: 'Second Task', linkedSessions: { 'session-a': link } };
+  let current: TaskList['todos'][number] | null = task;
+  const { collections } = createTestkitCorpusCollections();
+  let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+  let inventories = 0;
+  let exactReads = 0;
+  const data: Pick<PluginUiDataClient, 'watchAccountData'> = { async watchAccountData(selection, next) {
+    if (selection.kind === 'internalTasks') listener = next;
+    return { dispose() {} };
+  } };
+  const host: TriageListWindowHostV1 = { async executeAction(action, input) {
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: taskScope,
+      services: {
+        storage: { account: { collection: () => collections.sourceInstances } },
+        targetedContributions: { observeForSelf: () => ({ dispose() {}, readCurrent: async () => ({
+          contributions: [{
+            contributor: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, contributionId: INTERNAL_TASK_SOURCE_V1.localId },
+            descriptor: PLUGIN_MANIFEST.contributes.targetedPluginContributions
+              .find(candidate => candidate.id === INTERNAL_TASK_SOURCE_V1.localId)?.descriptor,
+            operations: { get: { role: 'get' }, scan: { role: 'scan' } },
+          }],
+        }) }) },
+        actions: {
+          executeAdmittedTargetedOperation: async (_operation: unknown, getInput: Parameters<typeof getInternalTask>[0]) =>
+            getInternalTask(getInput, context),
+          execute: async (id: string, address: { parent?: unknown; taskId?: string }) => {
+            if (id === 'tasks.internal.read') {
+              expect(address.taskId).toBe(task.id);
+              exactReads++;
+              return current === null ? { status: 'refused', reason: 'task_not_found' } : { status: 'applied', scope: taskScope, todo: current };
+            }
+            if (id !== 'tasks.internal.list') throw new Error(`Unexpected Task Action ${id}`);
+            if (address.parent === undefined) inventories++;
+            return { status: 'ok', scope: taskScope, undoneOrder: [], completedOrder: [],
+              todos: address.parent !== undefined ? [] : current === null ? [unrelated] : [current, unrelated] };
+          },
+        },
+      },
+    } as unknown as TriageDataActionContext;
+    return action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1
+      ? createTriageReobserveEntryActionHandler()(TriageReobserveEntryInputV1Schema.parse(input), context)
+      : createTriageListEntriesActionHandler()(TriageListEntriesInputV1Schema.parse(input), context);
+  } };
+  const lease = acquireTriageListWindow(host, scope, undefined, data);
+  const snapshot = () => readTriageListWindowSnapshot(host, scope);
+  const workIds = () => projectSessionWorkTasksV1({
+    sessionId: selectedSession.sessionId,
+    rows: snapshot().window?.rows ?? [],
+    taskProjection: snapshot().taskProjection,
+  }).map(row => row.entryRef.entryId).sort();
+  const push = (value: typeof current) => {
+    current = value;
+    listener?.({ kind: 'internalTasks', accountId: taskScope.accountId,
+      tasks: [{ ownerAccountId: taskScope.accountId, taskId: task.id }] });
+  };
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(workIds()).toEqual([unrelated.id]);
+    push({ ...task, version: 2, updatedAt: 11, linkedSessions: { 'session-a': link } });
+    await vi.waitFor(() => expect(workIds()).toEqual([task.id, unrelated.id]));
+    push({ ...task, version: 3, updatedAt: 12 });
+    await vi.waitFor(() => expect(workIds()).toEqual([unrelated.id]));
+    const attemptBinding = { sessionId: selectedSession.sessionId, runId: 'run-a' };
+    push({ ...task, version: 4, updatedAt: 13, attemptBinding, claimedAt: 13 });
+    await vi.waitFor(() => expect(workIds()).toEqual([task.id, unrelated.id]));
+    expect(snapshot().taskProjection?.entries.find(entry => entry.entryRef.entryId === task.id)?.claim)
+      .toEqual({ attemptBinding, claimedAt: 13, version: 4 });
+    push(null);
+    await vi.waitFor(() => expect(snapshot().taskProjection?.entries.map(entry => entry.entryRef.entryId)).toEqual([unrelated.id]));
+    expect(workIds()).toEqual([unrelated.id]);
+    expect(inventories).toBe(1);
+    expect(exactReads).toBe(4);
+  } finally { lease.release(); }
+});
 
 it.each([
   { ownerAccountId: 'viewer', retireCreator: false },

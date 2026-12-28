@@ -270,11 +270,13 @@ export async function getInternalTask(input: TriageGetInputV1, context: TriageDa
     ? prefetchedRelations
     : await readChildren(owner, task.id);
   const children = relations === null || relations.unavailableTasks?.length ? undefined : relations.todos;
-  return taskGetResult(task, result, input.localRef, children);
+  return taskGetResult(task, result, input.localRef, children, projectInternalTaskSessionLinks(input, {
+    scope: result.scope, todos: [task],
+  }));
 }
 
 function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: TriageSourceEntryLocalRefV1,
-  children?: readonly Task[]): TriageGetResultV1 {
+  children?: readonly Task[], sessionLinks?: InternalTaskDetailDataV1['sessionLinks']): TriageGetResultV1 {
   const owner = ownerOf(task, list);
   const assignee = personAssigneeOf(task);
   return { ...observation(task, list, children), localRef, taskFields: {
@@ -288,6 +290,7 @@ function taskGetResult(task: Task, list: Pick<TaskList, 'scope'>, localRef: Tria
     ...(task.access === undefined ? {} : { access: task.access }),
     ...(task.links === undefined ? {} : { links: task.links }),
     ...(task.runLink === undefined ? {} : { runLink: task.runLink }),
+    ...(sessionLinks === undefined ? {} : { sessionLinks }),
     ...(task.attemptBinding === undefined ? {} : { claim: { attemptBinding: task.attemptBinding,
       ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) } }),
   } satisfies InternalTaskDetailDataV1 };

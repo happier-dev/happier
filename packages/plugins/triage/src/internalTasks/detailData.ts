@@ -1,5 +1,8 @@
 import { ResourceCallerAccessV1ProtocolSchema, TodoClaimAttemptBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 
+import { TriageSourceReadSessionLinksResultV1Schema, type TriageEntryRefV1, type TriageSourceSessionLinksSliceV1 } from '@happier-dev/triage-protocol/v1';
+import type { InternalTaskListProjection } from './listProjection.js';
+
 type TodoClaimAttemptBindingV1 = ReturnType<typeof TodoClaimAttemptBindingV1ProtocolSchema.parse>;
 
 /**
@@ -16,6 +19,7 @@ export type InternalTaskDetailDataV1 = Readonly<{
   access?: InternalTaskDetailAccessV1;
   links?: readonly InternalTaskDetailLinkV1[];
   runLink?: Readonly<{ sessionId: string; runId: string }>;
+  sessionLinks?: Exclude<TriageSourceSessionLinksSliceV1, { kind: 'failed' }>;
   /** The attempt still holding the Task; its release is read from that Session's own facts. */
   claim?: Readonly<{ attemptBinding: TodoClaimAttemptBindingV1; claimedAt?: number }>;
 }>;
@@ -43,6 +47,7 @@ export function readInternalTaskDetailDataV1(
     return null;
   const record = value as Record<string, unknown>;
   const access = ResourceCallerAccessV1ProtocolSchema.safeParse(record.access);
+  const sessionLinks = TriageSourceReadSessionLinksResultV1Schema.safeParse(record.sessionLinks);
   const links = readLinks(record.links);
   const link = record.runLink;
   const runLink =
@@ -65,7 +70,25 @@ export function readInternalTaskDetailDataV1(
     ...(access.success ? { access: access.data } : {}),
     ...(links === undefined ? {} : { links }),
     ...(runLink === undefined ? {} : { runLink }),
+    ...(sessionLinks.success && sessionLinks.data.kind === 'complete' ? { sessionLinks: sessionLinks.data } : {}),
     ...(attemptBinding?.success !== true ? {} : { claim: { attemptBinding: attemptBinding.data,
       ...(typeof claim?.claimedAt === 'number' ? { claimedAt: claim.claimedAt } : {}) } }),
+  };
+}
+
+export function projectInternalTaskExactListEntryV1(
+  read: Readonly<{ detailData?: unknown; taskVersion?: number }>,
+  entryRef: TriageEntryRefV1,
+  sourceInstanceId: string,
+): InternalTaskListProjection['entries'][number] | undefined {
+  const detail = readInternalTaskDetailDataV1(read.detailData);
+  if (detail?.sessionLinks?.kind !== 'complete') return undefined;
+  const { claim } = detail;
+  return {
+    entryRef,
+    result: { kind: 'complete', links: detail.sessionLinks.links.map(({ localRef: _localRef, ...link }) => ({
+      ...link, entryRef, sourceInstanceId,
+    })) },
+    ...(claim === undefined || read.taskVersion === undefined ? {} : { claim: { ...claim, version: read.taskVersion } }),
   };
 }

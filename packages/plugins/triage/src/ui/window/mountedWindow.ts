@@ -4,6 +4,7 @@ import {
   projectActiveConfiguredSourceRows,
   readStoredActiveConfiguredSourceRows,
 } from '../../corpus/configuration/readConfiguredSourceRows.js';
+import { projectInternalTaskExactListEntryV1 } from '../../internalTasks/detailData.js';
 import { internalTaskLocalRefV1, INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { sameTriageSourceIdentity } from '../../corpus/identity/components.js';
 import type { JsonValue, PluginCancellationOptions } from '@happier-dev/plugin-sdk';
@@ -364,11 +365,17 @@ export function acquireTriageListWindow(
               const task = change.tasks[0]!;
               const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId,
                 task.ownerAccountId === change.accountId ? undefined : task.ownerAccountId) };
+              let taskEntry: ReturnType<typeof projectInternalTaskExactListEntryV1>;
               void reobserveTriagePostMutationRow(client, { entryRef }, store.getSnapshot().window?.lanes ?? [], source.sourceInstanceId, {
                 // The retained window outlives its creator's mount facade.
                 // Exact reads borrow the same live client's scope as transport.
                 signal: controller.signal, sharedScope: clientScope,
-                publishObservation: observation => store.publishObservation(observation, false, { reconcileMembership: true }),
+                onExactRead: (read, observation) => {
+                  taskEntry = projectInternalTaskExactListEntryV1(read, observation.entryRef, observation.sourceInstanceId);
+                },
+                publishObservation: observation => store.publishObservation(observation, false, {
+                  reconcileMembership: true, ...(taskEntry === undefined ? {} : { taskEntry }),
+                }),
               }).catch(() => {
                 // Keep the retained row on transport failure; explicit Refresh remains recovery.
               });
