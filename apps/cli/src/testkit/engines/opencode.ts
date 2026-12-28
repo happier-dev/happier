@@ -49,11 +49,14 @@ const v2History = ({ info, parts }: Message) => {
 const LIMIT = { type: 'retry', attempt: 1, message: '5 hour usage limit reached. It will reset in 2 hours.', action: { reason: 'account_rate_limit' } };
 
 const answer = (value: unknown, status = 200) => ({ ok: status < 400, status, statusText: '', headers: { 'content-type': 'application/json' }, body: new Response(JSON.stringify(value)).body });
+// OpenCode 1 recording: oc1-stop-then-next-aborted.jsonl.
+const V1_ABORT_ERROR = { name: 'MessageAbortedError', data: { message: 'Aborted' } };
 const apiError = (message: string, statusCode: number) => ({ name: 'APIError', data: { message, statusCode, isRetryable: false, responseBody: JSON.stringify({ error: { message } }) } });
 
 export type OpenCodeVendor = SimulatedVendor & {
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
-  holdStopEvents(): void;
+  holdStopEvents(untilNextAssistant: Promise<void>): void;
+  abortV1Answer(): void;
   holdNextCommandCatalog(until: () => Promise<void>): void;
   holdNextHistoryRead(): { requested: Promise<void>; release(): void };
   finishTurnAndDrainEvents(): Promise<void>;
@@ -65,7 +68,7 @@ export type OpenCodeVendor = SimulatedVendor & {
   refuseKey(): void;
   /** The model provider turns every request down as wrong, for example for a model it doesn't have. */
   rejectRequests(reason: string): void;
-  releaseStopEvents(): void;
+  releaseStopEvents(): Promise<void>;
   /** Refuse every message that brings a file: the server itself, or the model after the server has taken it. */
   refuseFiles(by: 'server' | 'model'): void;
   readonly refusedFiles: number;
@@ -105,7 +108,15 @@ export const withOpenCodeEngine = (
   let rejection: string | null = null;
   let filesRefusedBy: 'server' | 'model' | null = null;
   let refusedFiles = 0;
-  let heldEvents: (() => void)[] | null = null;
+  let heldStop: { turn: Turn; report?: () => void } | undefined;
+  let holdNextAssistant: Promise<void> | undefined;
+  const drainEvents = async ({ server, sessionID }: Turn) => {
+    // The Event stream handles the preceding frames before it fetches these todos.
+    const read = new Promise<void>(resolve => { onTodoRead = resolve; });
+    server.emit('todo.updated', { sessionID });
+    await read;
+    onTodoRead = undefined;
+  };
   let recordedApproval: Promise<string> | undefined;
   let recordedStop: (() => void) | undefined;
   let frozen: { server: Server; onStopRequested(): void } | undefined;
@@ -225,12 +236,18 @@ export const withOpenCodeEngine = (
         return;
       }
       if (!answerLost) {
-        if (v2) {
-          server.emit('session.execution.started', { sessionID });
-          server.emit('session.inbox.delivered', { sessionID, inboxID: user.info.id });
-        }
-        turn = { server, sessionID, user, assistant: beginAnswer(server, sessionID, user, model), model, waiting: [resolve], steered: [] };
-        setStatus(turn, { type: 'busy' });
+        const begin = () => {
+          if (v2) {
+            server.emit('session.execution.started', { sessionID });
+            server.emit('session.inbox.delivered', { sessionID, inboxID: user.info.id });
+          }
+          turn = { server, sessionID, user, assistant: beginAnswer(server, sessionID, user, model), model, waiting: [resolve], steered: [] };
+          setStatus(turn, { type: 'busy' });
+        };
+        const beforeAssistant = holdNextAssistant;
+        holdNextAssistant = undefined;
+        if (beforeAssistant) void beforeAssistant.then(begin);
+        else begin();
       }
       prompts.push({ text, model: `${choice.providerID}/${choice.modelID}`, effort, conversation: sessionID, resumed: server.created.has(sessionID) ? null : sessionID });
     });
@@ -254,20 +271,27 @@ export const withOpenCodeEngine = (
     }
     turn = null;
     status = { type: 'idle' };
-    const report = () => {
-      if (v2) {
-        closeAnswer(stopped, { error: { type: 'aborted', message: 'Step interrupted' } });
-        settleV2(stopped, 'interrupted', { reason: 'user' });
-      } else {
-        const error = { name: 'MessageAbortedError', data: { message: 'The operation was aborted.' } };
-        closeAnswer(stopped, { error });
-        stopped.server.emit('session.error', { sessionID: stopped.sessionID, error });
-        for (const type of ['session.status', 'session.idle']) stopped.server.emit(type, { sessionID: stopped.sessionID, status: { type: 'idle' } });
-      }
-      for (const settle of stopped.waiting) settle(stopped.assistant);
-    };
-    if (heldEvents) heldEvents.push(report);
-    else report();
+    if (v2) {
+      closeAnswer(stopped, { error: { type: 'aborted', message: 'Step interrupted' } });
+      settleV2(stopped, 'interrupted', { reason: 'user' });
+    } else if (heldStop?.turn === stopped) {
+      const { server, sessionID, assistant } = stopped;
+      // The first HTTP prompt already returned its abort, before the next prompt and the delayed SSE report.
+      closeAnswer({ server: { ...server, emit() {} }, assistant }, { error: V1_ABORT_ERROR });
+      heldStop.report = () => {
+        server.emit('session.error', { sessionID, error: V1_ABORT_ERROR });
+        server.emit('session.status', { sessionID, status: { type: 'idle' } });
+        server.emit('session.idle', { sessionID });
+        for (const part of assistant.parts) server.emit('message.part.updated', { sessionID, part });
+        server.emit('message.updated', { sessionID, info: assistant.info });
+      };
+    } else {
+      const error = V1_ABORT_ERROR;
+      closeAnswer(stopped, { error });
+      stopped.server.emit('session.error', { sessionID: stopped.sessionID, error });
+      for (const type of ['session.status', 'session.idle']) stopped.server.emit(type, { sessionID: stopped.sessionID, status: { type: 'idle' } });
+    }
+    for (const settle of stopped.waiting) settle(stopped.assistant);
     return result();
   };
 
@@ -558,13 +582,9 @@ export const withOpenCodeEngine = (
         endTurn({ finish: 'stop' });
       },
       async finishTurnAndDrainEvents() {
-        const { server, sessionID } = readTurn();
+        const running = readTurn();
         await this.finishTurn();
-        // The Event stream handles the idle frames before it fetches these todos.
-        const read = new Promise<void>(resolve => { onTodoRead = resolve; });
-        server.emit('todo.updated', { sessionID });
-        await read;
-        onTodoRead = undefined;
+        await drainEvents(running);
       },
       async askForTool({ name, input }, runAllowedTool) {
         const running = readTurn();
@@ -643,11 +663,18 @@ export const withOpenCodeEngine = (
       rejectRequests(reason) { rejection = reason; },
       // OpenCode keeps such a turn open and tries again once the limit has passed.
       async hitUsageLimit() { setStatus(readTurn(), { ...LIMIT, next: Date.now() + 7_200_000 }); },
-      holdStopEvents() { heldEvents = []; },
-      releaseStopEvents() {
-        for (const report of heldEvents?.splice(0) ?? []) report();
-        heldEvents = null;
+      holdStopEvents(untilNextAssistant) {
+        heldStop = { turn: readTurn() };
+        holdNextAssistant = untilNextAssistant;
       },
+      async releaseStopEvents() {
+        const stopped = heldStop;
+        if (!stopped?.report) throw new Error('No OpenCode stop report to release');
+        heldStop = undefined;
+        stopped.report();
+        await drainEvents(stopped.turn);
+      },
+      abortV1Answer() { endTurn({ error: V1_ABORT_ERROR }); },
       refuseFiles(by) { filesRefusedBy = by; }, get refusedFiles() { return refusedFiles; },
     } });
 });

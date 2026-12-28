@@ -176,17 +176,35 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     try {
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
       await vendor.say('Half an answer');
-      vendor.holdStopEvents();
+      const nextAssistant = Promise.withResolvers<void>();
+      vendor.holdStopEvents(nextAssistant.promise);
       await conversation.stop();
       expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
       await conversation.send('Second message');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2), { timeout: 15_000 });
-      vendor.releaseStopEvents();
+      try {
+        await vendor.releaseStopEvents();
+        expect(conversation.working).toBe(true);
+      } finally {
+        nextAssistant.resolve();
+      }
+      await nextAssistant.promise;
       await vendor.say('The second answer');
       await vendor.finishTurn();
       expect(await conversation.outcome()).toEqual(COMPLETED);
       expect(conversation.shown()).toContain('The second answer');
       expect(vendor.stops).toBe(1);
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+
+  it('settles when OpenCode aborts the assistant for the current prompt', () => withOpenCodeEngine(async engine => {
+    const conversation = await start(engine, 'Current prompt');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      engine.vendor.abortV1Answer();
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining('Aborted') });
     } finally {
       await conversation.dispose();
     }

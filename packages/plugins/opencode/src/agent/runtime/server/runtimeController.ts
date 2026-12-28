@@ -2529,9 +2529,12 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     }
 
     if (type === 'session.error') {
-      // OpenCode emits this before the terminal assistant message is committed. Treat it only as a
-      // nonterminal lifecycle hint; exact-parent authoritative history owns turn failure attribution.
-      if (state.turnInFlight && eventSessionId === state.providerSessionId) currentTurnSessionError = { error: properties.error };
+      // An OpenCode V1 abort can arrive after the next prompt. Only an abort in the
+      // current assistant's history or prompt response can settle that turn.
+      if (state.turnInFlight && eventSessionId === state.providerSessionId
+        && (dialect !== 'v1' || !isOpenCodeNativeAbortError(properties.error))) {
+        currentTurnSessionError = { error: properties.error };
+      }
       return;
     }
 
