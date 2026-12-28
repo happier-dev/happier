@@ -226,7 +226,8 @@ describe('agents/registryCore', () => {
 
     it('surfaces shared tools delivery config from @happier-dev/agents', () => {
         for (const agentId of AGENT_IDS) {
-            expect(buildAgentToolsUiConfig({ agentId })).toEqual(SHARED_AGENTS_CORE[agentId].tools);
+            const { delivery, support } = SHARED_AGENTS_CORE[agentId].tools;
+            expect(buildAgentToolsUiConfig({ agentId })).toEqual({ delivery, support });
         }
     });
 
