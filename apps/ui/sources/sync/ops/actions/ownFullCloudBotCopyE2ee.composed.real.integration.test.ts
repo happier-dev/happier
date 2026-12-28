@@ -1,5 +1,6 @@
 // App release QA runs this test with vitest.cloud-bot-copy.config.ts on a worker that can prepare and start the real daemon.
 import { readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { expect, it, onTestFinished, vi } from 'vitest';
@@ -40,7 +41,7 @@ import { createDefaultActionExecutor } from './defaultActionExecutor';
 
 // The sole substituted provider is the external Agent. Home, daemon startup,
 // signed root ACK, template copy, Pending activation and transcript owners run.
-it('copies and reopens Spec drafter Memory and Skills after recovery-key replacement', async () => {
+it('copies Spec drafter into a new managed folder and reopens its private content and starter Automation', async () => {
     const seed = 41;
     const recoverySecret = new Uint8Array(32).fill(seed);
     const rotatedSecret = new Uint8Array(32).fill(seed + 12);
@@ -162,6 +163,11 @@ it('copies and reopens Spec drafter Memory and Skills after recovery-key replace
                 pluginId: conversation.manifest.id, localId: 'agent' } } },
         setup: { software: [], accounts: [], mcpServers: [] },
     }, { surface: 'ui', authority: 'present_user', serverId });
+    const readTriggers = (sessionId: string) => db.automationTrigger.findMany({
+        where: { automation: { accountId: guest.home.accountId, scopeSessionId: sessionId, deletedAt: null },
+            deletedAt: null },
+        select: { id: true, enabled: true, scheduleKind: true, scheduleExpr: true, nextRunAt: true },
+    });
     const result = await copy();
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     if (!result.ok) throw new Error('Template copy was refused');
@@ -176,6 +182,8 @@ it('copies and reopens Spec drafter Memory and Skills after recovery-key replace
         && request.path === `/v2/sessions/${birth.sessionId}/pending/template-onboarding`))
         .toMatchObject([{ body: { request: { targetMachineId: guest.machineId } } }]);
     console.info('OWN_FULL_CLOUD_COPY one onboarding Pending accepted', birth.sessionId);
+    const triggers = await readTriggers(birth.sessionId);
+    expect(triggers).toMatchObject([{ enabled: false, scheduleKind: 'cron', scheduleExpr: '0 9 * * 0', nextRunAt: null }]);
     const turn = await vi.waitFor(async () => {
         const turns = await db.sessionTurn.findMany({ where: { sessionId: birth.sessionId },
             select: { status: true, transcriptAnchorsJson: true, lastRuntimeIssueJson: true } });
@@ -223,6 +231,7 @@ it('copies and reopens Spec drafter Memory and Skills after recovery-key replace
         expect(reopened.session.id).toBe(birth.sessionId);
         const ownerMetadata = readSessionOwnerMetadataView(reopened.session);
         expect(ownerMetadata).not.toBeNull();
+        expect(isAbsolute(ownerMetadata?.path ?? '')).toBe(true);
         expect(resolveSessionMachineId(ownerMetadata)).toBe(guest.machineId);
         expect(ownerMetadata?.bot).toEqual({ kind: 'bot' });
         expect(ownerMetadata?.createdAsBot).toBe(true);
@@ -245,6 +254,7 @@ it('copies and reopens Spec drafter Memory and Skills after recovery-key replace
         const repeated = await copy();
         expect(repeated, JSON.stringify(repeated)).toMatchObject({ ok: true,
             result: { type: 'success', disposition: 'rejoined', sessionId: birth.sessionId } });
+        expect(await readTriggers(birth.sessionId)).toEqual(triggers);
     } finally { reopenedAccount.dispose(); }
     expect(await db.session.count({ where: { accountId: guest.home.accountId } })).toBe(1);
     console.info('OWN_FULL_CLOUD_COPY completed', JSON.stringify({ sessionId: birth.sessionId,

@@ -33,6 +33,13 @@ import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/
 import { buildSessionConfigOptionOverridesFromServerStart } from '@happier-dev/protocol/workflows/workflowSessionAuthoringV1';
 import { readDaemonMergedProjectionSummary } from '@/agents/backendCatalog/daemonMergedProjectionCache';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { observeServerScopedMachine } from '@/sync/domains/machines/observeServerScopedMachine';
+import { resolveMachineReachability, subscribeMachineRequestReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
 import { createSessionCreateOrLoad } from '@/sync/domains/session/hostedSystemSession';
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
@@ -303,9 +310,64 @@ async function attachPreparedSessionTriggers(
     }
 }
 
+function preparedTriggerFailure(code: string, sessionId: string) {
+    return createActionExecuteFailureError({
+        ok: false, errorCode: code, error: code, effectAttempted: true, details: { sessionId },
+    });
+}
+
 function hasOwnSessionContentRoot(dataEncryptionKey: string | null | undefined): boolean {
     return Boolean(dataEncryptionKey
         && decodeEncryptedDataKeyEnvelopeV1Base64(dataEncryptionKey)?.[0] === ENCRYPTED_DATA_KEY_SELF_TAG);
+}
+
+/** Wait on the same addressed Session and Machine projections that the App uses for launch status. */
+async function waitForPreparedSessionFolder(
+    account: LazyActionAccountContext, sessionId: string, machineId: string, localId: string, signal?: AbortSignal,
+): Promise<void> {
+    const { serverId, accountLifetime } = account;
+    await withActionAccountRequestSignal(account, signal, async ended => {
+        let check = () => {};
+        const machine = observeServerScopedMachine(serverId, machineId, () => check());
+        const stopReachability = subscribeMachineRequestReachability(() => check(), { scope: accountLifetime.scope, machineId });
+        const stopSession = storage.subscribe(() => check(), { sessions: [sessionId] });
+        // Keep only this Session's metadata hydrated while the Bot copy still occupies the screen.
+        const releaseMetadata = retainVisibleSessionListSurfaces([{ serverId, sessionId }]);
+        try {
+            await new Promise<void>((resolve, reject) => {
+                let listed = machine.read() !== null;
+                check = () => {
+                    if (ended?.aborted) return reject(preparedTriggerFailure('cancelled', sessionId));
+                    const row = storage.getState().sessions[sessionId];
+                    const session = row && areServerProfileIdentifiersEquivalent(row.serverId, serverId) ? row : null;
+                    if (session && readSessionOwnerMetadataView(session)?.path?.trim()) return resolve();
+                    const start = session?.pendingActivationAuthorization;
+                    if (start?.status === 'failed' && start.requestId === localId) {
+                        return reject(preparedTriggerFailure(
+                            session?.pendingActivationFailureDetails?.spawnErrorCode ?? start.failureCode ?? 'spawn_failed', sessionId));
+                    }
+                    const computer = machine.read();
+                    if (!computer && listed) return reject(preparedTriggerFailure('target_unavailable', sessionId));
+                    listed ||= computer !== null;
+                    if (computer && resolveMachineReachability(accountLifetime.scope, computer) === 'unreachable') {
+                        reject(preparedTriggerFailure('machine_offline', sessionId));
+                    }
+                };
+                ended?.addEventListener('abort', check, { once: true });
+                check();
+                // Hydrate once for a rejoin or when the first push preceded this demand.
+                if (!ended?.aborted) void sync.ensureSessionVisibleForMessageRoute(sessionId, {
+                    serverId, hydrateMessages: false, signal: ended, scopeCurrentness: accountLifetime.isCurrent,
+                }).then(check, reject);
+            });
+        } finally {
+            ended?.removeEventListener('abort', check);
+            stopSession();
+            stopReachability();
+            machine.stop();
+            releaseMetadata();
+        }
+    });
 }
 
 /** Browser adapters for the same committed birth lifecycle consumed by the CLI. */
@@ -489,6 +551,12 @@ export async function createUiPreparedSessionBirthV1<TStarted = never>(
             });
         },
     }).finally(() => accountOwnerContent.release?.());
+    if (ordinary && input.directory.kind === 'managed' && input.initialTriggers?.length
+        && hasOwnSessionContentRoot(result.birth.value.dataEncryptionKey)
+        && (result.initialInput.status === 'accepted' || result.initialInput.status === 'alreadyAccepted')) {
+        await waitForPreparedSessionFolder(account, result.birth.sessionId, machine.id, result.initialInput.localId, args.signal);
+        await attachPreparedSessionTriggers(result.birth, input.initialTriggers, ordinary.workflowAction);
+    }
     return { type: 'success' as const, sessionId: result.birth.sessionId, executionTarget: input.executionTarget,
         organizationPlacement: correspondence.recipe.organization,
         disposition: result.birth.disposition, initialInput: result.initialInput };

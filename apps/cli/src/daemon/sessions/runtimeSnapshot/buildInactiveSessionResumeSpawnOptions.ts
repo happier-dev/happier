@@ -255,7 +255,7 @@ export function buildInactiveSessionResumeSnapshot(
       ...resolved.spawnOptions,
       ...(params.selectedWorkspaceDirectory ? { directoryKind, approvedNewDirectoryCreation: false,
         attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
-      ...(firstManagedBirth ? { freshSessionCreation: true } : {}),
+      ...(firstManagedBirth ? { freshSessionCreation: true, attachMetadataIdentityPolicy: 'replace_with_runtime_identity' } : {}),
       ...(typeof params.initialTranscriptAfterSeq === 'number'
         && Number.isSafeInteger(params.initialTranscriptAfterSeq)
         && params.initialTranscriptAfterSeq >= 0
