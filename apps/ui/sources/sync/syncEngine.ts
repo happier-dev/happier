@@ -110,7 +110,8 @@ import {
 } from './domains/state/storage';
 
 import type { ApiEphemeralActivityUpdate, ApiUpdateContainer } from './api/types/apiTypes';
-import { applySessionListLatestMessage, prepareSessionListLatestMessageUpdate, isSessionListLatestMessageDemandCurrent,
+import { applySessionListLatestMessage, captureSessionListLatestMessageRowRefresh, isSessionListLatestMessageDemandCurrent,
+    prepareSessionListLatestMessageUpdate, readSessionListLatestMessageRowVersion,
     replaceSessionListLatestMessageViewport } from './runtime/sessionListLatestMessage';
 import { readSessionBatchForAuthority } from './runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import {
@@ -5333,6 +5334,7 @@ class Sync {
         const accountCurrentnessSource = createOperationAccountCurrentnessSource({
             credentials, request: this.createAppliedTransportRequest(target), serverId,
         });
+        const readChangedPreviews = changeCursors && captureSessionListLatestMessageRowRefresh(serverId, sessionIds);
         const unreadable: string[] = [];
         try {
             const reads: Promise<void>[] = [];
@@ -5368,6 +5370,10 @@ class Sync {
             // the containing Account-change cursor for recovery.
             const outcomes = await Promise.allSettled(reads);
             for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
+            const changedPreviews = readChangedPreviews?.();
+            if (changedPreviews?.length) {
+                fireAndForget(this.readSessionListLatestMessages(changedPreviews, null), { tag: 'Sync.refreshListedSessionRows.latestMessages' });
+            }
         } finally { accountCurrentnessSource.dispose(); }
         // The batch-read rows carry the Home's membership facts: place them in the
         // ordinary corpus and every mounted list instead of re-reading a list.
@@ -8278,6 +8284,7 @@ class Sync {
             try {
                 const visible = demands.filter(isSessionListLatestMessageDemandCurrent);
                 if (!scope.isCurrent() || visible.length === 0) return;
+                const reads = visible.map(demand => ({ demand, rowVersion: readSessionListLatestMessageRowVersion(demand.address) }));
                 const results = await readSessionBatchForAuthority({
                     authority, sessionIds: visible.map(({ address }) => address.sessionId),
                     includeSnapshot: false, includeMessages: true, latestMessageOnly: true, retry: 'none',
@@ -8285,10 +8292,10 @@ class Sync {
                         if (!scope.isCurrent()) throw new Error('Session preview Home changed');
                     },
                 });
-                await Promise.all(visible.map(demand => {
+                await Promise.all(reads.map(({ demand, rowVersion }) => {
                     const part = results.get(demand.address.sessionId)?.messages;
                     const message = part?.status === 200 ? part.body.messages[0] : undefined;
-                    return message && applySessionListLatestMessage(demand, message, authority.context.encryption, scope.isCurrent);
+                    return message && applySessionListLatestMessage(demand, message, authority.context.encryption, scope.isCurrent, rowVersion);
                 }));
             } finally { await releaseCompletedServerRequest(authority); }
         }));
@@ -16781,7 +16788,7 @@ class Sync {
             ...callbacks,
             updateData: parsedUpdate,
             onSessionListMessage: this.embedSessionScope ? undefined
-                : prepareSessionListLatestMessageUpdate(parsedUpdate.body, sourceServerId,
+                : prepareSessionListLatestMessageUpdate(parsedUpdate, sourceServerId,
                     this.readSessionContentReader(context.encryption, sourceServerId), shouldContinue),
         });
     }
@@ -16809,7 +16816,7 @@ class Sync {
         // carrier can still update a visible list row through its preview owner.
         if (!hasExactCarrier() && (live || body.t === 'update-session' || body.delivery === 'hint'
             || !resolveSessionScmMutationSignal(sessionId, input.serverId))) {
-            const preview = prepareSessionListLatestMessageUpdate(body, input.serverId,
+            const preview = prepareSessionListLatestMessageUpdate(input.update, input.serverId,
                 this.readSessionContentReader(input.encryption, input.serverId), input.isCurrent)?.();
             if (preview) await preview;
             return;

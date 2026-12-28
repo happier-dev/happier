@@ -127,6 +127,143 @@ describe('sync AccountChange catch-up projection · Session change rows', () => 
         }
     });
 
+    it('refreshes only visible Session previews whose rows advanced during catch-up', async () => {
+        const [changed, unchanged, hidden] = ['displayed-new', 'displayed-steady', 'outside-viewport'] as const;
+        const ids = [changed, unchanged, hidden];
+        const rows = new Map<string, ReturnType<typeof createPlainSessionCurrentProjectionRecordFixture>>(
+            ids.map(id => [id, createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1, updatedAt: 10 })]),
+        );
+        const texts = new Map<string, string>(ids.map(id => [id, `Initial ${id}`]));
+        const previewRequests: string[][] = [];
+        await restoreTestAccount({
+            connectedSocket: true,
+            runtimeRequest: path => {
+                const row = rows.get(path.slice('/v2/sessions/'.length));
+                return path.startsWith('/v2/sessions/') && row ? jsonResponse({
+                    session: { ...row, viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }) },
+                }) : undefined;
+            },
+            physicalRequest: (url, init) => {
+                if (new URL(url).pathname !== '/v2/sessions/read-batch') return undefined;
+                const request = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (!request.latestMessageOnly) return undefined;
+                expect(request).toMatchObject({ includeSnapshot: false, includeMessages: true });
+                previewRequests.push(request.sessionIds);
+                return Promise.resolve(jsonResponse({ results: request.sessionIds.map(sessionId => {
+                    const row = rows.get(sessionId)!;
+                    return { sessionId, messages: { status: 200, body: { messages: [{
+                        id: `${sessionId}-${row.seq}`, seq: row.seq, createdAt: row.updatedAt,
+                        messageRole: 'user',
+                        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: texts.get(sessionId) } } },
+                    }], hasMore: false } } };
+                }) }));
+            },
+        });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const { serverId } = account;
+        const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness & {
+            refreshListedSessionRows(serverId: string, sessionIds: readonly string[]): Promise<void>;
+        };
+        const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
+        const { storage } = await import('./domains/state/storage');
+        const viewport = 'reconnecting-session-list';
+        const visible = [changed, unchanged].map(sessionId => ({ serverId, sessionId }));
+        try {
+            await runtime.refreshListedSessionRows(serverId, ids);
+            await syncRuntime.readSessionListLatestMessages(replaceSessionListLatestMessageViewport(viewport, visible), null);
+            expect(previewRequests).toEqual([[changed, unchanged]]);
+            expect(visible.map(readSessionListLatestMessage)).toEqual([`Initial ${changed}`, `Initial ${unchanged}`]);
+
+            for (const id of [changed, hidden]) {
+                rows.set(id, { ...rows.get(id)!, seq: 2, updatedAt: 20 });
+                texts.set(id, `New ${id}`);
+            }
+            changesResponse.mockResolvedValueOnce({
+                changes: ids.map((entityId, index) => {
+                    const { seq } = rows.get(entityId)!;
+                    return { cursor: index + 1, kind: 'session', entityId, changedAt: 20, hint: { lastMessageSeq: seq, lastMessageId: `${entityId}-${seq}` } };
+                }),
+                nextCursor: ids.length,
+            });
+            await expect(runtime.resumeViaChanges({ accountId: ACCOUNT_ID })).resolves.toMatchObject({ status: 'ok' });
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[changed]?.seq).toBe(2);
+
+            await vi.waitFor(() => {
+                expect(visible.map(readSessionListLatestMessage)).toEqual([`New ${changed}`, `Initial ${unchanged}`]);
+                expect(previewRequests).toEqual([[changed, unchanged], [changed]]);
+            });
+
+            replaceSessionListLatestMessageViewport(viewport, [], true, { retainDeparted: true });
+            await syncRuntime.readSessionListLatestMessages(replaceSessionListLatestMessageViewport(viewport, visible), null);
+            expect(visible.map(readSessionListLatestMessage)).toEqual([`New ${changed}`, `Initial ${unchanged}`]);
+            expect(previewRequests).toEqual([[changed, unchanged], [changed]]);
+        } finally {
+            replaceSessionListLatestMessageViewport(viewport, []);
+        }
+    });
+
+    it('keeps a live Session preview when its viewport returns', async () => {
+        const id = 'live-preview-session';
+        const row = {
+            ...createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1, updatedAt: 10 }),
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }),
+        };
+        const message = (seq: number, createdAt: number, text: string) => ({
+            id: `live-message-${seq}`, seq, createdAt, updatedAt: createdAt, localId: null, messageRole: 'user' as const,
+            attentionImpact: { affectsUnread: true, affectsMeaningfulActivity: true },
+            content: { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text } } },
+        });
+        let latest = message(1, 10, 'Initial preview');
+        const previewRequests: string[][] = [];
+        await restoreTestAccount({
+            connectedSocket: true,
+            runtimeRequest: path => path === `/v2/sessions/${id}` ? jsonResponse({ session: row }) : undefined,
+            physicalRequest: (url, init) => {
+                if (new URL(url).pathname !== '/v2/sessions/read-batch') return undefined;
+                const request = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (!request.latestMessageOnly) return undefined;
+                previewRequests.push(request.sessionIds);
+                return Promise.resolve(jsonResponse({ results: [{ sessionId: id,
+                    messages: { status: 200, body: { messages: [latest], hasMore: false } },
+                }] }));
+            },
+        });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const { serverId } = account;
+        const runtime = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness & {
+            refreshListedSessionRows(serverId: string, sessionIds: readonly string[]): Promise<void>;
+        };
+        const { readSessionListLatestMessage, replaceSessionListLatestMessageViewport } = await import('./runtime/sessionListLatestMessage');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
+        const { storage } = await import('./domains/state/storage');
+        const viewport = 'live-preview-viewport';
+        const address = { serverId, sessionId: id };
+        const release = retainVisibleSessionListSurfaces([address]);
+        try {
+            await runtime.refreshListedSessionRows(serverId, [id]);
+            await syncRuntime.readSessionListLatestMessages(replaceSessionListLatestMessageViewport(viewport, [address]), null);
+            expect(previewRequests).toEqual([[id]]);
+            expect(readSessionListLatestMessage(address)).toBe('Initial preview');
+
+            latest = message(2, 20, 'Live preview');
+            await runtime.handleUpdate({ id: 'live-preview-update', seq: 2, createdAt: 20,
+                body: { t: 'new-message', sid: id, delivery: 'full', message: latest },
+            } satisfies import('./api/types/apiTypes').ApiUpdateContainer);
+            await vi.waitFor(() => {
+                expect(storage.getState().sessionListRowsByServerId[serverId]?.[id]).toMatchObject({ seq: 2, updatedAt: 20 });
+            });
+            expect(readSessionListLatestMessage(address)).toBe('Live preview');
+
+            replaceSessionListLatestMessageViewport(viewport, [], true, { retainDeparted: true });
+            await syncRuntime.readSessionListLatestMessages(replaceSessionListLatestMessageViewport(viewport, [address]), null);
+            expect(readSessionListLatestMessage(address)).toBe('Live preview');
+            expect(previewRequests).toEqual([[id]]);
+        } finally {
+            replaceSessionListLatestMessageViewport(viewport, []);
+            release();
+        }
+    });
+
     it('materializes coalesced Session row changes without a census', async () => {
         const ids = ['agent-state-row', 'metadata-row', 'runtime-activity-row'];
         const requests: string[] = [];
