@@ -702,6 +702,35 @@ describe('useFilePreviewSource', () => {
         await hook.unmount();
     });
 
+    it.each([false, true])('shows a Session Review image after one successful Machine read (retry: %s)', async (retry) => {
+        const { ChangedFilesReviewDiffBlock } = await import('@/components/workspaces/scm/review/ChangedFilesReviewDiffBlock');
+        const { createChangedFilesReviewDiffStateSource } = await import('@/components/workspaces/scm/review/ChangedFilesReviewDiffStore');
+        const { createThemeFixture } = await import('@/dev/testkit/fixtures/themeFixtures');
+        const { MediaPicture } = await import('./MediaPicture');
+        const path = 'drawing.png';
+        const bytes = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPMsAAAAASUVORK5CYII=', 'base64'));
+        transfer.setPayload(bytes, path);
+        if (retry) downloadFailure = { success: false, status: 'failed', error: 'Download failed', errorCode: 'machine_carrier_transport_failed' };
+        const source = createChangedFilesReviewDiffStateSource();
+        source.setDiffState(path, { status: 'loaded', diff: '', error: null });
+        const screen = await renderScreen(<ChangedFilesReviewDiffBlock theme={createThemeFixture()} sessionId={fixture.session.id}
+            snapshotSignature="changed" filePath={path} diffStateSource={source} reviewCommentsEnabled={false} reviewCommentDrafts={[]} />);
+        try {
+            if (retry) {
+                const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+                await vi.waitFor(() => expect(screen.tree.findByType(SurfaceStateCard).props.kind).toBe('error'));
+                downloadFailure = null;
+                await act(async () => screen.tree.findByType(SurfaceStateCard).props.action.onPress());
+            }
+            await vi.waitFor(() => {
+                const picture = screen.tree.findByType(MediaPicture);
+                expect(picture.props.accessibilityLabel).toBe(path);
+                expect(files.get(picture.props.uri)?.chunks.flatMap(chunk => [...chunk])).toEqual([...bytes]);
+            });
+            expect(transfer.prepares).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
     it('waits for the session workspace target and retries once it becomes available', async () => {
         // Not hydrated yet: neither the Session nor this Home's list row carries the workspace. (An
         // equal-revision `metadata: null` apply is not a newer fact, and the scoped row keeps its own copy.)

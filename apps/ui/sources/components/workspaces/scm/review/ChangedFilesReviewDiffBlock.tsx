@@ -27,7 +27,7 @@ import { resolveInlineDiffVirtualizedMaxHeight } from '@/components/ui/code/diff
 import { useInlineDiffViewportStyle } from '@/components/ui/code/diff/useInlineDiffViewportStyle';
 
 import { isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
-import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
+import { ImageWell } from '@/components/ui/media/ImageWell';
 import { ImageCompare } from './imageCompare/ImageCompare';
 import { ReviewPdfChange } from './PdfChange';
 import { useImageCompare, type ImageCompareSource } from './imageCompare/useImageCompare';
@@ -295,17 +295,6 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
     const fileIsBinary = !isTextReadableFileViewerKind(fileViewer.kind);
     const fileIsImage = fileViewer.kind === 'image' || fileViewer.kind === 'svg';
 
-    const imagePreviewInput: UseFilePreviewSourceInput = {
-        source: props.workspaceScope ? { kind: 'workspace', scope: props.workspaceScope, filePath }
-            : { kind: 'session', sessionId, filePath },
-        // Workspace pictures use ImageCompare; this legacy Session-only read never needs a
-        // workspace preview key (which can carry the complete repository status signature).
-        cacheKey: !props.workspaceScope && fileIsImage ? snapshotSignature : null,
-        mimeType: fileViewer.mimeType,
-        // Workspace images read through `ImageCompare`; only a Session-only image needs this preview.
-        enabled: props.evidenceOnly !== true && diffLoaded && !state.diff && fileIsImage && !props.workspaceScope,
-    };
-    const imagePreview = useFilePreviewSource(imagePreviewInput);
     // An SVG change reads as pictures and as text (lab files RV1v).
     const svgPictures = fileViewer.kind === 'svg' && props.workspaceScope && props.imageCompare ? (
         <ReviewBlockImageCompare scope={props.workspaceScope} filePath={filePath} viewer={fileViewer}
@@ -395,22 +384,15 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
                 );
             }
 
-            if (imagePreview.status === 'loading') {
+            if (props.evidenceOnly !== true && !state.diff && !props.workspaceScope) {
                 return (
-                    <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
+                    <View testID={blockTestId} style={noOverflowAnchor}>
                         {freshness}
-                        <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                    </View>
-                );
-            }
-
-            if (imagePreview.status === 'error') {
-                return (
-                    <View testID={blockTestId} style={[{ paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s12 }, noOverflowAnchor]}>
-                        {freshness}
-                        <Text style={{ ...Typography.variant('meta'), color: theme.colors.text.secondary,  }}>
-                            {imagePreview.error}
-                        </Text>
+                        <ImageWell layout="inline" kind={fileViewer.kind === 'svg' ? 'svg' : 'image'}
+                            title={filePath} alphaCapable={fileViewer.alphaCapable} source={{
+                                enabled: true, source: { kind: 'session', sessionId, filePath },
+                                cacheKey: snapshotSignature, mimeType: fileViewer.mimeType,
+                            }} />
                     </View>
                 );
             }
