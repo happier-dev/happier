@@ -139,8 +139,10 @@ beforeAll(async () => {
   const dispatcher = new undici.ProxyAgent({ uri: gitlab.url, requestTls: { ca: await readFile(gitlab.caCertPath) } });
   providerFetch = (input, init) => {
     const address = new URL(input instanceof Request ? input.url : String(input));
-    const providerInit = { ...init, dispatcher } satisfies RequestInit & { dispatcher: typeof dispatcher };
-    return originalFetch(input, address.hostname === 'gitlab.example.test' ? providerInit : init);
+    if (address.hostname !== 'gitlab.example.test') return originalFetch(input, init);
+    // Node's own fetch only takes a dispatcher of the undici version it was built with.
+    // Only this third-party HTTP adapter has its own Response type.
+    return undici.fetch(address.href, { ...init, dispatcher } as import('undici').RequestInit) as unknown as Promise<Response>;
   };
   restoreProviderFetch = async () => {
     restoreGlobalFetch?.();
