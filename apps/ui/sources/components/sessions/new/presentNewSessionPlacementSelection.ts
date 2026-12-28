@@ -29,7 +29,7 @@ export function presentNewSessionPlacementSelection(
         if (modalId) Modal.hide(modalId);
     };
     const close = () => settle(null);
-    // A repository with no checkout yet is cloned here, and the new checkout answers the picker.
+    // The new checkout answers the picker when the person chooses Clone.
     const projectSource = 'query' in source ? source : null;
     const repositoryQuery = projectSource?.query.kind === 'repository' ? projectSource.query : null;
     const cloneRepository = projectSource && repositoryQuery ? () => {

@@ -45,7 +45,7 @@ export function createSavedProjectPlacementSection(params: Readonly<{
     scope: ServerAccountScope;
     onSelect: PlacementSelectionParams['onSelect'];
     onEmpty?: () => void;
-    /** Offers to clone the queried repository when no saved project holds it. */
+    /** Offers to clone the queried repository from any page. */
     onClone?: () => void;
     title?: string;
 }>, pageRequest?: Readonly<{ offset: number; search: string }>): SelectionListSectionDescriptor {
@@ -94,18 +94,18 @@ export function createSavedProjectPlacementSection(params: Readonly<{
                 // Placement carries the entries available to the picker. The Worktree picker reads live SCM separately.
                 worktrees: item.worktrees ?? [],
             }]);
-            const options = createNewSessionPlacementCandidatesSection({
+            const { options: candidatesOptions } = createNewSessionPlacementCandidatesSection({
                 rows: readSessionPlacementCandidateRows(candidates), onSelect: params.onSelect,
             });
+            const options = params.onClone && params.query.kind === 'repository' ? [...candidatesOptions, {
+                id: 'new-session-saved-projects-clone', label: t('projects.identity.addClone'),
+                subtitle: params.query.repository.repository, onSelect: params.onClone,
+            }] : candidatesOptions;
             const next = page.nextOffset;
-            if (offset === 0 && !search.trim() && next === undefined && !page.truncated && options.options.length === 0) {
+            if (offset === 0 && !search.trim() && next === undefined && !page.truncated && options.length === 0) {
                 params.onEmpty?.();
-                if (params.onClone && params.query.kind === 'repository') return { options: [{
-                    id: 'new-session-saved-projects-clone', label: t('projects.identity.addClone'),
-                    subtitle: params.query.repository.repository, onSelect: params.onClone,
-                }] };
             }
-            return { options: next === undefined ? options.options : [...options.options, {
+            return { options: next === undefined ? options : [...options, {
                 id: `new-session-saved-projects-more:${next}`,
                 label: t('common.more'),
                 searchText: search,
