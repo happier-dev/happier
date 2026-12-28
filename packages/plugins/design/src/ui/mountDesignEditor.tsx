@@ -64,8 +64,10 @@ import { designLockEdits, type DesignLayerInsertTarget } from './editor/designLa
 import {
   DesignLayerEditV1Schema,
   DesignWorkV1Schema,
+  collectDesignLayerSubtree,
   collectDesignSceneAssetIds,
   designLayerEditChangesBrandLock,
+  designLayerLocks,
   setDesignWorkViewports,
   type DesignLayerEditV1,
   type DesignLayerTreeV1,
@@ -3716,6 +3718,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return next;
   }
 
+  function inversePassesLock(inverse: readonly DesignLayerEditV1[], tree?: DesignLayerTreeV1) {
+    return inverse.some(edit => designLayerEditChangesBrandLock(edit)
+      || (edit.op === 'delete' && tree && Object.hasOwn(tree.nodes, edit.nodeId)
+        && designLayerLocks(collectDesignLayerSubtree(tree, edit.nodeId)).size > 0));
+  }
+
   async function adoptLayerWrite(frameId: string, result: unknown, allowLocked = false, draft?: LayerWriteDraft,
     { replaying = draft?.replaying, cutoutNodeId = replaying?.entry.cutoutNodeId, agentTitle, observed }: Readonly<{
       replaying?: LayerWriteOptions['replaying']; cutoutNodeId?: string; agentTitle?: string;
@@ -3770,9 +3778,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     const inverse = DesignLayerEditV1Schema.array().safeParse(isRecord(result.result) ? result.result.inverse : undefined);
     if (inverse.success && inverse.data.length) {
-      // Replaying a lock change uses the same Action confirmation, including the inverse of an initial lock.
+      // Undoing a lock change or taking back a locked copy has to pass the lock.
       const entry: DesignLayerHistoryEntry = {
-        frameId, inverse: inverse.data, allowLocked: allowLocked || inverse.data.some(designLayerEditChangesBrandLock),
+        frameId, inverse: inverse.data,
+        allowLocked: allowLocked || inversePassesLock(inverse.data, committed?.frames[frameId]?.layerTree),
         ...(cutoutNodeId ? { cutoutNodeId } : {}),
       };
       if (observed?.restore) layerHistory.invalidate(previous => previous === observed.restore);
@@ -3866,7 +3875,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         return;
       }
     }
-    const entry = local && { frameId, inverse: local.inverse };
+    const entry = local && { frameId, inverse: local.inverse,
+      allowLocked: inversePassesLock(local.inverse, local.work.frames[frameId]?.layerTree) };
     if (repo?.failure) {
       if (entry) layerHistory.record(entry);
     } else {

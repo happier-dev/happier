@@ -4336,8 +4336,8 @@ describe('Studio editing commands', () => {
         return image;
     };
 
-    async function studio({ image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template }: { template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
-        openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>;
+    async function studio({ duplicateLock, image, secondImage = false, cutoutOnSecondPage = false, locked = false, browseMedia, viewportId, infer, beforeEdit, device, refuseWaitingEdit, saveFailureMessage = 'Your Home cannot be reached.', onImplement, handoffs, observeSaves, sameLayersInCheckout, background, template }: { template?: ReturnType<typeof createPricingWork>; sameLayersInCheckout?: boolean; background?: string; saveFailureMessage?: string; observeSaves?: 'plain' | 'e2ee'; handoffs?: { openSideChat: NonNullable<DesignEditorMountInput['hostApi']>['openSideChat'];
+        openWorkShare: NonNullable<DesignEditorMountInput['openWorkShare']>; storeCopy: NonNullable<DesignArtifactEditorOpened['storeCopy']> }; image?: ReturnType<typeof createDesignPackageAssetV1>; duplicateLock?: 'root' | 'descendant';
         onImplement?: NonNullable<Parameters<typeof mountDesignEditor>[0]['onImplement']>; device?: boolean; refuseWaitingEdit?: () => boolean; secondImage?: boolean; cutoutOnSecondPage?: boolean; locked?: boolean; viewportId?: string; beforeEdit?: () => Promise<void>; infer?: import('@happier-dev/plugin-sdk').LocalInferenceService['run'];
         browseMedia?: NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['browseMedia']> } = {}) {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -4349,7 +4349,13 @@ describe('Studio editing commands', () => {
         const frame = work.frames[frameId]!;
         if (viewportId) frame.viewportId = viewportId;
         const tree = frame.layerTree;
-        const layerId = image ? 'hero-image' : layerIdByName(work, frameId, 'Start a Team');
+        const layerId = image ? 'hero-image' : layerIdByName(work, frameId, duplicateLock ? 'Tiers' : 'Start a Team');
+        if (duplicateLock) {
+            const id = duplicateLock === 'root' ? layerId : (tree.nodes[layerId] as { children: string[] }).children.find(child => tree.nodes[child]?.kind === 'element')!;
+            const layer = tree.nodes[id]!;
+            if (layer.kind !== 'element') throw new Error('Expected element');
+            layer.attributes['data-design-lock'] = duplicateLock === 'root' ? 'full' : 'content';
+        }
         if (image) {
             tree.nodes[layerId] = {
                 kind: 'element', namespace: 'html', tag: 'img', children: [], assetId: image.assetId,
@@ -5755,6 +5761,30 @@ describe('Studio editing commands', () => {
         await act(async () => band('Redo').click());
         expect(Object.keys(f.nodes()).sort()).toEqual(duplicated.sort());
         expect(f.writes()).toHaveLength(3);
+    });
+
+    it.each(['root', 'descendant'] as const)('undoes a duplicate with a locked %s and restores the copy on Redo', async duplicateLock => {
+        const f = await studio({ duplicateLock });
+        const original = structuredClone(f.nodes());
+        await act(async () => { f.key('d', { ctrlKey: true }); });
+        const duplicated = structuredClone(f.nodes());
+        const copies = Object.keys(duplicated).filter(id => !Object.hasOwn(original, id));
+        expect(copies.length).toBeGreaterThan(0);
+        expect(copies.map(id => duplicated[id]).filter(node => node?.kind === 'element' && node.attributes['data-design-lock']))
+            .toHaveLength(1);
+        expect(f.confirm).not.toHaveBeenCalled();
+
+        // Ordinary Delete on the selected copy still respects its lock.
+        await act(async () => { f.key('Backspace'); });
+        expect(f.nodes()).toEqual(duplicated);
+        expect(f.confirm).not.toHaveBeenCalled();
+
+        const band = (name: string) => f.host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${name}"]`)!;
+        await act(async () => band('Undo').click());
+        expect(f.nodes()).toEqual(original);
+        await act(async () => band('Redo').click());
+        expect(f.nodes()).toEqual(duplicated);
+        expect(f.confirm).not.toHaveBeenCalled();
     });
 
     const ownAgent = { kind: 'agent', accountId: 'owner', sessionId: 'side-chat' } as const;
