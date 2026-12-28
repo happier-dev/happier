@@ -257,7 +257,7 @@ export function PromptPickerView(props: PromptPickerViewProps) {
         // to the provider bridge; its consumed Return must not also insert via TextInput.
         if (Platform.OS !== 'web') return;
         const keyEvent: PickerKeyEvent = { ...(event.nativeEvent as PickerKeyEvent | undefined), ...('key' in event ? event as PickerKeyEvent : {}) };
-        if (!keyEvent.key) return;
+        if (!keyEvent.key || keyEvent.key === 'Tab') return;
         if (handleKey({ key: keyEvent.key, code: keyEvent.code ?? '',
             metaKey: keyEvent.metaKey === true, ctrlKey: keyEvent.ctrlKey === true, shiftKey: keyEvent.shiftKey === true,
             altKey: keyEvent.altKey === true, repeat: keyEvent.repeat === true, isComposing: keyEvent.isComposing === true })) {
