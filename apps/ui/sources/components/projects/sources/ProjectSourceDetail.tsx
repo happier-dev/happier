@@ -496,7 +496,9 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
     );
   }
 
-  const teamId = view ? readSourceTeamId({ owner: current?.owner, audience: view.audience }) : null;
+  const audience = (props.creating ? newDraft?.audience : current?.audience) ?? [];
+  const audienceSummary = presentShareAudience({ owner: current?.owner, grants: audience, teamName: props.teamName });
+  const teamId = current ? readSourceTeamId({ owner: current.owner, audience }) : null;
   const team = teamId ? props.teamName(teamId) : null;
   const meta: PageHeaderMetaFact[] = current
     ? [
@@ -851,11 +853,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           testID="projects.sources.detail.audience"
           creating={props.creating}
           compact={compact}
-          summary={presentShareAudience({
-            owner: current?.owner,
-            grants: (props.creating ? newDraft?.audience : view?.audience) ?? [],
-            teamName: props.teamName,
-          })}
+          summary={audienceSummary}
           onShare={
             current && canEdit && !state.conflict
               ? (event) =>
@@ -879,7 +877,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
           checkouts={checkouts}
           canEdit={canEdit && !state.conflict}
           setupLink={state.setupLink}
-          audience={presentShareAudience({ owner: current.owner, grants: view?.audience ?? [], teamName: props.teamName })}
+          audience={audienceSummary}
           onOpenSourceSharing={() => showProjectSourceShareSheet({ controller, name: current.name })}
           onDetach={detachSetup}
         />

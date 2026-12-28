@@ -40,6 +40,7 @@ export function useProjectSourceShareController(input: Readonly<{
     const viewerProfile = useShareViewerProfile(scope);
     const sourceState = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
     const source = sourceState.current;
+    const conflicted = sourceState.conflict !== null;
     const subjects = React.useMemo(() => input.enabled
         ? source?.audience.map(grant => grant.principal) ?? null : null, [input.enabled, source?.audience]);
     const { names } = useSharePrincipalNames(subjects, scope.serverId);
@@ -72,11 +73,12 @@ export function useProjectSourceShareController(input: Readonly<{
         const audience = add ? [...remaining, { principal, level: 'view' as const }] : remaining;
         const result = await controller.updateSource({ audience }).catch(() => null);
         if (currentIdentity.current !== captured) return;
-        if (result?.ok) {
+        const settled = controller.getSnapshot();
+        const code = result?.ok ? null : result?.error ?? settled.issue ?? 'source_save_failed';
+        if (code === null || (code === 'source_conflict' && settled.conflict)) {
             lastIntent.current.delete(key);
             setOperations((previous) => { const { [key]: _done, ...next } = previous; return next; });
         } else {
-            const code = result && !result.ok ? result.error : controller.getSnapshot().issue ?? 'source_save_failed';
             setOperations((previous) => ({ ...previous, [key]: { kind: 'error', error: {
                 code, message: presentProjectSourceShareFailure(code) ?? t('errors.operationFailed'), retryable: code !== 'source_conflict' && code !== 'outcome_unknown',
             } } }));
@@ -101,7 +103,7 @@ export function useProjectSourceShareController(input: Readonly<{
         ? source?.audienceTeams?.find(team => team.teamId === ownerRef.teamId)?.name : undefined;
     const model: ShareSheetModel = {
         revision: source?.revision ?? 0, editable: sourceState.canManage && sourceState.detailStatus === 'ready'
-            && source !== null && sourceState.conflict === null && sourceState.mutation === 'idle',
+            && source !== null && !conflicted && sourceState.mutation === 'idle',
         stale: sourceState.detailStatus === 'offline', owner: ownerRef ? { principal: presentSharePrincipal({ ref: ownerRef,
             name: ownerTeamName, viewerAccountId: scope.accountId,
             profile: ownerRef.kind === 'account' && ownerRef.accountId === scope.accountId ? viewerProfile : null }) } : null,
@@ -126,5 +128,5 @@ export function useProjectSourceShareController(input: Readonly<{
         },
         explain: setNotice,
     };
-    return { model, actions, notice: isCurrentSource ? notice : undefined };
+    return { model, actions, conflicted, notice: isCurrentSource ? notice : undefined };
 }
