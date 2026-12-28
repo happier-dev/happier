@@ -35,6 +35,7 @@ export type PageHeaderMenuAction = Readonly<{
     loading?: boolean;
     /** A policy the menu toggles ("Link new sessions automatically"): shows its current state as a check. */
     checked?: boolean;
+    keepMenuOpen?: boolean;
     /** `altKey`: the row was chosen with Alt / Option held (desktop), for rows whose alternate does more. */
     onSelect: (intent?: PageHeaderMenuIntent) => void | Promise<void>;
     /** The row's title while Alt / Option is held on desktop ("Copy absolute path"): the alternate is visible, not hidden. */
@@ -103,6 +104,7 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             ? { rightElement: <ActivitySpinner size="small" color={theme.colors.text.secondary} /> }
             : {}),
         ...(action.opensChooser ? { opensMore: true } : {}),
+        ...(action.keepMenuOpen ? { keepMenuOpen: true } : {}),
         ...(action.children && action.children.length > 0
             ? { submenu: { items: action.children.map((child) => toItem(child)), showCategoryTitles: false } }
             : {}),
@@ -120,7 +122,6 @@ export const PageHeaderMenu = React.memo(function PageHeaderMenu(props: Readonly
             header={content ? <View style={stylesheet.menuContent}>{content}</View> : undefined}
             emptyLabel={content ? null : undefined}
             onSelect={(id, selection) => {
-                setOpen(false);
                 return props.actions.flatMap((action) => [action, ...(action.children ?? [])])
                     .find((action) => action.id === id)?.onSelect({ ...(altHeld ? { altKey: true } : {}), ...(selection ? { anchor: selection.anchor } : {}) });
             }}

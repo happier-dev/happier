@@ -413,6 +413,7 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             ...(isKey && connectionTest ? [{ id: 'test-connection', title: connectionTestTitle,
                                 disabled: Boolean(connectionTest.disabledReason), loading: connectionTest.pending,
                                 subtitle: connectionTest.disabledReason ?? connectionTest.message,
+                                keepMenuOpen: true,
                                 onSelect: () => connectionTest.run() }] : []),
                             ...(share && compact ? [{ id: 'share', testID: `${testID}:share`, title: t('secretsSettings.share'), onSelect: (intent?: PageHeaderMenuIntent) => share(intent?.anchor) }] : []),
                             ...(onDisconnect ? [{
