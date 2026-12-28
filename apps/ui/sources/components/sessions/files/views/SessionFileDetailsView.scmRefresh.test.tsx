@@ -168,7 +168,8 @@ describe('SessionFileDetailsView (SCM refresh)', () => {
         fixture.storage.setState({ sessions: { s1: { ...fixture.session, serverId: undefined } },
             sessionListRowsByServerId: {}, ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} });
         const screen = await fixture.render(<SessionFileDetailsView sessionId="s1" scopeId="session:s1" filePath="src/a.txt" />);
-        expect(screen.tree.root.findByType(WorkspaceFileDetailsView).props.scope).toBeNull();
+        expect(screen.findByTestId('file-details-scope-unavailable')).not.toBeNull();
+        expect(screen.tree.root.findAllByType(WorkspaceFileDetailsView)).toHaveLength(0);
         const secondHome = await upsertServerProfile({ serverUrl: 'https://session-file-views-second.test' });
         await act(async () => {
             await setActiveServer({ serverId: secondHome.id });
@@ -177,7 +178,8 @@ describe('SessionFileDetailsView (SCM refresh)', () => {
             const machine = fixture.storage.getState().machines.m1!;
             fixture.storage.setState((state) => ({ machineListByServerId: { ...state.machineListByServerId, [secondHome.id]: [machine] } }));
         });
-        expect(screen.tree.root.findByType(WorkspaceFileDetailsView).props.scope).toBeNull();
+        expect(screen.findByTestId('file-details-scope-unavailable')).not.toBeNull();
+        expect(screen.tree.root.findAllByType(WorkspaceFileDetailsView)).toHaveLength(0);
         await act(async () => { fixture.storage.getState().applySessions([fixture.session]); });
         const hydratedScope = screen.tree.root.findByType(WorkspaceFileDetailsView).props.scope;
         expect(hydratedScope).toMatchObject(fixture.scope);
