@@ -105,6 +105,26 @@ To reuse these steps, open **Advanced** and choose **Save as workflow**. Review
 and edit the unsaved workflow, then save it in the editor. Opening this copy
 does not start a Review.
 
+## Set a Review habit
+
+In 0.3 development, go to **Reviews** and choose **Review my changes** to set
+up a habit for your Account. To set it for one Session, open the Session’s
+**Info**, choose **Triggers**, then **Review my changes**. Pick a reviewer and
+choose **Each turn**, **Each commit**, or **Off**. To edit a saved Account habit,
+open **Workflows** → **Review and converge** → **When** and select its trigger.
+
+Both cadences use the triggering turn’s captured changes when available.
+**Each turn** runs after completed turns with changes and uses pending changes
+if the turn’s capture is unavailable. **Each commit** runs at the end of a turn
+when the Agent made a successful commit through a visible `git commit` command
+or Happier’s commit Action. For a commit-only turn or an unavailable capture,
+it reviews the latest commit, even if the Agent made several commits in that
+turn. If there are no changes in the resulting comparison, no reviewers start.
+
+Commits inside scripts and quiet commits followed by another command may go
+undetected. For those commits or ones you make with your own **Commit** button,
+you can start a Review manually.
+
 ## Set pull request review rules
 
 The **Review pull request** workflow accepts project trigger conditions on

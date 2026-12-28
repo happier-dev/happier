@@ -17,6 +17,7 @@ import {
     listWorkflowTriggerSets,
     removeWorkflowTrigger,
     reviewWorkflowTriggerSet,
+    updateWorkflowTrigger,
     withdrawWorkflowEnvironmentSchedule,
     writeAccountTriggerEnabled,
 } from '@/sync/domains/workflows/workflowTriggerActions';
@@ -25,7 +26,7 @@ import { t } from '@/text';
 
 import { accountTriggerRemoval, type AccountTriggerRow } from './accountTriggerRows';
 import { isWorkflowTriggerSourceGone } from './sessionTriggerGroups';
-import { readWorkflowTriggerSetForm } from './sessionTriggerForm';
+import { buildTriggerDefinition, readTriggerWhen, readWorkflowTriggerSetForm, type TriggerWhenValue } from './sessionTriggerForm';
 import { useTriggerThenOptions } from './useTriggerThenOptions';
 import { useOpenTriggerAsWorkflow } from './useOpenTriggerAsWorkflow';
 import type { useWorkflowTriggerSets } from './useWorkflowTriggerSets';
@@ -232,7 +233,11 @@ export function useAccountWorkflowEditor(props: Readonly<{
             setPending((current) => { const next = new Set(current); next.delete(row.automationId); return next; });
         }
     });
-    const toggle = useEventCallback(async (row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>, next: boolean) => {
+    const toggle = useEventCallback(async (
+        row: Pick<AccountTriggerRow, 'automationId' | 'triggerId'>,
+        next: boolean,
+        editWhen?: (when: TriggerWhenValue) => TriggerWhenValue | null,
+    ) => {
         if (pending.has(row.automationId)) return;
         setPending((current) => new Set(current).add(row.automationId));
         try {
@@ -261,7 +266,21 @@ export function useAccountWorkflowEditor(props: Readonly<{
                 }
                 return;
             }
-            const write = await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
+            let write;
+            if (editWhen) {
+                const trigger = set.triggers.find(candidate => candidate.id === row.triggerId);
+                const when = trigger && readTriggerWhen(trigger);
+                const edited = when && editWhen(when);
+                const definition = edited && buildTriggerDefinition({ when: edited, enabled: next, sessionId: null });
+                if (!trigger || !definition) throw new WorkflowActionError({ message: 'source_unavailable', rawCode: 'source_unavailable' });
+                const { enabled, ...replacement } = definition;
+                write = edited === when
+                    ? await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime)
+                    : await updateWorkflowTrigger({ automationId: set.automationId, triggerId: trigger.id, expectedRevision: set.revision,
+                        patch: { enabled, trigger: replacement } }, { accountLifetime: lifetime });
+            } else {
+                write = await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
+            }
             reconcileWrite(write.set);
             publishWorkflowTriggerPostWriteFailure(write);
         } catch (error) {

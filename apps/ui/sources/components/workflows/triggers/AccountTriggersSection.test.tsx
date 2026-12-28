@@ -104,6 +104,8 @@ function trigger(id: string, hour = 9) {
 // envelope consumed by the real Account host and editor reader.
 function storedTrigger(automationId: string, id: string, revision: number, value: AutomationTriggerDefinitionInput,
     previous?: AutomationDefinitionDetail['triggers'][number]) {
+    if (value.kind === 'sessionLifecycle') return createWorkflowAutomationTriggerDetailFixture(automationId,
+        { triggerId: id, trigger: value }, revision);
     if (value.kind === 'runLifecycle') return AutomationTriggerDetailSchema.parse({ ...value, id, revision,
         createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null,
         remainingOccurrences: 1, status: { state: 'waiting', runId: null } });
@@ -178,8 +180,10 @@ function installRow(id: string, mutationReceipt: Pick<AutomationDefinitionDetail
                 if (value.kind === 'new') return storedTrigger(id, value.triggerId, 0, value.trigger);
                 const trigger = current.triggers.find(candidate => candidate.id === value.triggerId);
                 if (!trigger || trigger.revision !== value.expectedRevision) throw new Error('Trigger CAS fixture mismatch');
-                if (value.trigger?.kind === 'pluginEvent') return storedTrigger(id, trigger.id, trigger.revision + 1,
-                    { ...value.trigger, enabled: value.enabled ?? trigger.enabled }, trigger);
+                if (value.trigger?.kind === 'pluginEvent' || value.trigger?.kind === 'sessionLifecycle') {
+                    return storedTrigger(id, trigger.id, trigger.revision + 1,
+                        { ...value.trigger, enabled: value.enabled ?? trigger.enabled }, trigger);
+                }
                 return { ...trigger, ...(value.trigger ?? {}), ...(value.enabled === undefined ? {} : { enabled: value.enabled }),
                     revision: trigger.revision + (value.trigger || value.enabled !== undefined ? 1 : 0) };
             }) });
@@ -2314,6 +2318,40 @@ describe('Account Workflow Library and settings', () => {
             pending.resolve();
             await screen.unmount();
         }
+    });
+
+    it('changes the timing of the existing Account review habit while keeping its profile and reviewer inputs', async () => {
+        const { addWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+        const { buildReviewHabitTriggerRequest } = await import('@/components/reviews/habit/reviewHabit');
+        const request = buildReviewHabitTriggerRequest({ kind: 'account', project, launchProfileId: 'profile-a' },
+            [{ kind: 'engine', engineId: 'coderabbit' }]);
+        if (!request) throw new Error('Expected an Account review habit');
+        await addWorkflowTrigger(request);
+        const initial = rows[0]!;
+        const trigger = initial.triggers[0]!;
+        if (trigger.kind !== 'sessionLifecycle') throw new Error('Expected a Session lifecycle trigger');
+        const { WorkflowBuiltinEditorHostScreen } = await import('../screens/WorkflowCatalogEditorHostScreen');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const screen = await renderAccountScreen(<AppPaneProvider>
+            <WorkflowBuiltinEditorHostScreen workflow="builtin:review-and-converge" />
+        </AppPaneProvider>);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-builtin-when-toggle')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-builtin-when-toggle');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`workflows-column:trigger:${initial.id}`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`workflows-column:trigger:${initial.id}`);
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-when:turnCommitted');
+        await screen.pressByTestIdAsync('workflows-column-trigger-popover-submit');
+        await waitForHomeGovernance(() => expect(rows[0]?.triggers[0]).toMatchObject({ events: ['turnCommitted'] }));
+
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.triggers).toMatchObject([{
+            id: trigger.id, enabled: true, events: ['turnCommitted'],
+            filter: { v: 1, all: trigger.filter?.all.filter(clause => clause.field !== '/changedFiles') },
+        }]);
+        const savedRecipe = rows[0]?.executionRecipe;
+        if (savedRecipe?.v !== 2 || savedRecipe.workflow.t !== 'plain') throw new Error('Expected a canonical plain recipe');
+        expect(AutomationStoredWorkflowDefinitionV2Schema.parse(savedRecipe.workflow.v).inputs).toEqual(request.inputs);
+        await screen.unmount();
     });
 
     it('leaves a Session-lifetime rule of the same Workflow out of the catalog page Account triggers', async () => {

@@ -1,7 +1,7 @@
 import type { WorkflowDefinitionV1, WorkflowActionLeafV1, WorkflowActionFieldBindingV1, WorkflowBlock } from '../workflowV1.js';
 import type { WorkflowCondition } from '../workflowReferenceV1.js';
 import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
-import { ScmComparisonSchema, type ScmComparison } from '../../scm/comparison.js';
+import { ScmComparisonSchema, type ScmComparison, type ScmComparisonSource } from '../../scm/comparison.js';
 import { ScmComparisonCaptureInputSchema, type ScmComparisonCaptureInput } from '../../scm/diffSummary.js';
 import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
 import { changeReviewReviewersV1, reviewReviewerIdForSelectionV1, ReviewWorkflowReviewerUpdateV1Schema, ReviewStartInputSchema, type ReviewStartInput } from '../../reviews/reviewStart.js';
@@ -210,6 +210,24 @@ function startReview(withSteps: boolean): WorkflowActionLeafV1 {
       references: starterReferences,
     }, input: [input('reviewers'), input('focus')] },
   } };
+}
+
+export const REVIEW_AND_CONVERGE_BUILTIN_ID = 'builtin:review-and-converge';
+
+/** Freeze the admitted turn as the comparison for both paths through the built-in Review. */
+export function bindReviewWorkflowTurnScopeV1(
+  definition: WorkflowDefinitionV1,
+  turn: Readonly<{ sessionId: string; turnId: string }>,
+): WorkflowDefinitionV1 {
+  const source: ScmComparisonSource = { kind: 'turnCheckpoint', ...turn, evidenceMode: 'reconciled' };
+  const keep = <T>(value: T): T => value;
+  const bind = (block: WorkflowBlock): WorkflowBlock => {
+    if (block.kind === 'action' && block.actionId === REVIEW_START_ACTION_ID_V1 && !block.input.source) {
+      return { ...block, input: { ...block.input, source: literal(source) } };
+    }
+    return rewriteWorkflowBlockReferences(block, { reference: keep, producer: keep, inputName: keep, child: bind });
+  };
+  return { ...definition, blocks: definition.blocks.map(bind) };
 }
 
 /** New starts run the selected steps once; saved historical graphs retain their own loop. */

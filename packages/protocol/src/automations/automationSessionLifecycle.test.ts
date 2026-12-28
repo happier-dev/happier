@@ -101,6 +101,7 @@ describe('Session lifecycle habit filters', () => {
       'sessionIdle',
       'costThresholdReached',
       'sessionPrUpdated',
+      'turnCommitted',
       'turnTestsFailed',
       'planProposed',
     ] as const;

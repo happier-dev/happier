@@ -60,6 +60,7 @@ import { projectWorkflowActionTriggerEventOccurrenceV1 } from '@happier-dev/prot
 import type { WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
 import { readWorkflowInvocationMembersV1, readWorkflowInvocationRootV1 } from '@happier-dev/protocol/workflows';
 import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import { bindReviewWorkflowTurnScopeV1, REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { deriveWorkflowDestinationsV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
 import { placeWorkflowPoolRunV1, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { countWorkflowStepsV1, rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
@@ -2947,9 +2948,16 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           && !isHomeMonitor
           && (await params.mayStrangersWriteEvent?.(approvalCause.evidence.eventRef) ?? true),
       });
+      const reviewTurn = source.kind === 'catalog' && source.ref === REVIEW_AND_CONVERGE_BUILTIN_ID
+        && inputs.reviewSession === undefined
+        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'sessionLifecycle'
+        && (approvalCause.evidence.event === 'parentTurnCompleted' || approvalCause.evidence.event === 'turnCommitted')
+        && approvalCause.evidence.sourceTurnId
+        ? { sessionId: approvalCause.evidence.sourceSessionId, turnId: approvalCause.evidence.sourceTurnId }
+        : undefined;
       try {
         created = await materializeWorkflowAcceptedSnapshotV1({
-          definition: source.definition,
+          definition: reviewTurn ? bindReviewWorkflowTurnScopeV1(source.definition, reviewTurn) : source.definition,
           ...host,
           ...(restricted ? { sessionContentPlacement: restricted.launchProfiles ? 'unavailable' as const : 'restricted' as const, effects: { ...host.effects,
             readWorkflowDefinition: async ref => {

@@ -38,6 +38,7 @@ export const AutomationSessionLifecycleEventSchema = lazyZodSchema(() => z.enum(
   'sessionIdle',
   'costThresholdReached',
   'sessionPrUpdated',
+  'turnCommitted',
   'turnTestsFailed',
   'planProposed',
 ]));
@@ -52,6 +53,7 @@ export const AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 = [
   'sessionIdle',
   'costThresholdReached',
   'sessionPrUpdated',
+  'turnCommitted',
   'turnTestsFailed',
   'planProposed',
 ] as const satisfies readonly AutomationSessionLifecycleEvent[];
@@ -70,6 +72,7 @@ export const AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 = {
   sessionIdle: ['sessionIdle'],
   costThresholdReached: ['costThresholdReached'],
   sessionPrUpdated: ['sessionPrUpdated'],
+  turnCommitted: ['turnCommitted'],
   turnTestsFailed: ['turnTestsFailed'],
   planProposed: ['planProposed'],
 } as const satisfies Readonly<Record<string, readonly AutomationSessionLifecycleEvent[]>>;
@@ -183,6 +186,8 @@ export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.stric
   prAction: z.optional(z.nullable(AutomationSessionLifecyclePrActionSchema)),
   /** The specific transitions when the Agent both opened and merged in one turn. */
   prActions: z.optional(z.array(AutomationSessionLifecyclePrActionSchema)),
+  /** Content-free: the Agent made at least one commit in this turn. */
+  committed: z.optional(z.literal(true)),
   /** Content-free: the last test run of the turn reported failed tests. */
   testsFailed: z.optional(z.literal(true)),
 }));
@@ -207,6 +212,7 @@ export const AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1: Readonly<
   sessionIdle: ['/idleMinutes'],
   costThresholdReached: [AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1],
   sessionPrUpdated: terminalFactFields,
+  turnCommitted: terminalFactFields,
   turnTestsFailed: terminalFactFields,
   planProposed: ['/attentionKind'],
 };

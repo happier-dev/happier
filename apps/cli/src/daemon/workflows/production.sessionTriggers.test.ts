@@ -910,6 +910,37 @@ describe('scoped workflow claim admission', () => {
     }
   });
 
+  it.each(['parentTurnCompleted', 'turnCommitted'] as const)(
+    'freezes the triggering turn comparison in the built-in Review for %s',
+    async event => {
+      const harness = admissionHarness();
+      const triggerId = AutomationTriggerIdSchema.parse('review-habit-trigger');
+      const workflowDefinitionId = 'builtin:review-and-converge';
+      const sourceSessionId = 'event-session';
+      const sourceTurnId = 'reviewed-turn';
+      const evidence = { event, sourceSessionId, sourceTurnId };
+      const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId,
+        evidence: { v: 1, kind: 'sessionLifecycle', occurredAt: 1, ...evidence } });
+      await expect(harness.coordinate({
+        ...claim(definition), workflowDefinitionId, scopeSessionId: null,
+        automationCause: { kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 0,
+          occurredAt: 1, occurrenceKey, evidence: { ...evidence, policy: { kind: 'everyMatch' } } },
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+          workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+          workflowTarget: { workflowDefinitionId, owner: null },
+          inputs: { reviewers: [{ kind: 'engine', engineId: 'claude' }] },
+        } }),
+      })).rejects.toBe(captured);
+      const snapshot = harness.snapshots[0] as WorkflowAcceptedSnapshotV1;
+      const reviews = snapshot.materializedLeaves.filter(leaf => leaf.actionId === 'review.start');
+      expect(reviews).toHaveLength(2);
+      for (const review of reviews) expect(review.actionInput).toMatchObject({
+        sessionId: sourceSessionId,
+        source: { kind: 'turnCheckpoint', sessionId: sourceSessionId, turnId: sourceTurnId, evidenceMode: 'reconciled' },
+      });
+    },
+  );
+
   it('does not turn arbitrary webhook payload into an origin Session', async () => {
     const harness = admissionHarness(input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
         env: { NODE_ENV: 'test', HOME: '/home/reviewer' }, platform: 'linux', pathIsDirectory: async () => true,

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { t } from '@/text';
+import {
+  getPreferredLanguage, getTranslationValue, preloadTranslationsForSettings, setPreferredLanguageFromSettings,
+  SUPPORTED_LANGUAGE_CODES, t,
+} from '@/text';
 import { AutomationActionOutcomeV1Schema } from '@happier-dev/protocol/automations/automationActionIdentityV1';
 import { automationSubjectMatchesV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -36,7 +39,7 @@ const start = (id: string, previous?: TriggerWhenValue): TriggerWhenValue => {
 const savedId = AutomationTriggerIdSchema.parse('trigger-saved');
 // Lab round 1116c "Add a trigger, grouped once": Time, Sessions ("A session starts" first), …, Actions last.
 const lifecycleKinds = ['sessionStarts', 'turnStarts', 'turnEnds', 'needsYou', 'sessionArchived', 'contextNearLimit',
-  'usageLimitOrAuthFailed', 'sessionIdle', 'costThresholdReached', 'sessionPrUpdated', 'turnTestsFailed', 'planProposed'];
+  'usageLimitOrAuthFailed', 'sessionIdle', 'costThresholdReached', 'sessionPrUpdated', 'turnCommitted', 'turnTestsFailed', 'planProposed'];
 
 it('prebinds Environment backup and specific Health check Event sources', async () => {
   const { HEALTH_CHECK_EVENT_REFS_V1 } = await import('@happier-dev/protocol/deployments/healthCheckV1');
@@ -94,6 +97,37 @@ describe('workflow trigger starts (the "When it runs" card)', () => {
     for (const option of options) expect(readWorkflowTriggerStartId(start(option.id))).toBe(option.id);
     expect(start('event:happier.sentry/issue')).toEqual({ kind: 'pluginEvent', value: null,
       eventRef: { pluginId: 'happier.sentry', localId: 'issue' } });
+  });
+
+  it('offers the commit event for a Session and authors it as a commit-only trigger', () => {
+    const subject = { kind: 'session', serverId: 'home', sessionId: 'session-a' } as const;
+    const context = { session: { subject } };
+    expect(buildWorkflowTriggerStartOptions([], undefined, context).find(option => option.id === 'session:turnCommitted'))
+      .toMatchObject({ title: 'A turn ends with a commit', glyph: 'git-commit' });
+    const when = createWorkflowTriggerStartWhen('session:turnCommitted', null, context);
+    expect(when && buildTriggerDefinition({ when, enabled: true, sessionId: null }))
+      .toMatchObject({ kind: 'sessionLifecycle', events: ['turnCommitted'], subject });
+  });
+
+  it('renders the commit trigger from every supported locale bundle', async () => {
+    const originalLanguage = getPreferredLanguage();
+    const menuKey = 'workflows.triggers.card.sessionStart.turnCommitted';
+    const displayKeys = [menuKey, 'automations.pluralEditor.lifecycleEvent.turnCommitted', 'workflows.triggers.kind.turnCommitted',
+      'workflows.triggers.kindDescription.turnCommitted', 'reviewWalkthrough.detail.reviewHabitEachCommit',
+      'reviewWalkthrough.detail.reviewHabitEachCommitDescription'];
+    try {
+      for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await preloadTranslationsForSettings(language);
+        setPreferredLanguageFromSettings(language);
+        for (const key of displayKeys) {
+          expect(getTranslationValue(key, language), `${language}: ${key}`).toEqual(expect.stringMatching(/\S/));
+        }
+        expect(buildWorkflowTriggerStartOptions([]).find(option => option.id === 'session:turnCommitted')?.title)
+          .toBe(getTranslationValue(menuKey, language));
+      }
+    } finally {
+      setPreferredLanguageFromSettings(originalLanguage);
+    }
   });
 
   it('groups the built-in triggers first, then each plugin by plugin name, keeping declaration order within a plugin', () => {

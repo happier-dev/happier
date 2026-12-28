@@ -1490,7 +1490,10 @@ offline does not move matching into a client-side watcher.
   Other Session events include a proposed plan, context usage or Session cost
   reaching your chosen amount, a provider usage limit or sign-in problem,
   a test failure reported by the Agent’s test runner, and a pull request
-  change reported by the Agent’s tools. If the Agent opens and merges a pull
+  change reported by the Agent’s tools. **A turn ends with a commit** fires
+  once at the end of a turn in which the Agent made at least one successful
+  visible `git commit` or used Happier’s commit Action successfully. The event
+  carries the Session and turn identity, with no commit SHA, message or path. If the Agent opens and merges a pull
   request in one turn, triggers for either action can run. Use a GitHub event
   trigger to watch pull requests across a repository. A context trigger starts once
   when usage crosses your amount. If its other conditions don't match at that

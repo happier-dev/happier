@@ -491,7 +491,7 @@ export default {
             ['Session', '<code>happier session review start</code>'],
             ['Records', '<code>reviews list</code> · <code>review get</code> · <code>review verdict submit</code>'],
             ['Agents', 'The same Actions over MCP'],
-            ['Triggers', 'Each turn, PR rules, Hunt schedules'],
+            ['Triggers', 'Each turn, each commit, PR rules, Hunt schedules'],
           ],
           code: {
             title: 'Terminal · Happier CLI',

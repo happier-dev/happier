@@ -6,7 +6,7 @@ import type { WorkflowDiscussionRoundBindingV1 } from '../workflowDiscussionRoun
 import { OPEN_A_PULL_REQUEST_WORKFLOW_V1 } from './openAPullRequest.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from './planWithAPanel.js';
 import { KEEP_GOING_WORKFLOW_V1 } from './keepGoing.js';
-import { REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './reviewAndConverge.js';
+import { REVIEW_AND_CONVERGE_BUILTIN_ID, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from './reviewAndConverge.js';
 import { FRESH_OPINIONS_WORKFLOW_V1, PARALLEL_IMPLEMENTATIONS_WORKFLOW_V1 } from './freshOpinions.js';
 import { ANSWER_AND_REVIEW_WORKFLOW_V1 } from './answerAndReview.js';
 import { DEBATE_WORKFLOW_V1 } from './debate.js';
@@ -46,7 +46,7 @@ export const BUILTIN_WORKFLOW_CATALOG_V1 = Object.freeze([
     titleKey: 'workflows.builtins.keepGoing.title',
     descriptionKey: 'workflows.builtins.keepGoing.description', purpose: 'goal', icon: 'target', requiresOriginSession: true,
     definition: KEEP_GOING_WORKFLOW_V1 },
-  { id: 'builtin:review-and-converge', version: 1,
+  { id: REVIEW_AND_CONVERGE_BUILTIN_ID, version: 1,
     titleKey: 'workflows.builtins.reviewAndConverge.title',
     descriptionKey: 'workflows.builtins.reviewAndConverge.description', purpose: 'review', icon: 'shield-check', requiresOriginSession: false,
     definition: REVIEW_AND_CONVERGE_WORKFLOW_V1 },

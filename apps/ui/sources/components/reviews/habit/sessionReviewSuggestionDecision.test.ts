@@ -130,6 +130,15 @@ describe('isSessionReviewHabitOn', () => {
       ),
     ).toBe(true);
   });
+  it('treats a commit habit as active only for a turn with a commit', () => {
+    const commit = lifecycle('t', true, { events: ['turnCommitted'] });
+    const sessionHabit = [set('s', review, commit, 'session-1')];
+    const accountHabit = [set('a', review, commit, null)];
+    expect(isSessionReviewHabitOn(sessionHabit, [], { changedFiles: true })).toBe(false);
+    expect(isSessionReviewHabitOn([], accountHabit, { changedFiles: true })).toBe(false);
+    expect(isSessionReviewHabitOn(sessionHabit, [], { changedFiles: true, committed: true })).toBe(true);
+    expect(isSessionReviewHabitOn([], accountHabit, { changedFiles: true, committed: true })).toBe(true);
+  });
   it('is off when the review trigger is off or another workflow runs each turn', () => {
     expect(
       isSessionReviewHabitOn(

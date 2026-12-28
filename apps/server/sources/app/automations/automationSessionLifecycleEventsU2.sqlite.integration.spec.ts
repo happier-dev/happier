@@ -44,9 +44,13 @@ const authentication = createPresentUserSessionAccessAuthentication();
 
 describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     let harness: LightSqliteHarness;
+    let statements: string[] | undefined;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-u2-lifecycle-" });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "happier-u2-lifecycle-",
+            onSqliteStatementAttempt: sql => statements?.push(sql),
+        });
     });
 
     beforeEach(() => harness.resetEnv({ HAPPIER_SERVER_IDENTITY_ID: serverId }));
@@ -56,7 +60,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
     });
 
     async function createSourceSession(params: Readonly<{
-        initiator?: "user" | "workflow";
+        initiator?: "user" | "agent_session" | "workflow";
         originRunId?: string;
         accountId?: string;
         projectKey?: string;
@@ -162,7 +166,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         });
     }
 
-    it("admits content-free Runs for all 7 U2 session lifecycle signal events and decodes causes cleanly", async () => {
+    it("admits content-free Runs for all session lifecycle signal events and decodes causes cleanly", async () => {
         const current = await createSourceSession();
         const triggersByEvent = new Map<AutomationSessionLifecycleEvent, Awaited<ReturnType<typeof createLifecycleTrigger>>>();
         for (const event of AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1) {
@@ -187,7 +191,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                     kind: "sessionLifecycle",
                     event,
                     sourceSessionId: current.sessionId,
-                    ...(event === "turnTestsFailed" || event === "planProposed"
+                    ...(event === "turnTestsFailed" || event === "planProposed" || event === "turnCommitted"
                         ? { sourceTurnId: current.turnId } : {}),
                     occurredAt: baseOccurredAt + i * 1_000,
                     signalId: `sig-${event}-1`,
@@ -210,7 +214,7 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
                 evidence: {
                     event,
                     sourceSessionId: current.sessionId,
-                    ...(event === "turnTestsFailed" || event === "planProposed"
+                    ...(event === "turnTestsFailed" || event === "planProposed" || event === "turnCommitted"
                         ? { sourceTurnId: current.turnId } : {}),
                     policy: { kind: "everyMatch" },
                 },
@@ -429,6 +433,65 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         expect(await readFiredTurnIds(opened.id)).toEqual([current.turnId, "turn-opened-and-merged", turnId]);
         expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged", "turn-opened-and-merged"]);
         expect(await readFiredTurnIds(updated.id)).toEqual([turnId]);
+    });
+
+    it("admits a single Run for two Agent commits in a turn, including on completion retry", async () => {
+        const current = await createSourceSession();
+        const trigger = await createLifecycleTrigger({ ...current, events: ["turnCommitted"] });
+        await finishTurn(current, current.turnId, {});
+        const turnId = "turn-with-two-commits";
+        const lifecycle = createSessionTurnLifecycle({ session: {
+            sessionId: current.sessionId,
+            enqueueSessionTurnMutation: async (mutation) => {
+                const apply = () => applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation });
+                expect((await apply()).ok).toBe(true);
+                if (mutation.action === "complete") {
+                    expect((await apply()).ok).toBe(true);
+                }
+            },
+        } });
+        let sequence = 0;
+        const observe = (event: Record<string, unknown>) => lifecycle.observeRuntimeEvent(AgentSessionRuntimeEventV1Schema.parse({
+            sessionId: current.sessionId, turnId, sequence: ++sequence, emittedAtMs: Date.now(), ...event,
+        }));
+        try {
+            observe({ kind: "turn-start", startedBy: "host" });
+            for (const toolCallId of ["first-commit", "second-commit"]) {
+                observe({ kind: "tool-call", toolName: "Bash", toolCallId, input: { command: "git commit -m private" } });
+                observe({ kind: "tool-result", toolCallId, output: { stdout: "[private] commit subject", exitCode: 0 } });
+            }
+            observe({ kind: "turn-complete" });
+            await lifecycle.drainAcceptedLifecycle();
+        } finally {
+            lifecycle.dispose();
+        }
+        const runs = await db.automationRun.findMany({
+            where: { triggerId: trigger.id },
+            select: { ...automationRunCauseSelect, triggerEvidenceEnvelope: true },
+        });
+        expect(runs).toHaveLength(1);
+        expect(decodeAutomationRunCause(runs[0]!)).toMatchObject({
+            kind: "trigger", triggerKind: "sessionLifecycle",
+            evidence: { event: "turnCommitted", sourceSessionId: current.sessionId, sourceTurnId: turnId },
+        });
+        expect(runs[0]?.triggerEvidenceEnvelope).toBeNull();
+    });
+
+    it.each(["user", "agent_session"] as const)("attempts no additional Home SQL for a %s turn with no commit subscriber", async (initiator) => {
+        const quiet = await createSourceSession({ initiator });
+        const committed = await createSourceSession({ accountId: quiet.accountId, initiator });
+        const counts = [];
+        for (const [current, facts] of [[quiet, {}], [committed, { committed: true }]] as const) {
+            statements = [];
+            try {
+                await finishTurn(current, current.turnId, facts);
+                counts.push(statements.length);
+            } finally {
+                statements = undefined;
+            }
+        }
+        expect(counts[0]).toBeGreaterThan(0);
+        expect(counts[1]).toBe(counts[0]);
     });
 
     it("starts for a finished turn whose tests failed", async () => {

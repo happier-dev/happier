@@ -199,7 +199,8 @@ export const AutomationSessionLifecycleOccurrenceEvidenceV1Schema = lazyZodSchem
     sourceTurnId: z.optional(boundedNfcString(256, 'Source turn identifiers')),
     /** Optional content-free deduplication key (e.g. threshold crossing id or PR event id). */
     signalId: z.optional(boundedNfcString(256, 'Signal identifiers')),
-  }),
+  }).check(z.refine(value => value.event !== 'turnCommitted' || value.sourceTurnId !== undefined,
+    { path: ['sourceTurnId'], message: 'A commit occurrence requires a source turn' })),
 ]));
 export type AutomationSessionLifecycleOccurrenceEvidenceV1 = z.infer<
   typeof AutomationSessionLifecycleOccurrenceEvidenceV1Schema
@@ -377,7 +378,7 @@ function occurrenceKeyParts(input:
           input.evidence.sourceSessionId,
           // Cost keeps the existing once-per-Session identity even when its cause can name a turn.
           input.evidence.event === 'costThresholdReached' ? '' : input.evidence.sourceTurnId ?? '',
-          input.evidence.signalId ?? String(input.evidence.occurredAt),
+          input.evidence.event === 'turnCommitted' ? '' : input.evidence.signalId ?? String(input.evidence.occurredAt),
         ];
       }
       if (!('sourceTurnId' in input.evidence)) {

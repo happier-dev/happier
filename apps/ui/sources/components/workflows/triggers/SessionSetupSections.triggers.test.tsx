@@ -194,7 +194,7 @@ function attachedTo(sessionId: string) {
     enabled: row.enabled && trigger.enabled, revision: trigger.revision,
     summary: trigger.kind === 'schedule'
       ? { kind: 'schedule' as const, schedule: trigger.schedule, remainingOccurrences: null }
-      : { kind: 'sessionLifecycle' as const, events: ['parentTurnCompleted' as const] },
+      : { kind: 'sessionLifecycle' as const, events: trigger.kind === 'sessionLifecycle' ? trigger.events : ['parentTurnCompleted' as const] },
     setUpBy: { accountId: fixtureAccountId, displayName: 'Owner' },
   })));
 }
@@ -250,11 +250,17 @@ const automationHttp = vi.fn(async (url: URL, init?: RequestInit): Promise<Respo
   if (!row) return Response.json({ error: 'not_found' }, { status: 404 });
   if (method === 'PUT') {
     const input = AutomationDefinitionReconcileRequestSchema.parse(JSON.parse(String(init?.body)));
-    const updated = AutomationDefinitionDetailSchema.parse({ ...row, templateVersion: row.templateVersion + 1,
-      enabled: input.enabled ?? row.enabled, executionRecipe: input.executionRecipe ?? row.executionRecipe,
+    const templateVersion = row.templateVersion + 1;
+    const executionRecipe = input.executionRecipe ?? (row.executionRecipe && { ...row.executionRecipe, templateVersion });
+    const updated = AutomationDefinitionDetailSchema.parse({ ...row, templateVersion,
+      enabled: input.enabled ?? row.enabled, executionRecipe,
       triggers: row.triggers.map(trigger => {
         const patch = input.triggers.find(item => item.kind === 'existing' && item.triggerId === trigger.id);
-        return patch?.kind === 'existing' ? { ...trigger, enabled: patch.enabled ?? trigger.enabled } : trigger;
+        if (patch?.kind !== 'existing') return trigger;
+        if (patch.trigger?.kind === 'sessionLifecycle') return createWorkflowAutomationTriggerDetailFixture(id, {
+          triggerId: trigger.id, trigger: { ...patch.trigger, enabled: patch.enabled ?? trigger.enabled },
+        }, trigger.revision + 1);
+        return { ...trigger, enabled: patch.enabled ?? trigger.enabled };
       }),
     });
     rows = rows.map(candidate => candidate.id === id ? updated : candidate);
@@ -273,6 +279,7 @@ function answer(sets: readonly WorkflowTriggerSetV1[]) {
     executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ v: 2, templateVersion: set.revision,
       workflow: { t: 'plain', v: AutomationStoredWorkflowDefinitionV2Schema.parse({ workspace: { directory: '/repo' },
         executionTarget: { kind: 'session' },
+        ...(set.context?.inputs ? { inputs: set.context.inputs } : {}),
         ...(set.target?.kind === 'workflow' ? {} : { inlineDefinition: set.target?.kind === 'inline' ? set.target.definition : definition }) }) }, triggerEvidence: null }), triggers: set.triggers.map(trigger => trigger.kind === 'sessionLifecycle'
         ? createWorkflowAutomationTriggerDetailFixture(set.automationId, { triggerId: trigger.id, trigger: {
             kind: trigger.kind, enabled: trigger.enabled, ...(trigger.subject === undefined ? {} : { subject: trigger.subject }),
@@ -1214,33 +1221,39 @@ describe('the Session Info page Automations section', () => {
     expect(automationHttp.mock.calls.some(([url, init]) => url.pathname === '/v3/automations' && init?.method === 'POST')).toBe(false);
   });
 
-  it('does not offer Each commit without a published Session-bound after-commit producer', async () => {
-    const { findActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
-    const { serializeActionSpec } = await import('@happier-dev/protocol/actions/actionCatalog');
-    const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
-    const { buildResourceWorkflowTriggerStartOptions } = await import('./workflowTriggerStarts');
-    const { projectWorkflowHostActionSpecs } = await import('../presentation/workflowActionCatalog');
-    const commit = findActionSpec(RPC_METHODS.SCM_COMMIT_CREATE);
-    if (!commit) throw new Error('The published commit Action must exist');
-    // Generic after-Action settlement is live. The Session binder has not published
-    // a Session operand for this Action, so it cannot start this Session's habit.
-    const published = serializeActionSpec(commit, { includeOutputSchema: false });
-    expect(published.automation?.after).toBe(true);
-    expect(published.automation?.subjectKinds).not.toContain('session');
-    expect(buildResourceWorkflowTriggerStartOptions({
-      subject: { kind: 'session', serverId: home.serverId, sessionId: 'session-1' },
-      actions: projectWorkflowHostActionSpecs([commit], undefined, 'automation'), events: [], machineId: 'machine-a',
-    })).toEqual([]);
-
-    answer([]);
+  it('replaces the timing of the existing Session habit between Each turn and Each commit', async () => {
+    const ref = 'builtin:review-and-converge';
+    const trigger = lifecycleTrigger('trig-1', true);
+    const reviewers = [{ kind: 'engine', engineId: 'coderabbit' }];
+    answer([WorkflowTriggerSetV1Schema.parse({
+      ...triggerSet([trigger]), target: { kind: 'workflow', ref },
+      context: { executionTarget: { kind: 'session' }, inputs: { reviewers } },
+    })]);
+    const original = rows[0]?.triggers[0];
+    const recipe = rows[0]?.executionRecipe;
+    if (original?.kind !== 'sessionLifecycle' || !original.subjectKey || recipe?.v !== 2) {
+      throw new Error('Review habit fixture requires a bound Session and a stored workflow recipe');
+    }
     const screen = await renderScreen(<SessionInfoSetup sessionId="session-1" />);
-    await vi.waitFor(() => expect(screen.findByTestId('review-habit:off')?.props.accessibilityState).toMatchObject({ checked: true }));
-    expect(screen.findByTestId('review-habit:eachCommit')).toBeNull();
+    await vi.waitFor(() => expect(screen.findByTestId('review-habit:eachTurn')?.props.accessibilityState).toMatchObject({ checked: true }));
+    expect(screen.findByTestId('review-habit:eachCommit')).not.toBeNull();
+    await screen.pressByTestIdAsync('review-habit:eachCommit');
+    await vi.waitFor(() => expect(screen.findByTestId('review-habit:eachCommit')?.props.accessibilityState).toMatchObject({ checked: true }));
+    expect(rows[0]?.triggers).toMatchObject([{
+      id: 'trig-1', enabled: true, events: ['turnCommitted'],
+      subjectKind: 'session', subjectKey: original.subjectKey, policy: trigger.policy,
+    }]);
+    expect(rows[0]?.triggers[0]).not.toHaveProperty('filter');
+
     await screen.pressByTestIdAsync('review-habit:eachTurn');
-    await settle();
-    expect(screen.findByTestId('review-habit-reviewer-setup')).not.toBeNull();
-    expect(screen.findByTestId('review-habit:eachCommit')).toBeNull();
-    expect(automationHttp.mock.calls.some(([url, init]) => url.pathname === '/v3/automations' && init?.method === 'POST')).toBe(false);
+    await vi.waitFor(() => expect(screen.findByTestId('review-habit:eachTurn')?.props.accessibilityState).toMatchObject({ checked: true }));
+    expect(rows[0]?.triggers).toMatchObject([{
+      id: 'trig-1', enabled: true, events: ['parentTurnCompleted'],
+      subjectKind: 'session', subjectKey: original.subjectKey, policy: trigger.policy,
+      filter: { v: 1, all: [{ op: 'eq', field: '/changedFiles', value: true }] },
+    }]);
+    expect(rows[0]?.executionRecipe).toMatchObject({ workflow: recipe.workflow });
+    expect(rows).toHaveLength(1);
   });
 
   it('opens the first automation builder from an empty Automations pane', async () => {

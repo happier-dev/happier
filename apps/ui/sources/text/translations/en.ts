@@ -2760,6 +2760,7 @@ const enAutomations = {
       sessionIdle: 'Session stopped responding',
       costThresholdReached: 'Cost threshold reached',
       sessionPrUpdated: 'Session pull request updated',
+      turnCommitted: 'Agent committed during the turn',
       turnTestsFailed: 'Turn tests failed',
       planProposed: 'Plan proposed',
     },

@@ -150,8 +150,8 @@ function ChangedSessionSuggestion(
     if (!lifetime?.isCurrent()) return;
     void openRunDraft({ scope: lifetime.scope, sessionId, actionId: 'review.start' });
   }, [lifetime, openRunDraft, sessionId]);
-  // Session Info › Automations opens the reviewer choice before saving.
-  const reviewEachTurn = React.useCallback(() => {
+  // Session Info opens the habit cadence and reviewer choices.
+  const openReviewHabit = React.useCallback(() => {
     router.push({
       pathname: '/session/[id]/triggers',
       params: { id: sessionId, serverId },
@@ -161,7 +161,7 @@ function ChangedSessionSuggestion(
     <SuggestionLine
       count={suggestion.unreviewedCount}
       onReviewThem={reviewThem}
-      onReviewEachTurn={reviewEachTurn}
+      onOpenReviewHabit={openReviewHabit}
     />
   ) : null;
 }
@@ -170,7 +170,7 @@ function SuggestionLine(
   props: Readonly<{
     count: number;
     onReviewThem: () => void;
-    onReviewEachTurn: () => void;
+    onOpenReviewHabit: () => void;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -207,8 +207,8 @@ function SuggestionLine(
           testID="session-review-suggestion:habit"
           size="small"
           display="secondary"
-          title={t('reviewWalkthrough.detail.reviewAfterEachTurn')}
-          onPress={props.onReviewEachTurn}
+          title={t('reviewWalkthrough.detail.reviewHabitTitle')}
+          onPress={props.onOpenReviewHabit}
         />
       </View>
     </View>

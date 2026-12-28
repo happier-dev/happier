@@ -203,6 +203,8 @@ export type ReviewWalkthroughTranslations = {
         reviewHabitTitle: string;
         reviewHabitEachTurn: string;
         reviewHabitEachTurnDescription: string;
+        reviewHabitEachCommit: string;
+        reviewHabitEachCommitDescription: string;
         reviewHabitOffDescription: string;
         reviewHabitReviewers: string;
         reviewHabitReviewersDetail: string;
@@ -583,6 +585,8 @@ export const en: ReviewWalkthroughTranslations = {
         reviewHabitTitle: 'Review my changes',
         reviewHabitEachTurn: 'Each turn',
         reviewHabitEachTurnDescription: 'A review when a turn ends with changes.',
+        reviewHabitEachCommit: 'Each commit',
+        reviewHabitEachCommitDescription: 'A review when a turn ends with a commit.',
         reviewHabitOffDescription: 'You can still start one any time.',
         reviewHabitReviewers: 'Who reviews',
         reviewHabitReviewersDetail: 'Findings land in Reviews',

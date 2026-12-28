@@ -4,6 +4,7 @@ import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/re
 import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { addWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
@@ -15,18 +16,18 @@ import {
   findAccountReviewHabit,
   projectReviewHabitPlacement,
   REVIEW_HABIT_WORKFLOW_ID,
+  type ReviewHabitCadence,
 } from './reviewHabit';
 import {
   ReviewHabitReviewerSetup,
   alertReviewHabitWriteFailed,
+  readReviewHabitCadenceOptions,
 } from './ReviewHabitSetup';
 
 const REVIEW_HABIT_SETS = Object.freeze({ workflow: REVIEW_HABIT_WORKFLOW_ID });
 
 /**
- * The Reviews page with nothing yet (lab `list-empty`): Start a review, and Review after each turn, which sets up
- * the all-sessions review habit in place rather than a second form. The habit is the ordinary Account trigger
- * that links the built-in review; once it exists the invitation offers only Start a review.
+ * The empty Reviews page invites people to start a review or set up one Account trigger for the built-in review.
  */
 export function ReviewsEmptyInvitation(
   props: Readonly<{
@@ -42,8 +43,9 @@ export function ReviewsEmptyInvitation(
   const [setupOwner, setSetupOwner] = React.useState<Readonly<{
     lifetime: ServerAccountScopeLifetime;
     step: 'profile' | 'reviewer';
+    cadence: ReviewHabitCadence;
   }> | null>(null);
-  const setup = setupOwner && setupOwner.lifetime === lifetime ? setupOwner.step : null;
+  const setup = setupOwner?.lifetime === lifetime ? setupOwner : null;
   const [profileId, setProfileId] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
   const cancel = React.useCallback(() => setSetupOwner(null), []);
@@ -51,16 +53,16 @@ export function ReviewsEmptyInvitation(
   const choose = React.useCallback(
     async (reviewer: ReviewReviewerSelectionV1) => {
       setSetupOwner(null);
+      if (!setup?.lifetime.isCurrent()) return;
       const project = projectReviewHabitPlacement(reviewer);
       const request = project
-        ? buildReviewHabitTriggerRequest({ kind: 'account', project, ...(profileId ? { launchProfileId: profileId } : {}) }, [
-            reviewer,
-          ])
+        ? buildReviewHabitTriggerRequest({ kind: 'account', project, ...(profileId ? { launchProfileId: profileId } : {}) },
+            [reviewer], setup.cadence)
         : null;
-      if (!request || !lifetime?.isCurrent()) return;
+      if (!request) return;
       setSaving(true);
       try {
-        await addWorkflowTrigger(request, { accountLifetime: lifetime });
+        await addWorkflowTrigger(request, { accountLifetime: setup.lifetime });
         retry();
       } catch (error) {
         alertReviewHabitWriteFailed(error);
@@ -68,7 +70,7 @@ export function ReviewsEmptyInvitation(
         setSaving(false);
       }
     },
-    [lifetime, profileId, retry],
+    [setup, profileId, retry],
   );
   const offerHabit =
     lifetime !== null && read.status === 'ready' && habit === null;
@@ -94,23 +96,31 @@ export function ReviewsEmptyInvitation(
         offerHabit
           ? {
               testID: 'reviews:empty:habit',
-              label: t('reviewWalkthrough.detail.reviewAfterEachTurn'),
+              label: t('reviewWalkthrough.detail.reviewHabitTitle'),
               onPress: () => {
                 if (!lifetime?.isCurrent()) return;
                 setProfileId(null);
-                setSetupOwner({ lifetime, step: 'profile' });
+                setSetupOwner({ lifetime, step: 'profile', cadence: 'eachTurn' });
               },
               disabled: saving || setup !== null,
             }
           : undefined
       }
       actionFooter={
-        setup === 'profile' && lifetime ? <>
+        setup?.step === 'profile' && lifetime ? <>
+          <SegmentedChoiceItem<ReviewHabitCadence>
+            testID="review-habit-cadence"
+            testIDPrefix="review-habit"
+            title={t('workflows.triggers.popover.when')}
+            options={readReviewHabitCadenceOptions()}
+            value={setup.cadence}
+            accessoryLayout="stacked"
+            onChange={cadence => setSetupOwner({ ...setup, cadence })} />
           <ReviewHabitLaunchProfileField accountLifetime={lifetime} profileId={profileId} onChange={setProfileId} />
           <RoundButton testID="review-habit-profile-continue" title={t('common.continue')}
-            onPress={() => setSetupOwner({ lifetime, step: 'reviewer' })} />
+            onPress={() => setSetupOwner({ ...setup, step: 'reviewer' })} />
           <RoundButton title={t('common.cancel')} onPress={cancel} />
-        </> : setup === 'reviewer' && lifetime ? (
+        </> : setup?.step === 'reviewer' && lifetime ? (
           <ReviewHabitReviewerSetup
             accountLifetime={lifetime}
             consumerSessionId={null}

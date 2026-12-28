@@ -131,7 +131,8 @@ const AutomationSessionLifecycleRunCauseSchema = lazyZodSchema(() => z.strictObj
       sourceSessionId: IDENTIFIER_SCHEMA,
       sourceTurnId: zMini.optional(IDENTIFIER_SCHEMA),
       policy: AutomationSessionLifecyclePolicySnapshotSchema,
-    }),
+    }).check(z.refine(value => value.event !== 'turnCommitted' || value.sourceTurnId !== undefined,
+      { path: ['sourceTurnId'], message: 'A commit Run requires a source turn' })),
   ]),
 }));
 
@@ -341,6 +342,7 @@ export type AutomationRunCauseDeclarationV1 = Readonly<
         | 'sessionIdle'
         | 'costThresholdReached'
         | 'sessionPrUpdated'
+        | 'turnCommitted'
         | 'turnTestsFailed'
         | 'planProposed';
       sourceSessionId: string;

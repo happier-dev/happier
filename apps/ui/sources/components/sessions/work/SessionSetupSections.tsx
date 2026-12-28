@@ -26,7 +26,9 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { projectScheduledWorkflowRows } from '@/components/workflows/triggers/scheduledWorkflowRows';
 import type { AccountTriggerRow } from '@/components/workflows/triggers/accountTriggerRows';
-import { buildReviewHabitTriggerRequest, findReviewHabitRow, readReviewHabitReviewers } from '@/components/reviews/habit/reviewHabit';
+import { buildReviewHabitTriggerRequest, findReviewHabitRow, readReviewHabitReviewers, REVIEW_HABIT_WHEN_KIND,
+  setReviewHabitWhenKind, type ReviewHabitCadence } from '@/components/reviews/habit/reviewHabit';
+import { isSessionLifecycleWhen } from '@/components/workflows/triggers/sessionTriggerForm';
 import { ReviewHabitControl, ReviewHabitReviewerSetup, alertReviewHabitWriteFailed } from '@/components/reviews/habit/ReviewHabitSetup';
 import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -310,8 +312,8 @@ function SessionHabitsContent(props: SessionHabitsSectionProps & Readonly<{ home
 }
 
 /**
- * The Session's review habit (lab `session-habit`): its one trigger switches through the section's trigger editor;
- * the first Each turn opens who reviews, then writes the trigger through the same editor's writer.
+ * The Session's review habit switches through the trigger editor. Choosing a cadence for the first time opens
+ * who reviews, then writes the trigger through the same editor's writer.
  */
 function useSessionReviewHabit(params: Readonly<{
   sessionId: string;
@@ -324,22 +326,33 @@ function useSessionReviewHabit(params: Readonly<{
 }>): React.ReactNode {
   const { sessionId, homeId, habitRow } = params;
   const { editor, accountLifetime } = params.automations;
-  const [setupLifetime, setSetupLifetime] = React.useState<ServerAccountScopeLifetime | null>(null);
+  const [setup, setSetup] = React.useState<Readonly<{ lifetime: ServerAccountScopeLifetime; cadence: ReviewHabitCadence }> | null>(null);
   const [saving, setSaving] = React.useState(false);
-  const toggle = React.useCallback((row: AccountTriggerRow, next: boolean) => { void editor.toggle(row, next); }, [editor]);
+  const change = React.useCallback((row: AccountTriggerRow, next: 'off' | ReviewHabitCadence) => {
+    if (next === 'off') {
+      void editor.toggle(row, false);
+      return;
+    }
+    const kind = REVIEW_HABIT_WHEN_KIND[next];
+    void editor.toggle(row, true, when => {
+      if (!isSessionLifecycleWhen(when)) return null;
+      return when.kind === kind ? when : setReviewHabitWhenKind(when, kind);
+    });
+  }, [editor]);
   const openReviewers = React.useCallback((row: AccountTriggerRow, anchor: React.RefObject<View | null>) => {
     void editor.open(row, anchor);
   }, [editor]);
-  const setUp = React.useCallback(() => {
+  const setUp = React.useCallback((cadence: ReviewHabitCadence) => {
     const lifetime = accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : accountLifetime;
-    if (lifetime?.isCurrent()) setSetupLifetime(lifetime);
+    if (lifetime?.isCurrent()) setSetup({ lifetime, cadence });
   }, [accountLifetime]);
-  const cancel = React.useCallback(() => setSetupLifetime(null), []);
+  const cancel = React.useCallback(() => setSetup(null), []);
   const choose = React.useCallback(async (reviewer: ReviewReviewerSelectionV1) => {
-    const lifetime = setupLifetime;
-    setSetupLifetime(null);
-    const request = buildReviewHabitTriggerRequest({ kind: 'session', homeId, sessionId }, [reviewer]);
-    if (!request || !lifetime?.isCurrent()) return;
+    setSetup(null);
+    if (!setup?.lifetime.isCurrent()) return;
+    const { cadence, lifetime } = setup;
+    const request = buildReviewHabitTriggerRequest({ kind: 'session', homeId, sessionId }, [reviewer], cadence);
+    if (!request) return;
     setSaving(true);
     try {
       await editor.add(request, lifetime);
@@ -348,13 +361,13 @@ function useSessionReviewHabit(params: Readonly<{
     } finally {
       setSaving(false);
     }
-  }, [editor, homeId, sessionId, setupLifetime]);
+  }, [editor, homeId, sessionId, setup]);
   return (
     <ReviewHabitControl status={params.ready ? 'ready' : 'loading'} row={habitRow}
       reviewers={params.reviewers} serverId={params.serverId}
       pending={saving || (habitRow !== null && editor.pending.has(habitRow.automationId))}
-      onToggle={toggle} onSetUp={setUp} onOpenReviewers={openReviewers}
-      setup={setupLifetime ? <ReviewHabitReviewerSetup accountLifetime={setupLifetime} consumerSessionId={sessionId}
+      onChange={change} onSetUp={setUp} onOpenReviewers={openReviewers}
+      setup={setup ? <ReviewHabitReviewerSetup accountLifetime={setup.lifetime} consumerSessionId={sessionId}
         onChoose={(reviewer) => { void choose(reviewer); }} onCancel={cancel} /> : null} />
   );
 }

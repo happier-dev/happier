@@ -26,6 +26,7 @@ export const TRIGGER_LIFECYCLE_GLYPHS = {
     sessionIdle: 'hourglass',
     costThresholdReached: 'currency-dollar',
     sessionPrUpdated: 'git-pull-request',
+    turnCommitted: 'git-commit',
     turnTestsFailed: 'warning',
     planProposed: 'list-checks',
 } as const satisfies Record<SessionLifecycleKind, IconName>;

@@ -8,7 +8,8 @@ import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1, SessionTurnFactsV
 import { SessionTurnPublicationRejectedError, type RuntimeSessionTurnMutationV1 } from './sessionTurnPublication.js';
 import type { RuntimeRollbackBoundaryObservation } from './runtimeTurnOperations.js';
 import {
-    readTestRunCallEvidence, readToolCallPullRequestEvidence, resolvePullRequestCallResult, resolveTestRunCallResult,
+    readTestRunCallEvidence, readToolCallCommitEvidence, readToolCallPullRequestEvidence,
+    resolveCommitCallResult, resolvePullRequestCallResult, resolveTestRunCallResult,
     projectPullRequestFacts, type PullRequestObservation,
 } from './turnToolFacts.js';
 
@@ -126,6 +127,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     const pullRequestObservations: PullRequestObservation[] = [];
     /** Started tool calls that only count once they succeed. */
     const pendingPullRequestCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallPullRequestEvidence>>>();
+    let committed = false;
+    const pendingCommitCalls = new Map<string, NonNullable<ReturnType<typeof readToolCallCommitEvidence>>>();
     /** The last attributable test outcome of the turn decides. */
     let failedTestCommand: string | undefined;
     const pendingTestRunCalls = new Map<string, NonNullable<ReturnType<typeof readTestRunCallEvidence>>>();
@@ -136,6 +139,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 ? projectAutomationSessionLifecycleLaunchProfileId(metadata.profileId) : null } : {}),
             ...(turnEnded && contextUsagePercent !== undefined ? { contextUsagePercent } : {}),
             ...(turnEnded ? projectPullRequestFacts(pullRequestObservations) : {}),
+            ...(turnEnded && committed ? { committed: true as const } : {}),
             ...(turnEnded && failedTestCommand !== undefined ? { testsFailed: true as const } : {}),
         };
         return Object.keys(facts).length > 0 ? facts : undefined;
@@ -428,6 +432,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     providerAnswered = false;
                     pullRequestObservations.length = 0;
                     pendingPullRequestCalls.clear();
+                    committed = false;
+                    pendingCommitCalls.clear();
                     failedTestCommand = undefined;
                     pendingTestRunCalls.clear();
                 }
@@ -491,6 +497,10 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             if (activeTurnId !== null && event.kind === 'tool-call' && (event.turnId === undefined || event.turnId === activeTurnId)) {
                 const evidence = readToolCallPullRequestEvidence(event.toolName, event.input);
                 if (evidence) pendingPullRequestCalls.set(event.toolCallId, evidence);
+                if (!committed) {
+                    const commit = readToolCallCommitEvidence(event.toolName, event.input);
+                    if (commit) pendingCommitCalls.set(event.toolCallId, commit);
+                }
                 const testRun = readTestRunCallEvidence(event.input);
                 if (testRun) pendingTestRunCalls.set(event.toolCallId, testRun);
             }
@@ -498,6 +508,15 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                 const evidence = pendingPullRequestCalls.get(event.toolCallId);
                 if (evidence) {
                     pullRequestObservations.push(...resolvePullRequestCallResult(evidence, event.output, event.isError === true));
+                }
+                const commit = pendingCommitCalls.get(event.toolCallId);
+                if (commit) {
+                    pendingCommitCalls.delete(event.toolCallId);
+                    if (activeTurnId !== null && (event.turnId === undefined || event.turnId === activeTurnId)
+                        && resolveCommitCallResult(commit, event.output, event.isError === true)) {
+                        committed = true;
+                        pendingCommitCalls.clear();
+                    }
                 }
                 const testRun = pendingTestRunCalls.get(event.toolCallId);
                 if (testRun) {

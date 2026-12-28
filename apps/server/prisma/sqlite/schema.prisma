@@ -3588,6 +3588,7 @@ enum AutomationSessionLifecycleEvent {
     sessionPrUpdated
     turnTestsFailed
     planProposed
+    turnCommitted
 }
 
 enum AutomationSessionLifecyclePolicyKind {

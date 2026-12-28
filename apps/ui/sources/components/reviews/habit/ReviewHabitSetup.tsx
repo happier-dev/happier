@@ -26,7 +26,18 @@ import { useAccountSettingsScope } from '@/sync/store/hooks';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
 import { t } from '@/text';
 
-type Choice = 'off' | 'eachTurn';
+import { readReviewHabitRowCadence, type ReviewHabitCadence } from './reviewHabit';
+
+type Choice = 'off' | ReviewHabitCadence;
+
+export function readReviewHabitCadenceOptions() {
+  return [
+    { id: 'eachTurn', label: t('reviewWalkthrough.detail.reviewHabitEachTurn'),
+      description: t('reviewWalkthrough.detail.reviewHabitEachTurnDescription') },
+    { id: 'eachCommit', label: t('reviewWalkthrough.detail.reviewHabitEachCommit'),
+      description: t('reviewWalkthrough.detail.reviewHabitEachCommitDescription') },
+  ] as const;
+}
 const NO_REVIEWERS: readonly AuthoredExecutableParticipantSelectionV1[] = Object.freeze([]);
 
 /** A habit starts its reviewer on every turn: a saved Role or Preset, or an agent set up here. */
@@ -116,9 +127,8 @@ function useNewSessionProfileIntentId(): string | null {
 }
 
 /**
- * Session Info › Automations "Review my changes" (lab `session-habit`): Off · Each turn over the one Session trigger
- * that runs the built-in review. A saved habit switches through the trigger editor's own writer; the first
- * Each turn asks who reviews, then writes the trigger.
+ * Session Info › Automations "Review my changes": the cadence belongs to the one saved Session trigger.
+ * Choosing a cadence for the first time asks who reviews, then writes the trigger.
  */
 export const ReviewHabitControl = React.memo(function ReviewHabitControl(
   props: Readonly<{
@@ -131,18 +141,18 @@ export const ReviewHabitControl = React.memo(function ReviewHabitControl(
     serverId: string | null;
     pending: boolean;
     setup: React.ReactNode;
-    onToggle: (row: AccountTriggerRow, next: boolean) => void;
-    onSetUp: () => void;
+    onChange: (row: AccountTriggerRow, next: Choice) => void;
+    onSetUp: (cadence: ReviewHabitCadence) => void;
     onOpenReviewers: (
       row: AccountTriggerRow,
       anchor: React.RefObject<View | null>,
     ) => void;
   }>,
 ) {
-  const { row, onToggle, onSetUp, onOpenReviewers } = props;
+  const { row, onChange, onSetUp, onOpenReviewers } = props;
   const anchorRef = React.useRef<View>(null);
   const value: Choice | null =
-    props.status !== 'ready' ? null : row && !row.off ? 'eachTurn' : 'off';
+    props.status !== 'ready' ? null : row && !row.off ? readReviewHabitRowCadence(row) : 'off';
   const options = React.useMemo(
     () => [
       {
@@ -150,22 +160,16 @@ export const ReviewHabitControl = React.memo(function ReviewHabitControl(
         label: t('common.off'),
         description: t('reviewWalkthrough.detail.reviewHabitOffDescription'),
       },
-      {
-        id: 'eachTurn' as const,
-        label: t('reviewWalkthrough.detail.reviewHabitEachTurn'),
-        description: t(
-          'reviewWalkthrough.detail.reviewHabitEachTurnDescription',
-        ),
-      },
+      ...readReviewHabitCadenceOptions(),
     ],
     [],
   );
   const change = React.useCallback(
     (next: Choice) => {
-      if (row) onToggle(row, next === 'eachTurn');
-      else if (next === 'eachTurn') onSetUp();
+      if (row) onChange(row, next);
+      else if (next !== 'off') onSetUp(next);
     },
-    [row, onToggle, onSetUp],
+    [row, onChange, onSetUp],
   );
   return (
     <View ref={anchorRef} collapsable={false} testID="review-habit">

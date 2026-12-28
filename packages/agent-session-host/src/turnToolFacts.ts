@@ -1,4 +1,9 @@
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
+import { SCM_COMMIT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+    isRecord, readHappierActionExecuteActionId, readHappierActionToolResultCandidates,
+} from '@happier-dev/protocol/actions/happierActionToolResult';
+import { isShellToolNameAlias } from '@happier-dev/protocol/tools/v2/aliases';
 import type { AutomationSessionLifecyclePrAction } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
 type PullRequestAction = AutomationSessionLifecyclePrAction;
@@ -130,18 +135,27 @@ function readToolExitCode(output: unknown): number | undefined {
     return undefined;
 }
 
+function toolSucceeded(output: unknown, isError: boolean): boolean {
+    const exitCode = readToolExitCode(output);
+    return !isError && (exitCode === undefined || exitCode === 0);
+}
+
+function readToolStdout(output: unknown): string | undefined {
+    const stdout = typeof output === 'object' && output !== null && 'stdout' in output ? output.stdout : output;
+    return typeof stdout === 'string' ? stdout : undefined;
+}
+
 export function resolvePullRequestCallResult(
     { onSuccess, printedAddress }: PullRequestCallEvidence,
     output: unknown,
     isError: boolean,
 ): readonly PullRequestObservation[] {
-    const exitCode = readToolExitCode(output);
-    const observations = isError || (exitCode !== undefined && exitCode !== 0) ? [] : onSuccess;
+    const observations = toolSucceeded(output, isError) ? onSuccess : [];
     if (!printedAddress) return observations;
     const { command, observation } = printedAddress;
     if (observation.action !== 'opened' && !observations.includes(observation)) return observations;
-    const stdout = typeof output === 'object' && output !== null && 'stdout' in output ? output.stdout : output;
-    if (typeof stdout !== 'string') return observations;
+    const stdout = readToolStdout(output);
+    if (stdout === undefined) return observations;
     const stderr = typeof output === 'object' && output !== null && 'stderr' in output ? output.stderr : undefined;
     // A refused create can print a previously opened PR.
     if (observation.action === 'opened' && (/\balready exists\b/i.test(stdout)
@@ -183,6 +197,52 @@ function afterOptions(
         index += withValue.has(option) ? 2 : 1;
     }
     return index;
+}
+
+const gitOptionsWithValue = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace', '--config-env', '--super-prefix']);
+
+function isGitCommit(words: readonly string[]): boolean {
+    if (words[0] !== 'git' || isHelp(words)) return false;
+    const verb = afterOptions(words, 1, gitOptionsWithValue);
+    if (words[verb] !== 'commit' || words.slice(1, verb).some(word =>
+        /^(?:--version|--exec-path|--html-path|--man-path|--info-path|--list-cmds(?:=.*)?)$/.test(word))) return false;
+    const separator = words.indexOf('--', verb + 1);
+    const options = words.slice(verb + 1, separator === -1 ? undefined : separator);
+    // These display modes imply --dry-run.
+    return !options.some(option => /^(?:--dry(?:-run)?|--short|--long|--porcelain(?:=.*)?)$/.test(option));
+}
+
+type CommitCallEvidence = Readonly<
+    | { kind: 'shell'; command: string; hasOwnStatus: boolean }
+    | { kind: 'action'; input: unknown }
+>;
+
+export function readToolCallCommitEvidence(toolName: string, input: unknown): CommitCallEvidence | null {
+    if (readHappierActionExecuteActionId(toolName, input,
+        (id): id is typeof SCM_COMMIT_CREATE_ACTION_ID_V1 => id === SCM_COMMIT_CREATE_ACTION_ID_V1)) {
+        return { kind: 'action', input };
+    }
+    const command = isShellToolNameAlias(toolName) ? extractShellCommand(input) : null;
+    if (!command || !/\bgit\b/.test(command)) return null;
+    const parts = readShellCommandParts(command);
+    const lastCommit = parts.map(({ words }) => isGitCommit(words)).lastIndexOf(true);
+    if (lastCommit < 0) return null;
+    return { kind: 'shell', command, hasOwnStatus: lastCommit >= firstCommandWithOwnSuccess(parts) };
+}
+
+export function resolveCommitCallResult(evidence: CommitCallEvidence, output: unknown, isError: boolean): boolean {
+    if (evidence.kind === 'action') {
+        return toolSucceeded(output, isError) && readHappierActionToolResultCandidates(output, evidence.input).some(candidate =>
+            isRecord(candidate) && candidate.ok === true && isRecord(candidate.result) && candidate.result.success === true);
+    }
+    if (evidence.hasOwnStatus && toolSucceeded(output, isError)) return true;
+    const stdout = readToolStdout(output);
+    if (stdout === undefined) return false;
+    // A later command can mask the commit's exit status. Git's summary still identifies the completed commit.
+    for (const [summary] of stdout.matchAll(/^\[(?:\S+|detached HEAD)(?: \(root-commit\))? [a-f0-9]{4,}\](?: [^\r\n]*)?$/gm)) {
+        if (!evidence.command.includes(summary.trimEnd())) return true;
+    }
+    return false;
 }
 
 function isTestRun(words: readonly string[]): boolean {

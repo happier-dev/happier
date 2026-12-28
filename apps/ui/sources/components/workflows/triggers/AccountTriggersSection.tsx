@@ -21,7 +21,8 @@ import { useManagedMachineInventory } from '@/components/settings/machines/manag
 import { useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 
 import { ReviewHabitLaunchProfileField } from '@/components/reviews/habit/ReviewHabitLaunchProfileField';
-import { findAccountReviewHabit, readReviewHabitLaunchProfile, setReviewHabitLaunchProfile } from '@/components/reviews/habit/reviewHabit';
+import { findAccountReviewHabit, readReviewHabitLaunchProfile, REVIEW_HABIT_WHEN_KIND,
+    setReviewHabitLaunchProfile, setReviewHabitWhenKind } from '@/components/reviews/habit/reviewHabit';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { Item } from '@/components/ui/lists/Item';
 import { Modal } from '@/modal';
@@ -385,7 +386,7 @@ function AccountTriggerPopover(props: Readonly<{
     const accountReviewHabit = triggerId !== null && findAccountReviewHabit([set], triggerId) !== null;
     const whenKind = form?.when.kind;
     const pullRequestWhen = whenKind === 'prComment' || whenKind === 'ciFailed' ? whenKind : undefined;
-    const whenKinds: readonly SessionTriggerWhenKind[] = accountReviewHabit ? ['turnEnds']
+    const whenKinds: readonly SessionTriggerWhenKind[] = accountReviewHabit ? Object.values(REVIEW_HABIT_WHEN_KIND)
         : set.observationOnly ? ['pluginEvent']
         : pullRequestWhen ? [pullRequestWhen, 'schedule', 'pluginEvent']
         : form !== null && isSessionLifecycleWhen(form.when) ? [form.when.kind, 'schedule', 'pluginEvent']
@@ -496,6 +497,10 @@ function AccountTriggerPopover(props: Readonly<{
             pushedPage={props.pushedPage}
             triggerSet={set.context}
             whenKinds={whenKinds}
+            changeWhen={accountReviewHabit ? (kind, when) => isSessionLifecycleWhen(when)
+                && (kind === REVIEW_HABIT_WHEN_KIND.eachTurn || kind === REVIEW_HABIT_WHEN_KIND.eachCommit)
+                ? setReviewHabitWhenKind(when, kind) : undefined : undefined}
+            preserveUneditedWorkflowInputs={accountReviewHabit}
             sessionId={pullRequestWhen === undefined ? null : set.scopeSessionId ?? null}
             serverId={props.accountLifetime?.scope.serverId}
             accountLifetime={props.accountLifetime}
@@ -520,13 +525,12 @@ function AccountTriggerPopover(props: Readonly<{
             hostComplete={project !== null}
             readOnly={set.executionPlacement === 'cloud' ? { notice: t('workflows.triggers.popover.ownerManagedSchedule') } : undefined}
             setRows={(when, onChange) => {
-                const filter = when.kind === 'turnEnds' ? when.filter : undefined;
                 return <>
                 {set.turnOffPending ? <TriggerTurnOffPendingCard testID="workflows-column-trigger-turn-off-pending" set={set}
                     accountLifetime={props.accountLifetime} onTurnedOff={(written) => { props.onWritten(written); props.onRequestClose(); }} /> : null}
-                {accountReviewHabit && when.kind === 'turnEnds' && filter ? <ReviewHabitLaunchProfileField
-                    accountLifetime={props.accountLifetime} profileId={readReviewHabitLaunchProfile(filter)}
-                    onChange={profileId => onChange({ ...when, filter: setReviewHabitLaunchProfile(filter, profileId) })} /> : null}
+                {accountReviewHabit && isSessionLifecycleWhen(when) ? <ReviewHabitLaunchProfileField
+                    accountLifetime={props.accountLifetime} profileId={readReviewHabitLaunchProfile(when.filter)}
+                    onChange={profileId => onChange({ ...when, filter: setReviewHabitLaunchProfile(when.filter, profileId) })} /> : null}
                 {needsReview && placements.length > 1 ? <Item mode="info"
                     title={t('workflows.triggers.row.machines', { count: placements.length })}
                     subtitle={placements.map((placement) => `${placementMachineNames[placement.machineId] ?? getMachineDisplayName({ id: placement.machineId, absence: 'unlisted' })} · ${placement.directory}`).join('\n')}
@@ -575,18 +579,17 @@ function AccountTriggerPopover(props: Readonly<{
                 const managedGithubRepositoryId = deploymentTrigger ? readDeploymentPushManagedRepositoryId(write.trigger) : undefined;
                 const executionTarget = buildTriggerExecutionTarget(value.then, base.context?.executionTarget);
                 const inputs = deploymentTrigger ? base.context?.inputs ?? {} : write.inputs;
-                // A new time keeps the approval given for the schedule, so it sends only what changed.
-                // Any other start sends the whole set; the person's own save renews the approval for it.
-                const onlyTimeMayChange = !needsReview && definition?.kind === 'schedule'
-                    && base.triggers.find(trigger => trigger.id === triggerId)?.kind === 'schedule';
-                const changed = (next: unknown, saved: unknown) => !onlyTimeMayChange || !sameStrictJsonValue(next, saved);
+                // Schedule edits and habit cadence edits keep the existing setup. Send only fields the person edited.
+                const patchChangedFields = !needsReview && (accountReviewHabit || (definition?.kind === 'schedule'
+                    && base.triggers.find(trigger => trigger.id === triggerId)?.kind === 'schedule'));
+                const changed = (next: unknown, saved: unknown) => !patchChangedFields || !sameStrictJsonValue(next, saved);
                 const saved = await updateWorkflowTrigger({
                     automationId: set.automationId,
                     ...(triggerId === null ? {} : { triggerId }),
                     expectedRevision,
                     ...(needsReview ? { confirmLegacyConversion: true } : {}),
                     patch: {
-                        ...(!onlyTimeMayChange && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, inlineSavedBy: _inlineSavedBy, onComplete: _onComplete,
+                        ...(!patchChangedFields && base.context ? (({ workspace: _workspace, inlineDefinition: _inlineDefinition, inlineSavedBy: _inlineSavedBy, onComplete: _onComplete,
                             actionApprovals: _actionApprovals, actionAsks: _actionAsks, deploymentTriggers: _deploymentTriggers,
                             approvalProfileId: _approvalProfileId, approvalProfileChosen: _approvalProfileChosen,
                             workflowTarget: _workflowTarget, presetTarget: _presetTarget,

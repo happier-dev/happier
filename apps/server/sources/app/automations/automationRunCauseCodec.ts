@@ -68,6 +68,7 @@ const SESSION_LIFECYCLE_TURN_EVENT_SET = new Set<string>([
     "parentTurnCompleted",
     "parentTurnFailed",
     "parentTurnCancelled",
+    "turnCommitted",
 ]);
 const SESSION_LIFECYCLE_SIGNAL_EVENT_SET = new Set<string>(AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1);
 const SESSION_LIFECYCLE_REQUEST_KIND_SET = new Set<string>(["permission", "user_action"]);

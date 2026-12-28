@@ -121,6 +121,9 @@ type TriggerPopoverBaseProps = Readonly<{
     boundaryRef?: React.ComponentProps<typeof Popover>['boundaryRef'];
     /** The kinds **When** offers, in order; an entry in `unavailableKinds` is listed with its reason. */
     whenKinds: readonly SessionTriggerWhenKind[];
+    changeWhen?: (next: SessionTriggerWhenKind, previous: TriggerWhenValue) => TriggerWhenValue | undefined;
+    /** Keep authored inputs when only another part of a saved trigger changes. */
+    preserveUneditedWorkflowInputs?: boolean;
     unavailableKinds?: TriggerKindAvailability;
     /** The contextual Session a new lifecycle kind listens to; placement can remain Account-scoped. */
     sessionId: string | null;
@@ -340,6 +343,7 @@ function whenDescription(kind: TriggerWhenValue['kind'], sessionScoped: boolean)
         case 'sessionIdle':
         case 'costThresholdReached':
         case 'sessionPrUpdated':
+        case 'turnCommitted':
         case 'turnTestsFailed':
         case 'planProposed':
         case 'prComment':
@@ -450,6 +454,11 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         ? { ...when, timezone: props.recurringScheduleTimezone } : when;
     const contextualWhen = isNew ? seedContextualWhen(displayedWhen) : displayedWhen;
     function changeWhenKind(kind: SessionTriggerWhenKind): void {
+        const customized = props.changeWhen?.(kind, when);
+        if (customized !== undefined) {
+            setWhen(customized);
+            return;
+        }
         const next = carryPullRequestApprovalProfile(createDefaultWhen(kind, props.pullRequestLinks), when, savedWhen);
         if (isSessionLifecycleWhen(when) && isSessionLifecycleWhen(next)) {
             const startId = readWorkflowTriggerStartId(next);
@@ -468,6 +477,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const observationOnly = allowsObservationOnly && when.kind === 'pluginEvent' ? when.observationOnly : undefined;
     const [draftThen, setThen] = React.useState<TriggerThenValue>(() => props.initial?.then
         ?? (props.initialActionTargets?.[0] ? readTriggerThen(props.initialActionTargets[0], { kind: 'detached_run' }) : createDefaultThen(props.initialThenKind ?? 'sendPrompt')));
+    const savedThen = React.useRef(draftThen).current;
     const fixedWorkflowRef = props.fixedWorkflow?.ref;
     const then = React.useMemo<TriggerThenValue>(() => fixedWorkflowRef !== undefined
         && (draftThen.kind !== 'runWorkflow' || draftThen.ref !== fixedWorkflowRef)
@@ -585,7 +595,10 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             : submittedInitialTrigger?.kind === 'schedule' ? submittedInitialTrigger.schedule : null;
         const submittedWhen = submittedSchedule?.kind === 'once' ? readScheduleWhen(submittedSchedule) : contextualWhen ?? when;
         if (submittedWhen !== when && (!props.recurringScheduleTimezone || submittedSchedule?.kind === 'once')) setWhen(submittedWhen);
-        const inputs = observationOnly ? {} : then.kind === 'runWorkflow' || inlineDefinition !== null ? buildSessionTriggerWorkflowInputs({ when,
+        const preserveInputs = props.preserveUneditedWorkflowInputs && draftThen === savedThen
+            && Object.keys(rawInputText).length === 0;
+        const inputs = observationOnly ? {} : preserveInputs && then.kind === 'runWorkflow' ? then.inputs
+            : then.kind === 'runWorkflow' || inlineDefinition !== null ? buildSessionTriggerWorkflowInputs({ when,
             fields: inputFields, declarations: inlineDefinition?.inputs ?? workflow.definition?.inputs ?? [],
             retainedInputs: then.kind === 'runWorkflow' || then.kind === 'kept' ? then.inputs : {} })
             : then.kind === 'kept' ? then.inputs : {};

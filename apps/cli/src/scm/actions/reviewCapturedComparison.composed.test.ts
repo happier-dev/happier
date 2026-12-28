@@ -7,6 +7,8 @@ import { createActionExecutor, createWorkflowAccountRunActionOwner, createWorkfl
 import { ActionIdSchema, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { AutomationRunCauseSchema, AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationRunCause';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol';
 import { isJsonObject, projectNativeJsonValueForTransport, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { buildReviewStepsWorkflowV1 } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
@@ -930,6 +932,131 @@ describe('Review captured comparison transport', () => {
       await rm(fixture.rootPath, { recursive: true, force: true });
     }
   }));
+
+  it.each([
+    { name: 'commit-only turn', event: 'turnCommitted', snapshot: 'commitOnly', expectedKind: 'commit', expectedPath: 'committed.txt' },
+    { name: 'commit turn with captured edits', event: 'turnCommitted', snapshot: 'edit', expectedKind: 'turnCheckpoint', expectedPath: 'committed.txt' },
+    { name: 'missing Each commit snapshot', event: 'turnCommitted', expectedKind: 'commit', expectedPath: 'committed.txt' },
+    { name: 'missing Each turn snapshot', event: 'parentTurnCompleted', expectedKind: 'workingTree', expectedPath: 'pending.txt' },
+    { name: 'empty Each commit fallback', event: 'turnCommitted' },
+    { name: 'empty Each turn fallback', event: 'parentTurnCompleted' },
+    { name: 'manually selected missing snapshot', event: null, expectedKind: 'turnCheckpoint' },
+  ] as const)('starts Review with the right comparison for a $name', async scenario =>
+    runWithScmAccountScope('review-automatic-turn-scope', () => runWithRealGitScmRuntime(async () => {
+      const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-automatic-turn-' });
+      const { rootPath: cwd } = fixture;
+      const sessionId = globalThis.crypto.randomUUID();
+      const turnId = 'triggered-turn';
+      const source = { kind: 'turnCheckpoint', sessionId, turnId, evidenceMode: 'reconciled' } as const;
+      const captures = new Map<string, ScmComparison>();
+      const bindings: { reviewId: string; roundOrdinal: number }[] = [];
+      const records = createInMemoryReviewRecordPortV1();
+      try {
+        const scopeId = `${sessionId}:${cwd}`;
+        const { turnStart, turnFinal } = buildRepositoryCheckpointRefs({ scopeId, turnId });
+        const context = await resolveGitCheckpointBackendContext({ cwd });
+        if (!context || !turnStart || !turnFinal) throw new Error('Real checkpoint fixture unavailable');
+        const shouldCommit = scenario.event === 'turnCommitted' && 'expectedPath' in scenario;
+        const snapshot = 'snapshot' in scenario ? scenario.snapshot : undefined;
+        async function editCommittedFile() {
+          await writeFile(join(cwd, 'committed.txt'), 'edited by the agent\n');
+          runScmExecutable(cwd, 'git', ['add', '--', 'committed.txt']);
+        }
+        // In the commit-only case, the edit is already present before the turn starts.
+        if (shouldCommit && snapshot !== 'edit') await editCommittedFile();
+        const before = snapshot && await gitCheckpointAdapter.capture({ context, checkpointRef: turnStart });
+        if (snapshot === 'edit') await editCommittedFile();
+        if (shouldCommit) runScmExecutable(cwd, 'git', ['commit', '-m', 'commit the previous edit']);
+        if (scenario.event === 'turnCommitted' && !shouldCommit) {
+          runScmExecutable(cwd, 'git', ['commit', '--allow-empty', '-m', 'empty commit']);
+        }
+        if (before) {
+          const after = await gitCheckpointAdapter.capture({ context, checkpointRef: turnFinal });
+          if (!before.success || !after.success) throw new Error('Real checkpoint capture failed');
+          await retainRepositoryCheckpointTurnEvidence({ cwd, scopeId, turnChangeSet: {
+            sessionId, turnId, seqRange: { startSeqInclusive: 1, endSeqInclusive: 2 }, status: 'completed',
+            provider: 'agent', derivedAt: 1, files: [], repositoryCheckpoint: {
+              version: 1, scopeId, startRef: turnStart.ref, finalRef: turnFinal.ref, baseRefSource: 'turn_start',
+              contentConfidence: 'exact', attributionScope: 'shared_worktree',
+              receipts: [...before.receipts, ...after.receipts],
+            },
+          } });
+        }
+        if ('expectedKind' in scenario) {
+          await writeFile(join(cwd, 'pending.txt'), 'pending work\n');
+          runScmExecutable(cwd, 'git', ['add', '--', 'pending.txt']);
+        }
+        const executor = createActionExecutor({
+          reviewRecords: () => records,
+          resolveApiTokenGrantSessionMachineId: async () => 'capture-machine',
+          // Only the Machine transport and native reviewer launch are substituted.
+          scmActionExecute: async request => {
+            const result = ScmComparisonCaptureOutputSchema.parse(await executeScmActionOperation({
+              actionId: request.actionId, workingDirectory: cwd, input: request.input,
+              authorizeSession: async id => id === sessionId,
+            }));
+            if (result.success) captures.set(result.comparison.id, result.comparison);
+            return result;
+          },
+          reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+          executionRunCheckProtocolV2: async () => ({ ok: true }),
+          executionRunStart: async (_sessionId, input) => {
+            bindings.push(ReviewPreparedRoundV1Schema.shape.reviewRound.parse(input.intentInput?.reviewRound));
+            return { runId: 'automatic-turn-review', callId: 'call', sidechainId: 'sidechain' };
+          },
+        });
+        const triggerId = AutomationTriggerIdSchema.parse('review-habit-trigger');
+        const evidence = { event: scenario.event, sourceSessionId: sessionId, sourceTurnId: turnId };
+        const cause = scenario.event && AutomationRunCauseSchema.parse({
+          kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 1, occurredAt: 1,
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
+            evidence: { v: 1, kind: 'sessionLifecycle', occurredAt: 1, ...evidence, event: scenario.event } }),
+          evidence: { ...evidence, policy: { kind: 'everyMatch' } },
+        });
+        const reviewInput = { sessionId, cwd, source, instructions: 'Review the triggering changes.', reviewers: [reviewer] };
+        const started = await executor.execute('review.start', reviewInput, cause ? {
+          surface: 'ui', defaultSessionId: sessionId, executionRunTargetMachineId: 'capture-machine',
+          actionCaller: { kind: 'workflowRun', runId: 'review-workflow', authorization: reviewWorkflowAuthorization },
+          agentStartContext: {
+            caller: { kind: 'originless', runId: 'review-workflow', runDepth: 0 },
+            baseline: { machineId: 'capture-machine', directory: cwd },
+            ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only',
+          },
+          workflowAutomationCause: cause,
+        } : { surface: 'ui' });
+        if (!('expectedKind' in scenario)) {
+          expect(started).toMatchObject({ ok: false, errorCode: 'no_changes_in_scope', effectAttempted: false });
+          expect(bindings).toHaveLength(0);
+          return;
+        }
+        expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+        expect(bindings).toHaveLength(1);
+        const binding = bindings[0]!;
+        const capture = (await records.read(binding.reviewId))?.rounds[0]?.comparisonCapture?.input;
+        expect(capture?.source).toMatchObject({ kind: scenario.expectedKind });
+        const prepared = await executor.execute('review.prepare_round', {
+          reviewRound: binding, reviewInput: { ...reviewInput, source: capture?.source, comparisonId: capture?.comparisonId },
+          comparisonCapture: capture, previousRoundContext: null,
+        }, { surface: 'ui' });
+        expect(prepared, JSON.stringify(prepared)).toMatchObject({ ok: true, result: { comparison: {
+          source: { kind: scenario.expectedKind },
+          inventory: 'expectedPath' in scenario
+            ? { state: 'complete', files: [{ path: scenario.expectedPath }] }
+            : { state: 'unavailable', files: [], reasons: ['Canonical turn evidence is unavailable'] },
+          ...(scenario.expectedKind === 'commit'
+            ? { endpoints: { after: runScmExecutable(cwd, 'git', ['rev-parse', 'HEAD']).trim() } }
+            : {}),
+        } } });
+        if (snapshot === 'commitOnly') {
+          expect([...captures.values()]).toContainEqual(expect.objectContaining({
+            source, inventory: expect.objectContaining({ state: 'complete', files: [] }),
+          }));
+        }
+      } finally {
+        for (const comparisonId of captures.keys()) await deleteCapturedScmComparison({ cwd, sessionId, comparisonId });
+        await rm(cwd, { recursive: true, force: true });
+      }
+    })));
 
   it('retains admitted endpoints after ambient HEAD changes and admits the neighboring detached worktree', async () => runWithScmAccountScope('review-capture-worktree-test', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-capture-worktree-' });

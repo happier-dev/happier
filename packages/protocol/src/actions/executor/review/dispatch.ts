@@ -517,6 +517,14 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           sourceStatusRead,
         ]);
         let selectedSource = resolvedSource;
+        const cause = ctx.workflowAutomationCause;
+        const automaticTurn = ctx.actionCaller?.kind === 'workflowRun' && !reviewInput.comparisonId
+          && resolvedSource?.kind === 'turnCheckpoint' && resolvedSource.evidenceMode === 'reconciled'
+          && cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
+          && (cause.evidence.event === 'parentTurnCompleted' || cause.evidence.event === 'turnCommitted')
+          && cause.evidence.sourceSessionId === resolvedSource.sessionId
+          && cause.evidence.sourceTurnId === resolvedSource.turnId
+          ? cause.evidence.event : undefined;
         const needsComparison = !reviewInput.reviewRound && Boolean(selectedSource || reviewInput.comparisonId);
         const comparisonTarget = needsComparison || needsWorkflowProject
           ? await resolveReviewComparisonTargetV1(deps, ctx, placeSessionId, actionId, executeHostChild,
@@ -569,7 +577,19 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           workflowComposition ? readReviewReviewerIdentitiesV1(reviewInput, ctx, executeHostChild) : undefined,
         ]);
         initialComparison = capturedComparison;
-        if (initialComparison && isEmptyReviewComparisonV1(initialComparison)) {
+        // The trigger retains the turn identity. Only capture knows whether the turn has reviewable changes.
+        if (automaticTurn && comparisonCwd && capturedComparison && !capturedComparison.inventory.files.length
+          && (automaticTurn === 'turnCommitted' || capturedComparison.inventory.state !== 'complete')) {
+          const fallbackSource = automaticTurn === 'turnCommitted' ? { kind: 'commit', commit: 'HEAD' } as const
+            : await resolveReviewComparisonSourceV1({ changeType: 'uncommitted', base: reviewInput.base });
+          initialComparison = await captureReviewComparisonV1({ ctx, executeHostChild }, {
+            cwd: comparisonCwd,
+            source: fallbackSource,
+            ...(sourceSessionId ? { sessionId: sourceSessionId } : {}),
+          }, ctx, reviewInput);
+        }
+        if (initialComparison && (isEmptyReviewComparisonV1(initialComparison)
+          || (automaticTurn && !initialComparison.inventory.files.length))) {
           return { ok: false, errorCode: 'no_changes_in_scope', error: 'There are no changes to review.', effectAttempted: false,
             details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         }
