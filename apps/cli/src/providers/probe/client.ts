@@ -258,12 +258,9 @@ function providerProbeModelFreeFormStrings(
 function catalogContainsSensitiveRequestValue(
   catalog: ParsedProviderCatalogResponse,
   credentialLease: ProviderProbeHttpCredentialLease | undefined,
-  publicHeaderValues: readonly string[],
 ): boolean {
-  const sensitivePublicHeaderValues = [...new Set(publicHeaderValues.filter(Boolean))];
   return catalog.models.some((model) => providerProbeModelFreeFormStrings(model).some((value) =>
-    (credentialLease?.containsSensitiveValue(value) ?? false)
-    || containsProviderRegisteredSensitiveValue(value, sensitivePublicHeaderValues)));
+    credentialLease?.containsSensitiveValue(value) ?? false));
 }
 
 async function defaultTransport(input: ProviderProbeTransportRequest): Promise<ProviderProbeTransportResponse> {
@@ -526,7 +523,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
     credentialScope: ProbeCredentialScope,
     project: (body: unknown) => T,
     containsSensitiveValue: (value: T, lease: ProviderProbeHttpCredentialLease | undefined,
-      publicHeaderValues: readonly string[]) => boolean,
+      publicHeaders: Readonly<Record<string, string>>) => boolean,
   ): Promise<Readonly<{ value: T; finalUrl: string; compatibilityDiagnostic: boolean }>> {
     throwIfCancelled(input.signal);
     const publicHeaders = normalizeProviderPublicHeaders(input.publicHeaders);
@@ -640,7 +637,7 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
       if (containsSensitiveValue(
         value,
         credentialLease,
-        Object.values(publicHeaders),
+        publicHeaders,
       )) {
         throw new ProviderProbeClientError('provider_probe_response_invalid');
       }
@@ -699,10 +696,10 @@ export function createProviderProbeHttpClient(dependencies: Readonly<{
       return withProbeCredential(input.resolveCredential, async (credentialScope) => {
         const result = await getProjectedJson(input, credentialScope,
           body => ProviderUsageParseResultV1Schema.parse(input.parse(body)),
-          (value, lease, headerValues) => {
+          (value, lease, publicHeaders) => {
             const serialized = JSON.stringify(value);
             return (lease?.containsSensitiveValue(serialized) ?? false)
-              || containsProviderRegisteredSensitiveValue(serialized, headerValues.filter(Boolean));
+              || containsProviderRegisteredSensitiveValue(serialized, Object.values(publicHeaders).filter(Boolean));
           });
         return result.value;
       });

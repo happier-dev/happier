@@ -30,7 +30,7 @@ type ReadJson = (path: string) => Promise<Readonly<{ input: unknown; compatibili
 
 /** Finite Provider reads share the same exact Account registration and Saved Secret network ports. */
 export function createUiAccountProviderUsage(account: LazyActionAccountContext) {
-    async function read<T>(request: AccountProviderHttpRequestV1, run: (ports: Readonly<{
+    async function read<T>(request: AccountProviderUsageReadV1 | AccountProviderProbeReadV1, run: (ports: Readonly<{
         parsers: Parsers;
         readJson: ReadJson;
         signal: AbortSignal;
@@ -148,7 +148,8 @@ export function createUiAccountProviderUsage(account: LazyActionAccountContext) 
             return await run({ parsers, readJson, signal, credentialRevision, verifyProjection(value) {
                 const projected = JSON.stringify(value);
                 if (network.redactDiagnosticText(projected) !== projected
-                    || containsProviderRegisteredSensitiveValue(projected, Object.values(request.publicHeaders).filter(Boolean))) {
+                    || ('source' in request && containsProviderRegisteredSensitiveValue(
+                        projected, Object.values(request.publicHeaders).filter(Boolean)))) {
                     fail('provider_probe_response_invalid');
                 }
             } });

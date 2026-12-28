@@ -11,6 +11,8 @@ import {
   type ProviderProbeTransport,
 } from './client';
 
+import { createProviderRedactionLease } from '../spawn/redaction';
+
 const authorizedDestination = { authorizeDestination: async () => {} } as const;
 
 function response(input: Partial<Awaited<ReturnType<ProviderProbeTransport>>> = {}) {
@@ -969,58 +971,41 @@ describe('provider probe HTTP client', () => {
     })).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
   });
 
-  it('rejects catalog fields that echo any plugin or user supplied public-header value', async () => {
-    const publicHeaderValue = 'tenant-routing-value-that-must-not-be-rendered';
+  it.each([false, true])('accepts public routing model IDs and refuses a reflected credential (reflected: %s)', async (reflected) => {
+    const publicHeaders = {
+      'cf-aig-gateway-id': 'ai',
+      'cf-aig-skip-cache': 'true',
+      'cf-aig-allowed-models': 'openai/gpt-4.1',
+    };
+    const models = Object.values(publicHeaders).map(id => ({ id }));
+    const key = 'catalog-fixture-credential';
+    const value = `Bearer ${key}`;
+    const body = JSON.stringify({ data: reflected ? [...models, { id: key }] : models })
+      .replace(key, () => '\\u0063atalog-fixture-credential');
     const client = createProviderProbeHttpClient({
       resolveAddresses: async () => ['93.184.216.34'],
-      transport: async () => response({
-        body: Buffer.from(JSON.stringify({
-          data: [{ id: `echoed-${publicHeaderValue}` }],
-        })),
-      }),
+      transport: async ({ headers }) => {
+        expect(headers).toMatchObject({ ...publicHeaders, authorization: value });
+        return response({ body: Buffer.from(body) });
+      },
     });
-
-    await expect(client.getCatalog({
+    const result = client.getCatalog({
       endpointUrl: 'https://models.example',
       path: '/models',
       parser: 'openai-models',
-      publicHeaders: { 'x-tenant-routing': publicHeaderValue },
+      publicHeaders,
+      resolveCredential: async () => ({
+        credential: { kind: 'httpHeader', name: 'authorization', value },
+        ...createProviderRedactionLease({ values: [key, value] }),
+      }),
       ...authorizedDestination,
-    })).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
-  });
-
-  it('applies public-header reflection checks to nested probe option fields', async () => {
-    const publicHeaderValue = 'tenant-routing-value-that-must-not-be-rendered';
-    const client = createProviderProbeHttpClient({
-      resolveAddresses: async () => ['93.184.216.34'],
-      transport: async () => response({ body: Buffer.from('{}') }),
     });
 
-    await expect(client.getCatalog({
-      endpointUrl: 'https://models.example',
-      path: '/models',
-      parser: 'fixture-public-header-reflection',
-      contributedCatalogParsers: {
-        'fixture-public-header-reflection': () => ({
-          models: [{
-            id: 'safe-model',
-            modelOptions: [{
-              id: 'mode',
-              name: 'Mode',
-              type: 'string',
-              currentValue: 'safe',
-              options: [{
-                value: 'safe',
-                name: 'Safe',
-                description: publicHeaderValue,
-              }],
-            }],
-          }],
-        }),
-      },
-      publicHeaders: { 'x-tenant-routing': publicHeaderValue },
-      ...authorizedDestination,
-    })).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
+    if (reflected) {
+      await expect(result).rejects.toMatchObject({ code: 'provider_probe_response_invalid' });
+    } else {
+      await expect(result).resolves.toMatchObject({ catalog: { models } });
+    }
   });
 });
 
