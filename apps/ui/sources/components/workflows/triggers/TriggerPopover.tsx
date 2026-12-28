@@ -18,7 +18,7 @@ import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/p
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { DropdownMenu, STATED_FIELD_MENU_MIN_WIDTH_PX, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, STATED_FIELD_MENU_MIN_WIDTH_PX, type DropdownMenuFooterNote, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
@@ -371,6 +371,7 @@ export function FieldSelect(props: Readonly<{
     stackField?: boolean;
     /** The menu's line when it has no rows (a list still loading, or none to choose). */
     emptyLabel?: string;
+    footerNote?: DropdownMenuFooterNote;
     /** An option that acts in place (a retry) and leaves the menu open on its result. */
     keepsOpen?: (id: string) => boolean;
     /** The stored value no longer resolves: the field wears the invalid border instead of looking chosen. */
@@ -408,6 +409,7 @@ export function FieldSelect(props: Readonly<{
             selectedId={props.selectedId}
             {...(props.keepsOpen === undefined ? {} : { closeOnSelect: false })}
             {...(props.emptyLabel === undefined ? {} : { emptyLabel: props.emptyLabel })}
+            {...(props.footerNote === undefined ? {} : { footerNote: props.footerNote })}
             onSelect={scope === undefined ? select : id => { void commands.invoke('select', { id }); }}
             // A description wraps; a truncated consequence is no consequence.
             itemTrigger={{

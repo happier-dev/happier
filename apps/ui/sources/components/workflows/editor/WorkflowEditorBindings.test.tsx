@@ -394,6 +394,7 @@ describe('workflow editor declared bindings', () => {
         const catalogueScopes: string[] = [];
         let shared = true;
         let ownsConnection = true;
+        let teamCatalogueUnavailable = true;
         await answerExternalActionAccountForHome(home, serverId, { actionId: 'action.invoke', tokenEpoch: 0, machineId,
             installationId: 'installation', execute: async request => {
                 const { input } = request as { input: { scope: { kind: string; teamId?: string; ownerAccountId?: string } } };
@@ -401,6 +402,9 @@ describe('workflow editor declared bindings', () => {
                 if (scope.kind === 'catalog') {
                     catalogueScopes.push(scope.teamId ?? 'personal');
                     if (scope.teamId === teamId) await slowTeam.promise;
+                    if (scope.teamId === 'data-team' && teamCatalogueUnavailable) {
+                        return { targets: [], completeness: { complete: false, reason: 'transport_unproven' } };
+                    }
                     if (scope.teamId === 'ops-team' && shared) {
                         const first = !operationsStarted;
                         operationsStarted = true;
@@ -482,15 +486,25 @@ describe('workflow editor declared bindings', () => {
         await act(async () => slowTeam.resolve());
         await vi.waitFor(() => expect(hasConnection('Shared warehouse')).toBe(true));
         expect(catalogueScopes.slice().sort()).toEqual(['data-team', 'personal', teamId]);
+        expect.soft(screen.getTextContent()).toContain('workflows.bi.resultIncomplete');
+        const search = screen.tree.root.findAll(node => node.props.placeholder === 'common.search'
+            && typeof node.props.onChangeText === 'function').at(-1);
+        if (!search) throw new Error('Expected the connection menu search');
+        await act(async () => search.props.onChangeText('unknown database'));
+        expect(screen.getTextContent()).toContain('common.noMatches');
+        expect.soft(screen.getTextContent()).toContain('workflows.bi.resultIncomplete');
+        await act(async () => search.props.onChangeText(''));
         await act(async () => targetMenu()!.props.onSelect('more'));
         const allScopes = ['app-team', 'data-team', 'ops-team', 'personal', teamId];
         await vi.waitFor(() => expect(catalogueScopes).toEqual(expect.arrayContaining(allScopes)));
         expect.soft(catalogueScopes.slice().sort(), 'Show more reads only the two newly admitted Teams').toEqual(allScopes);
         expect(hasConnection('Personal reporting')).toBe(true);
         expect(hasConnection('Shared warehouse')).toBe(true);
+        teamCatalogueUnavailable = false;
         await act(async () => targetMenu()!.props.onOpenChange(false));
         await act(async () => targetMenu()!.props.onOpenChange(true));
         await vi.waitFor(() => expect(hasConnection('Operations')).toBe(true));
+        expect(screen.getTextContent()).not.toContain('workflows.bi.resultIncomplete');
         expect(catalogueScopes.slice(allScopes.length).sort()).toEqual(allScopes);
         await act(async () => unlistedTeam.resolve());
         expect(hasConnection('Old operations')).toBe(false);

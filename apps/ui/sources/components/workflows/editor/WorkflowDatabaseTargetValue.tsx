@@ -161,6 +161,7 @@ function WorkflowDatabaseConnectionPicker(props: Readonly<{
             : incomplete ? t('common.unavailable') : t('plugins.database.catalogue.empty');
     return <FieldSelect testID={props.testID} title={t('common.choose')} search listsNames
         selectedId={selectedId} onOpenChange={setOpen} emptyLabel={emptyLabel} invalid={props.unavailable && selectedId !== null}
+        {...(incomplete ? { footerNote: { icon: 'warning', text: t('workflows.bi.resultIncomplete') } } : {})}
         keepsOpen={id => id === 'more'}
         items={[
             ...(selectedId !== null && !hasSelection ? [{ id: selectedId, title: props.selectedTitle, disabled: props.unavailable }] : []),
