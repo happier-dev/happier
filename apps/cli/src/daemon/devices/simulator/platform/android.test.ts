@@ -883,7 +883,7 @@ describe('Android emulator platform adapter', () => {
         const reconciler = createSimulatorCaptureRegistryReconciler({
             registry,
             createAdapter: resource => {
-                if (resource.capture.status === 'unavailable') throw new Error('Expected available Android capture');
+                if (resource.capture.status === 'unavailable' || !resource.capture.sourceId) throw new Error('Expected available Android capture');
                 return createSimulatorFrameProducerCaptureAdapter({
                     sourceId: resource.capture.sourceId, sourceCodecs: ['h264.avcc'],
                     producer: { async start({ emitFrame }) {
