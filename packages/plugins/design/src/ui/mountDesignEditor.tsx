@@ -1576,10 +1576,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (disposition?.state !== 'accepted') return;
       continuation = undefined;
       const { target: { frameId }, operations } = proposal;
-      const frameRevision = disposition.acceptedRevision.bodyVersion;
-      await adoptMutation({ revision: disposition.acceptedRevision }, 'proposal', { frameId, frameRevision });
-      if (committed?.frames[frameId]?.frameRevision !== frameRevision) return;
-      const { inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, frameRevision);
+      const revision = disposition.acceptedRevision;
+      const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
+      const frameRevision = edited.frames[frameId]!.frameRevision;
+      await adoptMutation({ revision }, 'proposal', { frameId, frameRevision });
+      if (committed?.frames[frameId]?.frameRevision !== frameRevision || artifactBasis().revision.bodyVersion !== revision.bodyVersion) return;
       layerHistory.record({ frameId, inverse });
     });
     else void applyDecision().then(disposition => {

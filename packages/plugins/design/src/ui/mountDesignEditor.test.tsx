@@ -1807,7 +1807,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-pin')).not.toBeNull();
     });
 
-    it('takes an accepted proposal back with Undo', async () => {
+    it('undoes and redoes an accepted proposal on a Work with a newer frame revision', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -1815,8 +1815,10 @@ describe('hosted Design editor mounted observation', () => {
         const work = createPricingWork();
         const frame = work.frames['pricing-page']!;
         const nodeId = layerIdByName(work, frame.frameId, 'Start a Team');
-        const revision = { headerVersion: 1, bodyVersion: frame.frameRevision };
+        frame.frameRevision = 7;
+        const revision = { headerVersion: 1, bodyVersion: 1 };
         const saved = { headerVersion: 1, bodyVersion: revision.bodyVersion + 1 };
+        let persisted = { work, revision };
         const ref = { serverId: 'home', artifactId: 'work' };
         const discussionId = 'proposal-thread';
         const messageRef = { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: 'proposal' };
@@ -1837,8 +1839,20 @@ describe('hosted Design editor mounted observation', () => {
             }] };
             if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId, messages: [proposal],
                 hasMoreOlder: false, messageSeq: 1, incomplete: false };
-            if (id === DESIGN_ACTION_IDS.proposalsDecide) return { proposalRef: messageRef,
-                docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'designer', atMs: 1 }, acceptedRevision: saved } };
+            if (id === DESIGN_ACTION_IDS.proposalsDecide) {
+                persisted = { work: accepted.work, revision: saved };
+                return { proposalRef: messageRef,
+                    docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'designer', atMs: 1 }, acceptedRevision: saved } };
+            }
+            if (id === DESIGN_ACTION_IDS.edit) {
+                const input = _input as { expectedFrameRevision: number; expectedRevision: typeof saved; operations: typeof operations };
+                expect(input.expectedFrameRevision).toBe(persisted.work.frames[frame.frameId]!.frameRevision);
+                expect(input.expectedRevision).toEqual(persisted.revision);
+                const revision = { ...persisted.revision, bodyVersion: persisted.revision.bodyVersion + 1 };
+                const edited = editDesignWorkLayers(persisted.work, frame.frameId, input.operations, revision.bodyVersion);
+                persisted = { work: edited.work, revision };
+                return { revision, frameRevision: edited.work.frames[frame.frameId]!.frameRevision, rebased: false, result: { inverse: edited.inverse } };
+            }
             return new Promise(() => {});
         });
         let detach: (() => void) | undefined;
@@ -1846,17 +1860,21 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => { detach = mountDesignEditor({ element: host, executeAction, signal: lifetime.signal,
             serverId: 'home', chrome: 'studio', opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
             initialProposalRef: messageRef as never,
-            reopen: async () => ({ artifactId: 'work', revision: saved, title: 'Pricing', work: accepted.work }),
+            reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...persisted }),
             onStatus() {},
         }); });
         const button = (name: string) => [...host.querySelectorAll('button')]
             .find(item => (item.getAttribute('aria-label') ?? item.textContent)?.trim() === name);
         expect(button('Undo')?.disabled).toBe(true);
         await act(async () => button('Accept')!.click());
+        const layer = () => persisted.work.frames[frame.frameId]!.layerTree.nodes[nodeId];
+        expect(layer()).toMatchObject({ styles: { color: '#8b0000' } });
         expect(button('Undo')?.disabled).toBe(false);
         await act(async () => button('Undo')!.click());
-        expect(executeAction).toHaveBeenLastCalledWith(DESIGN_ACTION_IDS.edit,
-            expect.objectContaining({ frameId: frame.frameId, operations: accepted.inverse }), expect.anything());
+        expect(layer()).toEqual(frame.layerTree.nodes[nodeId]);
+        expect(button('Redo')?.disabled).toBe(false);
+        await act(async () => button('Redo')!.click());
+        expect(layer()).toMatchObject({ styles: { color: '#8b0000' } });
     });
 
     it.each(['capability', 'picture', 'owner view'])('shows the signed-in review with the projected %s', async aspect => {
