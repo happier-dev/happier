@@ -38,7 +38,7 @@ function safetyBackup(producerExitCode = 0, onPayloadRead?: () => void): Deploym
         } };
 }
 
-function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boolean; streamStderr?: string; unknownActivation?: boolean;
+function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boolean; streamStderr?: string; retirementFails?: boolean; unknownActivation?: boolean;
     unknownObservation?: boolean; failSecondRename?: boolean; wrongRepository?: boolean; integrityFails?: boolean; integrityUnavailable?: boolean;
     abortAfterActivation?: AbortController; abortAfterFirstRename?: AbortController; abortAfterWriterStop?: AbortController; nativeSignal?: AbortSignal;
     comments?: Readonly<Record<string, string>>; initialNames?: readonly string[]; unknownFirstWriterStart?: boolean; source?: DeploymentBackupManifestV1 }> = {}) {
@@ -57,7 +57,12 @@ function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boole
             throw Object.assign(new Error('cancelled'), { code: 'cancelled' });
         }
         const argv = request.kind === 'service' ? request.argv : request.kind === 'restic' ? request.request.argv : [];
-        effects.push(`${request.kind}:${argv.join(' ')}`);
+        const retiresLogin = request.kind === 'service' && typeof request.stdin === 'string'
+            && request.stdin.includes(' NOLOGIN PASSWORD NULL');
+        effects.push(`${request.kind}:${argv.join(' ')}${retiresLogin ? ' NOLOGIN PASSWORD NULL' : ''}`);
+        if (retiresLogin && options.retirementFails) {
+            return { ...complete(), exitCode: 2, stderr: 'psql: could not retire temporary login', stderrTruncated: false };
+        }
         if (request.kind === 'restic') {
             if (argv.includes('config')) return complete(JSON.stringify({ id: options.wrongRepository ? 'f'.repeat(64) : repositoryId, version: 2 }));
             if (argv.includes('snapshots')) return complete(JSON.stringify([{ id: source.snapshot.snapshotId, tree: source.snapshot.treeId,
@@ -764,6 +769,33 @@ describe('exact PostgreSQL restore semantic owner', () => {
         });
         expect(native.names).toContain('app');
         expect(native.effects.some(effect => effect.includes('ALTER DATABASE'))).toBe(false);
+    });
+
+    it('keeps the import diagnosis when temporary login retirement also fails', async () => {
+        const stderr = 'pg_restore: ERROR:  permission denied to create extension "amcheck"';
+        const native = boundary({ streamFails: true, streamStderr: stderr, retirementFails: true });
+        const receipt = await prepare(native);
+        expect(await confirm(native, receipt)).toMatchObject({
+            kind: 'notActivated', verified: false, code: 'restore_failed',
+            failureCause: { nativeErrorReason: 'postgresql_amcheck_create_denied' },
+            nativeFailure: { exitCode: 1, stderr, stderrTruncated: false },
+            recoveryFailureCause: { errorCode: 'restore_failed' },
+        });
+        expect(native.names).toEqual(['app', 'restore_stage']);
+        expect(native.writersRunning).toBe(true);
+        expect(native.effects.filter(effect => effect.includes(' NOLOGIN PASSWORD NULL'))).toHaveLength(1);
+    });
+
+    it('stops activation after one failed login retirement following a successful import', async () => {
+        const native = boundary({ retirementFails: true });
+        const receipt = await prepare(native);
+        const result = await confirm(native, receipt);
+        expect(result).toMatchObject({ kind: 'notActivated', verified: false, code: 'restore_failed',
+            nativeFailure: { exitCode: 2, stderr: 'psql: could not retire temporary login' } });
+        expect(result.recoveryFailureCause).toBeUndefined();
+        expect(native.names).toEqual(['app', 'restore_stage']);
+        expect(native.writersRunning).toBe(true);
+        expect(native.effects.filter(effect => effect.includes(' NOLOGIN PASSWORD NULL'))).toHaveLength(1);
     });
 
     it('activates correct data with unavailable integrity and the administrator next action', async () => {

@@ -786,7 +786,8 @@ export async function executeOwnServerNativeRestore(factory: OwnServerNativeRest
             message: 'Native database recovery did not complete restoration',
             ...(result.failureCause ? { failureCause: result.failureCause } : {}),
             details: { kind: result.kind, nextAction: result.nextAction, ...(result.steps ? { steps: result.steps } : {}),
-                ...(result.nativeFailure ? { nativeFailure: result.nativeFailure } : {}) } });
+                ...(result.nativeFailure ? { nativeFailure: result.nativeFailure } : {}),
+                ...(result.recoveryFailureCause ? { recoveryFailureCause: result.recoveryFailureCause } : {}) } });
     }
     return result;
 }

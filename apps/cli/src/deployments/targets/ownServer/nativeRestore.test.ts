@@ -209,7 +209,7 @@ describe('native restore adapter', () => {
             { signal: new AbortController().signal }, async () => { throw failure; })).rejects.toBe(failure);
     });
 
-    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreNoHealthCheck', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore', 'backupNotRunning', 'backupNoneRunning', 'backupRestarting', 'backupVolumeRestarting', 'backupUnbound'] as const)(
+    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'publicRestoreCleanupFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreNoHealthCheck', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore', 'backupNotRunning', 'backupNoneRunning', 'backupRestarting', 'backupVolumeRestarting', 'backupUnbound'] as const)(
         'settles the real restore and releases its one backup preparation: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -711,7 +711,7 @@ describe('native restore adapter', () => {
                             } };
                             return restoreInput;
                         };
-                        if (mode === 'receiptCapture' || mode === 'publicRestore' || mode === 'publicRestoreMissing' || mode === 'publicRestoreUnknown' || mode === 'publicRestoreFailure' || mode === 'rollbackUnhealthyCandidate' || mode === 'dumpFailure') {
+                        if (mode === 'receiptCapture' || mode === 'publicRestore' || mode === 'publicRestoreMissing' || mode === 'publicRestoreUnknown' || mode === 'publicRestoreFailure' || mode === 'publicRestoreCleanupFailure' || mode === 'rollbackUnhealthyCandidate' || mode === 'dumpFailure') {
                             const seedReceipt = createDeploymentReceiptDetailV1();
                             const approvedInputBasis = OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
                                 environmentId: source.environmentId, environmentRevision: 1, targetLinkId: seedReceipt.deployment.targetLinkId,
@@ -788,7 +788,7 @@ describe('native restore adapter', () => {
                                 receipt: recoveryReceipt, restoreBackupId: 'f'.repeat(64) })).rejects.toMatchObject({ code: 'backup_required' });
                             expect(passwordPath).toBeUndefined();
                         }
-                        if (mode === 'publicRestore' || mode === 'publicRestoreMissing' || mode === 'publicRestoreUnknown' || mode === 'publicRestoreFailure' || mode === 'rollbackUnhealthyCandidate') {
+                        if (mode === 'publicRestore' || mode === 'publicRestoreMissing' || mode === 'publicRestoreUnknown' || mode === 'publicRestoreFailure' || mode === 'publicRestoreCleanupFailure' || mode === 'rollbackUnhealthyCandidate') {
                             if (!recoveryReceipt) throw new Error('Expected the completed pre-migration receipt');
                             const action = DeploymentRollbackActionInputV1Schema.parse({ serverId: 'home',
                                 environmentId: source.environmentId, deploymentId: 'retained-code', restoreBackupId: 'd'.repeat(64) });
@@ -828,6 +828,22 @@ describe('native restore adapter', () => {
                                 expect(failure).toMatchObject({ ok: false, errorCode: 'restore_failed', details: {
                                     nativeFailure: { exitCode: 1, stderr: '', stderrTruncated: false },
                                 } });
+                                return;
+                            }
+                            if (mode === 'publicRestoreCleanupFailure') {
+                                const failure = await adapter.executeOwnServerNativeRestore(forRecordedCapture, {
+                                    receipt: recoveryReceipt, operationId: 'public-restore-cleanup-failure', destination,
+                                    restoreBackupId: action.restoreBackupId!,
+                                }).then(() => { throw new Error('Expected native import failure'); }, error => {
+                                    expect(error).toMatchObject({ details: { kind: 'notActivated',
+                                        recoveryFailureCause: { errorCode: 'restore_failed' } } });
+                                    return projectDeploymentFailure('restore_failed', error);
+                                });
+                                expect(failure).toMatchObject({ ok: false, errorCode: 'restore_failed',
+                                    failureCause: { nativeErrorReason: 'postgresql_amcheck_create_denied' },
+                                    details: {
+                                        nativeFailure: { exitCode: 1, stderr: 'pg_restore: ERROR:  permission denied to create extension "amcheck"' },
+                                        recoveryFailureCause: { errorCode: 'restore_failed' } } });
                                 return;
                             }
                             const admitted: DeploymentRestoreResolvedCaptureV1[] = [];
@@ -976,7 +992,7 @@ describe('native restore adapter', () => {
                     expect(JSON.parse(await readFile(boundary.stateFile, 'utf8')).safetySnapshot).toBeUndefined();
                 } else if (mode === 'missingTool') expect(events.some(row => row.argv?.[0] === 'createdb' && !row.argv.includes('--version'))).toBe(false);
                 else if (mode === 'publicRestoreUnknown') expect(events.some(row => row.kind === 'imported')).toBe(false);
-                else if (mode !== 'failure' && mode !== 'publicRestoreFailure' && mode !== 'dumpFailure') {
+                else if (mode !== 'failure' && mode !== 'publicRestoreFailure' && mode !== 'publicRestoreCleanupFailure' && mode !== 'dumpFailure') {
                     expect(events.find(row => row.kind === 'imported')).toMatchObject({ bytes: archive.length });
                     expect(JSON.parse(await readFile(boundary.stateFile, 'utf8')).names)
                         .toEqual(mode === 'safety' ? [destination.recoveryDatabase, destination.database]

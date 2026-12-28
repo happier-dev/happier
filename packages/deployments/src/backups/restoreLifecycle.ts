@@ -923,6 +923,7 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         // The owner belongs to no other role. It inherits because PostgreSQL 15 otherwise
         // refuses it the public schema of its own database, and with it the whole import.
         await roleCommand(`CREATE ROLE ${identifier(role)} LOGIN PASSWORD ${literal(password)} NOSUPERUSER INHERIT NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS; GRANT ${identifier(role)} TO CURRENT_USER;`);
+        const retireTemporaryLogin = () => roleCommand(`ALTER ROLE ${identifier(role)} NOLOGIN PASSWORD NULL;`);
         try {
             completed(await execute(service(destination, ['createdb',
                 `--maintenance-db=${postgresMaintenanceDatabase(destination.database)}`, '--template=template0',
@@ -968,13 +969,19 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
             // grant above; functions retain the restricted owner, including on
             // later re-backup.
             if (destination.databaseExists) accessNotRestored = await carryAccessOver(destination.stagingDatabase, role);
-            await roleCommand(`ALTER ROLE ${identifier(role)} NOLOGIN PASSWORD NULL;`);
         } catch (error) {
-            // Keep failed stage and its restricted owner for visible inspection.
-            // Retire the temporary login even when parsing/import failed.
-            if (!input.signal.aborted) await roleCommand(`ALTER ROLE ${identifier(role)} NOLOGIN PASSWORD NULL;`);
-            throw error;
+            // Keep the failed stage and its restricted owner for inspection.
+            steps.failRunning();
+            const outcome = result('notActivated', 'none', codeOf(error), error);
+            if (!input.signal.aborted) {
+                try { await retireTemporaryLogin(); }
+                catch (cleanupError) {
+                    return { ...outcome, recoveryFailureCause: projectActionFailureCauseV1(cleanupError, 'restore.retireTemporaryLogin') };
+                }
+            }
+            return outcome;
         }
+        await retireTemporaryLogin();
         const checkIntegrity = async (database: string) => {
             const checked = await execute({ kind: 'integrity', service: destination.service, database });
             if (checked.kind === 'unavailable') integrity = checked;

@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
+import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '../actions/actionFailureCauseV1.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision, DeploymentDigestV1Schema } from './deploymentIdentifiersV1.js';
 import { DeploymentTextV1Schema as text } from './storedAppInputV1.js';
 import { DeploymentBackupDestinationBindingIdentityV1Schema, environmentSecretBindingIdentityV1 } from './storedAppInputV1.js';
@@ -66,6 +67,7 @@ export type DeploymentBackupMaintenanceFailureEvidenceV1 = Readonly<{
   probe?: DeploymentBackupFailureResultV1['probe'];
   nativeFailure?: DeploymentBackupNativeFailureV1;
   missingServices?: readonly string[];
+  recoveryFailureCause?: ActionFailureCauseV1;
 }>;
 
 /** A native step that failed inside a backup is a failed backup. Its generic code would send the person to a deployment's log. */
@@ -85,11 +87,13 @@ export function readDeploymentBackupMaintenanceFailureEvidenceV1(error: unknown)
     ...('nativeFailure' in details && details.nativeFailure !== undefined ? { nativeFailure: details.nativeFailure } : {}),
     ...('missingServices' in details && details.missingServices !== undefined ? { missingServices: details.missingServices } : {}),
   };
-  if (!Object.keys(candidate).length) return undefined;
+  const recoveryFailureCause = 'recoveryFailureCause' in details
+    ? ActionFailureCauseV1Schema.safeParse(details.recoveryFailureCause).data : undefined;
+  if (!Object.keys(candidate).length && !recoveryFailureCause) return undefined;
   const parsed = DeploymentBackupFailureResultV1Schema.safeParse({ step: '', code: '', ...candidate });
   if (!parsed.success) return undefined;
   const { step, code, ...evidence } = parsed.data;
-  return evidence;
+  return { ...evidence, ...(recoveryFailureCause ? { recoveryFailureCause } : {}) };
 }
 export const DeploymentMysqlBackupObjectInventoryV1Schema = lazyZodSchema(() => z.strictObject({
   tables: z.array(text), views: z.array(text), triggers: z.array(text),

@@ -434,6 +434,10 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
                         '--dbname', state.nativePostgresql.connectionString], { input: Buffer.concat(chunks), stdio: ['pipe', 'ignore', 'pipe'] });
                 if (argv.includes('--list')) event({kind:'archiveListed'});
                 else {
+                    if (state.mode === 'publicRestoreCleanupFailure') {
+                        process.stderr.write('pg_restore: ERROR:  permission denied to create extension "amcheck"');
+                        process.exit(1);
+                    }
                     state.importedBytes = bytes; save(); event({kind:'imported',bytes});
                 }
                 process.exit(0);
@@ -447,6 +451,10 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
                 if (!statement.startsWith('CREATE ROLE ') && !statement.startsWith('ALTER ROLE ')) throw new Error('unexpected_role_control');
                 // Credentials are deliberately absent from fixture event/log state.
                 event({kind:'roleControl',operation:statement.startsWith('CREATE ROLE ') ? 'create' : 'retire'});
+                if (state.mode === 'publicRestoreCleanupFailure' && statement.includes(' NOLOGIN PASSWORD NULL')) {
+                    process.stderr.write('psql: ERROR:  temporary login retirement failed');
+                    process.exit(2);
+                }
             });
         } else {
         // What PostgreSQL answers while a stopped restore has that database set aside.
