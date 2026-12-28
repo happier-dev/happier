@@ -7,6 +7,7 @@ import { Client } from 'pg';
 import { expect, it } from 'vitest';
 import type { DatabaseRowsReadInputV1 } from '@happier-dev/plugin-sdk/database';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
+import { databaseConsoleStatementsV1 } from '../statements.js';
 import { executePostgresqlOperation } from './operations.js';
 
 const run = promisify(execFile);
@@ -117,6 +118,15 @@ it('pages inherited rows with equal keys and keeps row identities on uniquely ke
                 values: [{ column: 'label', value: { kind: 'value', cell: { type: 'text', value: 'edited' } } }] }],
         })).rejects.toMatchObject({ failure: { code: 'database_operation_unavailable', reason: 'primary_key_required' } });
         expect(await fetchPage({ ...base, page: { rows: 1, continuation: firstCursor } })).toEqual(second);
+
+        const sliceSql = 'SELECT items[lo:hi]::text FROM (VALUES (ARRAY[1,2,3], 2, 3)) AS sample(items, lo, hi)';
+        const batch = `SELECT 1; ${sliceSql};`;
+        const [, layout] = databaseConsoleStatementsV1(batch, 'postgresql');
+        if (!layout) throw new Error('Expected the statement at the caret');
+        for (const sql of [batch.slice(layout.start, layout.end), sliceSql]) {
+            expect(await execute({ operation: 'statement.run', target, mode: 'read', statement: { sql, parameters: [] } }))
+                .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: '{2,3}' }] }] }] });
+        }
     } finally {
         try { await client.end(); }
         finally {

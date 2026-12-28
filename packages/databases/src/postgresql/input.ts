@@ -25,6 +25,7 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
     token?(token: PostgresqlLexicalToken): void;
     statement?(range: PostgresqlStatementRange): void;
     blockComment?(range: PostgresqlStatementRange): void;
+    psqlVariable?(): void;
 }>) {
     const identifier = (char: string) => /[a-zA-Z0-9_$\u0080-\uFFFF]/.test(char);
     const dollarTag = /\$(?:[a-zA-Z_\u0080-\uFFFF][a-zA-Z0-9_\u0080-\uFFFF]*)?\$/y;
@@ -223,7 +224,7 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
                     directive = { name: '', phase: 'command', keySeen: false };
                     advance(); continue;
                 }
-                if (char === ':' && previous !== ':' && /[a-zA-Z_{]/.test(next ?? '')) refuse('unsupported_action', 'unquoted_query_parameter');
+                if (char === ':' && previous !== ':' && /[a-zA-Z_{]/.test(next ?? '')) observe?.psqlVariable?.();
                 if (char === ';') {
                     if (inRoutineBody()) {
                         const start = position;
@@ -312,7 +313,9 @@ export function psqlInputScanner(mode: 'query' | 'dump' | 'statements', observe?
 export function admitPsqlInput(sql: string, mode: 'query' | 'dump'): string;
 export function admitPsqlInput(sql: AsyncIterable<Uint8Array>, mode: 'dump'): Promise<void>;
 export function admitPsqlInput(sql: string | AsyncIterable<Uint8Array>, mode: 'query' | 'dump'): string | Promise<void> {
-    const scanner = psqlInputScanner(mode);
+    const scanner = psqlInputScanner(mode, {
+        psqlVariable: () => refuse('unsupported_action', 'unquoted_query_parameter'),
+    });
     if (typeof sql === 'string') {
         scanner.write(sql, true);
         return mode === 'query' ? sql.slice(0, scanner.statementEnd) : sql;

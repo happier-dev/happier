@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { databaseConsoleStatementsV1 } from '../statements.js';
 import { admitPsqlInput } from './input.js';
 import { admitPostgresqlWorkbenchStatement, normalizePostgresqlStatement, postgresqlStatementRanges } from './statement.js';
 
@@ -10,6 +11,22 @@ describe('PostgreSQL lexical contract', () => {
             `SELECT E'it\\\'s;secret'`,
         ]);
     });
+    it('accepts named slice bounds in the Console and still refuses psql interpolation', async () => {
+        const statement = 'SELECT items[lo:hi] FROM inventory';
+        const batch = `SELECT 1; ${statement};`;
+        const ranges = databaseConsoleStatementsV1(batch, 'postgresql');
+        expect(ranges.map(({ start, end }) => batch.slice(start, end))).toEqual(['SELECT 1', statement]);
+        expect(admitPostgresqlWorkbenchStatement(batch.slice(ranges[1]!.start, ranges[1]!.end))).toBe(statement);
+        expect(admitPostgresqlWorkbenchStatement(statement)).toBe(statement);
+
+        async function* chunks() {
+            const encoder = new TextEncoder();
+            yield encoder.encode('SELECT :');
+            yield encoder.encode('lo;');
+        }
+        await expect(admitPsqlInput(chunks(), 'dump')).rejects.toMatchObject({ reason: 'unquoted_query_parameter' });
+    });
+
     it('admits an atomic routine as one statement and rejects a trailing statement', async () => {
         const routine = `CREATE OR REPLACE FUNCTION "sample;routine"() RETURNS text LANGUAGE SQL
             BEGIN /* END; */ ATOMIC
