@@ -47,6 +47,10 @@ it.each([
     ['manifest unknown', 'deployment_image_not_found', 'could not find'],
     ['registry.example.test/web:mutable: not found', 'deployment_image_not_found', 'could not find'],
     ['unauthorized: authentication required', 'deployment_image_pull_denied', 'may need a sign-in or may not exist'],
+    // ghcr.io for a private or missing image, and a registry that asks for a user name.
+    ['ERROR: failed to authorize: failed to fetch anonymous token: unexpected status from GET request to https://ghcr.io/token?scope=repository%3Aacme%2Fweb%3Apull&service=ghcr.io: 403 Forbidden', 'deployment_image_pull_denied', 'may need a sign-in or may not exist'],
+    ['ERROR: failed to authorize: failed to fetch anonymous token: denied', 'deployment_image_pull_denied', 'may need a sign-in or may not exist'],
+    ['ERROR: unexpected status from HEAD request to https://registry.example.test/v2/web/manifests/mutable: 401 Unauthorized', 'deployment_image_pull_denied', 'may need a sign-in or may not exist'],
     ['connection timed out', 'native_compose_command_failed', 'could not resolve'],
 ] as const)('preserves a review image lookup failure (%s) for CLI and agent Actions', async (stderr, reason, explanation) => {
     await withNativeComposeBuildFixture(async ({ project, requests }) => {

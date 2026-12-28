@@ -565,7 +565,8 @@ it.each(['plain', 'e2ee'] as const)('edits and removes registry access through t
     detail = { ...detail, content: { ...detail.content, bindings: [] } };
     await act(async () => screen.update(element()));
     await screen.pressByTestIdAsync(`${registry}.add`);
-    await act(async () => screen.findHostByTestId(`${registry}.origin.input`)!.props.onChangeText('https://other.registry'));
+    await act(async () => screen.findHostByTestId(`${registry}.origin.input`)!.props.onChangeText('other.registry'));
+    expect(screen.getTextContent()).not.toContain('ownServer');
     await screen.pressByTestIdAsync(`${registry}.secret`);
     await act(async () => refreshSavedSecretCatalog(context.accountLifetime.scope, { includeMaterial: false }));
     await measureMountedCollections(screen);

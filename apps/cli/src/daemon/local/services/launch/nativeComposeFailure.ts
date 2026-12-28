@@ -62,7 +62,7 @@ const nativeFailurePatterns = [
     ['deployment_port_in_use', /port is already allocated|address already in use|\bEADDRINUSE\b/iu],
     ['deployment_bind_address_unavailable', /bind(?: \S+)?: cannot assign requested address/iu],
     ['deployment_image_rate_limited', /toomanyrequests|You have reached your (?:unauthenticated )?pull rate limit/iu],
-    ['deployment_image_pull_denied', /pull access denied|repository does not exist or may require|unauthorized: authentication required|failed to fetch oauth token:[^\r\n]*\b401 Unauthorized\b/iu],
+    ['deployment_image_pull_denied', /pull access denied|repository does not exist or may require|unauthorized: authentication required|failed to fetch (?:anonymous|oauth) token:[^\r\n]*\b(?:401 Unauthorized|403 Forbidden|denied)\b|unexpected status from (?:HEAD|GET) request to \S+: 401 Unauthorized\b/iu],
     ['deployment_image_not_found', /manifest unknown|manifest for \S+ not found/iu],
     ['deployment_network_address_pool_exhausted', /all predefined address pools have been fully subnetted/iu],
     ['deployment_network_unavailable', /Could not resolve host|Temporary failure in name resolution|getaddrinfo (?:EAI_AGAIN|ENOTFOUND)|Network is unreachable|TLS handshake timeout/iu],
