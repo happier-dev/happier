@@ -236,7 +236,7 @@ import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecret
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { ResolvedSessionMcpServer } from '@/mcp/runtimeTypes';
 import { createNativeAgentSessionWorkStateService } from './nativeAgentSessionWorkState';
-import { recoverNativeSessionRollbackRanges } from './nativeAgentSessionRollbackRanges';
+import { readNativeRollbackTurnEnd, recoverNativeSessionRollbackRanges } from './nativeAgentSessionRollbackRanges';
 import { createPluginInvocationPresentation } from '@/plugins/runtime/invocation/services/interactions';
 import { createPluginSessionMediaHostAdapter } from './nativeAgentSessionMedia';
 import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
@@ -4202,7 +4202,18 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             ),
                         }
                         : {}),
-                    getLastObservedMessageSeq: () => hostRuntimeParams.session.getLastObservedMessageSeq(),
+                    async readRollbackTurnEndSeq(turnIds, signal) {
+                        const projection = await hostRuntimeParams.session.readSessionTurnsProjection(signal);
+                        const affected = new Set(turnIds);
+                        let endSeqInclusive: number | null = null;
+                        for (const turn of projection?.turns ?? []) {
+                            if (turn.status === 'in_progress' || !affected.delete(turn.turnId)) continue;
+                            const end = readNativeRollbackTurnEnd(turn.transcriptAnchors);
+                            if (end !== undefined) endSeqInclusive = Math.max(endSeqInclusive ?? end, end);
+                        }
+                        if (affected.size > 0) throw new Error('Affected rollback turns have no terminal projection');
+                        return endSeqInclusive;
+                    },
                     updateMetadata: (updater) => hostRuntimeParams.session.updateMetadata(updater),
                     canWriteOwnerMetadata: hostRuntimeParams.session.canWriteOwnerMetadata?.bind(hostRuntimeParams.session),
                     hasOwnerMetadataAuthority: hostRuntimeParams.session.hasOwnerMetadataAuthority?.bind(hostRuntimeParams.session),

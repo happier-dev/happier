@@ -1,5 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol';
+import { findSessionRollbackRange, type SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import { describe, expect, it, vi } from 'vitest';
 import type {
     AgentSessionConversationRollbackControl,
@@ -19,14 +20,26 @@ type RuntimeEvent = AgentSessionRuntimeEvent extends infer Event
 function createSession({
     rollback,
     publishRollbackRanges,
-}: Pick<NativeAgentSessionInteractionLifecycle, 'publishRollbackRanges'> & {
+    onTurnTerminal = () => {},
+}: Pick<NativeAgentSessionInteractionLifecycle, 'publishRollbackRanges'> & Partial<Pick<NativeAgentSessionInteractionLifecycle, 'onTurnTerminal'>> & {
     rollback?: AgentSessionConversationRollbackControl['rollback'];
 } = {}) {
     const scope = new AbortController();
     const effects: string[] = [];
     let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
     let sequence = 0;
-    let lastMessageSeq = 0;
+    const rows: { seq: number; text: string }[] = [];
+    const promptSeqs = new Map<number, number>();
+    const turnEnds = new Map<string, number>();
+    const ranges: SessionRollbackRangeV1[] = [];
+    const materialize = (turn: number) => {
+        const existing = promptSeqs.get(turn);
+        if (existing !== undefined) return existing;
+        const seq = rows.length + 1;
+        rows.push({ seq, text: `Message ${turn}` });
+        promptSeqs.set(turn, seq);
+        return seq;
+    };
     const emit = (event: RuntimeEvent) => listener?.({
         ...event, sessionId: 'session', sequence: ++sequence, emittedAtMs: sequence,
     });
@@ -34,11 +47,22 @@ function createSession({
         emit({ kind: 'input-accepted', inputIds, delivery });
         if (delivery.kind === 'newTurn') {
             effects.push(`send:${delivery.turnId}`);
-            lastMessageSeq += 2;
             emit({ kind: 'turn-start', turnId: delivery.turnId, startedBy: 'host' });
         }
         return { status: 'admitted' };
     });
+    const interactionLifecycle = {
+        async readRollbackTurnEndSeq(turnIds: readonly string[]) {
+            return Math.max(...turnIds.map(turnId => turnEnds.get(turnId) ?? -1));
+        },
+        onTurnTerminal,
+        async publishRollbackRanges(nextRanges: readonly SessionRollbackRangeV1[]) {
+            const result = await publishRollbackRanges?.(nextRanges);
+            if (result !== 'not_kept') ranges.push(...nextRanges);
+            return result;
+        },
+        onRollbackApplied: ({ turnId }: { turnId: string }) => { effects.push(`mark:${turnId}`); },
+    };
     const { operations } = createNativeAgentSessionOperations({
         host: {
             logger: { debug() {}, warn() {}, infoFile() {} },
@@ -86,25 +110,34 @@ function createSession({
             configuration: { declared: false },
             compaction: { capability: null },
         },
-        interactionLifecycle: {
-            getLastObservedMessageSeq: () => lastMessageSeq,
-            onTurnTerminal() {},
-            publishRollbackRanges: publishRollbackRanges ?? (async () => {}),
-            onRollbackApplied: ({ turnId }) => { effects.push(`mark:${turnId}`); },
-        },
+        interactionLifecycle,
     });
     const unsubscribe = operations.subscribeRuntimeEvents(() => {});
     return {
         operations, send, effects,
-        openTurn: (turn: number) => operations.sendTurnPrompt(`Message ${turn}`, {
-            localId: `input-${turn}`, turnId: `turn-${turn}`, userMessageSeq: turn * 2 - 1,
-        }),
-        async completeTurn(turn: number) {
+        materialize,
+        visibleHistory: () => rows
+            .filter(row => !findSessionRollbackRange(row.seq, ranges)).map(row => row.text),
+        openTurn(turn: number) {
+            return operations.sendTurnPrompt(`Message ${turn}`, {
+                localId: `input-${turn}`, turnId: `turn-${turn}`, userMessageSeq: materialize(turn),
+            });
+        },
+        completeTurn(turn: number, commitAnswer: (commit: () => void) => void = commit => commit()) {
+            const seq = rows.length + 1;
+            rows.push({ seq, text: `Answer ${turn}` });
+            commitAnswer(() => { turnEnds.set(`turn-${turn}`, seq); });
             emit({ kind: 'turn-complete', turnId: `turn-${turn}` });
-            await operations.waitForTurnCompletion();
+            return operations.waitForTurnCompletion();
+        },
+        finishWithoutAnswer(turn: number, terminal: 'cancelled' | 'failed' | 'completed') {
+            const turnId = `turn-${turn}`;
+            if (terminal === 'cancelled') emit({ kind: 'turn-cancelled', turnId, cause: 'unknown' });
+            else if (terminal === 'completed') emit({ kind: 'turn-complete', turnId });
+            else emit({ kind: 'turn-failed', turnId, diagnostic: { code: 'fixture_failure', severity: 'error' } });
         },
         rewind: (turn: number) => operations.rollbackConversation!({
-            v: 1, target: { type: 'before_user_message', userMessageSeq: turn * 2 - 1 },
+            v: 1, target: { type: 'before_user_message', userMessageSeq: promptSeqs.get(turn)! },
         }),
         async close() {
             unsubscribe();
@@ -131,6 +164,91 @@ function holdPublication() {
 }
 
 describe('native conversation rewind dispatch', () => {
+    it.each([
+        { lastFinished: 2, waiting: [3] },
+        { lastFinished: 3, waiting: [4, 5] },
+    ])('keeps waiting prompts after rewinding from turn $lastFinished to turn 2', async ({ lastFinished, waiting }) => {
+        const publication = holdPublication();
+        const session = createSession(publication);
+        try {
+            for (let turn = 1; turn <= lastFinished; turn++) {
+                await session.openTurn(turn);
+                await session.completeTurn(turn);
+            }
+            for (const turn of waiting) session.materialize(turn);
+            const rewind = session.rewind(2);
+            await publication.entered;
+            const firstWaiting = session.openTurn(waiting[0]);
+            publication.release();
+            await expect(rewind).resolves.toMatchObject({ ok: true });
+            await firstWaiting;
+            await session.completeTurn(waiting[0]);
+            for (const turn of waiting.slice(1)) {
+                await session.openTurn(turn);
+                await session.completeTurn(turn);
+            }
+            expect(session.visibleHistory()).toEqual([
+                'Message 1', 'Answer 1',
+                ...waiting.map(turn => `Message ${turn}`),
+                ...waiting.map(turn => `Answer ${turn}`),
+            ]);
+        } finally {
+            publication.release();
+            await session.close();
+        }
+    });
+
+    it.each(['cancelled', 'failed', 'completed'] as const)('hides the %s turn with no answer without hiding waiting input', async terminal => {
+        const session = createSession();
+        try {
+            await session.openTurn(1);
+            await session.completeTurn(1);
+            await session.openTurn(2);
+            session.finishWithoutAnswer(2, terminal);
+            session.materialize(3);
+            const result = await session.rewind(2);
+            expect(result).toMatchObject({ ok: true });
+            expect(result).not.toHaveProperty('rangePublicationFailure');
+            expect(session.visibleHistory()).toEqual(['Message 1', 'Answer 1', 'Message 3']);
+        } finally {
+            await session.close();
+        }
+    });
+
+    it('includes an answer when Rewind is admitted before its terminal publication settles', async () => {
+        const terminal = Promise.withResolvers<void>();
+        const anchorReadReady = Promise.withResolvers<void>();
+        const home = Promise.withResolvers<void>();
+        const session = createSession({ onTurnTerminal: (event) => {
+            if (event.turnId === 'turn-2') return terminal.promise;
+        } });
+        session.operations.setOnRollbackBoundary?.(null, () => {
+            anchorReadReady.resolve();
+            return home.promise;
+        });
+        try {
+            await session.openTurn(1);
+            await session.completeTurn(1);
+            await session.openTurn(2);
+            let commitAnswer = () => {};
+            const completion = session.completeTurn(2, commit => { commitAnswer = commit; });
+            session.materialize(3);
+            const rewind = session.rewind(2);
+            await setImmediate();
+            terminal.resolve();
+            await anchorReadReady.promise;
+            commitAnswer();
+            home.resolve();
+            await completion;
+            await expect(rewind).resolves.not.toHaveProperty('rangePublicationFailure');
+            expect(session.visibleHistory()).toEqual(['Message 1', 'Answer 1', 'Message 3']);
+        } finally {
+            terminal.resolve();
+            home.resolve();
+            await session.close();
+        }
+    });
+
     it('marks only the selected turn when the next prompt arrives during publication', async () => {
         const publication = holdPublication();
         const session = createSession(publication);
@@ -165,6 +283,9 @@ describe('native conversation rewind dispatch', () => {
                 errorMessage: 'Native Agent conversation rollback requires a live idle session.',
             });
             await session.completeTurn(3);
+            expect(session.visibleHistory()).toEqual([
+                'Message 1', 'Answer 1', 'Message 2', 'Answer 2', 'Message 3', 'Answer 3',
+            ]);
         } finally {
             await session.close();
         }

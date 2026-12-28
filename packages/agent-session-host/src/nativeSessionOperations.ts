@@ -1,3 +1,4 @@
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -145,7 +146,8 @@ export type NativeAgentSessionInteractionLifecycle = Readonly<{
     ): () => void;
     subscribePendingProviderInputRetirement?(listener: (localId: string) => void): () => void;
     getCommittedUserMessageSeq?(localId: string): number | null;
-    getLastObservedMessageSeq?(): number;
+    /** Reads the committed transcript end of the affected turns. */
+    readRollbackTurnEndSeq?(turnIds: readonly string[], signal: AbortSignal): Promise<number | null>;
     publishControlsMetadata?(projection: SessionControlMetadataProjection): Promise<void>;
     publishAvailableCommands?(commands: SlashCommandDetail[]): void;
     /** Records the ranges a rollback removed, through the daemon when this runner can't write owner metadata. */
@@ -661,6 +663,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (completion && (completion.dispatchedInput?.admitted || completion.cancelRequested)) settleUnstartedTurn();
     };
     let onRollbackBoundary = interactionLifecycle?.onRollbackBoundary;
+    let settleTurnTranscript: (() => Promise<void>) | undefined;
     let publishCanonicalEvent: ((event: AgentSessionRuntimeEvent) => void) | null = (event) => {
         const publicEvent = projectPublicNativeAgentRuntimeEvent(event, host.projectPublicAuthClassification);
         observeTurnCompletion(event);
@@ -1495,7 +1498,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             };
                         }
                         const targetTurn = rollbackTurns[targetIndex];
-                        const affectedTurns = rollbackTurns.slice(targetIndex).map((turn) => Object.freeze({
+                        const affectedRollbackTurns = rollbackTurns.slice(targetIndex);
+                        const affectedTurns = affectedRollbackTurns.map((turn) => Object.freeze({
                             turnId: turn.turnId,
                             ...(turn.providerCheckpoint !== undefined
                                 ? { providerCheckpoint: turn.providerCheckpoint }
@@ -1515,24 +1519,6 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             affectedTurns[0]!,
                             ...affectedTurns.slice(1),
                         ];
-                        const rollbackRange = (() => {
-                            const startSeqInclusive = targetTurn.userMessageSeq;
-                            const endSeqInclusive = interactionLifecycle?.getLastObservedMessageSeq?.();
-                            if (
-                                startSeqInclusive === null
-                                || !Number.isSafeInteger(startSeqInclusive)
-                                || startSeqInclusive < 0
-                                || typeof endSeqInclusive !== 'number'
-                                || !Number.isSafeInteger(endSeqInclusive)
-                                || endSeqInclusive < startSeqInclusive
-                            ) {
-                                return null;
-                            }
-                            return Object.freeze({
-                                startSeqInclusive,
-                                endSeqInclusive,
-                            });
-                        })();
                         const nativeRequest = Object.freeze({
                             operationId: randomUUID(),
                             target: Object.freeze({ kind: 'beforeTurn' as const, turnId: targetTurn.turnId }),
@@ -1592,6 +1578,37 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         };
                         const restoredConversation = effects?.restoredScopes.includes('conversation') ?? request.mode !== 'workspace_only';
                         if (!restoredConversation) return receipt;
+                        const startSeqInclusive = targetTurn.userMessageSeq;
+                        // Pending input may already have a row before this rollback acquires dispatch.
+                        // Only the affected turns can establish where the hidden range ends.
+                        let endSeqInclusive: number | null | undefined;
+                        if (startSeqInclusive !== null && interactionLifecycle?.publishRollbackRanges
+                            && interactionLifecycle.readRollbackTurnEndSeq) {
+                            try {
+                                // Native terminal observation releases admission before Home has necessarily
+                                // received that turn's transcript. Join its existing publication before reading.
+                                if (pendingEventPublication) await raceWithAbort(pendingEventPublication, context.signal);
+                                if (settleTurnTranscript) await raceWithAbort(settleTurnTranscript(), context.signal);
+                                const projectedEnd = await interactionLifecycle.readRollbackTurnEndSeq(
+                                    affectedTurns.map(turn => turn.turnId), context.signal,
+                                );
+                                // A stopped, failed or unanswered turn can have only its admitted user row.
+                                endSeqInclusive = affectedRollbackTurns.reduce(
+                                    (end, turn) => Math.max(end, turn.userMessageSeq ?? end),
+                                    projectedEnd ?? startSeqInclusive,
+                                );
+                            } catch (error) {
+                                host.logger.debug('[NativeAgentSession] failed to read conversation rollback transcript end', error);
+                            }
+                        }
+                        const rollbackRange = startSeqInclusive !== null
+                            && Number.isSafeInteger(startSeqInclusive)
+                            && startSeqInclusive >= 0
+                            && typeof endSeqInclusive === 'number'
+                            && Number.isSafeInteger(endSeqInclusive)
+                            && endSeqInclusive >= startSeqInclusive
+                            ? { startSeqInclusive, endSeqInclusive }
+                            : null;
                         // The range and the turn marks share one time, so a reopen can rebuild a range
                         // that was not recorded from the marks the turn store kept.
                         const observedAtMs = Date.now();
@@ -2139,8 +2156,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (disposeStarted) return;
             ensureTurnCompletion();
         },
-        setOnRollbackBoundary(handler) {
+        setOnRollbackBoundary(handler, settle) {
             onRollbackBoundary = handler ?? undefined;
+            settleTurnTranscript = settle;
         },
         readActiveTurnPermissionWitness() {
             const witness = readActiveTurnAdmissionWitness();
@@ -2806,6 +2824,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     pendingEventPublication = null;
                     deliveryOutcomeHandler = null;
                     onRollbackBoundary = undefined;
+                    settleTurnTranscript = undefined;
                     subscription?.dispose();
                     subscription = null;
                     listeners.clear();

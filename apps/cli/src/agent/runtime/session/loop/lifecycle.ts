@@ -1225,7 +1225,15 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   const subscribeRuntimeEventsRequired = (): void => {
     let unsubscribe: unknown;
     try {
-      hookRuntimeForCallbacks.setOnRollbackBoundary?.((input) => sessionTurnLifecycle.observeRollbackBoundary(input));
+      hookRuntimeForCallbacks.setOnRollbackBoundary?.(
+        (input) => sessionTurnLifecycle.observeRollbackBoundary(input),
+        async () => {
+          await sessionTurnLifecycle.drainHomeLifecycle();
+          await drainRuntimeTranscriptProjections();
+          // Cancellation exposes terminal status before its separately appended anchors.
+          await params.session.flushDurableMutationDelivery();
+        },
+      );
       unsubscribe = runtimeForPromptLoop.subscribeRuntimeEvents(observeRuntimeLifecycleMessage);
     } catch {
       throw new RuntimeEventSubscriptionRequiredError('subscription_failed');

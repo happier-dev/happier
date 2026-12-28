@@ -216,7 +216,10 @@ export type RuntimeTurnOperations = Readonly<{
   /** Present only when the opened runtime supplies a real pre-effect tool boundary. */
   setBeforeToolExecution?: (handler: ((toolName: string) => Promise<void>) | null) => void;
   /** Host-joined checkpoint evidence; persistence belongs to the turn lifecycle. */
-  setOnRollbackBoundary?: (handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null) => void;
+  setOnRollbackBoundary?: (
+    handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null,
+    settleTurnTranscript?: () => Promise<void>,
+  ) => void;
   /** Full plan supplied by the host on this native open, not provider-input acceptance. */
   readSessionStartupInstructions?: () => AgentSessionStartupInstructionsV1 | null;
   /** Concrete open result; an explicit native refusal withdraws manifest support for this incarnation. */

@@ -210,6 +210,7 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
     let promptDeliveryOutcomeHandler: ((outcome: PluginRuntimePromptDeliveryOutcome) => void) | null = null;
     let promptTerminallyRejectedHandler: PluginRuntimePromptAcceptedHandler | null = null;
     let rollbackBoundaryHandler: ((input: RuntimeRollbackBoundaryObservation) => void) | null = null;
+    let settleRollbackTurnTranscript: (() => Promise<void>) | undefined;
     let beforeToolExecutionHandler: ((toolName: string) => Promise<void>) | null = null;
     let selfStartedTurnLimit: SelfStartedTurnLimit | null = null;
     let turnTypedInTerminal: TurnTypedInTerminal | undefined;
@@ -296,12 +297,19 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
         const bindingEpoch = runtimeBindingEpoch;
         currentOperations.setBeforeToolExecution?.(beforeToolExecutionHandler);
         currentOperations.setSelfStartedTurnLimit?.(selfStartedTurnLimit, turnTypedInTerminal, turnWithoutCause);
-        currentOperations.setOnRollbackBoundary?.(rollbackBoundaryHandler
-            ? (input) => {
+        const settleTurnTranscript = settleRollbackTurnTranscript;
+        currentOperations.setOnRollbackBoundary?.(
+            rollbackBoundaryHandler
+                ? (input) => {
+                    if (runtimeClosed || bindingEpoch !== runtimeBindingEpoch) return;
+                    rollbackBoundaryHandler?.(input);
+                }
+                : null,
+            settleTurnTranscript ? async () => {
                 if (runtimeClosed || bindingEpoch !== runtimeBindingEpoch) return;
-                rollbackBoundaryHandler?.(input);
-            }
-            : null);
+                await settleTurnTranscript();
+            } : undefined,
+        );
         currentOperations.setOnPromptDeliveryOutcome(promptDeliveryOutcomeHandler
             ? (outcome) => {
                 // Retirement itself publishes exact unresolved custody. Keep
@@ -495,8 +503,12 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
             turnWithoutCause = withoutCause;
             bindProviderInputHandlersToCurrentRuntime();
         },
-        setOnRollbackBoundary(handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null) {
+        setOnRollbackBoundary(
+            handler: ((input: RuntimeRollbackBoundaryObservation) => void) | null,
+            settleTurnTranscript?: () => Promise<void>,
+        ) {
             rollbackBoundaryHandler = handler;
+            settleRollbackTurnTranscript = settleTurnTranscript;
             bindProviderInputHandlersToCurrentRuntime();
         },
         ...(currentOperations.setBeforeToolExecution ? {

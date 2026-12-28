@@ -955,10 +955,11 @@ export class ApiSessionClient extends EventEmitter {
         };
     }
 
-    async readSessionTurnsProjection(): Promise<SessionTurnsProjectionV1 | null> {
+    async readSessionTurnsProjection(signal?: AbortSignal): Promise<SessionTurnsProjectionV1 | null> {
         return await this.runSessionRequest(async () => fetchSessionTurnsProjection({
             token: this.token,
             sessionId: this.sessionId,
+            signal,
         }));
     }
 

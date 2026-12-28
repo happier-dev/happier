@@ -5850,6 +5850,8 @@ describe('native Agent session host adapter', () => {
         ['resume', 'missingCheckpoint', false],
         ['resume', 'publicationFailure', false],
         ['live', 'missingRange', false],
+        ['live', 'stoppedWithoutAnswer', false],
+        ['live', 'stoppedRecovery', false],
         ['live', 'enqueueFailure', false],
         ['live', 'noOwnerMetadataAuthority', true],
         // Blocker 23: an encrypted Session's runner holds only the Session key, so its daemon records the ranges,
@@ -5857,6 +5859,8 @@ describe('native Agent session host adapter', () => {
         ['live', 'revert', true],
         ['resume', 'publicationFailure', true],
     ] as const)('rolls back completed and interrupted Codex turns through native evidence (%s, %s, Session key only: %s)', async (attachment, outcome, sessionKeyOnly) => {
+        const unanswered = outcome === 'stoppedWithoutAnswer' || outcome === 'stoppedRecovery';
+        const expectedEnd = unanswered ? 21 : 25;
         // Load the actual cross-package UI consumer without pulling its UI-owned @ alias
         // source graph into the CLI compiler program. Vitest resolves its real imports.
         const rollbackUiModulePath = '../../../../../../../apps/ui/sources/sync/domains/sessionRollback/rollbackUiSupport.ts';
@@ -5883,13 +5887,13 @@ describe('native Agent session host adapter', () => {
             const mutations: SessionTurnMutationV1[] = [];
             const events: AgentSessionRuntimeEvent[] = [];
             let persisted: ReturnType<typeof SessionTurnsProjectionV1Schema.parse> | null = null;
-            let failRangeWrite = outcome === 'publicationFailure';
+            let failRangeWrite = outcome === 'publicationFailure' || outcome === 'stoppedRecovery';
             let rangeWrites = 0;
             let turnProjectionReads = 0;
             const metadataPort = createNativeSessionClientTestPort(sessionId);
             const hostSession = createNativeSessionClientTestPort(sessionId, {
                 readSessionTurnsProjection: async () => { turnProjectionReads++; return persisted; },
-                getLastObservedMessageSeq: () => outcome === 'missingRange' ? Number.NaN : 25,
+                getLastObservedMessageSeq: () => 26,
                 getMetadataSnapshot: metadataPort.getMetadataSnapshot,
                 updateMetadataAsCurrentPublisher: metadataPort.updateMetadataAsCurrentPublisher,
                 updateMetadata: (updater: Parameters<typeof metadataPort.updateMetadata>[0]) => (
@@ -5961,8 +5965,10 @@ describe('native Agent session host adapter', () => {
                 await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'host-turn-a' })));
                 await created.operations.waitForTurnCompletion();
                 await created.operations.sendTurnPrompt('Partially answer turn B', { localId: 'prompt-b', turnId: 'host-turn-b', userMessageSeq: 21 });
-                fixture.emitNotification('item/agentMessage/delta', { threadId: 'fresh-thread', turnId: 'provider-turn-2', itemId: 'reply-b', delta: 'Partial B' });
-                await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId: 'host-turn-b' })));
+                if (!unanswered) {
+                    fixture.emitNotification('item/agentMessage/delta', { threadId: 'fresh-thread', turnId: 'provider-turn-2', itemId: 'reply-b', delta: 'Partial B' });
+                    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', turnId: 'host-turn-b' })));
+                }
                 await created.operations.cancelTurn();
                 await created.operations.waitForTurnCompletion();
                 await vi.waitFor(() => expect(mutations.filter((mutation) => mutation.action === 'mark_rollback_eligible')).toHaveLength(2));
@@ -5996,8 +6002,8 @@ describe('native Agent session host adapter', () => {
                         const boundary = mutations.find((mutation) => mutation.action === 'mark_rollback_eligible' && mutation.turnId === turnId);
                         if (!boundary || boundary.action !== 'mark_rollback_eligible') throw new Error('Expected persisted native checkpoint');
                         return {
-                            turnId, status: index === 0 ? 'completed' : 'cancelled', startedAt: 1, updatedAt: 2,
-                            transcriptAnchors: outcome === 'missingCheckpoint' && index === 1
+                            turnId, status: index === 0 ? 'completed' : outcome === 'missingRange' ? 'in_progress' : 'cancelled', startedAt: 1, updatedAt: 2,
+                            transcriptAnchors: index === 1 && (unanswered || outcome === 'missingCheckpoint' || outcome === 'missingRange')
                                 ? { startUserMessageSeq: boundary.transcriptAnchors?.startUserMessageSeq }
                                 : { ...boundary.transcriptAnchors, endSeqInclusive: index === 0 ? 11 : 25 },
                             rollback: outcome === 'missingCheckpoint' && index === 1
@@ -6040,7 +6046,7 @@ describe('native Agent session host adapter', () => {
                     ? { method: 'thread/rollback', params: { threadId: 'fresh-thread', numTurns: 2 } }
                     : { method: 'thread/revert', params: { threadId: 'fresh-thread', beforeTurnId: outcome === 'missingRange' ? 'provider-turn-2' : 'provider-turn-1' } });
                 if (outcome === 'applied') expect(fixture.requests.some((request) => request.method === 'thread/turns/list')).toBe(true);
-                if (outcome === 'publicationFailure' || outcome === 'missingRange'
+                if (outcome === 'publicationFailure' || outcome === 'stoppedRecovery' || outcome === 'missingRange'
                     || outcome === 'enqueueFailure' || outcome === 'noOwnerMetadataAuthority') {
                     expect(result).toMatchObject({ rangePublicationFailure: { code: 'session_rollback_range_not_recorded' } });
                 } else {
@@ -6066,10 +6072,10 @@ describe('native Agent session host adapter', () => {
                     created = await openHost(true);
                     expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
                     expect(rangeWrites).toBe(0);
-                    expect(turnProjectionReads).toBe(1);
+                    expect(turnProjectionReads).toBe(2);
                     return;
                 }
-                if (outcome === 'publicationFailure') {
+                if (outcome === 'publicationFailure' || outcome === 'stoppedRecovery') {
                     expect(hostSession.getMetadataSnapshot()).not.toHaveProperty('sessionRollbackRangesV1');
                     const rolledBackAt = appliedMutations[0]!.observedAt;
                     const forkCreatedAt = rolledBackAt + 1;
@@ -6088,21 +6094,22 @@ describe('native Agent session host adapter', () => {
                     created = await openHost(true);
                     expect(hostSession.getMetadataSnapshot()).toMatchObject({
                         sessionRollbackRangesV1: {
-                            ranges: [{ startSeqInclusive: 10, endSeqInclusive: 25, rolledBackAt }],
+                            ranges: [{ startSeqInclusive: 10, endSeqInclusive: expectedEnd, rolledBackAt }],
                         },
                     });
                     expect(rangeWrites).toBe(2);
-                    expect(turnProjectionReads).toBe(2);
+                    expect(turnProjectionReads).toBe(outcome === 'stoppedRecovery' ? 2 : 3);
                     await created.operations.resetOrDisposeRuntime();
                     created = await openHost(true);
                     expect(rangeWrites).toBe(2);
-                    expect(turnProjectionReads).toBe(3);
+                    expect(turnProjectionReads).toBe(outcome === 'stoppedRecovery' ? 3 : 4);
                     expect(fixture.requests.filter((request) => request.method === 'thread/revert' || request.method === 'thread/rollback')).toHaveLength(1);
                 }
                 const rollbackRanges = readSessionRollbackRangesV1(hostSession.getMetadataSnapshot());
-                expect(rollbackRanges).toEqual([{ startSeqInclusive: 10, endSeqInclusive: 25,
+                expect(rollbackRanges).toEqual([{ startSeqInclusive: 10, endSeqInclusive: expectedEnd,
                     target: { type: 'before_user_message', userMessageSeq: 10 }, rolledBackAt: expect.any(Number) }]);
-                for (const seq of [10, 11, 21, 22]) expect(isMessageRolledBack({ message: { seq } as Message, rollbackRanges })).toBe(true);
+                for (const seq of [10, 11, 21, ...(unanswered ? [] : [22])]) expect(isMessageRolledBack({ message: { seq } as Message, rollbackRanges })).toBe(true);
+                expect(isMessageRolledBack({ message: { seq: expectedEnd + 1 } as Message, rollbackRanges })).toBe(false);
             } finally {
                 await created.operations.resetOrDisposeRuntime();
             }
@@ -6361,13 +6368,11 @@ describe('native Agent session host adapter', () => {
             }),
         })]);
         let capturedRollbackRequest: Parameters<AgentSessionConversationRollbackControl['rollback']>[0] | null = null;
-        let lastObservedMessageSeq = 11;
         const rollback = vi.fn<AgentSessionConversationRollbackControl['rollback']>(async (request) => {
             if (request.mode === 'workspace_only') {
                 return { status: 'applied', effects: { restoredScopes: ['workspace'] } };
             }
             capturedRollbackRequest = request;
-            lastObservedMessageSeq = 99;
             return {
                 status: 'outcomeUnknown' as const,
                 diagnostic: { code: 'rollback_reply_lost', severity: 'error' as const },
@@ -6487,7 +6492,7 @@ describe('native Agent session host adapter', () => {
                     status: 'completed',
                     startedAt: 1,
                     updatedAt: 2,
-                    transcriptAnchors: { startUserMessageSeq: 7 },
+                    transcriptAnchors: { startUserMessageSeq: 7, endSeqInclusive: 11 },
                     rollback: {
                         state: 'eligible',
                         providerCheckpoint: { promptIndex: 42 },
@@ -6495,7 +6500,7 @@ describe('native Agent session host adapter', () => {
                     },
                 }],
             }),
-            getLastObservedMessageSeq: () => lastObservedMessageSeq,
+            getLastObservedMessageSeq: () => 99,
             enqueueSessionTurnMutation: (mutation: SessionTurnMutationV1) => {
                 mutations.push(mutation);
             },
