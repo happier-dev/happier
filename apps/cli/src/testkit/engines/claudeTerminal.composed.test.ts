@@ -12,6 +12,7 @@ import { readSessionWorkStateV1FromMetadata, SessionStoredMessageContentSchema }
 import { normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
+import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createAgentNativeHomeReadService } from '@/agent/runtime/nativeHomeFileService';
 import { createNativeAgentAccountUsageService } from '@/agent/runtime/registry/engineRegistry/nativeAgentAccountUsage';
@@ -41,7 +42,7 @@ import { readRuntimeIssueMessageMeta } from '../../../../ui/sources/components/s
 import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTranscript } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/transcript';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
-import { createRunParentSession, openSession, startRun, type EngineConversation } from './host';
+import { createRunParentSession, openSession, startRun, withRuntimeObserver, type EngineConversation } from './host';
 import { describeEngine } from './engineContract';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
@@ -58,6 +59,8 @@ vi.mock('@shopify/react-native-skia', async () => (
 vi.mock('react-native-typography', async () => (
   await import('../../../../ui/sources/dev/testkit/mocks/reactNativeTypography')
 ).createReactNativeTypographyMock());
+
+const { prepareTranscriptMessageBody } = await import('../../../../ui/sources/components/sessions/transcript/messageDisplayText');
 
 type TerminalVendor = SimulatedVendor & {
   prompts: (VendorPrompt & { terminalMode: string; promptId: string })[];
@@ -543,6 +546,39 @@ it.each([
     } finally {
       await session.dispose();
     }
+  }));
+
+it.each([
+  { error: 'unknown', text: 'API Error: 400 messages: at least one message is required', hookFirst: true },
+  { error: 'max_output_tokens', text: "API Error: Claude's response exceeded the 128000 output token maximum.", hookFirst: false },
+  { error: 'rate_limit', text: "API Error: Request rejected (429) · This request would exceed your account's rate limit. Please try again later.", hookFirst: false },
+])('shows the native terminal refusal once for $error', ({ error, text, hookFirst }) =>
+  withTerminal(async engine => {
+    const failures: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>[] = [];
+    const session = await openSession(withRuntimeObserver(engine, event => {
+      if (event.kind === 'turn-failed') failures.push(event);
+    }), 'First request.');
+    const sendRow = () => engine.vendor.replay!([{ type: 'assistant', error, isApiErrorMessage: true,
+      message: { role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }], stop_reason: 'stop_sequence' },
+    }]);
+    const sendHook = () => engine.vendor.stopFailure(error, text);
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await (hookFirst ? sendHook() : sendRow());
+      await vi.waitFor(() => expect(failures).toHaveLength(1));
+      await (hookFirst ? sendRow() : sendHook());
+      expect(failures).toHaveLength(1);
+      expect(failures[0]?.diagnostic).toMatchObject({
+        message: text, details: { failureCause: { providerErrorMessage: text } },
+      });
+      await vi.waitFor(() => {
+        const { rows, agentState } = session.readAppTranscriptSources();
+        const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+        const bodies = messages.flatMap(message => message.kind === 'agent-text'
+          ? [prepareTranscriptMessageBody(message).text] : []);
+        expect(bodies).toEqual([expect.stringContaining(text)]);
+      });
+    } finally { await session.dispose(); }
   }));
 
 it.each([
