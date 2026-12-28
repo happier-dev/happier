@@ -455,7 +455,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineVercel.region.sin1": "Singapour",
   "machineVercel.region.syd1": "Sydney, Australie",
   "machineVercel.region.yul1": "Montréal, Canada",
-  "machineVercel.retentionDescription": "Utilisez 0 pour désactiver l’expiration. Les instantanés conservés sont facturés après l’arrêt de l’environnement.",
+  "machineVercel.retentionDescription": "Utilisez 0 pour désactiver l’expiration ou indiquez une durée d’au moins 24 heures. Les instantanés conservés sont facturés après l’arrêt de l’environnement.",
   "machineVercel.signIn": "Se connecter avec Vercel",
   "machineVercel.signInTeamIdDescription": "Laissez vide pour choisir parmi vos équipes après la connexion.",
   "machineVercel.snapshotExpiration": "Conservation des instantanés",

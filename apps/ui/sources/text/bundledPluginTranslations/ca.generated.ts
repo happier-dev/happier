@@ -455,7 +455,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineVercel.region.sin1": "Singapur",
   "machineVercel.region.syd1": "Sydney, Austràlia",
   "machineVercel.region.yul1": "Montreal, Canadà",
-  "machineVercel.retentionDescription": "Fes servir 0 perquè no caduquin. Les instantànies conservades es facturen després d’aturar l’entorn.",
+  "machineVercel.retentionDescription": "Fes servir 0 perquè no caduquin o indica un termini d’almenys 24 hores. Les instantànies conservades es facturen després d’aturar l’entorn.",
   "machineVercel.signIn": "Inicia la sessió amb Vercel",
   "machineVercel.signInTeamIdDescription": "Deixa-ho buit per triar entre els teus equips després d'iniciar la sessió.",
   "machineVercel.snapshotExpiration": "Conservació de les instantànies",

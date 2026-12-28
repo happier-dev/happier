@@ -455,7 +455,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineVercel.region.sin1": "Singapura",
   "machineVercel.region.syd1": "Sydney, Austrália",
   "machineVercel.region.yul1": "Montreal, Canadá",
-  "machineVercel.retentionDescription": "Use 0 para não expirar. Os snapshots retidos são cobrados após a parada do ambiente.",
+  "machineVercel.retentionDescription": "Use 0 para manter os snapshots sem expiração ou defina um prazo de pelo menos 24 horas. Os snapshots retidos são cobrados após a parada do ambiente.",
   "machineVercel.signIn": "Entrar com a Vercel",
   "machineVercel.signInTeamIdDescription": "Deixe em branco para escolher entre suas equipes depois de entrar.",
   "machineVercel.snapshotExpiration": "Retenção de snapshots",

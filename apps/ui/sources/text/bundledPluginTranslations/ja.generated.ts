@@ -455,7 +455,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "machineVercel.region.sin1": "シンガポール",
   "machineVercel.region.syd1": "オーストラリア、シドニー",
   "machineVercel.region.yul1": "カナダ、モントリオール",
-  "machineVercel.retentionDescription": "0にすると有効期限がなくなります。停止後も保持されたスナップショットには料金が発生します。",
+  "machineVercel.retentionDescription": "有効期限を設けない場合は 0 を、有効期限を設ける場合は 24 時間以上を指定してください。停止後も保持されたスナップショットには料金が発生します。",
   "machineVercel.signIn": "Vercel でサインイン",
   "machineVercel.signInTeamIdDescription": "空欄のままにすると、サインイン後にチームから選択できます。",
   "machineVercel.snapshotExpiration": "スナップショットの保持期間",
