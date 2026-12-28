@@ -175,6 +175,10 @@ describe('PromptCollectionIndex', () => {
                 owner: { kind: 'team', teamId: 'release-team' }, ownerDisplayName: 'Release', access: 'view' },
             { ...base, id: 'personal-doc', title: 'Personal notes', header: { kind: 'prompt_doc.v2', title: 'Personal notes' },
                 access: 'owner' },
+            ...Array.from({ length: 10 }, (_, index) => ({
+                ...base, id: `journal-${index}`, title: `Journal ${index}`,
+                header: { kind: 'prompt_doc.v2', title: `Journal ${index}` }, access: 'owner' as const,
+            })),
         ]);
         pathnameState.value = '/settings/prompts/docs';
         const rail = await renderInCollectionLayout(<PromptCollectionRail kind="doc" />, 'split');
@@ -186,6 +190,26 @@ describe('PromptCollectionIndex', () => {
             await screen.pressByTestIdAsync(key + '.ownerFilter:team:release-team');
             expect(screen.findByTestId(key + '.row.release-doc')).not.toBeNull();
             expect(screen.findByTestId(key + '.row.personal-doc')).toBeNull();
+            const search = (value: string) => act(async () => {
+                const input = screen.find(node => node.props?.testID === key + '.search'
+                    && typeof node.props.onChangeText === 'function');
+                input.props.onChangeText(value);
+            });
+            await search('Personal');
+            expect.soft(screen.findByTestId(key + '.ownerFilter')).not.toBeNull();
+            expect.soft(screen.findByTestId(key + '.row.personal-doc')).toBeNull();
+            expect.soft(screen.getTextContent()).toContain(t('common.noMatches'));
+            await search('');
+            expect.soft(screen.findByTestId(key + '.row.release-doc')).not.toBeNull();
+            expect.soft(screen.findByTestId(key + '.row.personal-doc')).toBeNull();
+            await screen.unmount();
+        }
+        await act(async () => storage.getState().deleteArtifact('release-doc'));
+        const personalRail = await renderInCollectionLayout(<PromptCollectionRail kind="doc" />, 'split');
+        const personalPage = await renderInCollectionLayout(<PromptCollectionIndex kind="doc" />, 'stacked');
+        for (const screen of [personalRail, personalPage]) {
+            expect(screen.findByTestId(key + '.ownerFilter')).toBeNull();
+            expect(screen.findByTestId(key + '.row.personal-doc')).not.toBeNull();
             await screen.unmount();
         }
     });

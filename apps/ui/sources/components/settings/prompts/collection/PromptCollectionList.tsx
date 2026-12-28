@@ -121,20 +121,24 @@ export function usePromptCollection(kind: PromptCollectionKind, query: string): 
     const { value: folders } = usePromptLibraryCatalogValue('folders', isTemplate ? null : scope);
     const invocations = usePromptLibraryCatalogValue('invocations', isTemplate ? scope : null);
     const untitled = kind === 'doc' ? t('promptLibrary.untitledPrompt') : t('promptLibrary.untitledSkill');
+    const allDocuments = React.useMemo(() => kind === 'doc'
+        ? buildPromptLibraryCollection({ kind, artifacts, folders, query: '', untitledTitle: untitled })
+        : undefined, [artifacts, folders, kind, untitled]);
     const collection = React.useMemo(() => (isTemplate
         ? buildPromptTemplateCollection({ invocations: invocations.value, query })
-        : buildPromptLibraryCollection({ kind, artifacts, folders, query, untitledTitle: untitled })),
-    [artifacts, folders, invocations.value, isTemplate, kind, query, untitled]);
+        : (query === '' ? allDocuments : undefined)
+            ?? buildPromptLibraryCollection({ kind, artifacts, folders, query, untitledTitle: untitled })),
+    [allDocuments, artifacts, folders, invocations.value, isTemplate, kind, query, untitled]);
     const ownerGroups = React.useMemo(() => {
-        if (kind !== 'doc') return EMPTY_OWNERS;
+        if (!allDocuments) return EMPTY_OWNERS;
         const byId = new Map(artifacts.map(artifact => [artifact.id, artifact]));
-        return groupArtifactsByOwner(collection.groups.flatMap(group => group.rows.map(row => ({ row, folder: group }))),
+        return groupArtifactsByOwner(allDocuments.groups.flatMap(group => group.rows.map(row => ({ row, folder: group }))),
             ({ row }) => {
                 const artifact = byId.get(row.id);
                 return { teamId: artifact?.owner?.kind === 'team' ? artifact.owner.teamId : null,
                     teamName: artifact?.ownerDisplayName, yours: readArtifactAccessCapabilities(artifact).isOwner };
             });
-    }, [artifacts, collection.groups, kind]);
+    }, [allDocuments, artifacts]);
     const retry = React.useCallback(async () => {
         if (scope) await invalidatePromptLibraryCatalogProjection(scope);
     }, [scope]);
@@ -146,15 +150,16 @@ export function usePromptCollection(kind: PromptCollectionKind, query: string): 
 
 type VisiblePromptGroup = PromptCollectionGroup & Readonly<{ ownerTitle?: string; title: string | null }>;
 
-function usePromptCollectionOwnerView(collection: ReturnType<typeof usePromptCollection>, testID: string) {
+function usePromptCollectionOwnerView(collection: ReturnType<typeof usePromptCollection>, query: string, testID: string) {
     const { ownerGroups } = collection;
     const { owner, picker } = useArtifactOwnerFilter(ownerGroups, testID);
     const groups = React.useMemo<readonly VisiblePromptGroup[]>(() => {
         if (ownerGroups.length === 0) return collection.groups.map(group => ({
             ...group, title: collection.groups.length > 1 ? group.title ?? t('promptLibrary.surface.noFolder') : null,
         }));
+        const matches = query === '' ? null : new Set(collection.groups.flatMap(group => group.rows.map(row => row.id)));
         return ownerGroups.filter(group => owner === undefined || group.key === owner).flatMap(group => {
-            const folders = groupRowsByFolder(group.items);
+            const folders = groupRowsByFolder(matches ? group.items.filter(({ row }) => matches.has(row.id)) : group.items);
             const showOwner = ownerGroups.length > 1 || group.key !== 'yours';
             return folders.map((folder, index) => ({
                 id: group.key + ':' + (folder.id ?? 'unfiled'), rows: folder.rows,
@@ -162,7 +167,7 @@ function usePromptCollectionOwnerView(collection: ReturnType<typeof usePromptCol
                 ...(index === 0 && showOwner ? { ownerTitle: group.title } : {}),
             }));
         });
-    }, [collection.groups, owner, ownerGroups]);
+    }, [collection.groups, owner, ownerGroups, query]);
     return { groups, picker };
 }
 
@@ -228,7 +233,7 @@ export const PromptCollectionRail = React.memo(function PromptCollectionRail(pro
     const addButton = usePromptCollectionAddButton(props.kind);
     const route = resolvePromptCollectionRoute(props.kind, pathname);
     const selectedId = route?.kind === 'item' ? route.id : null;
-    const { groups, picker } = usePromptCollectionOwnerView(collection, `${copy.testID}.ownerFilter`);
+    const { groups, picker } = usePromptCollectionOwnerView(collection, query, `${copy.testID}.ownerFilter`);
     React.useEffect(() => {
         if (selectedId) recordPromptCollectionVisit(props.kind, selectedId);
     }, [props.kind, selectedId]);
@@ -355,7 +360,7 @@ const PromptCollectionPage = React.memo(function PromptCollectionPage(props: Rea
     const copy = collectionCopy(props.kind);
     const [query, setQuery] = React.useState('');
     const collection = usePromptCollection(props.kind, query);
-    const { groups, picker } = usePromptCollectionOwnerView(collection, `${copy.testID}.ownerFilter`);
+    const { groups, picker } = usePromptCollectionOwnerView(collection, query, `${copy.testID}.ownerFilter`);
     return (
         <ItemList keyboardShouldPersistTaps="handled">
             <SettingsPageHeader
