@@ -16541,6 +16541,7 @@ const enWorkspaceSync = {
   },
   terminate: {
     title: 'Remove workspace sync?',
+    stoppedWithUncheckedMachine: 'Sync stopped here, but cleanup on the other machine could not be confirmed.',
     body: 'Sync will stop and the link between these folders will be removed. Files in both workspaces stay in place.',
   },
   resolve: {

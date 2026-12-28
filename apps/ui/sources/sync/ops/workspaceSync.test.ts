@@ -603,11 +603,13 @@ describe('workspace sync UI operations', () => {
         machineRpcWithServerScope
             .mockResolvedValueOnce({ ok: true })
             .mockResolvedValueOnce({ ok: true })
-            .mockResolvedValueOnce({ ok: true });
+            .mockResolvedValueOnce({ ok: true, uncheckedMachineIds: ['machine-peer'] });
 
         await expect(disableWorkspaceSyncRelationship(scope)).resolves.toBeUndefined();
         await expect(enableWorkspaceSyncRelationship(scope)).resolves.toBeUndefined();
-        await expect(terminatePersistedWorkspaceSyncRelationship(scope)).resolves.toBeUndefined();
+        await expect(terminatePersistedWorkspaceSyncRelationship(scope)).resolves.toEqual({
+            ok: true, uncheckedMachineIds: ['machine-peer'],
+        });
         expect(machineRpcWithServerScope.mock.calls.map(([input]) => input.method)).toEqual([
             RPC_METHODS.DAEMON_WORKSPACE_SYNC_PAUSE,
             RPC_METHODS.DAEMON_WORKSPACE_SYNC_RESUME,

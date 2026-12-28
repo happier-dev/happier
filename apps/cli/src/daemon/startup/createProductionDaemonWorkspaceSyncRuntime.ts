@@ -2257,12 +2257,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     return retained.cleanupSkipped ? { cleanupSkipped: true as const } : undefined;
   };
   const relationshipDependencyReader = (credentials: StoredCredentials, installedContext?: RpcHandlerContext): NonNullable<WorkspaceSyncRelationshipOwnerOptions['readRelationshipDependencies']> =>
-    async (relationship, snapshot, removal) => {
+    async (relationship, snapshot, retirement) => {
+      const removal = retirement?.removeTargetCopy;
       const serverId = semanticServerId;
-      // Byte removal asks every component Machine and needs every answer. Keeping
-      // files asks this link's own Machines (Sync owner ruling 2026-11-24 14:32Z):
-      // one that cannot be reached is reported, one that refuses refuses. Another
-      // component Machine can be another person's, which this requester cannot read.
+      // Deleting files needs every component Machine. Plain Stop can end the
+      // requester's link even when the other Machine declines observation.
       const machineIds = resolveWorkspaceSyncRelationshipDependencyMachines({ ...snapshot, serverId,
         relationshipId: relationship.relationshipId, scope: removal ? 'component' : 'relationship' });
       const uncheckedMachineIds = new Set<string>();
@@ -2286,12 +2285,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             return z.array(ProjectWorkerDependencyV1Schema).parse(result);
           } catch (error) {
             const code = readRpcErrorCode(error) ?? (error instanceof Error && 'code' in error ? error.code : undefined);
-            // Unchecked: Home's own availability verdict for that Machine (its reachability owner
-            // decides; a grant refusal such as custodian_only stays a refusal), or no answer at all. A computer whose
-            // owner no longer shares it with this person doesn't keep them from ending their own link either.
             if (!removal && (isMachineRequestReachabilityFailureV1(error) || code === 'peer_unavailable' || code === MACHINE_OWNER_SHARE_REQUIRED
               || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE || code === RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE
-              || code === MACHINE_RPC_TIMEOUT_ERROR_CODE)) {
+              || code === MACHINE_RPC_TIMEOUT_ERROR_CODE
+              || !retirement && (code === RPC_ERROR_CODES.FORBIDDEN || code === 'forbidden'))) {
               uncheckedMachineIds.add(machineId);
               return [];
             }

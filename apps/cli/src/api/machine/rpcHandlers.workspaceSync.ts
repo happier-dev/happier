@@ -381,8 +381,8 @@ export function registerMachineWorkspaceSyncRpcHandlers(params: Readonly<{
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE, async (raw, context) => {
     const request = WorkspaceSyncRelationshipIdV1Schema.parse(raw);
-    await (await requesterService(context)).relationshipOwner.stop(request.relationshipId, signal(context?.signal));
-    return { ok: true as const };
+    const observation = await (await requesterService(context)).relationshipOwner.stop(request.relationshipId, signal(context?.signal));
+    return { ok: true as const, ...observation };
   });
   rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST, async (raw, context) => {
     const request = WorkspaceSyncConflictPageRequestV1Schema.parse(raw);

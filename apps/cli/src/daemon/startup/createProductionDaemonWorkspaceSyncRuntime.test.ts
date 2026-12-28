@@ -1218,7 +1218,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     } else await expect(stat(fixture.targetPath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
-  it.each(['idle', 'unavailable', 'unavailable-no-socket', 'unavailable-with-sibling', 'running', 'another-persons-copy', 'target-refuses'] as const)('retires a fresh remote copy on both sides (%s)', async scenario => {
+  it.each(['idle', 'unavailable', 'unavailable-no-socket', 'unavailable-with-sibling', 'running', 'another-persons-copy', 'target-refuses', 'stop-with-refusing-peer'] as const)('settles a fresh remote copy on both sides (%s)', async scenario => {
     const rows: ProjectAccountRowV1[] = [];
     const http = createProjectAccountRowsHttpBoundary(rows);
     let offline: false | 'stopped' | 'no-socket' = false;
@@ -1295,7 +1295,17 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     }
     if (scenario === 'unavailable-with-sibling') await fixture.targetParent!.stop();
     offline = scenario === 'unavailable' || scenario === 'unavailable-with-sibling' ? 'stopped' : scenario === 'unavailable-no-socket' ? 'no-socket' : false;
-    refuseTarget = scenario === 'target-refuses';
+    refuseTarget = scenario === 'target-refuses' || scenario === 'stop-with-refusing-peer';
+    if (scenario === 'stop-with-refusing-peer') {
+      const stop = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TERMINATE);
+      if (!stop) throw new Error('Workspace Sync Stop handler missing');
+      await expect(stop({ relationshipId: created.relationshipId })).resolves.toEqual({
+        ok: true, uncheckedMachineIds: [fixture.targetRef.machineId],
+      });
+      expect(getActiveProjectAccountRowsSnapshot()?.relationships).toEqual([]);
+      expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+      return;
+    }
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), projectWorkerAction: createProjectWorkerAction({
       machineId: fixture.sourceRef.machineId, serverId: fixture.serverId, serverHttpBaseUrl: 'https://bind-child-home.invalid',
       credentials: fixture.credentials, accountId: 'owner', admission: fixture.workerAdmissions.get(fixture.sourceRef.machineId)!,

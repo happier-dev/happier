@@ -4672,13 +4672,14 @@ function deferActionPort<T>(create: () => T): () => T {
       const shared = await changeSyncOnSharedController('workspace.sync.relationship.terminate', input,
         { ...context, serverId: scope.serverId, runtimeAccountId: scope.accountId }, signal);
       if (shared) return shared.result;
-      await terminatePersistedWorkspaceSyncRelationship({
+      const { uncheckedMachineIds } = await terminatePersistedWorkspaceSyncRelationship({
         serverId: scope.serverId,
         controllerMachineId: input.controllerMachineId,
         relationshipId: input.relationshipId,
         ...(signal ? { signal } : {}),
       });
-      return { v: 1 as const, relationshipId: input.relationshipId, terminated: true as const };
+      return { v: 1 as const, relationshipId: input.relationshipId, terminated: true as const,
+        ...(uncheckedMachineIds ? { uncheckedMachineIds } : {}) };
     },
 
     workspaceSyncRelationshipDisable: async ({ input, serverId, signal, context }) => {

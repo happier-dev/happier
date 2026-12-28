@@ -545,6 +545,12 @@ export const WorkspaceSyncRelationshipIdV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type WorkspaceSyncRelationshipIdV1 = z.infer<typeof WorkspaceSyncRelationshipIdV1Schema>;
 
+export const WorkspaceSyncRelationshipTerminateRpcResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  uncheckedMachineIds: z.optional(z.array(exactBoundedString(MAX_MACHINE_ID_LENGTH))),
+}));
+export type WorkspaceSyncRelationshipTerminateRpcResultV1 = z.infer<typeof WorkspaceSyncRelationshipTerminateRpcResultV1Schema>;
+
 /** Private two-phase target effect: transfer/capture settles before engine pause. */
 export const WorkspaceSyncTargetConflictStageV1Schema = lazyZodSchema(() => z.strictObject({
   actionReceiptId: z.string().check(z.trim(), z.minLength(1), z.maxLength(MAX_RELATIONSHIP_ID_LENGTH)),
@@ -1335,6 +1341,7 @@ export const WorkspaceSyncRelationshipTerminateActionOutputV1Schema = lazyZodSch
   v: z.literal(1),
   relationshipId: exactBoundedString(MAX_RELATIONSHIP_ID_LENGTH),
   terminated: z.literal(true),
+  uncheckedMachineIds: WorkspaceSyncRelationshipTerminateRpcResultV1Schema.shape.uncheckedMachineIds,
 }));
 export type WorkspaceSyncRelationshipTerminateActionOutputV1 = z.infer<
   typeof WorkspaceSyncRelationshipTerminateActionOutputV1Schema
