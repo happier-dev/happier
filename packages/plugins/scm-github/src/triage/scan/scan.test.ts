@@ -1081,6 +1081,33 @@ describe('GitHub triage scan', () => {
     expect(settled.evidence).toEqual({ kind: 'partial', reason: 'undecodable-items' });
   });
 
+  it.each([false, true])('settles the tenth Search page with a next link present: %s', async (hasNext) => {
+    const { settled, observations, transport } = await runWalk({
+      limit: 100 * GITHUB_SCAN_LANE_ORDER_V1.length,
+      respond: request => {
+        if (laneOf(request) !== 'authored') return emptyPage();
+        const url = new URL(request.url);
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const perPage = Number(url.searchParams.get('per_page'));
+        const offset = (page - 1) * perPage;
+        const items = Array.from({ length: Math.max(0, Math.min(perPage, 901 - offset)) }, (_, index) => ({
+          ...GITHUB_SEARCH_ISSUE_ITEM, number: offset + index + 1,
+        }));
+        return { status: 200, body: githubSearchResponse({ items, totalCount: 901 }),
+          headers: page < 10 || page === 10 && hasNext
+            ? { link: githubSearchLinkHeader({ laneQuery: laneQueryOf(request)!, perPage, nextPage: page + 1 }) } : {} };
+      },
+    });
+
+    expect(observations).toHaveLength(901);
+    expect(settled).toMatchObject({ kind: 'complete',
+      evidence: hasNext ? { kind: 'partial', reason: 'result-ceiling' } : { kind: 'walkFinished' },
+    });
+    const pages = transport.requests.filter(request => laneOf(request) === 'authored')
+      .map(request => Number(new URL(request.url).searchParams.get('page') ?? '1'));
+    expect(pages).toEqual(Array.from({ length: 10 }, (_, index) => index + 1));
+  });
+
   it('reports a scan as partial when any lane exceeded the search result ceiling', async () => {
     const { result } = await runScan({
       respond: (request) => (laneOf(request) === 'mentioned'
