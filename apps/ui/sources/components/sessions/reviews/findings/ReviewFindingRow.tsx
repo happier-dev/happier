@@ -6,7 +6,6 @@ import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding'
 import { HappierReviewFinding } from '@happier-dev/plugin-ui';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
-import { MarkdownExcerpt } from '@/components/markdown/MarkdownExcerpt';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
@@ -120,7 +119,6 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     decisionNote: string | null;
     /** Who decided it, opening its history; takes the note's place on the Review page. */
     decisionHistory?: React.ReactNode;
-    suggestions?: readonly Readonly<{ key: string; source: string; reason: string }>[];
     onDecide: (findingId: string, decision: ReviewFindingDecision) => void;
     /** A fixed finding that was found again: opens it again, in the place its decision control had. */
     onReopen?: (rowId: string) => void;
@@ -389,20 +387,6 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             notice={(
                 <>
                     <ReviewFindingUpdatedNotice rowId={rowId} finding={finding} original={props.original} />
-                    {props.suggestions && props.suggestions.length > 0 ? (
-                        <View style={styles.suggestions}>
-                            <Text variant="meta" emphasis="semiBold">{t('reviewWalkthrough.detail.doubleCheck')}</Text>
-                            {props.decision === 'undecided' && props.decisionEditable !== false && !props.decisionDisabled ? (
-                                <Text testID="review-finding-suggestion-guidance" style={styles.note}>
-                                    {t('reviewWalkthrough.detail.suggestionGuidance')}
-                                </Text>
-                            ) : null}
-                            {props.suggestions.map(suggestion => (
-                                <MarkdownExcerpt key={suggestion.key} markdown={suggestion.reason} source={suggestion.source}
-                                    showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')} />
-                            ))}
-                        </View>
-                    ) : null}
                     {props.decisionHistory ?? (props.decision !== null && props.decisionNote
                         ? <Text style={styles.note}>{props.decisionNote}</Text> : null)}
                 </>
@@ -545,7 +529,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.tertiary,
         ...Typography.variant('meta'),
     },
-    suggestions: { gap: theme.space.s6 },
     history: {
         gap: theme.space.s10,
         paddingTop: theme.space.s6,

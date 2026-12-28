@@ -169,6 +169,12 @@ export type ReviewWalkthroughTranslations = {
         doubleCheck: string;
         suggestionGuidance: string;
         unnamedVerifier: string;
+        checkerVerdict: Readonly<{ fix: string; ignore: string; differs: string }>;
+        checkersSayIgnore: string;
+        checkerDuplicateOf: (params: Readonly<{ title: string }>) => string;
+        checkerDuplicate: string;
+        checkerAlreadyFixed: string;
+        checkerOversizedFix: string;
         suggestsFix: (params: Readonly<{ name: string; time: string }>) => string;
         suggestsIgnore: (params: Readonly<{ name: string; time: string }>) => string;
         tabFindings: string;
@@ -536,6 +542,12 @@ export const en: ReviewWalkthroughTranslations = {
         doubleCheck: 'Double-check',
         suggestionGuidance: 'Suggestions only. You decide.',
         unnamedVerifier: 'A reviewer',
+        checkerVerdict: { fix: "Checker: fix", ignore: "Checker: ignore", differs: "Checkers differ" },
+        checkersSayIgnore: "Checkers say ignore",
+        checkerDuplicateOf: ({ title }) => `Duplicate of ${title}`,
+        checkerDuplicate: "Duplicate finding",
+        checkerAlreadyFixed: "Already fixed",
+        checkerOversizedFix: "Real, but the proposed fix is too big",
         suggestsFix: ({ name, time }) => `${name} suggests fixing this · ${time}`,
         suggestsIgnore: ({ name, time }) => `${name} suggests ignoring this · ${time}`,
         tabFindings: 'Findings',

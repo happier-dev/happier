@@ -173,11 +173,16 @@ choose the lowest score or the median. When the median falls between two whole
 numbers, the displayed score uses the lower one. Partial rounds retain the
 individual reviewer evidence and have no combined score.
 
-In 0.3 development, open a finding to read each Double-check reviewer's
-suggestion and reason. A suggestion to ignore a finding leaves it under
-**Needs decision**. Use **Implement fix** to select findings for Apply, or
-**Ignore** to dismiss them. You can return to the Review later to read the
-suggestions alongside your decisions.
+In 0.3 development, the findings list shows **Checker: fix**,
+**Checker: ignore**, or **Checkers differ** once a Double-check reviewer
+saves a suggestion. The **Checkers say ignore** filter shows the findings
+where every saved suggestion says to ignore. Use **Select all** and **Ignore**
+to dismiss the filtered findings together.
+
+Open a finding to read each reviewer's reason. A reviewer can flag a
+duplicate and link to the other finding, say the problem is already fixed,
+or explain why a real problem needs a smaller fix. Reviewers' suggestions
+stay alongside your decisions.
 
 Choose **Implement fix**, **Ignore**, **Decide later** or **Ask for clarification**
 for a finding. A reviewer's verdict and its native evidence remain separate

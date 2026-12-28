@@ -85,7 +85,8 @@ import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifac
 import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { useArtifactAudience } from '@/components/artifacts/useArtifactAudience';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts } from './reviewFindingFacts';
+import { FindingSuggestionReasons } from './FindingSuggestionReasons';
+import { reviewFindingCheckerVerdict, reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts, type ReviewFindingCheckerVerdict } from './reviewFindingFacts';
 import { projectReviewActivity, projectReviewFindingActivity, type ReviewActivityEvent } from './reviewActivity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useSessionRunControlAccess } from '@/components/sessions/shell/sessionViewStableSession';
@@ -337,8 +338,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   comment: ReviewCommentV1 | undefined;
   viewerAccountId: string | null;
   names: ReadonlyMap<string, string> | null;
-  dispositionNotes: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositionNotes'];
-  dispositions: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositions'] | undefined;
+  checkerVerdict: ReviewFindingCheckerVerdict | undefined;
+  titleForComment: (commentId: string) => string | undefined;
+  onOpenFinding: (commentId: string) => void;
   suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
   pendingQuestion: string | null;
   selection: ReviewFindingsRowSelection | undefined;
@@ -359,17 +361,19 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
     ? { reviewId: props.reviewId, commentId: row.rowId, serverId: props.serverId } : undefined,
   [props.reviewId, props.serverId, row.rowId]);
   const facts = React.useMemo(() => [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed,
-    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution }), ...props.historyFacts],
-  [row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.historyFacts]);
+    roundOrdinal: props.roundOrdinal, scopeAttribution: props.scopeAttribution, checkerVerdict: props.checkerVerdict }), ...props.historyFacts],
+  [row.appearance, row.reworded, row.reopened, row.fixed, props.roundOrdinal, props.scopeAttribution, props.checkerVerdict, props.historyFacts]);
+  const suggestions = expanded ? reviewFindingSuggestions(props.comment, props.suggestionReviewers) : [];
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
     original={row.original} density="page" divided={props.divided} decision={row.decision}
     decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={null}
-    decisionHistory={expanded && props.comment ? <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
-      viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} /> : null}
-    suggestions={expanded && props.dispositions && props.dispositionNotes ? reviewFindingSuggestions({
-      dispositions: props.dispositions, dispositionNotes: props.dispositionNotes,
-    }, props.suggestionReviewers) : undefined}
+    decisionHistory={expanded && props.comment ? <>
+      <FindingSuggestionReasons findingId={row.rowId} suggestions={suggestions} showGuidance={row.decision === 'undecided' && row.decisionEditable !== false && row.decidable}
+        titleForComment={props.titleForComment} onOpenFinding={props.onOpenFinding} />
+      <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
+        viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} />
+    </> : null}
     resolution={row.fixed ? reviewFindingFixedWords(row.fixCommit) : null} onDecide={props.onDecide}
     onReopen={isFixedButFoundAgain(row) ? props.onReopen : undefined}
     followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries} pendingQuestion={props.pendingQuestion}
@@ -799,17 +803,22 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     diagnosticDetail={findingsFailurePresentation?.technicalDetails.filter(detail => detail.key !== 'code')
       .map(detail => `${detail.label}: ${detail.value}`).join('\n') || undefined} /> : null;
   const findingById = React.useMemo(() => new Map(findings.rows.map(row => [row.rowId, row])), [findings.rows]);
+  const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
+  const checkerVerdicts = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, reviewFindingCheckerVerdict(comment)])), [comments.comments]);
+  const titleForComment = React.useCallback((id: string) => {
+    const target = commentById.get(id);
+    return target?.reviewId === artifact.id && !target.parentCommentId ? target.finding?.title : undefined;
+  }, [artifact.id, commentById]);
   const previousFindingListRows = React.useRef<React.ComponentProps<typeof ReviewFindingsList>['rows']>([]);
   const findingListRows = React.useMemo(() => {
     const next = findings.rows.map(row => ({ rowId: row.rowId, title: row.finding.title,
-      severity: row.finding.severity, decision: row.decision, fixed: row.fixed }));
+      severity: row.finding.severity, decision: row.decision, fixed: row.fixed, checkerVerdict: checkerVerdicts.get(row.rowId) }));
     const rows = retainKeyedRows(previousFindingListRows.current, next, row => row.rowId);
     previousFindingListRows.current = rows;
     return rows;
-  }, [findings.rows]);
+  }, [checkerVerdicts, findings.rows]);
   const fixedCount = React.useMemo(() => comments.cursor ? undefined : findings.rows.filter(row => row.fixed).length,
     [comments.cursor, findings.rows]);
-  const commentById = React.useMemo(() => new Map(comments.comments.map(comment => [comment.id, comment])), [comments.comments]);
   const openedFindingComment = openFinding && findingById.has(openFinding) ? commentById.get(openFinding) : undefined;
   const seenBefore = useReviewHistory({ reviewId: record?.reviewId ?? artifact.id,
     findingIdentity: openedFindingComment?.findingIdentity ?? '' },
@@ -914,6 +923,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     }
     void viewCommands.invoke('review.detail.open_finding', { commentId: next });
   }, [artifact.id, embedded, phone, pushedFindingId, router, scope?.serverId, selectedRound, viewCommands]);
+  const openDuplicateFinding = React.useCallback((commentId: string) => {
+    router.push(reviewViewRoute(artifact.id, { thread: commentId, serverId: scope?.serverId, roundOrdinal: selectedRound }) as never);
+  }, [artifact.id, router, scope?.serverId, selectedRound]);
   React.useEffect(() => { setOpenFinding(props.focusThreadId ?? null); }, [artifact.id, props.focusThreadId]);
   const submitVerdict = humanActions.submitVerdict;
   const submit = React.useCallback(async (input: Readonly<{ verdict: ReviewVerdictKindV1; body: string | undefined }>) => {
@@ -984,12 +996,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
       roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
       comment={comment} viewerAccountId={viewerAccountId} names={names}
-      dispositionNotes={comment?.dispositionNotes} dispositions={comment?.dispositionNotes ? comment.dispositions : undefined}
+      checkerVerdict={checkerVerdicts.get(rowId)} titleForComment={titleForComment} onOpenFinding={openDuplicateFinding}
       suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
-  }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
-    pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, toggleFinding, viewerAccountId]);
+  }, [canEdit, checkerVerdicts, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide, onReopen,
+    openDuplicateFinding, pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, titleForComment, toggleFinding, viewerAccountId]);
 
   if (!record) {
     // The row is known, its body is not (yet): the chrome keeps the Artifact's own title through these states, never the
@@ -1059,7 +1071,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // A finding's standing words: its round status and captured scope, then (a Hunt's) its standing across runs.
   const findingFacts = (row: (typeof findings.rows)[number]) => {
     const comment = commentById.get(row.rowId);
-    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution }),
+    return [...reviewFindingFacts({ appearance: row.appearance, reworded: row.reworded, reopened: row.reopened && !row.fixed, roundOrdinal: selectedRound, scopeAttribution: comment?.scopeAttribution, checkerVerdict: checkerVerdicts.get(row.rowId) }),
       ...(comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? [] : [])];
   };
   if (pushedFindingId) {
@@ -1069,6 +1081,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const location = formatReviewFindingLocation(row.finding);
     const facts = findingFacts(row);
     const comment = commentById.get(row.rowId);
+    const suggestions = reviewFindingSuggestions(comment, suggestionReviewers);
     const reopenBar = canEdit && isFixedButFoundAgain(row);
     const decisionBar = reopenBar || (row.decision !== null && row.decisionEditable !== false);
     // The pushed finding is its own page (lab `detail-finding-390`): its title is the page title under its severity
@@ -1097,9 +1110,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               attribution={row.attribution} reviewers={row.reviewers} original={row.original} density="page" divided={false}
               decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable}
               decisionNote={null}
-              decisionHistory={comment ? <ReviewFindingDecisionHistory key={comment.id} comment={comment}
-                viewerAccountId={viewerAccountId} serverId={serverIdForRow} names={names} /> : null}
-              suggestions={reviewFindingSuggestions(commentById.get(row.rowId), suggestionReviewers)}
+              decisionHistory={comment ? <>
+                <FindingSuggestionReasons findingId={row.rowId} suggestions={suggestions} showGuidance={row.decision === 'undecided' && row.decisionEditable !== false && row.decidable}
+                  titleForComment={titleForComment} onOpenFinding={openDuplicateFinding} />
+                <ReviewFindingDecisionHistory key={comment.id} comment={comment}
+                  viewerAccountId={viewerAccountId} serverId={serverIdForRow} names={names} />
+              </> : null}
               onDecide={findings.onDecide} followUp={row.followUp ?? conversation?.followUp ?? null} threadEntries={row.threadEntries}
               pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null} expanded onToggleExpanded={toggleFinding}
               askContext={row.askContext ?? conversation?.askContext ?? null} onAsk={findings.onAsk} ask={message => findings.onAsk(row.rowId, message)} />

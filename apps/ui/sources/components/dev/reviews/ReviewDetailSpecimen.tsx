@@ -17,7 +17,9 @@ import {
   type ReviewDetailRound,
   type ReviewDetailTabId,
 } from '@/components/reviews/detail/ReviewDetailView';
+import { FindingSuggestionReasons } from '@/components/reviews/detail/FindingSuggestionReasons';
 import { ReviewFindingsList } from '@/components/reviews/detail/ReviewFindingsList';
+import { reviewFindingFacts, type ReviewFindingCheckerVerdict } from '@/components/reviews/detail/reviewFindingFacts';
 import { formatReviewFindingLocation } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
 import { showReviewNewRoundDialog } from '@/components/reviews/detail/ReviewNewRoundDialog';
 import { ReviewSubmitPanel } from '@/components/reviews/detail/ReviewSubmitPanel';
@@ -334,11 +336,12 @@ export function ReviewDetailSpecimen(
   props: Readonly<{ scene: string | null }>,
 ) {
   const scene = props.scene ?? 'findings';
+  const checked = scene === 'checked';
   const [tab, setTab] = React.useState<ReviewDetailTabId>(
     scene === 'nomachine' ? 'changes' : scene === 'runs' ? 'runs' : 'findings',
   );
   const [openRowId, setOpenRowId] = React.useState<string | null>(
-    scene === 'findings' ? 'f1' : null,
+    scene === 'findings' || checked ? 'f1' : null,
   );
   const [decisions, setDecisions] = React.useState<
     Readonly<Record<string, ReviewFindingDecision | 'undecided'>>
@@ -457,10 +460,11 @@ export function ReviewDetailSpecimen(
   if (scene === 'failed')
     return <ReviewDetailState kind="failed" onRetry={() => undefined} />;
 
-  const rows = FIXTURES.map((fixture) => ({
+  const rows = FIXTURES.map((fixture, index) => ({
     rowId: fixture.finding.id,
     severity: fixture.finding.severity,
     decision: decisions[fixture.finding.id] ?? 'undecided',
+    checkerVerdict: checked ? (['ignore', 'differs', 'fix'] satisfies ReviewFindingCheckerVerdict[])[index] : undefined,
   }));
   const pending = rows.filter((row) => row.decision === 'undecided').length;
   const accepted = rows.filter((row) => row.decision === 'accept').length;
@@ -551,6 +555,19 @@ export function ReviewDetailSpecimen(
           selection={{ store: selectionStore }}
           renderRow={(rowId, divided, selection) => {
             const fixture = byId.get(rowId)!;
+            const checkerVerdict = rows.find(row => row.rowId === rowId)?.checkerVerdict;
+            const duplicate = rows[1];
+            const suggestions = checked && rowId === rows[0]?.rowId && duplicate ? [{
+              key: 'checker-duplicate', source: 'Claude', reason: 'The other finding covers the same remount.',
+              category: { kind: 'duplicate' as const, commentId: duplicate.rowId },
+            }, {
+              key: 'checker-fixed', source: 'Codex', reason: 'The shared modal now keeps its position.',
+              category: { kind: 'already_fixed' as const },
+            }, {
+              key: 'checker-fix-scope', source: 'Agent', reason: 'This only needs the existing settings route.',
+              category: { kind: 'oversized_fix' as const },
+            }] : [];
+
             return (
               <ReviewFindingRow
                 rowId={rowId}
@@ -570,6 +587,10 @@ export function ReviewDetailSpecimen(
                 decision={decisions[rowId] ?? 'undecided'}
                 decisionDisabled={false}
                 decisionNote={null}
+                facts={reviewFindingFacts({ appearance: undefined, scopeAttribution: undefined, roundOrdinal: selectedRound, checkerVerdict })}
+                decisionHistory={<FindingSuggestionReasons findingId={rowId} suggestions={suggestions}
+                  showGuidance={(decisions[rowId] ?? 'undecided') === 'undecided'}
+                  titleForComment={id => byId.get(id)?.finding.title} onOpenFinding={setOpenRowId} />}
                 onDecide={(id, decision) =>
                   setDecisions((current) => ({ ...current, [id]: decision }))
                 }

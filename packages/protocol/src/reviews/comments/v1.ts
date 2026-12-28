@@ -309,6 +309,30 @@ const ReviewCommentDispositionNoteV1Schema = lazyZodSchema(() => z.strictObject(
   at: z.number().check(z.int(), z.nonnegative()),
 }));
 
+const ReviewCommentSuggestionReasonV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('duplicate'), commentId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('already_fixed') }),
+  z.strictObject({ kind: z.literal('oversized_fix') }),
+]));
+
+export const REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1 = 'happier.review.suggestion-reasons';
+
+const ReviewCommentStoredSuggestionReasonV1Schema = lazyZodSchema(() => z.strictObject({
+  at: ReviewCommentDispositionNoteV1Schema.shape.at,
+  value: ReviewCommentSuggestionReasonV1Schema,
+}));
+
+export function readReviewCommentSuggestionReasonV1(
+  comment: Pick<ReviewCommentV1, 'dispositionNotes' | 'extensions'>,
+  actorKey: string,
+): z.infer<typeof ReviewCommentSuggestionReasonV1Schema> | undefined {
+  const note = comment.dispositionNotes?.[actorKey];
+  if (!note) return undefined;
+  const entry = readRecord(comment.extensions?.[REVIEW_COMMENT_SUGGESTION_REASONS_EXTENSION_V1])[actorKey];
+  const result = ReviewCommentStoredSuggestionReasonV1Schema.safeParse(entry);
+  return result.success && result.data.at === note.at ? result.data.value : undefined;
+}
+
 function validateReviewCommentDispositionNotesV1(
   value: { dispositions: Record<string, ReviewCommentDispositionV1>; dispositionNotes?: Record<string, z.infer<typeof ReviewCommentDispositionNoteV1Schema>> },
   ctx: z.core.$RefinementCtx,
@@ -623,6 +647,7 @@ export const ReviewCommentSetDispositionRequestV1Schema = lazyZodSchema(() => z.
   expectedServerRevision: z.number().check(z.int(), z.positive()),
   disposition: ReviewCommentDispositionV1Schema,
   reason: z.optional(ReviewCommentDispositionNoteV1Schema.shape.reason),
+  suggestionReason: z.optional(ReviewCommentSuggestionReasonV1Schema),
   clientMutationId: z.string().check(z.minLength(1)),
   authorDeviceId: z.optional(z.string().check(z.minLength(1))),
   clientLamport: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -630,6 +655,9 @@ export const ReviewCommentSetDispositionRequestV1Schema = lazyZodSchema(() => z.
 }).check(z.superRefine(validateReviewCommentScopeV1), z.superRefine((value, ctx) => {
   if (isReviewCommentSuggestionDispositionV1(value.disposition) !== (value.reason !== undefined)) {
     ctx.addIssue({ code: 'custom', path: ['reason'], message: 'A reason is required exactly for review suggestions' });
+  }
+  if (value.suggestionReason && !isReviewCommentSuggestionDispositionV1(value.disposition)) {
+    ctx.addIssue({ code: 'custom', path: ['suggestionReason'], message: 'A suggestion category requires a review suggestion' });
   }
 })));
 export type ReviewCommentSetDispositionRequestV1 = z.infer<typeof ReviewCommentSetDispositionRequestV1Schema>;

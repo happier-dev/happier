@@ -2,13 +2,37 @@ import type { ReviewFindingRoundStatusV1 } from '@happier-dev/protocol/reviews/c
 import type { ReviewFindingScopeAttribution } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import type { ReviewWorkflowHistoryResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
-import { isReviewCommentSuggestionDispositionV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
+import { isReviewCommentSuggestionDispositionV1, readReviewCommentSuggestionReasonV1, type ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { readReviewFindingDecisionV1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
 import { t } from '@/text';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
+
+export type ReviewFindingCheckerVerdict = 'fix' | 'ignore' | 'differs';
+
+export function reviewFindingCheckerVerdict(comment: Pick<ReviewCommentV1, 'dispositions' | 'dispositionNotes'> | undefined): ReviewFindingCheckerVerdict | undefined {
+    if (!comment) return undefined;
+    let latest: NonNullable<ReviewCommentV1['dispositionNotes']>[string] | undefined;
+    for (const [key, note] of Object.entries(comment.dispositionNotes ?? {})) {
+        if (!isReviewCommentSuggestionDispositionV1(comment.dispositions[key])) continue;
+        if (!latest || note.at > latest.at) latest = note;
+    }
+    const workflowRunId = latest?.by.kind === 'workflow' ? latest.by.runId : undefined;
+    let verdict: 'fix' | 'ignore' | undefined;
+    for (const [key, disposition] of Object.entries(comment.dispositions)) {
+        if (!isReviewCommentSuggestionDispositionV1(disposition)) continue;
+        if (workflowRunId) {
+            const by = comment.dispositionNotes?.[key]?.by;
+            if (by?.kind !== 'workflow' || by.runId !== workflowRunId) continue;
+        }
+        const next = disposition === 'suggest_fix' ? 'fix' : 'ignore';
+        if (verdict && verdict !== next) return 'differs';
+        verdict = next;
+    }
+    return verdict;
+}
 
 /**
  * A finding's standing in the opened round and where it came from, as the row's meta words (lab
@@ -23,6 +47,7 @@ export function reviewFindingFacts(input: Readonly<{
     reopened?: boolean;
     scopeAttribution: ReviewFindingScopeAttribution | undefined;
     roundOrdinal: number;
+    checkerVerdict?: ReviewFindingCheckerVerdict;
 }>): string[] {
     const facts: string[] = [];
     if (input.appearance === 'new' && input.roundOrdinal > 1) facts.push(t('reviewWalkthrough.detail.newInRound', { round: input.roundOrdinal }));
@@ -31,6 +56,7 @@ export function reviewFindingFacts(input: Readonly<{
     if (input.appearance === 'looks_addressed') facts.push(t('reviewWalkthrough.detail.notFoundInRound', { round: input.roundOrdinal }));
     if (input.appearance === 'not_rechecked') facts.push(t('reviewWalkthrough.detail.notRecheckedInRound', { round: input.roundOrdinal }));
     if (input.scopeAttribution === 'pre_existing') facts.push(t('reviewWalkthrough.detail.preExisting'));
+    if (input.checkerVerdict) facts.push(t(`reviewWalkthrough.detail.checkerVerdict.${input.checkerVerdict}`));
     return facts;
 }
 
@@ -70,9 +96,9 @@ export function reviewFindingDecidedNote(comment: Pick<ReviewCommentV1, 'transit
 
 /** A saved suggestion is advice beside triage. The admitted actor supplies credit, even when its label is missing. */
 export function reviewFindingSuggestions(
-    comment: Pick<ReviewCommentV1, 'dispositions' | 'dispositionNotes'> | undefined,
+    comment: Pick<ReviewCommentV1, 'dispositions' | 'dispositionNotes' | 'extensions'> | undefined,
     reviewers: ReadonlyMap<string, Readonly<{ name: string | null; order: number }>>,
-): readonly Readonly<{ key: string; source: string; reason: string }>[] {
+): readonly Readonly<{ key: string; source: string; reason: string; category: ReturnType<typeof readReviewCommentSuggestionReasonV1> }>[] {
     if (!comment?.dispositionNotes) return [];
     return Object.entries(comment.dispositionNotes).flatMap(([key, note]) => {
         const disposition = comment.dispositions[key];
@@ -83,7 +109,7 @@ export function reviewFindingSuggestions(
         const name = agentName ?? reviewer?.name ?? t('reviewWalkthrough.detail.unnamedVerifier');
         const time = formatShortRelativeTime(note.at);
         return [{
-            key, reason: note.reason, at: note.at, order: reviewer?.order ?? Number.MAX_SAFE_INTEGER,
+            key, reason: note.reason, category: readReviewCommentSuggestionReasonV1(comment, key), at: note.at, order: reviewer?.order ?? Number.MAX_SAFE_INTEGER,
             source: t(disposition === 'suggest_fix' ? 'reviewWalkthrough.detail.suggestsFix' : 'reviewWalkthrough.detail.suggestsIgnore', { name, time }),
         }];
     }).sort((a, b) => a.order - b.order || a.at - b.at);
