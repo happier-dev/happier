@@ -52,7 +52,7 @@ jobs:
       - name: Generate release notes manifest
         run: |
           set -euo pipefail
-          pnpm --dir apps/ui exec tsx sources/scripts/parseReleaseNotes.ts
+          pnpm --dir apps/ui exec tsx --conditions=happier-source sources/scripts/parseReleaseNotes.ts
 
       # The UI-web bundle build materializes the browser Iroh carrier: it
       # compiles the Rust endpoint for `wasm32-unknown-unknown` and generates

@@ -469,7 +469,7 @@ jobs:
           pnpm --dir apps/ui run test:integration
       - name: Generate release notes manifest
         if: ${{ !inputs.use_prepared }}
-        run: pnpm --dir apps/ui exec tsx sources/scripts/parseReleaseNotes.ts
+        run: pnpm --dir apps/ui exec tsx --conditions=happier-source sources/scripts/parseReleaseNotes.ts
       - name: Build release notes assets
         if: ${{ !inputs.use_prepared }}
         run: node scripts/pipeline/release/release-notes/build-release-notes-assets.mjs --out-dir "$RUNNER_TEMP/release-notes-assets"

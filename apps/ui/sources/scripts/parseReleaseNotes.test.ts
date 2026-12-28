@@ -10,9 +10,9 @@ import { resetAssetIndexForTests, setAssetIndex } from '../changelog/releaseNote
 import { doesAssetIndexCoverReleaseNotesManifest } from '../changelog/releaseNotes/manifestAssetCoverage';
 import { parseReleaseNotesManifest } from '../changelog/releaseNotes/schema';
 import { resolveStoryDeckImageSources, resolveStoryDeckMediaSources, resolveStoryDeckPosterImageSources } from '../components/ui/storyDeck/StoryDeckMediaSources';
+import { SUPPORTED_LANGUAGE_CODES } from '../text/_all';
 import * as releaseNotesParser from './parseReleaseNotes';
 
-type TranslationPathValidator = (source: string, keys: ReadonlyArray<string>) => string[];
 type AssetIndexBuilder = (params: {
     releases: ReadonlyArray<{
         releaseId: string;
@@ -48,40 +48,24 @@ type AssetIndexBuilder = (params: {
 }) => unknown;
 
 describe('release notes translation-key validation', () => {
-    it('validates full nested paths under releaseNotes instead of loose segment names', () => {
-        const moduleExports = releaseNotesParser as typeof releaseNotesParser & {
-            validateTranslationKeyPathsForTests?: TranslationPathValidator;
-        };
-        expect(moduleExports.validateTranslationKeyPathsForTests).toBeTypeOf('function');
+    it('accepts a text from the real bundles, including composed locales', async () => {
+        const keys = new Set(['releaseNotes.defaultTitle']);
+        await expect(releaseNotesParser.collectReleaseNotesTranslationErrors(keys)).resolves.toEqual([]);
+    });
 
-        const source = `
-            export default {
-                releaseNotes: {
-                    v9_9_9: {
-                        title: 'Release title',
-                        cards: {
-                            hero: {
-                                title: 'Hero title',
-                                body: 'Hero body',
-                            },
-                        },
-                    },
-                },
-                unrelated: {
-                    missing: {
-                        path: 'segment names elsewhere must not satisfy release note keys',
-                    },
-                },
-            };
-        `;
+    it('reports the locale and exact path for keys that cannot display release-note text', async () => {
+        const keys = [
+            'releaseNotes.missing.defaultTitle',
+            'releaseNotes..defaultTitle',
+            'releaseNotes.constructor',
+            'releaseNotes.toString',
+            'releaseNotes.whatsNewInVersion',
+            'releaseNotes.storyDeck',
+        ];
 
-        const missing = moduleExports.validateTranslationKeyPathsForTests?.(source, [
-            'releaseNotes.v9_9_9.title',
-            'releaseNotes.v9_9_9.cards.hero.body',
-            'releaseNotes.v9_9_9.cards.missing.path',
-        ]);
-
-        expect(missing).toEqual(['releaseNotes.v9_9_9.cards.missing.path']);
+        await expect(releaseNotesParser.collectReleaseNotesTranslationErrors(new Set(keys))).resolves.toEqual(
+            SUPPORTED_LANGUAGE_CODES.map((locale) => `Locale ${locale} is missing translation keys: ${keys.join(', ')}`),
+        );
     });
 });
 

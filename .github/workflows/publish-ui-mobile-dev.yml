@@ -350,7 +350,7 @@ jobs:
       - name: Generate release notes manifest
         run: |
           set -euo pipefail
-          pnpm --dir apps/ui exec tsx sources/scripts/parseReleaseNotes.ts
+          pnpm --dir apps/ui exec tsx --conditions=happier-source sources/scripts/parseReleaseNotes.ts
 
       - name: Android APK + rolling GitHub release
         if: inputs.publish_android_apk && inputs.eas_builder == 'eas_cloud'

@@ -2,7 +2,7 @@ import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES, getLan
 import type { Translations } from './_types';
 import type { TranslationsEn } from './translations/en';
 import { commitPreferredLanguage, getPreferredLanguage, normalizePreferredLanguage, resolveLanguageFromDeviceLocales } from './preferredLanguage';
-import { getLocaleBundleRevision, hasLocaleBundle, preloadLocaleBundle, readLocaleBundle, type LocaleBundle } from './localeBundlesSync';
+import { getHostTranslationValue, getLocaleBundleRevision, hasLocaleBundle, preloadLocaleBundle, readLocaleBundle, type LocaleBundle } from './localeBundlesSync';
 import type { BundledPluginTranslationKey } from './bundledPluginTranslationKeys.generated';
 import { formatWithCachedNumberFormatter, type FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 
@@ -81,27 +81,6 @@ function getTranslationTree(language: SupportedLanguage): TranslationNode {
     return readLocaleBundle(language)?.host ?? {};
 }
 
-function getValueAtPath(root: TranslationNode, key: string): unknown {
-    const len = key.length;
-    if (len === 0) return undefined;
-    let current: unknown = root;
-    let start = 0;
-    let matchedAny = false;
-    while (start < len) {
-        const dot = key.indexOf('.', start);
-        const end = dot === -1 ? len : dot;
-        if (end > start) {
-            matchedAny = true;
-            if (!current || typeof current !== 'object') return undefined;
-            const segment = start === 0 && end === len ? key : key.slice(start, end);
-            current = (current as TranslationNode)[segment];
-        }
-        if (dot === -1) break;
-        start = dot + 1;
-    }
-    return matchedAny ? current : undefined;
-}
-
 function getResolutionCache(
     activeBundle: LocaleBundle | undefined,
     defaultBundle: LocaleBundle | undefined,
@@ -173,10 +152,10 @@ function resolveRawTranslationValue(key: string): unknown {
 
     let resolved: unknown;
     if (activeBundle) {
-        resolved = getValueAtPath(activeBundle.host as TranslationNode, key);
+        resolved = getHostTranslationValue(activeBundle.host, key);
     }
     if (resolved === undefined && defaultBundle && defaultBundle !== activeBundle) {
-        resolved = getValueAtPath(defaultBundle.host as TranslationNode, key);
+        resolved = getHostTranslationValue(defaultBundle.host, key);
     }
     if (resolved === undefined && activeBundle) {
         resolved = (activeBundle.plugins as Readonly<Record<string, string | undefined>>)[key];
@@ -235,7 +214,7 @@ export function hasTranslation(key: string): boolean {
 export function getTranslationValue(key: string, language?: SupportedLanguage): unknown {
     // Explicit language lookups must not silently substitute the active UI or English locale.
     if (language) {
-        return getValueAtPath(getTranslationTree(language), key)
+        return getHostTranslationValue(getTranslationTree(language), key)
             ?? (readLocaleBundle(language)?.plugins as Readonly<Record<string, string | undefined>> | undefined)?.[key];
     }
     return resolveRawTranslationValue(key);
