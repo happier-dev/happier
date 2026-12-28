@@ -25,7 +25,7 @@ type DesignRegistryQuery = {
     sources: { sourceId: string; title: string; total: number | undefined }[];
     total: number | undefined;
     sourceTitle(sourceId: string): string;
-    sourceErrors: { sourceId: string; code: NonNullable<Page['issue']>['state']; title: string }[];
+    sourceErrors: { sourceId: string; code: NonNullable<Page['issue']>['state']; title: string; retry?: () => Promise<void> }[];
     query: string;
     state: Result['state'];
     error: string | undefined;
@@ -47,9 +47,10 @@ function projectPage({ sourceId, total, status, nextCursor, items }: RegistryLis
 
 const readError = (error: unknown) => refusalText(error, say('plugins.design.ui.designSystemsCouldNotBe', 'Design systems could not be listed.'));
 
-async function listPages(execute: ExecuteDesignAction, signal: AbortSignal, query: string, sourceId?: string, cursor?: string) {
+async function listPages(execute: ExecuteDesignAction, signal: AbortSignal, query: string, sourceId?: string, cursor?: string, refresh?: true) {
     const response = await execute(REGISTRY_ITEMS_LIST_ACTION_ID_V1, {
         kind: 'designSystem', ...(query ? { query } : {}), ...(sourceId ? { sourceIds: [sourceId] } : {}), ...(cursor ? { cursor } : {}),
+        ...(refresh ? { refresh } : {}),
     }, { signal }) as { pages: RegistryListPageV1[] };
     return response.pages.map(projectPage);
 }
@@ -101,21 +102,24 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
     const totals = new Map(pages.map(page => [page.sourceId, page.total ?? page.items.length]));
     const sources = [...new Set([...titles.keys(), ...totals.keys()])]
         .map(sourceId => ({ sourceId, title: sourceTitle(sourceId), total: totals.get(sourceId) }));
-    const continuations = visiblePages.flatMap(({ sourceId, nextCursor }) => nextCursor === null ? [] : [{ sourceId, cursor: nextCursor }]);
+    const continuations = visiblePages.filter(page => page.nextCursor !== null && page.issue?.state !== 'unreachable');
     const sourceErrors = result.state === 'ready'
-        ? visiblePages.flatMap(page => page.issue ? [{ sourceId: page.sourceId, code: page.issue.state, title: sourceTitle(page.sourceId) }] : [])
+        ? visiblePages.flatMap(page => page.issue ? [{
+            sourceId: page.sourceId, code: page.issue.state, title: sourceTitle(page.sourceId),
+            ...(page.issue.state === 'unreachable' ? { retry: () => readMore([page], true) } : {}),
+        }] : [])
         : [];
 
-    async function loadMore() {
+    async function readMore(requestedPages: readonly Page[], refresh?: true) {
         const active = searchCycle.current?.signal;
-        if (!active || active.aborted || !request || result.state !== 'ready' || result.loadingMore || !continuations.length) return;
+        if (!active || active.aborted || !request || result.state !== 'ready' || result.loadingMore || !requestedPages.length) return;
         setResult({ ...result, loadingMore: true, pageError: undefined });
-        const reads = await Promise.allSettled(continuations.map(({ sourceId, cursor }) =>
-            listPages(executeAction, active, request.query, sourceId, cursor)));
+        const reads = await Promise.allSettled(requestedPages.map(({ sourceId, nextCursor }) =>
+            listPages(executeAction, active, request.query, sourceId, nextCursor ?? undefined, refresh)));
         const failure = reads.find(read => read.status === 'rejected');
         const pageError = failure && await readError(failure.reason);
         if (active.aborted) return;
-        const bySource = new Map(continuations.map(({ sourceId }, index) => [sourceId, reads[index]]));
+        const bySource = new Map(requestedPages.map(({ sourceId }, index) => [sourceId, reads[index]]));
         setResult({
             state: 'ready', pageError,
             pages: result.pages.map(previous => {
@@ -124,6 +128,7 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
                 const next = read.value.find(page => page.sourceId === previous.sourceId);
                 if (!next) return { ...previous, nextCursor: null };
                 if (next.issue) return { ...previous, issue: next.issue };
+                if (previous.nextCursor === null) return next;
                 return { ...next, total: next.total ?? previous.total, items: [...previous.items, ...next.items] };
             }),
         });
@@ -147,7 +152,7 @@ export function useDesignRegistryQuery({ executeAction, signal, enabled = true, 
         error: result.state === 'failed' ? result.message : result.state === 'ready' ? result.pageError : undefined,
         hasMore: result.state === 'ready' && continuations.length > 0,
         loadingMore: result.state === 'ready' && result.loadingMore === true,
-        loadMore,
+        loadMore: () => readMore(continuations),
         sourceFilter,
         selectSource(sourceId?: string) {
             if (sourceId === sourceFilter) return;
@@ -195,7 +200,11 @@ export function DesignRegistryQueryFeedback({ registry }: { registry: ReturnType
     return <>
         {registry.state === 'loading' ? <p className="dss-dim" role="status">{say('plugins.design.ui.loadingDesignSystems', 'Loading design systems…')}</p> : null}
         {registry.error ? <p className="dss-err" role="alert">{registry.error}</p> : null}
-        {registry.sourceErrors.map(({ sourceId, code, title }) => <p key={sourceId} className="dss-err" role="alert">{sourceErrorWords(code, title)}</p>)}
+        {registry.sourceErrors.map(({ sourceId, code, title, retry }) => <div key={sourceId}>
+            <p className="dss-err" role="alert">{sourceErrorWords(code, title)}</p>
+            {retry ? <button type="button" className="dce-btn secondary" disabled={registry.loadingMore}
+                onClick={() => void retry()}>{say('plugins.design.ui.tryAgain2', 'Try again')}</button> : null}
+        </div>)}
         {registry.hasMore ? <button type="button" className="dce-btn secondary" disabled={registry.loadingMore} onClick={() => void registry.loadMore()}>
             {registry.loadingMore ? say('plugins.design.ui.loading2', 'Loading…') : say('plugins.design.ui.loadMore', 'Load more')}
         </button> : null}
