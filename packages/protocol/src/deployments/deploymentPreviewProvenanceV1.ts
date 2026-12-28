@@ -105,8 +105,8 @@ export function applyDeploymentPreviewHeadV1(preview: Readonly<{
   state: ReturnType<typeof projectDeploymentPreviewStateV1> | 'outdated';
   targetUrl: string | null;
 }> {
-  // A commit that failed never served, so a newer head can't make it the older one that is live.
-  const state = preview.operation !== 'teardown' && preview.state !== 'failed' && deploymentPreviewHeadNeedsRedeployV1(preview.servingSha, headSha)
+  // Only an already-ready preview can be serving an older head.
+  const state = preview.operation !== 'teardown' && preview.state === 'ready' && deploymentPreviewHeadNeedsRedeployV1(preview.servingSha, headSha)
     ? 'outdated' : preview.state;
   return { state, targetUrl: state === 'ready' ? preview.targetUrl : null };
 }

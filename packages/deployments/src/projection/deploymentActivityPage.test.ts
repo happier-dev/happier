@@ -28,6 +28,80 @@ function owners() {
     } satisfies DeploymentActivityReadOwnersV1;
 }
 describe('deployment Activity history read', () => {
+    it('fills an unreadable receipt slot before an older operation can move the page cursor', async () => {
+        const source = owners();
+        const other = createDeploymentEnvironmentHeaderV1({ id: 'other-env' });
+        const headers = Array.from({ length: 31 }, (_, index) => ({
+            ...receipt(`dep-${index + 1}`, 100 - index),
+            environmentId: index % 2 === 0 ? environment.id : other.id,
+        }));
+        source.listEnvironments.mockResolvedValue({ items: [environment, other], nextCursor: null });
+        source.listReceiptHeadersBatch.mockImplementation(async (ids, filters) => ids.map(environmentId => ({
+            environmentId,
+            items: headers.filter(row => row.environmentId === environmentId
+                && (filters?.requestedAtToMs === undefined || row.requestedAtMs < filters.requestedAtToMs)),
+            nextCursor: null,
+        })));
+        source.openReceipts.mockImplementation(async rows => ({
+            items: rows.filter(row => row.id !== 'dep-1').map(row => ({ ...row, machineIds: ['machine-a'] })),
+            ...(rows.some(row => row.id === 'dep-1') ? { coverage: 'partial' as const } : {}),
+        }));
+        const read = (cursor?: NonNullable<Awaited<ReturnType<typeof readDeploymentActivityPageV1>>['nextCursor']>) =>
+            readDeploymentActivityPageV1({ scope, owners: source, machineIds: ['machine-a'], query: { limit: 30, cursor } });
+
+        const first = await read();
+        expect(first.items.map(item => item.id)).toEqual(headers.slice(1).map(row => `receipt:${row.id}`));
+        expect(first.coverage).toBe('partial');
+        expect(first.nextCursor).toEqual({ requestedAtMs: 70, id: 'receipt:dep-31' });
+        expect(source.openReceipts.mock.calls.map(([rows]) => rows.length)).toEqual([30, 1]);
+        expect(source.listReceipts).not.toHaveBeenCalled();
+
+        const second = await read(first.nextCursor!);
+        expect(second.items.map(item => item.id)).toEqual(['operation:machine-a:restart']);
+        expect(second.nextCursor).toBeNull();
+    });
+
+    it.each(['head', 'continuation', 'exact Environment'] as const)(
+        'reports one placement gap and keeps later Machine matches in the %s read',
+        async path => {
+            const source = owners();
+            const retained = (id: string, requestedAtMs: number) => createDeploymentReceiptHeaderV1({
+                id, requestedAtMs, environmentId: environment.id, contentArtifactId: null,
+            });
+            const rows = [retained('retained-1', 40), retained('retained-2', 30), receipt('match', 20)];
+            const nonMatch = { ...receipt('other-machine', 50), machineIds: ['machine-b'] };
+            source.listReceiptHeadersBatch.mockResolvedValue([{
+                environmentId: environment.id,
+                items: path === 'continuation' ? [nonMatch] : rows,
+                nextCursor: path === 'continuation' ? 'older' : null,
+            }]);
+            source.openReceipts.mockImplementation(async headers => ({
+                items: headers.map(header => header.id === nonMatch.id ? nonMatch
+                    : header.id === 'match' ? receipt('match', 20) : header),
+            }));
+            source.listReceipts.mockResolvedValue({ items: rows, nextCursor: null });
+            const read = (machineId?: string) => readDeploymentActivityPageV1({
+                scope, owners: source, machineIds: ['machine-a'],
+                query: { limit: 10, kind: 'receipt', machineId,
+                    environmentId: path === 'exact Environment' ? environment.id : undefined },
+            });
+
+            const all = await read();
+            expect(all.items.map(item => item.id)).toEqual([
+                ...(path === 'continuation' ? ['receipt:other-machine'] : []),
+                'receipt:retained-1', 'receipt:retained-2', 'receipt:match',
+            ]);
+            expect(all.coverage).toBe('complete');
+            const filtered = await read('machine-a');
+            expect(filtered.items.map(item => item.id)).toEqual(['receipt:match']);
+            expect(filtered.coverage).toBe('partial');
+            expect(filtered.unavailableSources).toEqual([{
+                kind: 'environment', id: environment.id, code: 'deployment_content_unavailable',
+            }]);
+            expect(filtered.nextCursor).toBeNull();
+        },
+    );
+
     it('merges owner history into stable pages without draining receipt history for the first page', async () => {
         const source = owners();
         const first = await readDeploymentActivityPageV1({ scope, owners: source, machineIds: ['machine-a'], query: { limit: 1 } });

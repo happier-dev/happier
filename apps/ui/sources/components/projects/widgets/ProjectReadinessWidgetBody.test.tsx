@@ -141,13 +141,18 @@ it('selects the saved Environment and renders its source evidence without a Sess
   } finally { await screen.unmount(); }
 });
 
-it('reads readiness on the Project Home while another Home stays focused', async () => {
-  const { screen, reads, identity } = await readinessScreen([], undefined, undefined, 'controller', true);
+it('reads readiness and opens the Source on the Project Home while another Home stays focused', async () => {
+  const { screen, reads, identity } = await readinessScreen([
+    { kind: 'ci', owner: 'forgeCI', status: 'actionNeeded', reason: 'project_repository_required' },
+  ], undefined, undefined, 'controller', true);
   try {
     expect(reads).toEqual([{ serverId: identity, machineId: 'controller', projectId: 'project',
       environments: [{ environmentId: 'staging', expectedRevision: 8 }], observeHealthChecks: true }]);
     expect(homes.requests.filter(request => request.path.startsWith('/v1/deployments/environments'))
       .map(request => request.serverUrl)).toEqual(['https://readiness-render.test']);
+    await vi.waitFor(() => expect(screen.findByTestId('readiness.ci.fix')).toBeTruthy());
+    await act(async () => screen.pressByTestId('readiness.ci.fix'));
+    expect(navigation.push).toHaveBeenCalledWith(`/projects/sources?source=project&serverId=${identity}`);
     expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('bob');
   } finally { await screen.unmount(); }
 });

@@ -1,4 +1,3 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentHeaderV1, DeploymentReceiptHeaderV1, DeploymentReceiptHistoryV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionOperationListV2Request, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { DeploymentActivityItemV1, DeploymentActivityPageV1, DeploymentActivityQueryV1, DeploymentActivityCursorV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
@@ -49,18 +48,27 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
     const operationFilters = { actorAccountId: query.actorAccountId,
         createdAtFromMs: query.requestedAtFromMs, createdAtToMs: end };
     const items: DeploymentActivityItemV1[] = [];
-    const unavailableSources: Array<DeploymentActivityPageV1['unavailableSources'][number]> = [];
+    const unavailableSources = new Map<string, DeploymentActivityPageV1['unavailableSources'][number]>();
     let partial = false;
     let more = false;
     const after = (row: DeploymentActivityCursorV1) => !query.cursor
         || row.requestedAtMs < query.cursor.requestedAtMs
         || row.requestedAtMs === query.cursor.requestedAtMs && row.id < query.cursor.id;
+    const reportUnavailable = (kind: 'environment' | 'machine', id: string, code: string) => {
+        unavailableSources.set(JSON.stringify([kind, id, code]), { kind, id, code });
+        partial = true;
+    };
     const failed = (kind: 'environment' | 'machine', id: string, error: unknown) => {
         signal?.throwIfAborted();
         const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
             ? error.code : error instanceof Error ? error.name : 'Error';
-        unavailableSources.push({ kind, id, code });
-        partial = true;
+        reportUnavailable(kind, id, code);
+    };
+    const matchesMachine = (receipt: Receipt) => {
+        if (!query.machineId) return true;
+        if (receipt.machineIds) return receipt.machineIds.includes(query.machineId);
+        reportUnavailable('environment', receipt.environmentId, 'deployment_content_unavailable');
+        return false;
     };
     const environments = new Map<string, DeploymentEnvironmentHeaderV1>();
     let environmentReadsDone = false;
@@ -100,40 +108,27 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                 const consumeHeaderCandidates = async (candidates: DeploymentReceiptHeaderV1[]) => {
                     if (candidates.length === 0) return;
                     candidates.sort((a, b) => b.requestedAtMs - a.requestedAtMs || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-                    if (!query.machineId) {
-                        if (candidates.length > query.limit) more = true;
-                        signal?.throwIfAborted();
-                        const opened = await owners.openReceipts(candidates.slice(0, query.limit));
-                        partial ||= opened.coverage === 'partial';
-                        for (const receipt of opened.items) {
-                            const environment = environments.get(receipt.environmentId);
-                            if (!environment) continue;
-                            items.push({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
-                                kind: 'receipt', environment, receipt });
-                        }
-                        return;
-                    }
-                    const batchSize = Math.max(query.limit, 50);
+                    const machineBatchSize = Math.max(query.limit, 50);
                     let matched = 0;
-                    for (let offset = 0; offset < candidates.length; offset += batchSize) {
+                    let offset = 0;
+                    while (offset < candidates.length && matched < query.limit) {
                         signal?.throwIfAborted();
-                        const opened = await owners.openReceipts(candidates.slice(offset, offset + batchSize));
+                        // Refill only the unoccupied slots for unfiltered history.
+                        const batchSize = query.machineId ? machineBatchSize : query.limit - matched;
+                        const batch = candidates.slice(offset, offset + batchSize);
+                        offset += batch.length;
+                        const opened = await owners.openReceipts(batch);
                         partial ||= opened.coverage === 'partial';
                         for (const receipt of opened.items) {
                             const environment = environments.get(receipt.environmentId);
-                            if (!environment) continue;
-                            if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
-                            if (!receipt.machineIds.includes(query.machineId)) continue;
+                            if (!environment || !matchesMachine(receipt)) continue;
                             if (matched === query.limit) { more = true; break; }
                             items.push({ id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
                                 kind: 'receipt', environment, receipt });
                             matched++;
                         }
-                        if (matched === query.limit) {
-                            more ||= offset + batchSize < candidates.length;
-                            break;
-                        }
                     }
+                    more ||= offset < candidates.length;
                 };
                 for (const receipt of currentDeploymentsByEnv.values()) {
                     representedOperations.add(receipt.actionOperationId);
@@ -217,10 +212,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                                     const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
                                         kind: 'receipt' as const, environment: source.environment, receipt };
                                     if (!after(row)) continue;
-                                    if (query.machineId) {
-                                        if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
-                                        if (!receipt.machineIds.includes(query.machineId)) continue;
-                                    }
+                                    if (!matchesMachine(receipt)) continue;
                                     items.push(row);
                                 }
                                 const nextCursor = page.nextCursor ?? undefined;
@@ -259,10 +251,7 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
                         const row = { id: `receipt:${receipt.id}`, requestedAtMs: receipt.requestedAtMs,
                             kind: 'receipt' as const, environment, receipt };
                         if (!after(row)) continue;
-                        if (query.machineId) {
-                            if (!receipt.machineIds) throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
-                            if (!receipt.machineIds.includes(query.machineId)) continue;
-                        }
+                        if (!matchesMachine(receipt)) continue;
                         if (count === query.limit) { more = true; break; }
                         items.push(row);
                         count++;
@@ -365,5 +354,5 @@ export async function readDeploymentActivityPageV1(input: Readonly<{
     const last = page.at(-1);
     return { items: page, nextCursor: last && (more || items.length > query.limit)
         ? { requestedAtMs: last.requestedAtMs, id: last.id } : null,
-        coverage: partial ? 'partial' : 'complete', unavailableSources };
+        coverage: partial ? 'partial' : 'complete', unavailableSources: [...unavailableSources.values()] };
 }
