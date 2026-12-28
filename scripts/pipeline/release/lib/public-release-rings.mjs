@@ -76,9 +76,7 @@ export function resolveRollingReleaseTagSuffix(channel) {
 
 /** @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel */
 export function resolveNpmDistTagForChannel(channel) {
-  if (channel === 'stable') return 'latest';
-  if (channel === 'preview') return 'next';
-  return formatPublicReleaseChannel(channel);
+  return releaseRings.resolveNpmDistTagForChannel(channel);
 }
 
 /**

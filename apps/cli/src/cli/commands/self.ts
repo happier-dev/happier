@@ -30,6 +30,7 @@ import {
 } from '@happier-dev/cli-common/update';
 import {
   normalizePublicReleaseRingId,
+  resolveNpmDistTagForChannel,
   resolvePublicReleaseRingLabelForId,
   type PublicReleaseRingId,
 } from '@happier-dev/release-runtime/releaseRings';
@@ -83,13 +84,6 @@ function readPackageJsonVersion(path: string): string | null {
   }
 }
 
-function resolveSelfNpmDistTag(channel: SelfChannel): 'latest' | 'next' | 'dev' | 'alpha' {
-  if (channel === 'stable') return 'latest';
-  if (channel === 'preview') return 'next';
-  if (channel === 'alpha') return 'alpha';
-  return 'dev';
-}
-
 function resolveSelfReleaseChannel(params: Readonly<{
   args: readonly string[];
   rawArgv?: readonly string[];
@@ -116,7 +110,7 @@ export function computeSelfUpdateSpec(params: Readonly<{ packageName: string; ch
     }
     return `${pkg}@${to}`;
   }
-  return `${pkg}@${resolveSelfNpmDistTag(params.channel)}`;
+  return `${pkg}@${resolveNpmDistTagForChannel(params.channel)}`;
 }
 
 export function detectInstallSource(path: string): 'npm' | 'binary' {
@@ -140,7 +134,7 @@ function npmUpgradeCommand(params: Readonly<{ packageName: string; channel: Self
   const pkg = String(params.packageName ?? '').trim();
   const to = String(params.to ?? '').trim();
   if (to) return `npm install -g ${pkg}@${to}`;
-  return `npm install -g ${pkg}@${resolveSelfNpmDistTag(params.channel)}`;
+  return `npm install -g ${pkg}@${resolveNpmDistTagForChannel(params.channel)}`;
 }
 
 function runtimeDir(channel: SelfChannel): string {
@@ -208,7 +202,7 @@ async function cmdCheck(argv: string[], rawArgv: readonly string[] = process.arg
     printCheckResult({ channel, current });
     return;
   }
-  const distTag = resolveSelfNpmDistTag(channel);
+  const distTag = resolveNpmDistTagForChannel(channel);
   const pkgName = resolveUpdatePackageName();
 
   const runtimePkgJson = packageJsonPathForNodeModules({ rootDir: runtimeDir(channel), packageName: pkgName });

@@ -1,6 +1,8 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 
+import { resolveNpmDistTagForChannel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+
 import { formatNpmGlobalCommand, resolveNpmGlobalPackageLocation, resolveWindowsNpmShimTarget } from './npmGlobalPackageLocation.js';
 
 /**
@@ -32,7 +34,7 @@ const UNKNOWN_ORIGIN: HappierCliOrigin = { kind: 'unknown', removalCommand: null
 /** Homebrew names are plain tokens; anything else is not rendered into a command. */
 const SAFE_FORMULA_NAME = /^[A-Za-z0-9][A-Za-z0-9@._+-]*$/u;
 
-export function describeHappierCliOrigin(command: string): HappierCliOrigin {
+export function describeHappierCliOrigin(command: string, releaseRing: PublicReleaseRingId = 'stable'): HappierCliOrigin {
   const realPath = realpathOrSelf(command);
   const npm = resolveNpmGlobalPackageLocation(realPath) ?? resolveNpmGlobalPackageLocation(readWindowsCommandShimTarget(command), true);
   if (npm && readNpmPackageName(npm.packageRoot) === npm.packageName) {
@@ -40,7 +42,7 @@ export function describeHappierCliOrigin(command: string): HappierCliOrigin {
       kind: 'npm',
       packageName: npm.packageName,
       removalCommand: formatNpmGlobalCommand('npm', ['uninstall', '-g', '--prefix', npm.prefix, npm.packageName]),
-      updateCommand: formatNpmGlobalCommand('npm', ['install', '-g', '--prefix', npm.prefix, `${npm.packageName}@latest`]),
+      updateCommand: formatNpmGlobalCommand('npm', ['install', '-g', '--prefix', npm.prefix, `${npm.packageName}@${resolveNpmDistTagForChannel(releaseRing)}`]),
     };
   }
   const keg = readHomebrewKeg(realPath);

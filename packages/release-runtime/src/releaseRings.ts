@@ -226,6 +226,12 @@ export function resolveCliInvokerNameForPublicRing(id: PublicReleaseRingId): 'ha
   return 'happier';
 }
 
+export function resolveNpmDistTagForChannel(channel: PublicReleaseRingId): 'latest' | 'next' | 'dev' | 'alpha' {
+  if (channel === 'stable') return 'latest';
+  if (channel === 'preview') return 'next';
+  return getReleaseRingPublicLabel(channel);
+}
+
 export function resolvePublicReleaseRingIdForCliInvokerName(raw: unknown): PublicReleaseRingId | '' {
   const value = String(raw ?? '').trim().toLowerCase();
   if (!value) return '';

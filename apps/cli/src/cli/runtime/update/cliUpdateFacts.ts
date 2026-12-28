@@ -41,7 +41,7 @@ function resolveRunningCliInstallSource(params: Readonly<{
   })) {
     return { installSource: 'managed', installedVersion: currentVersionId };
   }
-  const origin = resolveRunningCliPackageManagerOrigin(params);
+  const origin = resolveRunningCliPackageManagerOrigin(params, params.publicReleaseRing);
   return origin
     ? { installSource: origin.kind, packageManagerCommand: origin.updateCommand }
     : { installSource: 'other', packageManagerCommand: null };
@@ -62,9 +62,9 @@ export function resolveRunningCliPackageManagerOrigin(params: Readonly<{
   invokedPath: string;
   execPath: string;
   npmPackageName: string;
-}>): Extract<HappierCliOrigin, { kind: 'npm' | 'brew' }> | null {
+}>, publicReleaseRing: PublicReleaseRingId = 'stable'): Extract<HappierCliOrigin, { kind: 'npm' | 'brew' }> | null {
   for (const candidate of [params.invokedPath, params.execPath]) {
-    const origin = describeHappierCliOrigin(candidate);
+    const origin = describeHappierCliOrigin(candidate, publicReleaseRing);
     // An origin counts only when it is this CLI's own: its npm package, or a keg of its formula
     // (not whatever launched it, e.g. Homebrew's Node at `Cellar/node/<version>/bin/node`).
     if (
