@@ -187,11 +187,9 @@ export function projectDesignDiscussionRead(
     const frame = Object.hasOwn(work.frames, frameId) ? work.frames[frameId] : undefined;
     const proposals: DesignProposalReviewItem[] = [];
     const comments: DesignCommentThread['messages'][number][] = [];
-    let hasDecision = false;
     for (const { row: message, name, comment, proposal } of messages) {
         if (comment) comments.push(comment);
         if (proposal) {
-            hasDecision ||= comment !== null;
             const { target, operations, rationale } = proposal;
             const targetFrame = Object.hasOwn(work.frames, target.frameId) ? work.frames[target.frameId] : undefined;
             if (message.docEditProposalDispositionV1?.state !== 'open' || !isThisWork(target.ref) || !targetFrame || !operations) continue;
@@ -208,7 +206,7 @@ export function projectDesignDiscussionRead(
     const pinned = frame && Object.hasOwn(frame.layerTree.nodes, nodeId);
     return {
         proposals,
-        ...(comments.length && (pinned || hasDecision) ? { thread: {
+        ...(comments.length > 0 ? { thread: {
             id: root.discussionId, frameId, nodeId, where: pinned ? `${work.nodes[frameId]?.title ?? frameId} › ${designLayerName(frame, nodeId)}`
                 : work.nodes[frameId]?.title ?? 'Design',
             ...(pinned ? {} : { unpinned: true, earlier: true }),

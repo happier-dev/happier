@@ -2,7 +2,11 @@ import { DiscussionOpenedMessageV1Schema } from '@happier-dev/protocol/discussio
 import { expect, it } from 'vitest';
 
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
-import { projectDesignDiscussionMessage } from './designCommentActions.js';
+import { decodeDesignRepoFrame } from '../artifacts/designRepoFormat.js';
+import { designWorkDocument, prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
+import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { applyDesignFrameOperations } from './designFrameEditing.js';
+import { projectDesignDiscussionRead, projectDesignDiscussionMessage } from './designCommentActions.js';
 
 const comment = (facts: Readonly<Record<string, unknown>>) => DiscussionOpenedMessageV1Schema.parse({
     id: 'note', seq: 1, discussionId: 'notes', createdAt: 1, localId: null, authorAccountId: 'mika',
@@ -45,4 +49,46 @@ it.each([
             frameId: 'phone', frameRevision: 1, nodeId: 'headline' }, content: { v: 1, parts: [{ t: 'text', text: 'The headline wraps to three lines.' }] } },
     });
     expect(projectDesignDiscussionMessage(message).comment?.author.name).toBe(author);
+});
+
+it('keeps a comment readable when its layer is missing', () => {
+    const ref = { serverId: 'home', artifactId: 'work' };
+    const { frame } = decodeDesignRepoFrame({ id: 'phone', file: 'frames/phone.html' },
+        new TextEncoder().encode('<p>Refunds</p>'));
+    const work = DesignWorkV1Schema.parse({
+        v: 1, kind: 'design_work.v1', roots: ['phone'], nodes: { phone: { kind: 'frame', title: 'Phone', children: [] } },
+        frames: { phone: frame }, viewports: [], themeModes: [], assets: [],
+    });
+    const root = comment({ content: { kind: 'canvas_node_comment',
+        node: { v: 1, ref, baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'phone', frameRevision: 1, nodeId: 'removed' },
+        content: { v: 1, parts: [{ t: 'text', text: 'Make this larger.' }] },
+    } });
+    const { thread } = projectDesignDiscussionRead(root, [projectDesignDiscussionMessage(root)], ref, work, { headerVersion: 1, bodyVersion: 2 });
+    expect(thread).toMatchObject({ unpinned: true, earlier: true, where: 'Phone', messages: [{ text: 'Make this larger.' }] });
+});
+
+it('keeps the pin on a copied checkout layer after Studio edits another layer', () => {
+    const { frame } = decodeDesignRepoFrame({ id: 'phone', file: 'frames/phone.html' },
+        new TextEncoder().encode('<button>Checkout</button><p>Shipping</p>'));
+    const draft = DesignWorkV1Schema.parse({
+        v: 1, kind: 'design_work.v1', roots: ['phone'], nodes: { phone: { kind: 'frame', title: 'Phone', children: [] } },
+        frames: { phone: frame }, viewports: [], themeModes: [], assets: [],
+    });
+    const { snapshot } = designWorkDocument(prepareDesignRepoDraftCopy({ title: 'Copy', draft }));
+    const saved = DesignWorkV1Schema.parse(JSON.parse(snapshot));
+    const savedFrame = saved.frames.phone!;
+    const nodeId = savedFrame.layerTree.roots[0]!;
+    const siblingText = Object.entries(savedFrame.layerTree.nodes)
+        .find(([, node]) => node.kind === 'text' && node.text === 'Shipping')![0];
+    const ref = { serverId: 'home', artifactId: 'copied-work' };
+    const root = comment({ content: { kind: 'canvas_node_comment',
+        node: { v: 1, ref, baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'phone', frameRevision: savedFrame.frameRevision, nodeId },
+        content: { v: 1, parts: [{ t: 'text', text: 'Make this larger.' }] },
+    } });
+    const { work: edited } = applyDesignFrameOperations(saved, 'phone', [{ op: 'set_text', nodeId: siblingText, text: 'Delivery' }], 2);
+
+    expect(edited.frames.phone!.frameRevision).toBeGreaterThan(savedFrame.frameRevision);
+    const { thread } = projectDesignDiscussionRead(root, [projectDesignDiscussionMessage(root)], ref, edited, { headerVersion: 1, bodyVersion: 2 });
+    expect(thread).toMatchObject({ nodeId, where: 'Phone › Checkout', messages: [{ text: 'Make this larger.' }] });
+    expect(thread?.unpinned).toBeUndefined();
 });
