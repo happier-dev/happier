@@ -84,7 +84,7 @@ describe('createClaudePermissionEngine', () => {
         });
     });
 
-    it('offers canonical edit grants and stop outcomes at the producer', async () => {
+    it('offers a session grant covering the Claude edit tools', async () => {
         const { ctx, requestDecision } = createContextFixture('approved');
         await createClaudePermissionEngine(ctx).canCallTool('Edit', { file_path: 'README.md' }, { requestId: 'edit-ask' });
         const request = requestDecision.mock.calls[0]?.[0];
@@ -92,10 +92,8 @@ describe('createClaudePermissionEngine', () => {
             requirementId: 'edit-ask', source: 'claude',
             choices: expect.arrayContaining([
                 expect.objectContaining({ id: 'allow_all_edits', decision: 'approved', scope: 'session', response: {
-                    approved: true, decision: 'approved', mode: 'acceptEdits',
-                    updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
+                    approved: true, decision: 'approved', allowedTools: ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'],
                 } }),
-                expect.objectContaining({ id: 'stop', decision: 'abort', scope: 'session', response: { approved: false, decision: 'abort', mode: 'read-only' } }),
             ]),
         });
     });

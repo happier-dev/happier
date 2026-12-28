@@ -98,6 +98,7 @@ export interface CanCallToolCallback {
         agentId?: string;
         signal: AbortSignal;
         requireExplicitApproval?: true;
+        allowSessionEditGrant?: false;
         onPermissionAbort?: () => void;
     }): Promise<PermissionResult>;
 }

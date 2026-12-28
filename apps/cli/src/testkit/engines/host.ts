@@ -44,7 +44,7 @@ import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/current
 import type { AgentState, Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
-import { applySessionConfigOptionOverridesToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { applySessionConfigOptionOverridesToMetadata, writeSessionStateFieldToMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { HostSessionRuntimeHookRuntime } from '@/agent/runtime/session/loop/runHostSessionRuntime';
 import { readReplaySeedV1FromMetadata } from '@/agent/runtime/replaySeed/replaySeedV1';
 import { createSessionProviderInputOutcomeBinding, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue, type HostProviderInputOutcomeEvidence } from '@happier-dev/agent-session-host/providerInputOutcome';
@@ -361,6 +361,7 @@ export async function openSession(
   homeSession?: CloudHomeSession & Pick<SessionLoopLifecycleParams, 'readConnectedServiceReplacement'>,
   permissionMode: PermissionMode = 'default',
   closedTranscript: readonly unknown[] = [],
+  storedAgentState?: AgentState,
 ): Promise<EngineConversation & {
   readMetadata(): Metadata | null;
   readMetadataWrites(): readonly (Metadata | null)[];
@@ -371,7 +372,7 @@ export async function openSession(
   /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
   answerQuestions(labels: readonly string[] | null): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
-  chooseMode(modeId: string): Promise<void>;
+  chooseMode(modeId: string, updatedAt?: number): Promise<void>;
   answerNativeChoice(choiceId: string): Promise<void>;
   updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
 }> {
@@ -422,6 +423,7 @@ export async function openSession(
   };
   const fixtureSessionId = 'engine-session';
   const session = homeSession?.client ?? createMutableApiSessionClientFixture({ sessionId: fixtureSessionId,
+    agentState: storedAgentState,
     metadata: stored ?? applySessionConfigOptionOverridesToMetadata(createTestMetadata({ permissionMode, permissionModeUpdatedAt: 0,
       ...(engine.providerBinding ? { machineId: ENGINE_MACHINE_ID, [SESSION_PROVIDER_BINDING_METADATA_KEY_V1]: engine.providerBinding } : {}) }), options(engine)), overrides: { ownAccountId: readAccountIdFromToken(credentials.token), rpcHandlerManager: rpc as never,
       sendAgentMessageEphemeral: (provider, body, opts) => {
@@ -590,7 +592,7 @@ export async function openSession(
     async reopen(message) {
       await close();
       const metadata = session.getMetadataSnapshot() as Metadata;
-      return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written]);
+      return await openSession(engine, message, metadata, undefined, undefined, permissionMode, [...closedTranscript, ...written], structuredClone(readState()));
     },
     shown: () => JSON.stringify(written),
     readOutcomes: () => outcomes.slice(),
@@ -622,10 +624,9 @@ export async function openSession(
       answered++;
     },
     updateConfiguration: update => operations.updateSessionRuntimeConfig(update),
-    chooseMode: async modeId => {
-      await session.updateMetadata(metadata => metadata && {
-        ...metadata, sessionModeOverrideV1: { v: 1, modeId, updatedAt: Date.now() },
-      });
+    chooseMode: async (modeId, updatedAt = Date.now()) => {
+      await session.updateMetadata(metadata => metadata && writeSessionStateFieldToMetadata(metadata,
+        'intent.acpSessionMode', { v: 1, modeId, updatedAt }) as Metadata);
     },
     chooseEffort: async effort => {
       const updatedAt = Date.now();

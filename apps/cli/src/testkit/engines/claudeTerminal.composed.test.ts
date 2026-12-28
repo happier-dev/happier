@@ -252,7 +252,13 @@ const withTerminal = (
           await runAllowedTool?.();
           return 'allowed';
         }
-        const reply = await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool }, { signal: new AbortController().signal });
+        const outside = name === 'Write' && typeof input.file_path === 'string' && input.file_path.startsWith('../outside/');
+        const permission_suggestions = name === 'Write' ? [
+          { type: 'setMode', mode: 'acceptEdits', destination: 'session' },
+          ...(outside ? [{ type: 'addDirectories', directories: [join(engine.cwd, '../outside')], destination: 'session' }] : []),
+        ] : [];
+        const reply = await hooks?.onPermissionHook?.({ hook_event_name: 'PermissionRequest', ...tool, permission_suggestions },
+          { signal: new AbortController().signal });
         const decision = reply?.hookSpecificOutput?.decision;
         if (decision?.behavior !== 'allow') return 'refused';
         const newMode = decision.updatedPermissions?.find(update => update.type === 'setMode')?.mode;
@@ -459,54 +465,36 @@ it('shows Claude terminal progress once with Thinking hidden, in the same order 
   }));
 
 
-it('keeps terminal edits allowed in this and the next turn after the App allows all edits', () =>
+it('asks for ordinary, outside, and protected writes before and after reopening the terminal', () =>
   withTerminal(async engine => {
     const { vendor } = engine;
-    const session = await openSession(engine, null);
-    const edit = (file_path: string) => ({ name: 'Edit', input: { file_path, old_string: 'Draft', new_string: 'Revised' } });
-    const editWithoutAsking = async (path: string) => {
+    let session = await openSession(engine, null);
+    const files = ['draft.txt', '../outside/draft.txt', '.claude/settings.json'];
+    const requireAnswer = async (file_path: string) => {
       let ran = false;
-      const result = vendor.askForTool(edit(path), async () => { ran = true; });
+      const tool = { name: 'Write', input: { file_path, content: 'Revised' } };
+      const result = vendor.askForTool(tool, async () => { ran = true; });
       void result.catch(() => undefined);
       await vi.waitFor(() => expect(ran || session.openAsks > 0).toBe(true));
-      expect(session.openAsks, `Claude asked again for ${path}`).toBe(0);
+      expect(ran, `Claude wrote ${file_path} without an answer`).toBe(false);
+      expect(Object.values(session.pendingAsks)[0]?.nativeChoices?.choices.map(choice => choice.id))
+        .not.toContain('allow_all_edits');
+      await session.answerNativeChoice('allow');
       expect(await result).toBe('allowed');
+      expect(ran).toBe(true);
     };
     try {
       await session.chooseMode('ask-first');
       await session.send('Revise the draft');
       await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
       expect(vendor.readPermissionMode()).toBe('default');
-      const firstEdit = vendor.askForTool(edit('first.txt'));
-      void firstEdit.catch(() => undefined);
-      await vi.waitFor(() => expect(session.openAsks).toBe(1));
-      const priorCaptures = vendor.readModeCaptures();
-      const priorWrites = session.readMetadataWrites().length;
-      await session.answerNativeChoice('allow_all_edits');
-      expect(await firstEdit).toBe('allowed from now on');
-      expect(session.readMetadata()).toMatchObject({
-        permissionMode: 'safe-yolo', sessionModeOverrideV1: { modeId: null },
-      });
-      expect(session.readMetadataWrites().slice(priorWrites)).not.toContainEqual(expect.objectContaining({
-        permissionMode: 'safe-yolo', sessionModeOverrideV1: expect.objectContaining({ modeId: 'ask-first' }),
-      }));
-      // The real controller has observed the terminal after the approval. It must not cycle back.
-      await vi.waitFor(() => expect(vendor.readModeCaptures()).toBeGreaterThan(priorCaptures));
-      await editWithoutAsking('second.txt');
-      await vendor.say('The drafts were revised.');
+      for (const file of files) await requireAnswer(file);
       await vendor.finishTurn();
       expect((await session.outcome()).status).toBe('completed');
 
-      await session.send('Update the other draft');
-      await vi.waitFor(() => {
-        expect(vendor.prompts, JSON.stringify({
-          refusals: session.readRefusals(), outcomes: session.readOutcomes(),
-          permissionMode: vendor.readPermissionMode(), modeChanges: vendor.readModeChanges(),
-        })).toHaveLength(2);
-      }, { timeout: 5_000 });
-      await editWithoutAsking('third.txt');
-      expect(session.asked).toBe(1);
-      expect(vendor.readModeChanges()).not.toContain('default');
+      session = await session.reopen('Update the other draft') as typeof session;
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      for (const file of files) await requireAnswer(file);
       await vendor.finishTurn();
       expect((await session.outcome()).status).toBe('completed');
     } finally { await session.dispose(); }

@@ -1,11 +1,8 @@
 import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/plugin-sdk/interactions';
 import { extractShellCommand } from '@happier-dev/plugin-sdk/agents/runtime';
-import type { NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions';
+import { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID, type NativePermissionChoicesV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { CLAUDE_NATIVE_PERMISSION_MODES } from '../permissionModes.js';
-
-export const CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID = 'allow_all_edits';
 export const CLAUDE_NATIVE_EDIT_TOOLS: readonly string[] = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit'];
 
 /** Claude's existing external MCP tool category. */
@@ -16,8 +13,8 @@ export function isClaudeExternalMcpTool(toolName: string): boolean {
 /** Claude's native permission response policy belongs to its request producer. */
 export function buildClaudePermissionChoices(input: Readonly<{
     requestId: string; toolName: string; toolInput: unknown; allowSessionPersistence?: boolean;
+    allowSessionEditGrant?: boolean;
     mcpTool?: ResolvedMcpToolIdentityV1 | null;
-    nativePermissionMode?: string | null;
 }>) {
     const { toolName } = input;
     const exitPlan = toolName === 'ExitPlanMode' || toolName === 'exit_plan_mode';
@@ -40,16 +37,10 @@ export function buildClaudePermissionChoices(input: Readonly<{
         if (catalogChoice) choices.push(catalogChoice);
     }
     const edit = CLAUDE_NATIVE_EDIT_TOOLS.includes(toolName);
-    if (edit && input.allowSessionPersistence !== false) choices.push({
+    if (edit && input.allowSessionPersistence !== false && input.allowSessionEditGrant !== false) choices.push({
         id: CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID, label: 'Allow all edits for this session', decision: 'approved', scope: 'session',
-        response: {
-            approved: true, decision: 'approved',
-            // Auto already covers ordinary edits. Keep Claude's Auto policy for later tools.
-            ...(input.nativePermissionMode === CLAUDE_NATIVE_PERMISSION_MODES.auto ? {} : {
-                mode: 'acceptEdits',
-                updatedPermissions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
-            }),
-        },
+        // The Session host repeats this approval for edits; Claude receives a single yes.
+        response: { approved: true, decision: 'approved', allowedTools: [...CLAUDE_NATIVE_EDIT_TOOLS] },
     });
     const addRule = (id: string, label: string, ruleContent?: string) => {
         const identifier = ruleContent ? `${toolName}(${ruleContent})` : toolName;

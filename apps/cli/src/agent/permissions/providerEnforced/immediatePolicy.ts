@@ -148,7 +148,7 @@ export function resolveSessionAnswer(input: Readonly<{
   toolInput: unknown;
   context?: ToolPermissionCallContext;
   facts: ReturnType<typeof readToolPermissionFacts>;
-  recorded: ReadonlySet<string>;
+  recorded: Pick<ReadonlySet<string>, 'has' | typeof Symbol.iterator>;
 }>): PermissionResult | null {
   const { toolName, toolInput, context, facts, recorded } = input;
   if (!facts.effective.ok || context?.requireExplicitApproval

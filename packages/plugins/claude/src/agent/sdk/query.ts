@@ -1062,6 +1062,8 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
             const agentId = readSessionHookSidechainAgentId(record.request);
             const onPermissionAbort = this.config.options?.onPermissionAbort;
             const toolUseId = typeof record.request.tool_use_id === 'string' ? record.request.tool_use_id : undefined;
+            const restrictEditGrant = record.request.decision_reason_type === 'workingDir'
+                || record.request.decision_reason_type === 'safetyCheck';
             const requireExplicitApproval = record.request.requires_user_interaction === true
                 || record.request.suppress_always_allow_rule === true
                 || record.request.decision_reason_type === 'rule'
@@ -1074,6 +1076,7 @@ export class ClaudeSdkQuery implements AsyncIterableIterator<SDKMessage> {
                 ...(toolUseId ? { toolUseId } : {}),
                 ...(agentId ? { agentId } : {}),
                 ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+                ...(restrictEditGrant ? { allowSessionEditGrant: false } : {}),
             });
         }
         if (record.request.subtype === 'elicitation') {

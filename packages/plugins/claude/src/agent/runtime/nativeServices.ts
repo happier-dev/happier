@@ -19,7 +19,6 @@ import {
 import { createClaudeNativeSdkQueryContext } from '../sdk/nativeExec.js';
 import { requestClaudeNativePermissionDecision } from '../permissions/nativePermissionEngine.js';
 import { isAskUserQuestionToolName } from '../permissions/askUserQuestion.js';
-import { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID } from '../permissions/permissionChoices.js';
 import { CLAUDE_NATIVE_QUESTION_REQUEST_SOURCE, type ClaudePermissionDecision } from '../permissions/createClaudePermissionEngine.js';
 import { readClaudeCodeNativeCredentialPayload } from '../auth/services/native/credentials.js';
 import {
@@ -172,8 +171,7 @@ function createNativePermissionDecisionAdapter(context: AgentSessionRuntimeConte
       const toolName = typeof request.toolName === 'string' ? request.toolName.trim() : '';
       if (!toolName) return { decision: 'denied', rationale: 'Claude supplied an invalid tool request.' };
       const isQuestion = isAskUserQuestionToolName(toolName);
-      const offersSessionEdits = request.nativeChoices?.choices.some(choice => choice.id === CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID);
-      if (isQuestion || offersSessionEdits || request.nativeChoices && options?.acknowledgeDecisionApplication) {
+      if (isQuestion || request.nativeChoices && options?.acknowledgeDecisionApplication) {
         const permissions = context.services.sessions.current?.permissions;
         if (!permissions) return unavailable('native dialog permission scope');
         // Runtime-authored terminal dialogs retain their source, presentation,

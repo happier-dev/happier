@@ -191,8 +191,13 @@ be Auto. In 0.3 development builds, choose **Mode > Ask first** to use Claude
 Code’s native `default` mode for approvals. Happier uses Default for any
 more permissive setting while this mode is active. **Read-only** and
 **Hands-off** still apply. **Mode > Build** restores the selected
-**Permissions**. Choosing **Allow all edits for this session** returns to
-**Build** with **Accept edits**.
+**Permissions**. In Claude SDK sessions, **Allow all edits for this session**
+covers ordinary edits in the working folder, including after you reopen the
+Session. Claude still asks about protected files and paths outside the folder.
+The grouped choice is available only when the Machine's permission ceiling
+permits Accept Edits. In a Claude terminal session, answer edit prompts one at
+a time. Commands still follow the current Mode. Choose **Ask first** again to
+restore ordinary edit prompts.
 
 In **Mode > Plan**, Claude can still request permissions and Happier surfaces
 **Exit Plan Mode** as a user-action request with plan-specific approval choices.
@@ -201,10 +206,6 @@ In 0.3 development builds, when Claude's SDK requires a fresh answer for a tool
 call, Happier asks for approval for that call only, even if a Session grant
 already covers the tool. For a plan, you can also choose the permissions Claude
 uses next.
-
-For app-only terminal approvals, **Allow all edits for this session** keeps
-Claude in **Auto**. From **Default**, the same approval switches Claude to its
-**Accept Edits** mode.
 
 ### Codex
 

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { createMcpCatalogPermissionChoiceV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import { PermissionComposerPlacementContext } from '@/components/sessions/composer/sessionPermissionComposer';
 import { createComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
@@ -84,11 +84,7 @@ function createSource(respondToPermission = vi.fn(async () => {})) {
 
 async function renderFooter(
   input: Readonly<{
-    availability?: readonly {
-      choiceId: string;
-      allowed: boolean;
-      reason?: 'owner_required';
-    }[];
+    availability?: readonly NativePermissionChoiceAvailabilityV1[];
     respondToPermission?: ReturnType<typeof vi.fn>;
     onRender?: () => void;
     nativeChoices?: NativePermissionChoicesV1;
@@ -267,6 +263,17 @@ describe('PermissionFooter offered native choices', () => {
     expect(rowHasText(account.id, 'capabilities.session.toolAsk.savedForLater')).toBeGreaterThan(0);
     expect(rowHasText(always!.id, 'capabilities.session.toolAsk.savedForLater')).toBeGreaterThan(0);
     expect(rowHasText('opaque:custom', preview)).toBeGreaterThan(0);
+  });
+
+  it('omits the grouped Claude edit choice when the Machine ceiling denies it', async () => {
+    const [once, session, , reject] = nativeChoices.choices;
+    const { screen } = await renderFooter({
+      nativeChoices: { ...nativeChoices, source: 'claude', choices: [
+        once!, { ...session!, id: 'allow_all_edits', label: 'Allow all edits for this session' }, reject!,
+      ] },
+      availability: [{ choiceId: 'allow_all_edits', allowed: false, reason: 'permission_exceeds_ceiling' }],
+    });
+    expect(rowOrder(screen)).toEqual(['opaque:reject', 'opaque:once']);
   });
 
   it('withholds a lasting choice from a shared approver with its reason, while once and session still answer', async () => {

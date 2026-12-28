@@ -76,6 +76,7 @@ export type { SessionMessageRole } from '../services/sessions.js';
 export type { SessionPage } from '../services/sessions.js';
 export type { SessionPermissionDecision } from '../services/sessions.js';
 export type { NativePermissionChoicesV1, NativePermissionChoiceAnswerV1 } from '../services/sessions.js';
+export { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 export type { SessionPermissionDecisionRequest } from '../services/sessions.js';
 export type { SessionPermissionDecisionResult } from '../services/sessions.js';
 export type { SessionPermissionFollowUpPromptDelivery } from '../services/sessions.js';

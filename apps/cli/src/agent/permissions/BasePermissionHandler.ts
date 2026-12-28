@@ -1,6 +1,5 @@
-import { evaluatePermissionResponseAuthorityV1, type PermissionResponseModeAdmission } from '@happier-dev/agents/permissions';
-import { admitSessionPermissionMode } from '@/agent/runtime/permissions/modeCanonical';
-import { isPermissionMode } from '@/api/permissionModes';
+import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 /**
@@ -62,7 +61,7 @@ import type {
 import { HAPPIER_ACTION_REQUEST_SOURCE, isAgentStructuredQuestionRequest, resolveAgentRequestKind, resolveStructuredQuestionRequestMetadata } from './requestKind';
 import { admitManagerQuestionAnswer, resolveInitialQuestionHandler, resolveOfflineQuestionHandler } from './sessionQuestionManager';
 import { normalizeStructuredQuestionPermissionAnswers } from './structuredQuestionAnswers';
-import { nativePermissionResult, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
+import { admitPermissionResponseMode, nativePermissionResult, projectNativePermissionChoiceAvailability, resolveMediatedNativePermissionChoice, resolveNativePermissionChoice, resolvePlainNativePermissionChoice } from './nativePermissionChoice';
 import { AgentStateRequestStore } from './agentStateRequestStore';
 import type {
     AgentStateRequestResponseTarget,
@@ -212,16 +211,6 @@ export function markPermissionRefusalByPerson(
 const NATIVE_CHOICE_GRANT_UNAVAILABLE = 'native_choice_grant_unavailable';
 const STOP_NOT_OFFERED = 'stop_not_offered';
 const QUESTION_ANSWER_MISMATCH = 'question_answer_mismatch';
-
-/**
- * A response that switches the Agent's mode passes the same Session mode admission
- * as a mode change; a mode the host cannot rank counts as the highest.
- */
-const admitPermissionResponseMode: PermissionResponseModeAdmission = (mode) => {
-    const admitted = admitSessionPermissionMode({ mode: isPermissionMode(mode) ? mode : 'yolo' });
-    return admitted.ok || admitted.reason === 'permission_mode_not_granted'
-        ? { ok: true } : { ok: false, reason: admitted.reason };
-};
 
 /**
  * Outcome of routing an inbound permission/user-action response to a pending request.
@@ -746,8 +735,8 @@ export abstract class BasePermissionHandler {
     protected pendingRequests = new Map<string, PendingRequest>();
     protected session: ApiSessionClient;
     private resetPromise: Promise<void> | null = null;
-    private allowedToolIdentifiers = new Set<string>();
-    private readonly allowedToolIdentifiersByOwner = new Map<string, Set<string>>();
+    private readonly allowedToolIdentifiers = new Map<string, number | null | undefined>();
+    private readonly allowedToolIdentifiersByOwner = new Map<string, typeof this.allowedToolIdentifiers>();
     private readonly requestStore: AgentStateRequestStore;
     private releaseQuestionManagerOffline: (() => void) | undefined;
     private readonly requestCoordinator: PermissionRequestCoordinator<PermissionResult>;
@@ -1579,6 +1568,8 @@ export abstract class BasePermissionHandler {
                 : null;
             if (!completedRecord) return;
 
+            const metadata = this.session.getMetadataSnapshot?.();
+            const currentModeVersion = (metadata && readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt) ?? null;
             for (const value of Object.values(completedRecord)) {
                 if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
                 const entry = value as Record<string, unknown>;
@@ -1622,7 +1613,11 @@ export abstract class BasePermissionHandler {
                     continue;
                 }
 
-                applyCompletedRequestApprovalsToAllowlist(this.getAllowedToolIdentifiersForOwner(entry.owner), entry);
+                const storedVersion = entry.nativeSessionGrantModeVersion;
+                const modeVersion = storedVersion === undefined ? undefined
+                    : typeof storedVersion === 'number' && Number.isFinite(storedVersion) ? storedVersion : null;
+                applyCompletedRequestApprovalsToAllowlist(
+                    this.recordSessionToolApprovals(entry.owner, modeVersion, currentModeVersion), entry);
             }
         } catch (error) {
             logger.debug(`${this.getLogPrefix()} Failed to seed allowlist from agentState`, error);
@@ -1729,14 +1724,14 @@ export abstract class BasePermissionHandler {
         owner?: PermissionRequestOwner;
         /** Answered from a chat: only its remote grant holds it, for that chat and until it is revoked. */
         answeredFromChat: boolean;
+        nativeSessionGrantModeVersion?: number | null;
         debugMessage: string;
     }>): void {
         const { response, result, responseAllowedTools, updatedPermissions, requestSource } = params;
-        const allowedIdentifiers = this.getAllowedToolIdentifiersForOwner(params.owner);
-
         if (response.approved && !params.answeredFromChat) {
-            recordApprovedPermissionAnswer(allowedIdentifiers, { ...requestSource, decision: result.decision,
-                allowedTools: responseAllowedTools, updatedPermissions });
+            recordApprovedPermissionAnswer(this.recordSessionToolApprovals(params.owner, params.nativeSessionGrantModeVersion), {
+                ...requestSource, decision: result.decision, allowedTools: responseAllowedTools, updatedPermissions,
+            });
         }
 
         const toolTraceSource = this.toolTrace?.();
@@ -2339,10 +2334,7 @@ export abstract class BasePermissionHandler {
                 createdAtMs: context.createdAt,
                 allowedScopes,
                 ...(context.nativeChoices ? { nativeChoices: { ...context.nativeChoices, choices: [...context.nativeChoices.choices] },
-                    nativeChoiceAvailability: context.nativeChoices.choices.map(choice => ({ choiceId: choice.id,
-                        ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope,
-                            admitMode: admitPermissionResponseMode }),
-                    })),
+                    nativeChoiceAvailability: projectNativePermissionChoiceAvailability(context.nativeChoices),
                 } : {}),
                 agentRequestSummary,
             });
@@ -3855,6 +3847,7 @@ export abstract class BasePermissionHandler {
     ): PermissionResponse | typeof NATIVE_CHOICE_GRANT_UNAVAILABLE | typeof STOP_NOT_OFFERED | 'permission_exceeds_ceiling' | 'policy_denied_field' | null {
         let selected = response;
         let nativeScope: NativePermissionChoicesV1['choices'][number]['scope'] | undefined;
+        let nativeChoice: { id: string; source: string } | undefined;
         let grant: NativePermissionChoicesV1['choices'][number]['response'] | null | undefined;
         if (context.nativeChoices !== undefined) {
             const native = resolveNativePermissionChoice(context.nativeChoices, response.nativeChoice
@@ -3863,6 +3856,7 @@ export abstract class BasePermissionHandler {
                 && context.nativeChoices?.choices.every(choice => choice.decision !== 'abort') ? STOP_NOT_OFFERED : null;
             const { choice } = native;
             nativeScope = choice.scope;
+            if (context.nativeChoices) nativeChoice = { id: choice.id, source: context.nativeChoices.source };
             grant = this.requestCoordinator.readNativeChoiceGrant(context.requestId, native.answer.requirementId, choice);
             // An exact offered requirement identifies the native occurrence.
             // Bind choice-only answers to its owned turn; explicit turns still
@@ -3880,7 +3874,7 @@ export abstract class BasePermissionHandler {
         } else if (response.nativeChoice !== undefined || response.approved === undefined
             || !isPermissionResponseAuthorityValid({ response, context })) return null;
         if (!admitted) {
-            const authority = evaluatePermissionResponseAuthorityV1({ response: selected, nativeScope, relationship,
+            const authority = evaluatePermissionResponseAuthorityV1({ response: selected, nativeScope, nativeChoice, relationship,
                 admitMode: admitPermissionResponseMode });
             if (!authority.allowed) return authority.reason === 'owner_required' ? null : authority.reason;
         }
@@ -4175,6 +4169,13 @@ export abstract class BasePermissionHandler {
             currentDecisionBlocksApproval ? undefined : permissionDecisionActorV1,
             remoteMediationSettlementId,
         );
+        // The selected Mode revision is shared by the App and daemon.
+        let nativeSessionGrantModeVersion: number | null | undefined;
+        if (effectiveResponse.approved && effectiveResponse.nativeChoice
+            && effectiveResponse.mode === undefined && (responseAllowedTools?.length ?? 0) > 1) {
+            const metadata = this.session.getMetadataSnapshot?.();
+            nativeSessionGrantModeVersion = (metadata && readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt) ?? null;
+        }
         const orphanedQuestionAnswer = effectiveResponse.approved && isAgentStructuredQuestionRequest(context)
             && context.status !== 'live' && !context.responseTarget;
         const askedFor = orphanedQuestionAnswer
@@ -4184,12 +4185,15 @@ export abstract class BasePermissionHandler {
             ...(result.answers ? { structuredAnswersV1: result.answers } : {}),
             ...(result.answerDetails === undefined ? {} : { answerDetails: result.answerDetails }),
             ...(answeredBy ? { answeredBy } : {}),
-            ...(orphanedQuestionAnswer ? { extraCompletedFields: {
+            ...(orphanedQuestionAnswer || nativeSessionGrantModeVersion !== undefined ? { extraCompletedFields: {
                 ...responseCompletion.extraCompletedFields,
-                questionV1: context.questionV1 ?? { mode: 'wait', lasting: false, type: 'decision' },
-                responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId,
-                    ...(context.turnId ? { sourceTurnId: context.turnId } : {}),
-                    ...(askedFor ? { actionRequestAttributionV1: askedFor } : {}) },
+                ...(nativeSessionGrantModeVersion !== undefined ? { nativeSessionGrantModeVersion } : {}),
+                ...(orphanedQuestionAnswer ? {
+                    questionV1: context.questionV1 ?? { mode: 'wait', lasting: false, type: 'decision' },
+                    responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId,
+                        ...(context.turnId ? { sourceTurnId: context.turnId } : {}),
+                        ...(askedFor ? { actionRequestAttributionV1: askedFor } : {}) },
+                } : {}),
             } } : {}),
             ...(isCurrent ? { isCurrent } : {}),
             ...(expectedQuestionOccurrence ? { expectedQuestionOccurrence } : {}),
@@ -4220,6 +4224,7 @@ export abstract class BasePermissionHandler {
             requestSource,
             ...(context.owner ? { owner: context.owner } : {}),
             answeredFromChat: remoteMediationSettlementId !== undefined,
+            ...(nativeSessionGrantModeVersion !== undefined ? { nativeSessionGrantModeVersion } : {}),
             debugMessage:
                 context.correlation === 'agent_state'
                     ? 'Permission response received without pending request; finalized agentState best-effort'
@@ -4390,14 +4395,42 @@ export abstract class BasePermissionHandler {
         owner: PermissionRequestOwner | null | undefined,
         _context?: AcpPermissionCallContext,
     ): boolean {
-        const normalizedOwner = normalizePermissionRequestOwner(owner);
-        const allowedIdentifiers = normalizedOwner
-            ? this.getAllowedToolIdentifiersForOwner(normalizedOwner)
-            : this.allowedToolIdentifiers;
-        return isToolAllowedForSession(allowedIdentifiers, toolName, input);
+        return isToolAllowedForSession(this.getAllowedToolIdentifiersForOwner(owner), toolName, input);
     }
 
-    protected getAllowedToolIdentifiersForOwner(owner: unknown): Set<string> {
+    private recordSessionToolApprovals(
+        owner: unknown,
+        modeVersion: number | null | undefined,
+        restoreModeVersion?: number | null,
+    ): { add(identifier: string): void } {
+        const approvals = this.getSessionToolApprovals(owner);
+        return { add(identifier) {
+            const previous = approvals.get(identifier);
+            // An unscoped approval wins. On replay keep the group for the restored Mode regardless of row order.
+            if (approvals.has(identifier) && previous === undefined) return;
+            if (modeVersion !== undefined && restoreModeVersion !== undefined && previous === restoreModeVersion) return;
+            approvals.set(identifier, modeVersion);
+        } };
+    }
+
+    protected getAllowedToolIdentifiersForOwner(owner: unknown, askFirstModeVersion?: number) {
+        const approvals = this.getSessionToolApprovals(owner);
+        const has = (identifier: string) => {
+            const approvedModeVersion = approvals.get(identifier);
+            if (approvedModeVersion === undefined) return approvals.has(identifier);
+            return askFirstModeVersion === undefined || approvedModeVersion === askFirstModeVersion;
+        };
+        return {
+            has,
+            *[Symbol.iterator]() {
+                for (const identifier of approvals.keys()) {
+                    if (has(identifier)) yield identifier;
+                }
+            },
+        };
+    }
+
+    private getSessionToolApprovals(owner: unknown): typeof this.allowedToolIdentifiers {
         const normalizedOwner = normalizePermissionRequestOwner(owner);
         // A chat's request with no owner of its own carries its mediator's name. A person's answer to it in the App is
         // this Session's answer; what people in the chat answer is kept as remote grants, never here.
@@ -4407,7 +4440,7 @@ export abstract class BasePermissionHandler {
         const key = permissionRequestOwnerAllowlistKey(normalizedOwner);
         let allowedIdentifiers = this.allowedToolIdentifiersByOwner.get(key);
         if (!allowedIdentifiers) {
-            allowedIdentifiers = new Set<string>();
+            allowedIdentifiers = new Map();
             this.allowedToolIdentifiersByOwner.set(key, allowedIdentifiers);
         }
         return allowedIdentifiers;
@@ -4560,10 +4593,7 @@ export abstract class BasePermissionHandler {
                 toolName,
                 toolInput: input,
                 ...(options?.nativeChoices ? { nativeChoices: options.nativeChoices,
-                    nativeChoiceAvailability: options.nativeChoices.choices.map(choice => ({ choiceId: choice.id,
-                        ...evaluatePermissionResponseAuthorityV1({ response: choice.response, nativeScope: choice.scope,
-                            relationship: 'owner', admitMode: admitPermissionResponseMode }),
-                    })),
+                    nativeChoiceAvailability: projectNativePermissionChoiceAvailability(options.nativeChoices, 'owner'),
                 } : {}),
                 createdAt: Date.now(),
                 ...(options?.mcpTool ? { mcpTool: options.mcpTool } : {}),

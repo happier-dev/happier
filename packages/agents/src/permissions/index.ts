@@ -4,7 +4,8 @@ import { getAgentSessionModeDescriptor, type AgentSessionModeDescriptor } from '
 import { BUNDLED_AGENT_DEFINITIONS_BY_ID } from '../generated/bundledAgentDefinitions.js';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
-import type { NativePermissionChoicesV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID, type NativePermissionChoicesV1, type SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import { areSameAgentRoutingIdentity } from '../agentRoutingIdentity.js';
 
 export { PERMISSION_MODES };
 export { getAgentSessionModesKind } from '../sessionModes.js';
@@ -131,10 +132,11 @@ function readPermissionResponseModes(response: Readonly<{ mode?: unknown; update
     return modes;
 }
 
-/**
- * One response authority decision shared by response admission and pending presentation:
- * a durable grant needs the owner, and a mode change must pass the host's mode admission.
- */
+export function isClaudeSessionEditPermissionChoice(source: string, choiceId: string): boolean {
+    return choiceId === CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID && areSameAgentRoutingIdentity(source, 'claude');
+}
+
+/** A durable grant needs the owner and any mode it requires must pass the host's mode admission. */
 export function evaluatePermissionResponseAuthorityV1(input: Readonly<{
     response: Readonly<Pick<SessionPermissionRespondRpcParamsV1,
         'execPolicyAmendment' | 'updatedPermissions' | 'allowedTools' | 'mode'> & {
@@ -142,6 +144,7 @@ export function evaluatePermissionResponseAuthorityV1(input: Readonly<{
         allowTools?: readonly string[];
     }>;
     nativeScope?: NativePermissionChoicesV1['choices'][number]['scope'];
+    nativeChoice?: Readonly<{ id: string; source: string }>;
     relationship?: 'owner' | 'sharedApprover' | null;
     /** The Session host's mode admission; clients without it judge ownership only. */
     admitMode?: PermissionResponseModeAdmission;
@@ -154,7 +157,11 @@ export function evaluatePermissionResponseAuthorityV1(input: Readonly<{
         || input.response.mode !== undefined;
     if (durable && input.relationship !== 'owner') return { allowed: false, reason: 'owner_required' };
     if (input.admitMode) {
-        for (const mode of readPermissionResponseModes(input.response)) {
+        const modes = readPermissionResponseModes(input.response);
+        if (input.nativeChoice && isClaudeSessionEditPermissionChoice(input.nativeChoice.source, input.nativeChoice.id)) {
+            modes.push('acceptEdits');
+        }
+        for (const mode of modes) {
             const admitted = input.admitMode(mode);
             if (!admitted.ok) return { allowed: false, reason: admitted.reason };
         }

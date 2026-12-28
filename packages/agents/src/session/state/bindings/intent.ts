@@ -357,10 +357,11 @@ export const acpSessionModeIntentBinding = {
     const value = readAcpSessionModeIntentFromMetadata(metadata);
     return { value, updatedAt: value?.updatedAt ?? null };
   },
+  // An explicit choice can renew an existing Mode, including from a device with an older clock.
   write: (metadata, update) => writeAcpSessionModeIntentToMetadata(metadata, {
     modeId: update.value.modeId,
     updatedAt: update.updatedAt ?? update.value.updatedAt,
-  }),
+  }, 'bump'),
 } satisfies SessionStateBinding<'intent.acpSessionMode'>;
 
 export const acpConfigOptionIntentBinding = {

@@ -176,12 +176,11 @@ export async function requestClaudeNativePermissionDecision(
   const allowSessionPersistence = isExitPlanModeToolName(toolName)
     || (!requireExplicitApproval && (allowsClaudeNativeSessionPersistence(toolName)
       || (options.offerSessionEditApproval === true && CLAUDE_NATIVE_EDIT_TOOLS.includes(toolName))));
-  let nativeChoices = buildClaudePermissionChoices({
-    requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
-  });
+  const choiceInput = { requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
+    allowSessionEditGrant: options.allowSessionEditGrant !== false };
+  let nativeChoices = buildClaudePermissionChoices(choiceInput);
   const buildNativeChoices: NonNullable<ApprovalInteractionOptions['buildNativeChoices']> = ({ mcpTool }) => {
-    nativeChoices = buildClaudePermissionChoices({ requestId: requirementId, toolName, toolInput: input,
-      allowSessionPersistence, mcpTool });
+    nativeChoices = buildClaudePermissionChoices({ ...choiceInput, mcpTool });
     return nativeChoices;
   };
   if (options.preToolUse) buildNativeChoices.acceptsListedToolApproval = true;

@@ -71,16 +71,14 @@ describe('Claude permission hook delivery', () => {
     expect(f.lifecycle.map(row => row.hook_event_name)).toEqual(['PermissionRequest', 'PermissionRequestCompleted']);
   });
 
-  it.each([
-    { claudeMode: 'auto', expectedUpdates: undefined },
-    { claudeMode: 'default', expectedUpdates: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }] },
-  ])('answers an app-only session-wide edit approval in Claude mode $claudeMode', async ({ claudeMode, expectedUpdates }) => {
+  it.each(['auto', 'default'])('answers a terminal edit once when Claude mode is %s', async claudeMode => {
     const handler = createClaudePermissionHookHandler({
       agentRuntime: { toolExecution: { before: async (request) => ({ status: 'continue', input: request.input }) } },
       sessions: { current: { permissions: {
         requestDecision: async ({ nativeChoices }) => {
-          const choice = nativeChoices?.choices.find(({ id }) => id === 'allow_all_edits');
-          if (!choice) throw new Error('Expected a session-wide edit approval');
+          expect(nativeChoices?.choices.map(({ id }) => id)).not.toContain('allow_all_edits');
+          const choice = nativeChoices?.choices.find(({ id }) => id === 'allow');
+          if (!choice) throw new Error('Expected a one-time edit approval');
           return { ...choice.response, decision: choice.decision };
         },
       } } },
@@ -94,14 +92,12 @@ describe('Claude permission hook delivery', () => {
       hook_event_name: 'PermissionRequest',
       tool_use_id: 'edit',
       tool_name: 'Edit',
-      tool_input: { file_path: '.claude/example.md' },
+      tool_input: { file_path: '/work/project/.claude/settings.json' },
+      permission_suggestions: [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }],
       permission_mode: claudeMode,
     });
 
-    expect(response.hookSpecificOutput?.decision).toEqual({
-      behavior: 'allow',
-      ...(expectedUpdates ? { updatedPermissions: expectedUpdates } : {}),
-    });
+    expect(response.hookSpecificOutput?.decision).toEqual({ behavior: 'allow' });
   });
 
   it('tells Claude why a confined call was refused before it ran', async () => {

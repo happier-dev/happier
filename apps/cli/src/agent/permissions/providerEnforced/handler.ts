@@ -9,6 +9,8 @@
  */
 
 import { resolveSessionModeKind } from '@happier-dev/agents/sessionModes';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { isToolAllowedForSession } from '../permissionToolIdentifier';
 
 import { logger } from '@/ui/logger';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -210,10 +212,14 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
   }
 
   private readToolPermissionFacts(toolName: string, context?: ToolPermissionCallContext) {
-    return readToolPermissionFacts({
+    const metadata = this.session.getMetadataSnapshot?.();
+    const facts = readToolPermissionFacts({
       toolName, context, currentMode: this.currentPermissionMode, readMcpToolContext: this.getMcpToolContext,
-      sessionModeKind: resolveSessionModeKind(this.session.getMetadataSnapshot?.()),
+      sessionModeKind: resolveSessionModeKind(metadata),
     });
+    const askFirstModeVersion = facts.sessionModeKind === 'ask-first' && metadata
+      ? readAcpSessionModeIntentFromMetadata(metadata)?.updatedAt : undefined;
+    return { ...facts, askFirstModeVersion };
   }
 
   getImmediateDecision(
@@ -253,17 +259,19 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
   protected override isGrantedForSessionForOwner(
     toolName: string, input: unknown, owner: PermissionRequestOwner | null | undefined, context?: ToolPermissionCallContext,
   ): boolean {
-    return super.isGrantedForSessionForOwner(toolName, input, owner)
-      && sessionGrantCountsNow(this.readToolPermissionFacts(toolName, context), toolName, input);
+    const facts = this.readToolPermissionFacts(toolName, context);
+    return isToolAllowedForSession(this.getAllowedToolIdentifiersForOwner(owner, facts.askFirstModeVersion), toolName, input)
+      && sessionGrantCountsNow(facts, toolName, input);
   }
 
   protected override resolveSessionAnswerForPendingRequest(pending: PendingRequest): PermissionResult | null {
     const context = pending.causalPermissionContext;
     if (pending.nativeChoices === undefined) return super.resolveSessionAnswerForPendingRequest(pending);
+    const facts = this.readToolPermissionFacts(pending.toolName, context);
     return resolveSessionAnswer({ toolName: pending.toolName, toolInput: pending.input,
       context: { ...context, nativeChoices: pending.nativeChoices },
-      facts: this.readToolPermissionFacts(pending.toolName, context),
-      recorded: this.getAllowedToolIdentifiersForOwner(pending.owner) });
+      facts,
+      recorded: this.getAllowedToolIdentifiersForOwner(pending.owner, facts.askFirstModeVersion) });
   }
 
   private resolveAutomaticDecisionForToolCall(
@@ -271,7 +279,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     input: unknown,
     owner: PermissionRequestOwner | null,
     context: ToolPermissionCallContext | undefined,
-    facts: ReturnType<typeof readToolPermissionFacts>,
+    facts: ReturnType<ProviderEnforcedPermissionHandler['readToolPermissionFacts']>,
   ): PermissionResult | null {
     if (!context?.nativeChoices && isAgentStructuredQuestionRequest({ toolName, source: context?.source })) return null;
     // The preflight offer cannot answer an already pending prompt on a later mode change.
@@ -284,7 +292,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const nativeDecision = (decision: PermissionResult) =>
       resolveNativePermissionImmediateDecision(decision, context?.nativeChoices, mcpTool);
     const sessionAnswer = resolveSessionAnswer({ toolName, toolInput: input, context, facts,
-      recorded: this.getAllowedToolIdentifiersForOwner(owner) });
+      recorded: this.getAllowedToolIdentifiersForOwner(owner, facts.askFirstModeVersion) });
     if (sessionAnswer) return sessionAnswer;
     if (mcpTool?.decision.approval !== 'ask' && this.isAllowedBySessionToolPolicy(toolName, input)) {
       // Recording a birth-list approval as a session grant would replay it as a grant after reopen.
@@ -340,7 +348,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
         if (this.pendingRequests.get(toolCallId) === request) this.pendingRequests.delete(toolCallId);
       }
     }
-    let facts: ReturnType<typeof readToolPermissionFacts> | undefined;
+    let facts: ReturnType<ProviderEnforcedPermissionHandler['readToolPermissionFacts']> | undefined;
     const source = typeof options?.source === 'string' ? options.source.trim() : '';
     const persistedSource = source || (
       options?.origin === 'host_acp_fs_write'

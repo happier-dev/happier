@@ -1,6 +1,7 @@
+import { isClaudeSessionEditPermissionChoice } from '@happier-dev/agents/permissions';
 import { extractShellCommand } from '@happier-dev/protocol/activity/shellCommand';
 import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1, SessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+import { CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID, NativePermissionChoicesV1Schema } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { buildSessionPermissionRespondRpcParamsV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -177,6 +178,10 @@ function grantsMoreThanTheAppWouldSay({ decision, followUp, label, response, sco
 /** The answers Happier's own Agent plugins and MCP host offer that say more than their decision and scope. */
 function resolveHappierGrantLabel(choice: NativeChoice): string | null {
     const { decision, label, response, rulePreview, scope } = choice;
+    if (scope === 'session' && label === 'Allow all edits for this session'
+        && (response.mode === 'acceptEdits' || (choice.id === CLAUDE_ALLOW_ALL_EDITS_CHOICE_ID && response.allowedTools?.length))) {
+        return t('capabilities.session.offered.allEdits');
+    }
     if (response.mode !== undefined) {
         if (scope !== 'session') return null;
         if (label === `Approve plan (${response.mode})`) {
@@ -184,7 +189,7 @@ function resolveHappierGrantLabel(choice: NativeChoice): string | null {
                 : response.mode === 'bypassPermissions' ? t('agentInput.permissionMode.bypassPermissions') : response.mode;
             return mode === null ? t('tools.exitPlanMode.approve') : `${t('tools.exitPlanMode.approve')} (${mode})`;
         }
-        return response.mode === 'acceptEdits' && label === 'Allow all edits for this session' ? t('capabilities.session.offered.allEdits') : null;
+        return null;
     }
     if (grantsMoreThanTheAppWouldSay(choice)) return null;
     if (scope === 'once') {
@@ -261,6 +266,10 @@ export function resolveSessionPermissionChoices(input: SessionPermissionChoicesI
         const grants: SessionPermissionChoice[] = [];
         const refusals: SessionPermissionChoice[] = [];
         for (const [index, choice] of choices.entries()) {
+            const choiceAvailability = availability.get(choice.id);
+            if (choiceAvailability?.allowed === false
+                && (choiceAvailability.reason === 'permission_exceeds_ceiling' || choiceAvailability.reason === 'policy_denied_field')
+                && isClaudeSessionEditPermissionChoice(native.data.source, choice.id)) continue;
             const projected: SessionPermissionChoice = {
                 id: choice.id, label: labels[index]!, decision: choice.decision, scope: choice.scope,
                 ...(choice.scope === 'session' && choice.response.mode !== undefined ? { changesSessionMode: true } : {}),
@@ -268,7 +277,7 @@ export function resolveSessionPermissionChoices(input: SessionPermissionChoicesI
                 ...(choice.allowsFeedback !== undefined ? { allowsFeedback: choice.allowsFeedback } : {}),
                 ...(choice.followUp !== undefined ? { followUp: choice.followUp } : {}),
                 ...(choice.followUp && input.mcpTool ? { catalog: { identity: input.mcpTool, source: input.source } } : {}),
-                ...(availability.has(choice.id) ? { availability: availability.get(choice.id)! } : {}),
+                ...(choiceAvailability ? { availability: choiceAvailability } : {}),
                 response: { nativeChoice: { requirementId, choiceId: choice.id } },
             };
             const group = isRefusingPermissionChoice(projected) ? refusals : grants;

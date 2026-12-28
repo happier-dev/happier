@@ -984,6 +984,8 @@ export type AgentState = {
       mode?: PermissionMode,
         decision?: 'approved' | 'approved_for_session' | 'approved_execpolicy_amendment' | 'denied' | 'abort',
         allowedTools?: string[]
+        /** The Mode revision at which the person granted a grouped native tool choice. */
+        nativeSessionGrantModeVersion?: number | null
         allowTools?: string[] // legacy alias
         updatedPermissions?: unknown
         responseTarget?: { kind: string, [key: string]: unknown }

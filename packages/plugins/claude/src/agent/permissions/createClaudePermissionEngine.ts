@@ -26,8 +26,8 @@ export type ClaudePermissionEngine = Readonly<{
             signal?: AbortSignal;
             toolUseId?: string | null;
             requireExplicitApproval?: true;
+            allowSessionEditGrant?: false;
             preToolUse?: true;
-            nativePermissionMode?: string | null;
             offerSessionEditApproval?: true;
             onPermissionAbort?: () => void;
         }>,
@@ -159,7 +159,7 @@ export function createClaudePermissionEngine(ctx: ClaudePermissionContext): Clau
                 toolName,
                 toolInput: publishedInput,
                 allowSessionPersistence: !onceOnly,
-                nativePermissionMode: options.nativePermissionMode ?? null,
+                allowSessionEditGrant: options.allowSessionEditGrant !== false,
             };
             const result = await ctx.sessions.current.permissions.requestDecision({
                 provider: 'claude',

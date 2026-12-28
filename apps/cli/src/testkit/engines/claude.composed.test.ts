@@ -9,6 +9,8 @@ import { openSession, startRun } from './host';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 
 describeEngine('Claude', withClaudeEngine, recording);
@@ -154,48 +156,148 @@ it.each(['yolo', 'bypassPermissions'] as const)('waits for the person under Ask 
   } finally { await conversation.dispose(); }
 }));
 
-it('keeps SDK edits allowed in this and the next turn after the App allows all edits', () => withClaudeEngine(async engine => {
+it('remembers an edits-only answer after reopening until the person chooses Ask first again', () => withClaudeEngine(async engine => {
   const { vendor } = engine;
-  const conversation = await openSession(engine, 'Revise the draft', createTestMetadata({
+  let conversation = await openSession(engine, 'Revise the draft', createTestMetadata({
     path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
     permissionMode: 'default', permissionModeUpdatedAt: 1,
     sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
   }));
-  const editWithoutAsking = async (file_path: string) => {
+  const withoutAsking = async (tool: typeof askFirstEdit | typeof askFirstBash) => {
     let ran = false;
-    const edit = vendor.runWithNativePermissionMode({ ...askFirstEdit, input: { ...askFirstEdit.input, file_path } },
-      async () => { ran = true; });
-    void edit.catch(() => undefined);
+    const finished = vendor.runWithNativePermissionMode(tool, async () => { ran = true; });
+    void finished.catch(() => undefined);
     await vi.waitFor(() => expect(ran || conversation.openAsks > 0).toBe(true));
-    expect(conversation.openAsks, `Claude asked again for ${file_path}`).toBe(0);
-    await edit;
+    expect(conversation.openAsks, `Claude asked again for ${tool.name}`).toBe(0);
+    await finished;
+    expect(ran).toBe(true);
+  };
+  const requireAnswer = async (tool: typeof askFirstEdit | typeof askFirstBash, choiceId: string) => {
+    let ran = false;
+    const finished = vendor.runWithNativePermissionMode(tool, async () => { ran = true; });
+    void finished.catch(() => undefined);
+    await vi.waitFor(() => expect(ran || conversation.openAsks > 0).toBe(true));
+    expect(ran, `Claude ran ${tool.name} without an answer`).toBe(false);
+    await conversation.answerNativeChoice(choiceId);
+    await finished;
+    expect(ran).toBe(true);
+  };
+  const otherEdit = (file_path: string) => ({ ...askFirstEdit, input: { ...askFirstEdit.input, file_path } });
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    await requireAnswer(askFirstEdit, 'allow_all_edits');
+    await withoutAsking(otherEdit('second.txt'));
+    await requireAnswer(askFirstBash, 'allow');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+
+    conversation = await conversation.reopen('Update the other draft') as typeof conversation;
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    await withoutAsking(otherEdit('third.txt'));
+    await requireAnswer(askFirstBash, 'allow');
+    expect(conversation.readMetadata()).toMatchObject({
+      permissionMode: 'default', sessionModeOverrideV1: { modeId: 'ask-first', updatedAt: 1 },
+    });
+    expect(vendor.readEffectivePermissionMode()).toBe('default');
+
+    // The new selection comes from a device with an older clock than the first selection.
+    await conversation.chooseMode('ask-first', 0);
+    await requireAnswer(otherEdit('fourth.txt'), 'allow');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+
+    conversation = await conversation.reopen('Update one more draft') as typeof conversation;
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+    await requireAnswer(otherEdit('fifth.txt'), 'allow_all_edits');
+    await withoutAsking(otherEdit('sixth.txt'));
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+
+    conversation = await conversation.reopen('Update the last draft') as typeof conversation;
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(4));
+    await withoutAsking(otherEdit('seventh.txt'));
+    await requireAnswer(askFirstBash, 'allow');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+  } finally { await conversation.dispose(); }
+}));
+
+it.each([
+  { file: '../outside/draft.txt', reason: 'workingDir' },
+  { file: '.claude/settings.json', reason: 'safetyCheck' },
+] as const)('asks for $file even after granting ordinary edits and reopening', ({ file, reason }) => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  let conversation = await openSession(engine, 'Revise the draft', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode: 'default', permissionModeUpdatedAt: 1,
+    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
+  }));
+  const restrictedEdit = async () => {
+    let ran = false;
+    const tool = { ...askFirstEdit, input: { ...askFirstEdit.input, file_path: file } };
+    const effect = vendor.runWithNativePermissionMode(tool, async () => { ran = true; }, reason);
+    void effect.catch(() => undefined);
+    await vi.waitFor(() => expect(ran || conversation.openAsks > 0).toBe(true));
+    expect(ran, `Claude edited ${file} without an answer`).toBe(false);
+    expect(Object.values(conversation.pendingAsks)[0]?.nativeChoices?.choices.map(choice => choice.id))
+      .not.toContain('allow_all_edits');
+    await conversation.answerNativeChoice('allow');
+    await effect;
     expect(ran).toBe(true);
   };
   try {
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
-    expect(vendor.readPermissionMode()).toBe('default');
-    const firstEdit = vendor.askForTool(askFirstEdit);
-    void firstEdit.catch(() => undefined);
-    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
-    const priorUpdates = vendor.readLivePermissionModes().length;
+    const ordinary = vendor.askForTool(askFirstEdit);
+    void ordinary.catch(() => undefined);
     await conversation.answerNativeChoice('allow_all_edits');
-    expect(await firstEdit).toBe('allowed from now on');
-    expect(conversation.readMetadata()).toMatchObject({
-      permissionMode: 'safe-yolo', sessionModeOverrideV1: { modeId: null },
-    });
-    await vi.waitFor(() => expect(vendor.readLivePermissionModes().length).toBeGreaterThan(priorUpdates));
-    expect(vendor.readLivePermissionModes().slice(priorUpdates)).not.toContain('default');
-    await editWithoutAsking('second.txt');
+    expect(await ordinary).toBe('allowed');
+    await restrictedEdit();
     await vendor.finishTurn();
     expect((await conversation.outcome()).status).toBe('completed');
 
-    await conversation.send('Update the other draft');
+    conversation = await conversation.reopen('Update the draft') as typeof conversation;
     await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
-    await editWithoutAsking('third.txt');
-    expect(conversation.asked).toBe(1);
+    await restrictedEdit();
     await vendor.finishTurn();
     expect((await conversation.outcome()).status).toBe('completed');
   } finally { await conversation.dispose(); }
+}));
+
+it('asks again after reopening a remembered edit grant under a stricter Machine ceiling', () => withClaudeEngine(async engine => {
+  const { vendor } = engine;
+  const originalPolicy = configuration.organizationPolicy;
+  let conversation = await openSession(engine, 'Revise the draft', createTestMetadata({
+    path: engine.cwd, flavor: 'claude', claudeSessionId: '4b2f4045-8042-48bd-8f31-d02b96cde67a',
+    permissionMode: 'default', permissionModeUpdatedAt: 1,
+    sessionModeOverrideV1: { v: 1, modeId: 'ask-first', updatedAt: 1 },
+  }));
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const firstEdit = vendor.askForTool(askFirstEdit);
+    void firstEdit.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    await conversation.answerNativeChoice('allow_all_edits');
+    expect(await firstEdit).toBe('allowed');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+
+    Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+      schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'default' },
+    })) });
+    conversation = await conversation.reopen('Edit a different file') as typeof conversation;
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    const secondEdit = vendor.askForTool({ ...askFirstEdit, input: { ...askFirstEdit.input, file_path: 'other.txt' } });
+    void secondEdit.catch(() => undefined);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+    await conversation.answerNativeChoice('allow');
+    expect(await secondEdit).toBe('allowed');
+    await vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+  } finally {
+    try { await conversation.dispose(); } finally {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: originalPolicy });
+    }
+  }
 }));
 
 it('honors an explicitly chosen Ask first Mode in a background Claude Run', () => withClaudeEngine(async engine => {

@@ -938,6 +938,31 @@ describe('native offered permission ingress', () => {
       } finally { await handler.reset(); }
     });
 
+    it('withholds the grouped Claude edit choice and refuses it at admission above the Machine ceiling', async () => {
+      Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 3, organization: 'Example', limits: { permissionCeiling: 'default' },
+      })) });
+      const session = new FakeSession();
+      const handler = new NativeChoicesHandler(session as never, { logPrefix: '[Edit ceiling]' });
+      const choices = buildClaudePermissionChoices({ requestId: 'edit-requirement', toolName: 'Write', toolInput: { file_path: 'draft.txt' } });
+      const pending = handler.requestNative(undefined, choices);
+      void pending.catch(() => undefined);
+      try {
+        await vi.waitFor(() => expect(session.agentState.requests['native-pending']).toBeDefined());
+        const answer = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+        const choose = (choiceId: string) => answer(buildSessionPermissionRespondRpcParamsV1({ id: 'native-pending',
+          nativeChoice: { requirementId: choices.requirementId, choiceId } }));
+        const offered = session.agentState.requests['native-pending']?.nativeChoiceAvailability;
+        const denied = await choose('allow_all_edits');
+        expect.soft(offered).toContainEqual({ choiceId: 'allow_all_edits', allowed: false, reason: 'permission_exceeds_ceiling' });
+        expect(denied).toMatchObject({ ok: false, errorCode: 'permission_response_invalid',
+          failureCause: { errorCode: 'permission_exceeds_ceiling' } });
+        expect(session.agentState.requests['native-pending']).toBeDefined();
+        await expect(choose('allow')).resolves.toBeUndefined();
+        await expect(pending).resolves.toMatchObject({ decision: 'approved', nativeChoice: { choiceId: 'allow' } });
+      } finally { await handler.reset(); }
+    });
+
     it('keeps every plan approval available without a ceiling', async () => {
       const { session, handler, pending, choose } = await startPlanApproval(null);
       try {

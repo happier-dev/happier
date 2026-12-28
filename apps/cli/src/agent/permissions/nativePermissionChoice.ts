@@ -2,12 +2,38 @@ import {
     NativePermissionChoiceAnswerV1Schema,
     NativePermissionChoicesV1Schema,
     type NativePermissionChoicesV1,
+    type NativePermissionChoiceAvailabilityV1,
 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type { ResolvedMcpToolIdentityV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
-import { evaluatePermissionResponseAuthorityV1 } from '@happier-dev/agents/permissions';
+import { evaluatePermissionResponseAuthorityV1, type PermissionResponseModeAdmission } from '@happier-dev/agents/permissions';
+import { isPermissionMode } from '@/api/permissionModes';
+import { admitSessionPermissionMode } from '@/agent/runtime/permissions/modeCanonical';
 import type { PermissionResult } from './BasePermissionHandler';
 import type { HappierActionPermissionDecision } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import { deepEqual } from '@/utils/deterministicJson';
+
+/** Native responses that require a mode use the Session host's mode admission. */
+export const admitPermissionResponseMode: PermissionResponseModeAdmission = (mode) => {
+    const admitted = admitSessionPermissionMode({ mode: isPermissionMode(mode) ? mode : 'yolo' });
+    return admitted.ok || admitted.reason === 'permission_mode_not_granted'
+        ? { ok: true } : { ok: false, reason: admitted.reason };
+};
+
+export function projectNativePermissionChoiceAvailability(
+    offered: NativePermissionChoicesV1,
+    relationship?: 'owner' | 'sharedApprover',
+): readonly NativePermissionChoiceAvailabilityV1[] {
+    return offered.choices.map(({ id, scope, response }) => ({
+        choiceId: id,
+        ...evaluatePermissionResponseAuthorityV1({
+            response,
+            nativeScope: scope,
+            nativeChoice: { id, source: offered.source },
+            relationship,
+            admitMode: admitPermissionResponseMode,
+        }),
+    }));
+}
 
 /** A required answer can be refused by host policy, but host policy cannot supply an approval. */
 export function filterAutomaticPermissionDecision(
@@ -117,11 +143,15 @@ export function resolvePlainNativePermissionChoice(
  */
 export function isNativeSessionAnswerRecorded(
     offered: NativePermissionChoicesV1 | undefined,
-    recorded: ReadonlySet<string>,
+    recorded: Pick<ReadonlySet<string>, 'has'>,
 ): boolean {
-    return offered?.choices.some(({ scope, decision, response }) => scope === 'session'
+    return offered?.choices.some(({ id, scope, decision, response }) => scope === 'session'
         && (decision === 'approved' || decision === 'approved_for_session') && response.mode === undefined
-        && Boolean(response.allowedTools?.length) && response.allowedTools!.every(name => recorded.has(name.trim()))) ?? false;
+        && Boolean(response.allowedTools?.length) && response.allowedTools!.every(name => recorded.has(name.trim()))
+        && evaluatePermissionResponseAuthorityV1({
+            response, nativeScope: scope, nativeChoice: { id, source: offered.source },
+            relationship: 'owner', admitMode: admitPermissionResponseMode,
+        }).allowed) ?? false;
 }
 
 /** A policy owner may select an exact offered grant. */

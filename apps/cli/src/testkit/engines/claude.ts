@@ -16,6 +16,8 @@ import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
 
 export type ClaudeQuestion = Readonly<{ question: string; header: string; multiSelect: boolean; options: readonly Readonly<{ label: string; description: string }>[] }>;
+type EditDecisionReason = 'workingDir' | 'safetyCheck';
+
 export type ClaudeVendor = SimulatedVendor & {
   readToolApproval(name: string, input: unknown, agentId?: string): Promise<Readonly<{ behavior?: string; message?: string; interrupt?: boolean }>>;
   refuseInitialization(reason: string | null): void;
@@ -26,7 +28,7 @@ export type ClaudeVendor = SimulatedVendor & {
   readLivePermissionModes(): readonly string[];
   readSdkLaunchArgs(): readonly string[];
   reachToolBoundary(): Promise<void>;
-  runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>): Promise<void>;
+  runWithNativePermissionMode(tool: Parameters<SimulatedVendor['askForTool']>[0], run: () => Promise<void>, decisionReason?: EditDecisionReason): Promise<void>;
 };
 
 type WireRecord = Readonly<{ type?: string; subtype?: string; is_backgrounded?: boolean; request_id?: string; uuid?: string; message?: { content?: unknown };
@@ -161,10 +163,11 @@ export const withClaudeEngine = (
     });
     return answer.response?.response ?? {};
   };
-  const askPermission = async (name: string, input: unknown, options?: { toolUseId?: string; agentId?: string }) => {
+  const askPermission = async (name: string, input: unknown, options?: { toolUseId?: string; agentId?: string; decisionReason?: EditDecisionReason }) => {
     const id = randomUUID();
     await sdk.emit({ type: 'control_request', request_id: id, request: { subtype: 'can_use_tool', tool_name: name, tool_use_id: options?.toolUseId ?? `tool-${id}`, input,
       ...(options?.agentId ? { agent_id: options.agentId } : {}),
+      ...(options?.decisionReason ? { decision_reason_type: options.decisionReason } : {}),
       // Claude marks both tools this way in every recorded conversation.
       ...(name === 'ExitPlanMode' || name === 'AskUserQuestion' ? { requires_user_interaction: true } : {}) } });
     return await readPermissionAnswer(id);
@@ -260,10 +263,10 @@ export const withClaudeEngine = (
       if (behavior === 'deny' && interrupt) await finishInterruptedTurn();
       return behavior !== 'allow' ? 'refused' : updatedPermissions?.length ? 'allowed from now on' : 'allowed';
     },
-    async runWithNativePermissionMode({ name, input }, run) {
+    async runWithNativePermissionMode({ name, input }, run, decisionReason) {
       const currentMode = readEffectivePermissionMode();
-      if (currentMode === 'bypassPermissions' || (name === 'Edit' && (currentMode === 'acceptEdits' || currentMode === 'auto'))
-        || (await askPermission(name, input)).behavior === 'allow') await run();
+      if (currentMode === 'bypassPermissions' || (!decisionReason && name === 'Edit' && (currentMode === 'acceptEdits' || currentMode === 'auto'))
+        || (await askPermission(name, input, { decisionReason })).behavior === 'allow') await run();
     },
     async askQuestions(questions) {
       const toolUseId = `toolu-${randomUUID()}`;
