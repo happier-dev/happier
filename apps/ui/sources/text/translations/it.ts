@@ -1560,7 +1560,7 @@ export const it: TranslationStructure = {
             settingsRowDetail: "Salvate da Happier 0.2",
             foot: ({ home }: { home: string }) => `Le tue sessioni dirette restano sul tuo computer. Alcuni loro messaggi sono salvati anche su ${home}.`,
             title: ({ home }: { home: string }) => `Eliminare le copie su ${home}?`,
-            subtitle: "Puoi eliminare una copia se la conversazione è anche sul suo computer.",
+            subtitle: "Puoi eliminare una copia se tutto ciò che hai scritto è anche sul suo computer, con una risposta. Happier non confronta il testo delle risposte.",
             effects: "Senza la copia puoi leggere una conversazione solo mentre il suo computer è acceso e finché l’agente la conserva lì. Le persone con cui l’hai condivisa la perdono, il link pubblico smette di funzionare, le pianificazioni nella sessione vengono rimosse e il suo consumo sparisce dai tuoi totali di utilizzo.",
             checking: ({ machine }: { machine: string }) => `Controllo di ${machine}…`,
             found: ({ machine }: { machine: string }) => `La conversazione è su ${machine}.`,

@@ -1527,7 +1527,7 @@ export const ca: TranslationStructure = {
             settingsRowDetail: "Desades per Happier 0.2",
             foot: ({ home }: { home: string }) => `Les teves sessions directes es queden al teu ordinador. També hi ha missatges seus desats a ${home}.`,
             title: ({ home }: { home: string }) => `Vols suprimir les còpies de ${home}?`,
-            subtitle: "Pots suprimir una còpia si la conversa també és al seu ordinador.",
+            subtitle: "Pots suprimir una còpia si tot el que vas escriure també és al seu ordinador, amb una resposta. Happier no compara el text de les respostes.",
             effects: "Sense la còpia, només pots llegir una conversa mentre el seu ordinador estigui engegat i l’agent la hi conservi. Les persones amb qui l’has compartida la perden, l’enllaç públic deixa de funcionar, es treuen les programacions de la sessió i el seu consum desapareix dels teus totals d’ús.",
             checking: ({ machine }: { machine: string }) => `Comprovant ${machine}…`,
             found: ({ machine }: { machine: string }) => `La conversa és a ${machine}.`,

@@ -1330,7 +1330,7 @@ export const de: TranslationStructure = {
             settingsRowDetail: "Von Happier 0.2 gespeichert",
             foot: ({ home }: { home: string }) => `Deine direkten Sessions bleiben auf deinem Rechner. Nachrichten daraus sind auch auf ${home} gespeichert.`,
             title: ({ home }: { home: string }) => `Kopien auf ${home} löschen?`,
-            subtitle: "Du kannst eine Kopie löschen, wenn die Unterhaltung auch auf ihrem Rechner ist.",
+            subtitle: "Du kannst eine Kopie löschen, wenn alles, was du geschrieben hast, auch auf ihrem Rechner ist und dort eine Antwort hat. Den Wortlaut der Antworten vergleicht Happier nicht.",
             effects: "Ohne die Kopie kannst du eine Unterhaltung nur lesen, solange ihr Rechner an ist und der Agent sie dort aufbewahrt. Wer sie mit dir teilt, verliert sie, ihr öffentlicher Link gilt nicht mehr, Zeitpläne in der Session werden entfernt, und ihr Verbrauch fehlt in deinen Nutzungssummen.",
             checking: ({ machine }: { machine: string }) => `${machine} wird geprüft…`,
             found: ({ machine }: { machine: string }) => `Die Unterhaltung ist auf ${machine}.`,

@@ -1545,7 +1545,7 @@ export const ja: TranslationStructure = {
             settingsRowDetail: "Happier 0.2 が保存",
             foot: ({ home }: { home: string }) => `直接セッションの会話はあなたのコンピューターに残ります。そのメッセージは ${home} にも保存されています。`,
             title: ({ home }: { home: string }) => `${home} のコピーを削除しますか？`,
-            subtitle: "会話がそのコンピューターにもある場合に、コピーを削除できます。",
+            subtitle: "あなたが書いた内容がすべてそのコンピューターにもあり、回答も付いている場合に、コピーを削除できます。回答の文面は比較しません。",
             effects: "コピーがないと、会話を読めるのは、そのコンピューターの電源が入っていて、エージェントがそこに会話を残している間だけです。共有した相手は会話を見られなくなり、公開リンクは無効になり、セッション内のスケジュールは削除され、その使用量は合計から除かれます。",
             checking: ({ machine }: { machine: string }) => `${machine} を確認しています…`,
             found: ({ machine }: { machine: string }) => `会話は ${machine} にあります。`,

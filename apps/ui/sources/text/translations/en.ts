@@ -26793,7 +26793,7 @@ const enKeepOrLetGo = {
             settingsRowDetail: "Stored by Happier 0.2",
             foot: ({ home }: { home: string }) => `Your direct sessions stay on your computer. Messages from them are also stored on ${home}.`,
             title: ({ home }: { home: string }) => `Delete the copies on ${home}?`,
-            subtitle: "You can delete a copy when the conversation is also on its computer.",
+            subtitle: "You can delete a copy when everything you wrote is also on its computer, with an answer. Happier doesn’t compare the words of the answers.",
             effects: "Without the copy, you can read a conversation only while its computer is on and as long as the agent keeps it there. People you shared it with lose it, its public link stops working, schedules in the session are removed, and your Usage totals lose what it used.",
             checking: ({ machine }: { machine: string }) => `Checking ${machine}…`,
             found: ({ machine }: { machine: string }) => `The conversation is on ${machine}.`,

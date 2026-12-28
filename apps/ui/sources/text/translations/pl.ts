@@ -1574,7 +1574,7 @@ export const pl: TranslationStructure = {
             settingsRowDetail: "Zapisane przez Happier 0.2",
             foot: ({ home }: { home: string }) => `Twoje sesje bezpośrednie zostają na Twoim komputerze. Wiadomości z nich są też zapisane na ${home}.`,
             title: ({ home }: { home: string }) => `Usunąć kopie na ${home}?`,
-            subtitle: "Możesz usunąć kopię, jeśli rozmowa jest też na swoim komputerze.",
+            subtitle: "Możesz usunąć kopię, jeśli wszystko, co zostało przez Ciebie napisane, jest też na jej komputerze i ma tam odpowiedź. Happier nie porównuje treści odpowiedzi.",
             effects: "Bez kopii przeczytasz rozmowę tylko wtedy, gdy jej komputer jest włączony, i dopóki agent ją tam przechowuje. Osoby, którym ją udostępniono, stracą ją, publiczny link przestanie działać, harmonogramy w sesji zostaną usunięte, a jej zużycie zniknie z Twoich sum użycia.",
             checking: ({ machine }: { machine: string }) => `Sprawdzanie: ${machine}…`,
             found: ({ machine }: { machine: string }) => `Rozmowa jest na komputerze ${machine}.`,

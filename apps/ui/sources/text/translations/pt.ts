@@ -1595,7 +1595,7 @@ export const pt: TranslationStructure = {
             settingsRowDetail: "Guardadas pelo Happier 0.2",
             foot: ({ home }: { home: string }) => `As tuas sessões diretas ficam no teu computador. Também há mensagens delas guardadas em ${home}.`,
             title: ({ home }: { home: string }) => `Eliminar as cópias em ${home}?`,
-            subtitle: "Podes eliminar uma cópia se a conversa também estiver no computador dela.",
+            subtitle: "Podes eliminar uma cópia se tudo o que escreveste também estiver no computador dela, com uma resposta. O Happier não compara o texto das respostas.",
             effects: "Sem a cópia, só podes ler uma conversa enquanto o computador dela estiver ligado e o agente a guardar lá. As pessoas com quem a partilhaste perdem-na, o link público deixa de funcionar, os agendamentos da sessão são removidos e o consumo dela sai dos teus totais de utilização.",
             checking: ({ machine }: { machine: string }) => `A verificar ${machine}…`,
             found: ({ machine }: { machine: string }) => `A conversa está em ${machine}.`,

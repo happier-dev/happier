@@ -1540,7 +1540,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             settingsRowDetail: "由 Happier 0.2 儲存",
             foot: ({ home }: { home: string }) => `你的直接工作階段保留在你的電腦上。其中的訊息也儲存在 ${home} 上。`,
             title: ({ home }: { home: string }) => `刪除 ${home} 上的副本？`,
-            subtitle: "當對話也在其電腦上時，你可以刪除副本。",
+            subtitle: "當你寫的所有內容也在其電腦上並且有回答時，你可以刪除副本。Happier 不會比較回答的具體文字。",
             effects: "沒有副本時，只有在對應電腦開機且代理仍在那裡保留對話時才能閱讀。你分享過的人將無法再看到它，公開連結會失效，工作階段中的排程會被移除，其用量也會從你的用量總計中消失。",
             checking: ({ machine }: { machine: string }) => `正在檢查 ${machine}…`,
             found: ({ machine }: { machine: string }) => `對話在 ${machine} 上。`,

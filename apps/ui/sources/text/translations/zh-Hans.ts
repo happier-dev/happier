@@ -1561,7 +1561,7 @@ export const zhHans: TranslationStructure = {
             settingsRowDetail: "由 Happier 0.2 存储",
             foot: ({ home }: { home: string }) => `你的直连会话保留在你的电脑上。其中的消息也存储在 ${home} 上。`,
             title: ({ home }: { home: string }) => `删除 ${home} 上的副本？`,
-            subtitle: "当对话也在其电脑上时，你可以删除副本。",
+            subtitle: "当你写的所有内容也在其电脑上并且有回答时，你可以删除副本。Happier 不会比较回答的具体文字。",
             effects: "没有副本时，只有在对应电脑开机且智能体仍在那里保留对话时才能阅读。你分享过的人将无法再看到它，公开链接会失效，会话中的计划任务会被移除，其用量也会从你的用量总计中消失。",
             checking: ({ machine }: { machine: string }) => `正在检查 ${machine}…`,
             found: ({ machine }: { machine: string }) => `对话在 ${machine} 上。`,
