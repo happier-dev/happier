@@ -671,6 +671,27 @@ describe.runIf(process.platform === 'linux' && userInfo().uid !== 0)('builtin Ma
     } finally { await api.dispose(); }
   });
 
+  it('refuses to review SSH closure when an open TCP port also allows SSH', async () => {
+    const { f, api } = prepared;
+    try {
+      await f.hostNative.setNativeSshPort(22, true);
+      await f.hostNative.turnFirewallOn(['22']);
+      const snapshot = api.client.getMachineMetadataSnapshot();
+      if (snapshot.status !== 'ready') throw new Error('The public Machine metadata is unavailable');
+      const current = MachineReachabilityPostureV1Schema.parse(snapshot.metadata.reachabilityPosture);
+      const posture = { ...current, revision: current.revision + 1,
+        management: { ...current.management, publicSsh: { kind: 'closed' as const },
+          independentRecovery: { kind: 'providerConsole' as const, evidence: 'userAttested' as const, confirmedAtMs: 1_793_610_000_000 } } };
+
+      expect(await api.inspectOriginalCli({ serverId: f.home.serverIdentityId, machineId,
+        change: { kind: 'posture', posture } })).toMatchObject({
+        ok: false, errorCode: 'ssh_open_port_conflict',
+      });
+      expect(api.client.getMachineMetadataSnapshot()).toEqual(snapshot);
+      expect(f.hostNative.firewallStages).toEqual([]);
+    } finally { await api.dispose(); }
+  });
+
   // MACH-COMPOSE-1107 T2-INGRESS: a default is a Domain-route selection,
   // independent of management membership and the retained-SSH transaction.
   it.each([

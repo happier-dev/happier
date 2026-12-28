@@ -20,7 +20,7 @@ import { machineSetupRecipeInputsAcceptedV1 } from '@happier-dev/protocol/machin
 import { buildMachineReachabilityConfigureInput, MachineReachabilityConfigureFailureDetailsV1Schema, MachineReachabilityPlanV1Schema, type MachineReachabilityChangeV1, type MachineReachabilityInspectInputV1, type MachineReachabilityConfigureInputV1, type MachineReachabilityConfigureResultV1, type MachineReachabilityPlanBasisV1, type MachineReachabilityPlanV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import type { MachineReachabilityObservationV1 } from '@happier-dev/protocol/machines/reachability/machineReachabilityPostureV1';
 import { captureNativeCaddyFirewallScope, checkMachineSetupEffectPlan, createMachineSetupEffectPlan, createMachineSetupNativeBackend, findMachineSetupBlockingObservationV1,
-  type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
+  materializeMachineFirewallTransitionV1, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { isHostAgentIsolationPolicyUnread, type HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readAgentIsolationNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
@@ -382,8 +382,14 @@ async function prepare(input: MachineReachabilityInspectInputV1 | MachineReachab
         const { caddy: _caddy, ...sshFacts } = facts;
         nativeFirewall = sshFacts;
       }
-      if (needsTransition) firewallTransition = { setupRevision: setup.policy.revision, dockerEngineIds,
-        intent: { v: 1, kind: 'retainSsh', caddy: bindings, publicSsh: change.posture.management.publicSsh } };
+      if (needsTransition) {
+        const intent = { v: 1, kind: 'retainSsh', caddy: bindings, publicSsh: change.posture.management.publicSsh } as const;
+        const materialized = materializeMachineFirewallTransitionV1(intent, facts);
+        if (materialized.status === 'review_required' && materialized.reason === 'ssh_open_port_conflict') {
+          return refuse(materialized.reason);
+        }
+        firewallTransition = { setupRevision: setup.policy.revision, dockerEngineIds, intent };
+      }
     }
   }
   const plannedChange = change ?? observedInitialChange;

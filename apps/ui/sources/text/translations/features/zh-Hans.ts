@@ -12452,6 +12452,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                 rolledBack: ({ machine }: { machine: string }) => `Happier 已将 ${machine} 的防火墙恢复原状并完成检查。没有任何更改。刷新网络后重试。`,
                 tailscaleSocketReachable: "代理用户可以访问 Tailscale 的管理套接字。请让机器管理员应用由 Happier 管理的 Tailscale 套接字设置，然后重新审核加入网络的请求。",
                 tailscaleSocketUnverified: "Happier 无法确认代理用户不能访问 Tailscale 的管理套接字。请让机器管理员应用由 Happier 管理的 Tailscale 套接字设置，然后重新审核加入网络的请求。如果这台机器无法提供私有套接字，请使用其他访问方式。",
+                sshOpenPortConflict: "防火墙的 TCP 端口仍允许 SSH。请在设置中从那里移除 SSH 端口，然后再次关闭 SSH。",
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `${machine} 上尚未登录此网络。请先在那里登录，然后重新加入。`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `${machine} 上未安装此网络的应用。请先在那里安装，然后重新加入。`,
                 joinNotRunning: ({ machine }: { machine: string }) => `${machine} 上此网络的应用未在运行。请先在那里启动，然后重新加入。`,

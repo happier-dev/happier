@@ -914,7 +914,8 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
   it.each([
     ['local_admin_api_accessible', 'machineDetailPage.network.tailscaleSocketReachable'],
     ['local_admin_api_containment_unavailable', 'machineDetailPage.network.tailscaleSocketUnverified'],
-  ])('says why a separate Agent user stops the Join (%s) and what an administrator can do', async (errorCode, reason) => {
+    ['ssh_open_port_conflict', 'machineDetailPage.network.sshOpenPortConflict'],
+  ])('says why a review was refused (%s) and what to do about it', async (errorCode, reason) => {
     const screen = await render(model({ kind: 'settled' }, true), true,
       { kind: 'failed', plan: null, failure: { ok: false, errorCode, error: errorCode } });
     const card = findTestInstanceByTypeWithProps(screen, SurfaceStateCard, { testID: 'machine-network-review-failed' });

@@ -12592,6 +12592,7 @@ const machineDetailPageTranslations = { pl: translated({
                 rolledBack: ({ machine }: { machine: string }) => `Happier przywrócił zaporę ${machine} do poprzedniego stanu i to sprawdził. Nic się nie zmieniło. Odśwież Sieć i spróbuj ponownie.`,
                 tailscaleSocketReachable: "Użytkownik agenta ma dostęp do gniazda administracyjnego Tailscale. Poproś administratora maszyny o zastosowanie konfiguracji gniazda Tailscale zarządzanej przez Happier, a potem ponownie sprawdź warunki dołączenia.",
                 tailscaleSocketUnverified: "Happier nie mógł potwierdzić, że użytkownik agenta nie ma dostępu do gniazda administracyjnego Tailscale. Poproś administratora maszyny o zastosowanie konfiguracji gniazda Tailscale zarządzanej przez Happier, a potem ponownie sprawdź warunki dołączenia. Jeśli maszyna nie może udostępnić prywatnego gniazda, użyj innej metody dostępu.",
+                sshOpenPortConflict: "Porty TCP zapory nadal zezwalają na SSH. Usuń tam port SSH w konfiguracji, a potem ponownie zamknij SSH.",
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `Na ${machine} nie zalogowano się jeszcze do tej sieci. Zaloguj się tam, a potem dołącz ponownie.`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `Aplikacja tej sieci nie jest zainstalowana na ${machine}. Zainstaluj ją tam, a potem dołącz ponownie.`,
                 joinNotRunning: ({ machine }: { machine: string }) => `Aplikacja tej sieci nie działa na ${machine}. Uruchom ją tam, a potem dołącz ponownie.`,

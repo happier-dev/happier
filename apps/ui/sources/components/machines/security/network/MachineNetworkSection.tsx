@@ -1495,6 +1495,7 @@ function describeNetworkReviewRefusal(code: unknown, machine: string): string | 
     case 'provider_unreachable': return t('machineDetailPage.network.joinNotRunning', { machine });
     case 'local_admin_api_accessible': return t('machineDetailPage.network.tailscaleSocketReachable');
     case 'local_admin_api_containment_unavailable': return t('machineDetailPage.network.tailscaleSocketUnverified');
+    case 'ssh_open_port_conflict': return t('machineDetailPage.network.sshOpenPortConflict');
     default: return null;
   }
 }

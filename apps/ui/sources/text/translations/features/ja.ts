@@ -12512,6 +12512,7 @@ const machineDetailPageTranslations = { ja: translated({
                 rolledBack: ({ machine }: { machine: string }) => `Happier は ${machine} のファイアウォールを元の状態に戻して確認しました。何も変わっていません。ネットワークを更新してもう一度お試しください。`,
                 tailscaleSocketReachable: "エージェントのユーザーが Tailscale の管理ソケットにアクセスできます。マシンの管理者に Happier が管理する Tailscale ソケット設定の適用を依頼し、参加内容をもう一度確認してください。",
                 tailscaleSocketUnverified: "エージェントのユーザーが Tailscale の管理ソケットにアクセスできないことを確認できませんでした。マシンの管理者に Happier が管理する Tailscale ソケット設定の適用を依頼し、参加内容をもう一度確認してください。マシンでプライベートソケットを提供できない場合は、別のアクセス方法を使用してください。",
+                sshOpenPortConflict: "ファイアウォールの TCP ポートで SSH がまだ許可されています。セットアップでそこから SSH ポートを削除し、もう一度 SSH を閉じてください。",
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `${machine} ではまだこのネットワークにサインインしていません。そのマシンでサインインしてから、もう一度参加してください。`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `${machine} にこのネットワークのアプリがインストールされていません。そのマシンにインストールしてから、もう一度参加してください。`,
                 joinNotRunning: ({ machine }: { machine: string }) => `${machine} でこのネットワークのアプリが動作していません。そのマシンで起動してから、もう一度参加してください。`,

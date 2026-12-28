@@ -12473,6 +12473,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                 rolledBack: ({ machine }: { machine: string }) => `Happier 已將 ${machine} 的防火牆恢復原狀並完成檢查。沒有任何變更。重新整理網路後再試一次。`,
                 tailscaleSocketReachable: "代理使用者可以存取 Tailscale 的管理通訊端。請讓機器管理員套用由 Happier 管理的 Tailscale 通訊端設定，然後重新審查加入網路的請求。",
                 tailscaleSocketUnverified: "Happier 無法確認代理使用者不能存取 Tailscale 的管理通訊端。請讓機器管理員套用由 Happier 管理的 Tailscale 通訊端設定，然後重新審查加入網路的請求。如果這台機器無法提供私有通訊端，請使用其他存取方式。",
+                sshOpenPortConflict: "防火牆的 TCP 連接埠仍允許 SSH。請在設定中從那裡移除 SSH 連接埠，然後再次關閉 SSH。",
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `${machine} 上尚未登入此網路。請先在那裡登入，然後重新加入。`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `${machine} 上未安裝此網路的應用程式。請先在那裡安裝，然後重新加入。`,
                 joinNotRunning: ({ machine }: { machine: string }) => `${machine} 上此網路的應用程式未在執行。請先在那裡啟動，然後重新加入。`,

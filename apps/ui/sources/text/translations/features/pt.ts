@@ -12551,6 +12551,7 @@ const machineDetailPageTranslations = { pt: translated({
                 rolledBack: ({ machine }: { machine: string }) => `O Happier repôs a firewall de ${machine} como estava e verificou. Nada mudou. Atualize Rede e tente de novo.`,
                 tailscaleSocketReachable: "O utilizador do agente consegue aceder ao socket de administração do Tailscale. Peça a um administrador da máquina para aplicar a configuração do socket do Tailscale gerida pelo Happier e volte a rever a adesão à rede.",
                 tailscaleSocketUnverified: "O Happier não conseguiu verificar se o utilizador do agente está impedido de aceder ao socket de administração do Tailscale. Peça a um administrador da máquina para aplicar a configuração do socket do Tailscale gerida pelo Happier e volte a rever a adesão à rede. Se a máquina não conseguir fornecer um socket privado, use outro método de acesso.",
+                sshOpenPortConflict: "As portas TCP da firewall ainda permitem SSH. Remova aí a porta SSH na configuração e volte a fechar o SSH.",
                 joinNeedsSignIn: ({ machine }: { machine: string }) => `Ainda não há sessão iniciada nesta rede em ${machine}. Inicie sessão lá e entre novamente na rede.`,
                 joinNotInstalled: ({ machine }: { machine: string }) => `O aplicativo desta rede não está instalado em ${machine}. Instale-o lá e entre novamente na rede.`,
                 joinNotRunning: ({ machine }: { machine: string }) => `O aplicativo desta rede não está em execução em ${machine}. Inicie-o lá e entre novamente na rede.`,

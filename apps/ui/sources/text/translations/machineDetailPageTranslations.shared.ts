@@ -814,6 +814,7 @@ export const english = {
             rolledBack: ({ machine }: { machine: string }) => `Happier put ${machine}'s firewall back the way it was and checked it. Nothing changed. Refresh Network, then try again.`,
             tailscaleSocketReachable: "The Agent user can reach Tailscale’s administration socket. Ask a Machine administrator to apply Happier’s managed Tailscale socket setup, then review the Join again.",
             tailscaleSocketUnverified: "Happier couldn’t verify that the Agent user is blocked from Tailscale’s administration socket. Ask a Machine administrator to apply Happier’s managed Tailscale socket setup, then review the Join again. Use another access method if the Machine can’t provide a private socket.",
+            sshOpenPortConflict: "The Firewall’s TCP ports still allow SSH. Remove the SSH port there in Setup, then close SSH again.",
             joinNeedsSignIn: ({ machine }: { machine: string }) => `This network isn't signed in on ${machine} yet. Sign in there, then join again.`,
             joinNotInstalled: ({ machine }: { machine: string }) => `This network's app isn't installed on ${machine}. Install it there, then join again.`,
             joinNotRunning: ({ machine }: { machine: string }) => `This network's app isn't running on ${machine}. Start it there, then join again.`,

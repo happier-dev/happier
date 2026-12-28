@@ -19,6 +19,7 @@ import { definePlugin, type MachineRecipeV1 } from '@happier-dev/plugin-sdk';
 import { ActionIdSchema, getActionSpec, isApprovalRequiredByActionsSettings, createActionExecutor, createEmptyMachineSetupDesiredV1, getMachineAdminAccessV1, sealSavedSecretResourceStoredContentV1,
   verifyMachineInstallationProof, ActionsSettingsV1Schema, setActionApprovalOverride,
   type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { renderMachineFirewallOpenPortsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { readAuthTokenProvenance, AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -1421,13 +1422,14 @@ export function createGenericHostNativeBoundary(params: Readonly<{
       nativeSshPort = port; socketActivatedSsh = socketActivated;
     },
     /** A person already turned Happier's firewall on; it keeps today's SSH access. */
-    async turnFirewallOn() {
+    async turnFirewallOn(openTcp?: string[]) {
       const backend = createMachineSetupNativeBackend({ run: runNative });
       const intent = { v: 1 as const, kind: 'preserveSsh' as const, caddy: {}, publicSsh: { kind: 'closed' as const } };
       const rules = materializeMachineFirewallTransitionV1(intent, readMachineFirewallTransitionFactsV1(
         await backend.observe(createMachineFirewallTransitionObservationStepV1(intent))));
       if (rules.status !== 'ready') throw new Error('The OS fixture could not turn its firewall on');
-      await backend.apply(rules.steps[0]);
+      const step = openTcp ? { ...rules.steps[0], ...renderMachineFirewallOpenPortsV1({ tcp: openTcp }) } : rules.steps[0];
+      await backend.apply(step);
       firewallStages.length = 0; calls.length = 0;
     },
     tailscaleMutations, tailscaleState: () => tailscaleState,
