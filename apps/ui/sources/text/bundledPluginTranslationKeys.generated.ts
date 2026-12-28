@@ -789,6 +789,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.publication.reply.proposal'
     | 'plugins.azureDevops.ui.publication.reply.publish'
     | 'plugins.azureDevops.ui.publication.reply.title'
+    | 'plugins.azureDevops.ui.publication.settlementUnrecorded'
     | 'plugins.azureDevops.ui.publication.summaryRequired'
     | 'plugins.azureDevops.ui.publication.threadMissing'
     | 'plugins.azureDevops.ui.publication.title'
@@ -9655,6 +9656,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.social.plug.title'
     | 'plugins.social.posted.approval'
     | 'plugins.social.posted.approvalOne'
+    | 'plugins.social.posted.historyUnsaved'
     | 'plugins.social.posted.now'
     | 'plugins.social.posted.nowOne'
     | 'plugins.social.posted.scheduled'
@@ -12609,6 +12611,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.publication.reply.proposal",
   "plugins.azureDevops.ui.publication.reply.publish",
   "plugins.azureDevops.ui.publication.reply.title",
+  "plugins.azureDevops.ui.publication.settlementUnrecorded",
   "plugins.azureDevops.ui.publication.summaryRequired",
   "plugins.azureDevops.ui.publication.threadMissing",
   "plugins.azureDevops.ui.publication.title",
@@ -21475,6 +21478,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.social.plug.title",
   "plugins.social.posted.approval",
   "plugins.social.posted.approvalOne",
+  "plugins.social.posted.historyUnsaved",
   "plugins.social.posted.now",
   "plugins.social.posted.nowOne",
   "plugins.social.posted.scheduled",
