@@ -1571,6 +1571,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         fetch: params.fetch,
         method: 'POST',
         path: `/question/${encodeURIComponent(input.requestId)}/reply`,
+        query: directoryQuery(),
         body: { answers: input.answers },
         expectJson: false,
       });
@@ -1590,6 +1591,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         fetch: params.fetch,
         method: 'POST',
         path: `/question/${encodeURIComponent(input.requestId)}/reject`,
+        query: directoryQuery(),
         body: {},
         expectJson: false,
       });

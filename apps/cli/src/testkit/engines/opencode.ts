@@ -486,7 +486,9 @@ export const withOpenCodeEngine = (
         return answer(true);
       }
       if (area === 'question' && action) {
-        questionAnswers.get(id!)?.(action === 'reply' ? read<{ answers: string[][] }>().answers : null);
+        const pending = new URL(pathAndQuery, baseUrl).searchParams.get('directory') === cwd ? questionAnswers.get(id!) : undefined;
+        if (!pending) return answer({ _tag: 'QuestionNotFoundError', requestID: id, message: `Question request not found: ${id}` }, 404);
+        pending(action === 'reply' ? read<{ answers: string[][] }>().answers : null);
         return answer(true);
       }
       if (path === '/provider') return answer(CATALOG);
