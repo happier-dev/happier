@@ -204,13 +204,22 @@ describe('App vitals widget', () => {
     expect((metrics.until as number) - (metrics.since as number)).toBe(day);
   });
 
-  it('leads with the share of requests that worked over the day (Home widgets r5)', async () => {
+  it.each([
+    { errorRate: 0, expected: '100%' },
+    { errorRate: 1 / 3_000_000, expected: '99.9%' },
+    { errorRate: 0.07, expected: '93%' },
+    { errorRate: undefined, expected: null },
+  ])('shows $expected requests worked for error rate $errorRate', async ({ errorRate, expected }) => {
     const { page } = await mount(renderAppVitals, { environment: ENVIRONMENT },
-      okAnswer({ p95Ms: 412, errorRate: 0.024, requestCount: 1000 }));
+      okAnswer({ p95Ms: 412, requestCount: 3_000_000, ...(errorRate === undefined ? {} : { errorRate }) }));
     await vi.waitFor(async () => { await expect(page.getByText('412 ms')).resolves.toBeDefined(); });
     const summary = document.querySelector<HTMLElement>('[data-testid="telemetry.app-vitals.summary"]');
-    expect(summary?.textContent).toContain('97.6%');
-    expect(summary?.textContent).toContain('of requests worked');
+    if (expected === null) {
+      expect(summary).toBeNull();
+    } else {
+      expect(summary?.textContent).toContain(expected);
+      expect(summary?.textContent).toContain('of requests worked');
+    }
   });
 
   it('reads one metrics Action per widget and shares the Environment caption demand', async () => {

@@ -217,7 +217,8 @@ const telemetryNumberFormatters = new Map<string, Intl.NumberFormat>();
  * reads as 100%.
  */
 export function formatWorkedShare(errorRate: number, locale: string | undefined): string {
-  return `${formatTelemetryNumber(locale, 1, Math.floor(Math.round((1 - errorRate) * 1e6) / 1e3) / 10)}%`;
+  const worked = Math.floor(Math.round((1 - errorRate) * 1e6) / 1e3) / 10;
+  return `${formatTelemetryNumber(locale, 1, errorRate > 0 ? Math.min(worked, 99.9) : worked)}%`;
 }
 
 function formatTelemetryNumber(
