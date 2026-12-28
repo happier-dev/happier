@@ -203,7 +203,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         primaryTeamId: params.primaryTeamId,
         projectContext: params.projectContext,
         teamCredentialBindings: params.teamCredentialBindings,
-        initialTriggers: agentEnvironment ? undefined : params.initialTriggers,
+        initialTriggers: params.initialTriggers,
         prompt: sessionPrompt,
         displayText: sessionPrompt,
         agentTarget: params.agentTarget,

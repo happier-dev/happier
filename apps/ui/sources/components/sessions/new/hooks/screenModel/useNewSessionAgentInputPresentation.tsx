@@ -87,6 +87,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
     sessionAccess?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['sessionAccess'];
     newSessionAutomation?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['newSessionAutomation'];
     showInitialTriggers?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['showInitialTriggers'];
+    thisSessionTriggersUnavailable?: boolean;
     initialTriggers?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['initialTriggers'];
     onInitialTriggersChange?: Parameters<typeof useNewSessionAgentInputExtraActionChips>[0]['onInitialTriggersChange'];
     showServerPickerChip: boolean;
@@ -298,7 +299,7 @@ export function useNewSessionAgentInputPresentation(params: Readonly<{
         newSessionAutomation: params.newSessionAutomation,
         showInitialTriggers: params.showInitialTriggers,
         // A computer that starts the Session without the person's sign-in can't save its automations with it.
-        thisSessionTriggersUnavailable: params.selectedMachine?.access?.sessionStart === 'scoped',
+        thisSessionTriggersUnavailable: params.thisSessionTriggersUnavailable || params.selectedMachine?.access?.sessionStart === 'scoped',
         initialTriggers: params.initialTriggers,
         onInitialTriggersChange: params.onInitialTriggersChange,
         checkoutActionChip,

@@ -220,7 +220,9 @@ export function NewSessionAutomationSentence(props: Readonly<{
     };
 
     const promptMissing = !here && controls !== undefined && controls.readPrompt().trim().length === 0;
-    const thisSessionEntry = here && triggerWhen !== null ? buildNewSessionInitialAutomation(triggerWhen, thenSend) : null;
+    const thisSessionClosed = here && props.thisSessionUnavailable;
+    const thisSessionEntry = here && !thisSessionClosed && triggerWhen !== null
+        ? buildNewSessionInitialAutomation(triggerWhen, thenSend) : null;
     const complete = here ? thisSessionEntry !== null : definition !== null && !promptMissing;
     const oncePreview = triggerWhen?.kind === 'schedule' && triggerWhen.once !== undefined
         ? thisSessionEntry?.trigger ?? definition ?? buildTriggerDefinition({ when: triggerWhen, enabled: true, sessionId: null })
@@ -252,7 +254,7 @@ export function NewSessionAutomationSentence(props: Readonly<{
     return <FloatingOverlay maxHeight={props.maxHeight} scrollEnabled surfaceChrome="theme" arrow={props.arrow ?? false}
         footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={props.titled ? styles.foot : [styles.foot, styles.footSheet]}>
             {props.titled ? elsewhere : null}
-            {here && props.onChooseWorkflow && triggerWhen !== null ? <TextLinkButton testID={`${testID}-workflow`}
+            {here && !thisSessionClosed && props.onChooseWorkflow && triggerWhen !== null ? <TextLinkButton testID={`${testID}-workflow`}
                 label={t('workflows.triggers.then.runWorkflow')}
                 onPress={() => props.onChooseWorkflow?.(triggerWhen)} /> : null}
             <View style={styles.footEnd}>

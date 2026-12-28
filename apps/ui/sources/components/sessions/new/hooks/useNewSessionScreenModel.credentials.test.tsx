@@ -20,6 +20,8 @@ import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-d
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 import { NewSessionEmbeddedHostProvider } from '../navigation/newSessionHost';
+import { NEW_SESSION_TRIGGERS_CHIP_KEY } from '../newSessionActionChipPlacements';
+import { buildNewSessionInitialAutomation } from '../modules/newSessionAutomationWhen';
 import type { NewSessionPathSelectionContentProps } from '../components/NewSessionPathSelectionContent';
 import { SelectionList, type SelectionListOption, type SelectionListProps } from '@/components/ui/selectionList';
 import { createConnectedServiceOptionId } from '../components/buildNewSessionConnectedServicesSelectionListModel';
@@ -381,7 +383,7 @@ describe('New Session selected credential launch gate', () => {
             agent: (typeof CLOUD_AGENTS)[number], accountIds: readonly string[],
             choices: { picked?: string; savedDefault?: string; consentRequired?: boolean; encrypted?: boolean; requireEncryption?: boolean;
                 savedComputerDefault?: string; ownOnlineComputer?: Machine; environmentOpen?: boolean; agentUsedLast?: boolean;
-                organizations?: Readonly<Record<string, string>> } = {},
+                organizations?: Readonly<Record<string, string>>; followUp?: string } = {},
         ) {
             await prepareSessionDraftPersistenceStorage();
             mountedBridge = await loadSyncSingletonForTests();
@@ -499,9 +501,12 @@ describe('New Session selected credential launch gate', () => {
             authoringRoute.directory = undefined;
             authoringRoute.agentType = choices.agentUsedLast ? undefined : agent.agentId;
             if (choices.agentUsedLast) rememberLastUsedBackendSelection(scope, { lastUsedAgent: agent.agentId, lastUsedBackendTarget: agentTarget });
+            const followUp = choices.followUp === undefined ? null
+                : buildNewSessionInitialAutomation({ kind: 'turnEnds' }, choices.followUp);
             const draftId = randomUUID();
             writeNewSessionDraftToRepository({ scope, draftId, draft: {
                 input: 'hello', selectedMachineId: null, selectedPath: null, targetServerId: scope.serverId,
+                ...(followUp ? { initialTriggers: [followUp] } : {}),
                 selectedProfileId: null, selectedSecretId: null,
                 agentType: agent.agentId, agentTarget: choices.agentUsedLast ? null : agentTarget, permissionMode: 'default', modelMode: 'default', acpSessionModeId: null, updatedAt: 1,
                 backendNewSessionOptionStateByTargetKey: { [agentTargetKey]: {
@@ -735,6 +740,34 @@ describe('New Session selected credential launch gate', () => {
                     } } }]);
                 });
                 expect(rpc).not.toHaveBeenCalled();
+            } finally { await hook.unmount(); }
+        });
+
+        it('keeps a drafted follow-up removable before sending to Home', async () => {
+            const { hook, composer, starts } = await mountHomeCloudComposer(
+                CLOUD_AGENTS[0], ['work'], { picked: 'work', followUp: 'Summarize what changed' });
+            try {
+                await vi.waitFor(() => {
+                    expect(composer().connectionStatus?.text).toBe(t('workflows.triggers.composerSentence.notForCloud'));
+                    expect(composer().canCreate).toBe(false);
+                });
+                const { NewSessionSimplePanel } = await import('../components/NewSessionSimplePanel');
+                const panel = await renderScreen(<NewSessionSimplePanel {...composer()} />);
+                try {
+                    expect(panel.findByTestId('new-session-composer-send')?.props.accessibilityState?.disabled).toBe(true);
+                } finally { await panel.unmount(); }
+
+                const renderAutomation = composer().agentInputExtraActionChips?.find(
+                    chip => chip.key === NEW_SESSION_TRIGGERS_CHIP_KEY)?.renderCollapsedPopover;
+                if (!renderAutomation) throw new Error('Expected the mounted composer Automations chip');
+                const list = await renderScreen(<>{renderAutomation({ anchorRef: React.createRef(), onRequestClose: () => {} })}</>);
+                try {
+                    await list.pressByTestIdAsync('new-session-trigger-draft:0-more');
+                    await list.pressByTestIdAsync('new-session-trigger-draft:0-remove');
+                } finally { await list.unmount(); }
+                await vi.waitFor(() => expect(composer().canCreate).toBe(true));
+                await act(async () => { composer().handleCreateSession(); });
+                await vi.waitFor(() => expect(starts).toHaveLength(1));
             } finally { await hook.unmount(); }
         });
 

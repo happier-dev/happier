@@ -5233,6 +5233,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
     const selectedMachineMissing = useMachineMissing(targetServerId ?? null, selectedMachineId);
     const createAdmission = resolveNewSessionCreateAdmission([
+        { ready: !cloudHomeSelected || initialTriggers.length === 0,
+            reason: t('workflows.triggers.composerSentence.notForCloud') },
         { ready: !profileLaunchFailure, reason: profileLaunchFailure?.message ?? null },
         teamCredentialModelRequirement,
         resolveNewSessionTargetRequirement({
@@ -5354,7 +5356,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedMachineSpawnReadiness,
         selectedMachineManagedPresence,
         newSessionAutomation: newSessionAutomation.controls,
-        showInitialTriggers: automationAvailability !== 'feature_unavailable',
+        showInitialTriggers: initialTriggers.length > 0 || automationAvailability !== 'feature_unavailable',
+        thisSessionTriggersUnavailable: cloudHomeSelected,
         initialTriggers,
         onInitialTriggersChange: setInitialTriggers,
         repoScmSnapshot: cloudSelected ? null : repoScmSnapshot,

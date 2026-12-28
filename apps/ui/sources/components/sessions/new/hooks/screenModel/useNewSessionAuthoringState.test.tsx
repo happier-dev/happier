@@ -10,6 +10,7 @@ import { useNewSessionAuthoringState } from './useNewSessionAuthoringState';
 import { buildSessionSpawnNewInputV2FromAuthoringDraft } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 
 describe('useNewSessionAuthoringState', () => {
     it.each([
@@ -143,7 +144,15 @@ describe('useNewSessionAuthoringState', () => {
             });
             expect(hook.getCurrent().buildCurrentPersistedDraft().directoryKind).toBeUndefined();
             const defaultEnvironment = {};
-            params = { ...params, executionTarget: rawTarget, launchDirectoryKind: 'path', agentEnvironment: {
+            const followUp = normalizeWorkflowIngress({
+                version: 1, defaults: { conversation: { kind: 'origin_session' } }, blocks: ['Summarize what changed'],
+            });
+            if (followUp.kind !== 'parsed') throw new Error('Expected a valid inline prompt');
+            const initialTriggers: NonNullable<typeof params.initialTriggers> = [{ target: { kind: 'inline', definition: followUp.definition }, trigger: {
+                kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' },
+            } }];
+            params = { ...params, selectedMachineId: rawTarget.target.machineId, initialTriggers,
+                executionTarget: rawTarget, launchDirectoryKind: 'path', agentEnvironment: {
                 placement: cloudPlacement, providerEnvironment: defaultEnvironment, checkoutPath: '/workspace',
             } };
             await hook.rerender();
@@ -154,7 +163,7 @@ describe('useNewSessionAuthoringState', () => {
             expect(buildSessionSpawnNewInputV2FromAuthoringDraft({
                 draft: defaultEnvironmentDraft, creationKey: 'codex-default-cloud-checkout',
                 permissionMode: 'default', configurationUpdatedAtMs: 125, initialMessage: 'Write a short README',
-            }).directory).toEqual({ kind: 'path', path: '/workspace' });
+            })).toMatchObject({ directory: { kind: 'path', path: '/workspace' }, initialTriggers });
 
             params = { ...params, agentEnvironment: undefined };
             await hook.rerender();
