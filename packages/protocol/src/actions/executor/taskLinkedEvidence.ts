@@ -1,5 +1,6 @@
 import { DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentReceiptGetResultV1Schema } from '../../deployments/deploymentActionsV1.js';
+import { deploymentSettledReceiptStateV1 } from '../../deployments/deploymentStateV1.js';
 import { ScmLogListResponseSchema } from '../../scm/index.js';
 import { ScmPullRequestGetResponseSchema } from '../../scm/pullRequests.js';
 import type { TodoLinkedEvidenceReaderV1 } from '../../todos/todoLinkedTaskV1.js';
@@ -37,7 +38,8 @@ export function createTodoLinkedEvidenceReaderV1(
       const { deployment, investigation } = parsed.data;
       const source = investigation?.source;
       const sourceLabel = investigation?.sourceLabel;
-      const { id, environmentId, operation, state } = deployment;
+      const { id, environmentId, operation } = deployment;
+      const state = deploymentSettledReceiptStateV1(deployment.state);
       if (operation !== 'deploy' || (state !== 'succeeded' && state !== 'failed')
         || source?.kind !== 'repository' || sourceLabel?.kind !== 'repository') return null;
       return { deploymentId: id, environmentId, projectSourceId: source.projectSourceId, state, sha: sourceLabel.sha };

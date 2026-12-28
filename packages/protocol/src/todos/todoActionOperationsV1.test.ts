@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_KV_MUTATION_BATCH_MAX } from '../account/accountJsonKv.js';
+import { createTodoLinkedEvidenceReaderV1 } from '../actions/executor/taskLinkedEvidence.js';
+import { DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { createDeploymentReceiptHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { createTodoItemV1 } from './todoSessionLinkV1.js';
@@ -284,7 +287,11 @@ describe('Internal Task Action revisions', () => {
     });
   });
 
-  it.each([{ status: 'succeeded', state: 'completed' }, { status: 'failed', state: 'unstarted' }] as const)(
+  it.each([
+    { status: 'succeeded', state: 'completed' },
+    { status: 'running_unverified', state: 'completed' },
+    { status: 'failed', state: 'unstarted' },
+  ] as const)(
     'applies a $status deploy only to the linked incident Task with an exact verified repository revision', async ({ status, state }) => {
       const handoff = linkedTaskFixture();
       const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
@@ -307,14 +314,21 @@ describe('Internal Task Action revisions', () => {
       } } });
       handoff.pr = { ...handoff.pr, state: 'merged', mergeCommitSha: handoff.sha };
       await expect(handoff.transition(2, 'completed', { kind: 'merge' })).resolves.toEqual({ status: 'refused', reason: 'task_handoff_mismatch' });
-      const deploy = { kind: 'deployment', deploymentId: 'deploy-6' };
-      handoff.deployment = { ...deployTo, deploymentId: 'other-deploy', state: status, sha: handoff.sha };
-      await expect(handoff.transition(2, state, deploy)).resolves.toEqual({ status: 'refused', reason: 'task_deployment_mismatch' });
-      handoff.deployment = { ...handoff.deployment, deploymentId: 'deploy-6', sha: 'a'.repeat(40) };
-      await expect(handoff.transition(2, state, deploy)).resolves.toEqual({ status: 'refused', reason: 'task_deployment_mismatch' });
-      expect(handoff.current()).toMatchObject({ version: 2, todo: { state: 'ready_for_review' } });
-      handoff.deployment = { ...handoff.deployment, sha: handoff.sha };
+      const deploy = { kind: 'deployment', deploymentId: 'deploy-6', ...(state === 'completed' ? { comparison: 'clean' } : {}) };
+      const receipt = { ...deployTo, deploymentId: 'deploy-6', state: status, sha: handoff.sha };
+      handoff.deployment = { ...receipt, deploymentId: 'other-deploy' };
+      const wrongDeployment = await handoff.transition(2, state, deploy);
+      handoff.deployment = { ...receipt, projectSourceId: 'other-source' };
+      const wrongSource = await handoff.transition(2, state, deploy);
+      handoff.deployment = { ...receipt, sha: 'a'.repeat(40) };
+      const wrongCommit = await handoff.transition(2, state, deploy);
+      const beforeMatchingReceipt = handoff.current();
+      handoff.deployment = receipt;
       await expect(handoff.transition(2, state, deploy)).resolves.toMatchObject({ status: 'applied', todo: { version: 3, state } });
+      for (const result of [wrongDeployment, wrongSource, wrongCommit]) {
+        expect(result).toEqual({ status: 'refused', reason: 'task_deployment_mismatch' });
+      }
+      expect(beforeMatchingReceipt).toMatchObject({ version: 2, todo: { state: 'ready_for_review' } });
       await expect(handoff.transition(3, state, deploy)).resolves.toEqual({ status: 'refused', reason: 'task_handoff_mismatch' });
     },
   );
@@ -408,13 +422,35 @@ function linkedTaskFixture() {
     prAvailable: true,
     readCommitRange: async (_input: { sessionId: string; baseOid: string; headOid: string }):
       Promise<'forward' | 'diverged' | undefined> => undefined,
-    deployment: null as null | { deploymentId: string; environmentId: string; projectSourceId: string; state: 'succeeded' | 'failed'; sha: string },
+    deployment: null as null | {
+      deploymentId: string;
+      environmentId: string;
+      projectSourceId: string;
+      state: 'succeeded' | 'running_unverified' | 'failed';
+      sha: string;
+    },
   };
+  const { readDeployment } = createTodoLinkedEvidenceReaderV1(async (actionId, input) => {
+    expect(actionId).toBe(DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1);
+    expect(input).toMatchObject({ serverId: 'home', projection: 'investigation' });
+    const receipt = evidence.deployment;
+    if (!receipt) throw new Error('Expected configured deployment evidence');
+    return { ok: true, result: {
+      ok: true,
+      deployment: createDeploymentReceiptHeaderV1({
+        id: receipt.deploymentId, environmentId: receipt.environmentId, state: receipt.state,
+      }),
+      investigation: {
+        source: { kind: 'repository', projectSourceId: receipt.projectSourceId, sourceRevision: 1, sha: receipt.sha },
+        sourceLabel: { kind: 'repository', sha: receipt.sha },
+      },
+    } };
+  });
   return Object.assign(evidence, {
     attempt, prRef, sha: '9'.repeat(40), current: () => ({ version, todo }),
     transition(expectedVersion: number, state: string, claim: unknown, claimant = attempt) {
       const linkedEvidence = { readPullRequest: async ({ sessionId }: { sessionId: string }) => evidence.prAvailable && sessionId === attempt.sessionId ? evidence.pr : null,
-        readDeployment: async () => evidence.deployment, readCommitRange: evidence.readCommitRange };
+        readDeployment, readCommitRange: evidence.readCommitRange };
       const invocation = { scope: { serverId: 'home', accountId: 'account' }, port,
         requireCurrent() {}, createId: () => 'task', claimant, linkedEvidence };
       return executeInternalTaskAction({ ...invocation, actionId: 'tasks.internal.transition', input: { taskId: 'task', expectedVersion, state, claim } });
