@@ -182,7 +182,6 @@ function routingPoolBindings(
 
 describe('Usage settings UI Action admission', () => {
     it('shows and edits Coach, model prices and night hours for the viewed Home', async () => {
-        const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
         const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
             await import('@/sync/domains/scope/serverCredentialAccountScope');
         const { UsageWidgetPageAuthorityContext } = await import('./widgets/usageWidgetPageContext');
@@ -209,7 +208,6 @@ describe('Usage settings UI Action admission', () => {
         let otherRaw: Record<string, unknown> = {
             ...background, actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.set': ['ui'] } },
         };
-        saveAccountSettings(authority.scope, settingsParse(otherRaw), otherVersion);
         harness.answer(other, 'GET /v2/account/settings', { select: () => ({ body: { content: { t: 'plain', v: otherRaw }, version: otherVersion } }) });
         harness.answer(other, 'POST /v2/account/settings', { select: input => {
             const parsed = settingsInput.parse(input);
@@ -232,9 +230,13 @@ describe('Usage settings UI Action admission', () => {
         const dropdown = (testID: string) => screen.findAllByType(DropdownMenu).find(node => node.props.testID === testID)!;
         await screen.pressByTestIdAsync('coach.configure-header');
         await screen.pressByTestIdAsync('night.hours-header');
-        expect.soft(dropdown('coach.preferences.model').props.selectedId).toBe('complete_only');
-        expect.soft(dropdown('night.startHour').props.selectedId).toBe('23');
-        expect.soft(dropdown('night.endHour').props.selectedId).toBe('7');
+        await waitForHomeGovernance(() => {
+            expect(dropdown('coach.preferences.model').props.selectedId).toBe('complete_only');
+            expect(dropdown('night.startHour').props.selectedId).toBe('23');
+            expect(dropdown('night.endHour').props.selectedId).toBe('7');
+        });
+        expect(harness.requestsFor('/v2/account/settings')
+            .filter(request => request.serverId === other && request.method === 'GET')).toHaveLength(1);
         await screen.pressByTestIdAsync('prices.open');
         const row = 'prices.editor.model.qa-private-model';
         await screen.pressByTestIdAsync(`${row}.set`);

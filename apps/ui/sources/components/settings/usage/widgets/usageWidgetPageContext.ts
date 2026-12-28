@@ -1,7 +1,9 @@
 import * as React from 'react';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { Settings } from '@/sync/domains/settings/settings';
-import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
+import { subscribeScopedAccountSettings } from '@/sync/ops/account/scopedAccountSettings';
+import { useAccountSettingsScope, useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import type { UsageWidgetBodyBatch } from './usageWidgetBatch';
 
 /**
@@ -21,7 +23,19 @@ export const UsageWidgetPageAuthorityContext = React.createContext<ServerAccount
 
 export function useUsageAccountSetting<K extends keyof Settings>(name: K): Settings[K] {
   const authority = React.useContext(UsageWidgetPageAuthorityContext);
-  return useScopedAccountSetting(authority === null ? null : authority?.scope, name);
+  const focusedScope = useAccountSettingsScope(authority != null);
+  const background = authority && !areAccountSettingsScopesEqual(focusedScope, authority.scope) ? authority : null;
+  const localValue = useScopedAccountSetting(background || authority === null ? null : authority?.scope, name);
+  const [observed, setObserved] = React.useState<{
+    lifetime: ServerAccountScopeLifetime; name: K; value: Settings[K];
+  } | null>(null);
+  React.useEffect(() => {
+    if (!background) return;
+    return subscribeScopedAccountSettings(background, [name], settings => {
+      setObserved(settings && background.isCurrent() ? { lifetime: background, name, value: settings[name] } : null);
+    });
+  }, [background, name]);
+  return observed?.lifetime === background && observed.name === name ? observed.value : localValue;
 }
 
 export function useUsageWidgetPageHasCoverageDetail(): boolean {
