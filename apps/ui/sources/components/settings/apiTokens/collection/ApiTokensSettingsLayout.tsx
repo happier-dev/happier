@@ -5,6 +5,7 @@ import { useHappierCollectionVisit } from '@happier-dev/plugin-ui/presentation';
 import { resolveSettingsNestedRouteName } from '@/components/settings/navigation/settingsRouteRegistry';
 import { SettingsCollectionLayout } from '@/components/settings/shell/SettingsCollectionLayout';
 
+import { ApiTokenOperationFeedback } from '../ApiTokenOperationFeedback';
 import { useApiTokenSettingsControllerSelector } from '../useApiTokenSettingsControllerState';
 import { API_TOKENS_COLLECTION_ROOT, recordApiTokenCollectionVisit, resolveSelectedApiTokenId } from './apiTokensCollection';
 import { ApiTokensCollectionRail } from './ApiTokensCollectionRail';
@@ -35,7 +36,8 @@ export const ApiTokensSettingsLayout = React.memo(function ApiTokensSettingsLayo
 const ApiTokensCollection = React.memo(function ApiTokensCollection() {
     const controller = useApiTokenSettingsScopeController();
     const hasTokens = useApiTokenSettingsControllerSelector(controller, selectHasTokens);
-    useHappierCollectionVisit(recordApiTokenCollectionVisit, resolveSelectedApiTokenId(usePathname().replace(/\/+$/, '')), keyOf);
+    const selectedTokenId = resolveSelectedApiTokenId(usePathname().replace(/\/+$/, ''));
+    useHappierCollectionVisit(recordApiTokenCollectionVisit, selectedTokenId, keyOf);
     return (
         <SettingsCollectionLayout
             navigator="account/api-tokens"
@@ -44,6 +46,7 @@ const ApiTokensCollection = React.memo(function ApiTokensCollection() {
             // An empty collection is its page: no rail beside an empty state.
             rail={hasTokens ? <ApiTokensCollectionRail /> : null}
             railWidth="standard"
+            detailTop={<ApiTokenOperationFeedback controller={controller} selectedTokenId={selectedTokenId} />}
             detailMinWidthPx={API_TOKENS_DETAIL_MIN_WIDTH_PX}
             testID="settings-api-tokens"
         />

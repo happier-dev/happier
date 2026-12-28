@@ -27,11 +27,22 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router, params: () => ({ tokenId }) }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+const route = vi.hoisted(() => ({ Detail: null as React.ComponentType | null }));
+vi.mock('expo-router', async () => {
+    const { module } = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
+        router, params: () => ({ tokenId }), pathname: () => `/settings/account/api-tokens/${tokenId}`,
+    });
+    const Stack = Object.assign(function RouteStack(props: React.ComponentProps<typeof module.Stack>) {
+        const { Detail } = route;
+        return <><module.Stack {...props} />{Detail && <Detail />}</>;
+    }, { Screen: module.Stack.Screen });
+    return { ...module, Stack };
+});
 
 afterEach(async () => {
     await standardCleanup();
+    route.Detail = null;
     await disposeApiTokenSettingsControllerHarnesses();
     vi.clearAllMocks();
 });
@@ -41,7 +52,7 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
         mode?: 'plain' | 'e2ee'; labelSource?: 'app' | 'person'; editProfile?: boolean;
         onListRequest?: () => void | Promise<void>;
         beforeMount?: (harness: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>) => void;
-    }> = {}, surface: 'detail' | 'rail' | 'page' | 'rail-and-detail' = 'detail') {
+    }> = {}, surface: 'detail' | 'rail' | 'page' | 'rail-and-detail' | 'collection' = 'detail') {
     const token = AccountApiTokenSummaryV1Schema.parse(apiTokenReadWireFixture({ tokenId, label: 'Claude',
         displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z', lastUsedAt: null, expiresAt,
         hasEncryptionAccess: false, hasUnattendedTeamAccess: false, grant, parentTokenId: null, activeChildCount: 0, embedConfig: null,
@@ -105,6 +116,11 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
     const { tokens, listError } = harness.controller.getState();
     if (!tokens.some(row => row.tokenId === tokenId)) throw new Error(`The Home fixture did not open the record (${listError})`);
     beforeMount?.(harness);
+    if (surface === 'collection') {
+        const { ApiTokensSettingsLayout } = await import('../collection/ApiTokensSettingsLayout');
+        route.Detail = ApiTokenDetailScreen;
+        return renderScreen(<InjectedAuthProvider credentials={credentials}><ApiTokensSettingsLayout /></InjectedAuthProvider>);
+    }
     return renderScreen(
         <InjectedAuthProvider credentials={credentials}>
             <ApiTokenSettingsScope controller={harness.controller} readOnMount={false}>
@@ -118,6 +134,43 @@ async function openRecord(grant: ApiTokenGrantV1, expiresAt: string | null = nul
 const oauth = { resource: 'https://home.example.test/mcp', scope: 'mcp' };
 
 describe('a key’s record', () => {
+    it.each([
+        ['detail', 'settings-api-token-revoke', 'not-revoked', 'settingsApiTokens.errors.unavailable', '/revoke'],
+        ['rail', 'settings-api-tokens-rail-revoke-all', 'present-user-required', 'settingsApiTokens.errors.presentUserRequired', '/revoke-all'],
+    ] as const)('shows a %s revoke refusal once, leaves the record open and lets the person retry', async (_surface, action, failure, message, endpoint) => {
+        let home!: Awaited<ReturnType<typeof createApiTokenSettingsControllerHarness>>;
+        const screen = await openRecord(API_TOKEN_FULL_GRANT_V1, null, { beforeMount: (harness) => {
+            home = harness;
+            home.setRevokeFailure(failure);
+        } }, 'collection');
+        await React.act(async () => {
+            screen.findHostByTestId('settings-api-tokens-layout')!.props.onLayout({
+                nativeEvent: { layout: { width: 1200, height: 800, x: 0, y: 0 } },
+            });
+        });
+        await vi.waitFor(() => expect(screen.findByTestId(action)).toBeTruthy());
+        const requests = () => home.requests.filter(({ path }) => path.endsWith(endpoint));
+        const pressRevoke = async (count: number) => {
+            await React.act(async () => {
+                await screen.pressByTestIdAsync(action);
+                await vi.waitFor(() => expect(requests()).toHaveLength(count));
+            });
+        };
+        await pressRevoke(1);
+        await vi.waitFor(() => {
+            const alerts = screen.tree.root.findAll(node => typeof node.type === 'string'
+                && (node.props.accessibilityRole === 'alert' || node.props.role === 'alert'));
+            expect(alerts).toHaveLength(1);
+            expect(screen.getTextContent()).toContain(message);
+        });
+        expect(screen.findByTestId('settings-api-token-edit-access')).toBeTruthy();
+
+        home.setRevokeFailure(undefined);
+        await pressRevoke(2);
+        await vi.waitFor(() => expect(screen.findByTestId('settings-api-token-edit-access')).toBeNull());
+        expect(screen.getTextContent()).not.toContain(message);
+    });
+
     it('retries a failed cold detail load on the same route before deciding the token is missing', async () => {
         const token = apiTokenReadWireFixture({
             tokenId, label: 'Claude', displayPrefix: 'hap_v1_11111111', createdAt: '2026-09-06T00:00:00.000Z',

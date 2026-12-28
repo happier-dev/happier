@@ -22,7 +22,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 export type ApiTokenSettingsControllerHarnessOptions = Readonly<{
     failure?: 'network' | 'mismatch' | 'unsupported' | 'malformed' | 'conflict' | 'account-disabled';
     updateFailure?: 'network' | 'unsupported' | 'lost-response' | 'encryption-unavailable' | 'scope-denied';
-    revokeFailure?: 'network' | 'not-revoked';
+    revokeFailure?: 'network' | 'not-revoked' | 'present-user-required';
     /** Holds the create response after the Home has durably accepted it. */
     hold?: Promise<void>;
     /** Holds the encryption currentness read. */
@@ -245,6 +245,7 @@ export async function createApiTokenSettingsControllerHarness(options: ApiTokenS
             if (revoked) rows.splice(rowIndex, 1);
         }
         if (url.pathname === '/v1/auth/api-tokens/revoke-all') {
+            if (revokeFailure === 'present-user-required') return Response.json({ error: 'present_user_required' }, { status: 403 });
             const revokedCount = rows.length;
             rows.splice(0, rows.length);
             response = { revokedCount };

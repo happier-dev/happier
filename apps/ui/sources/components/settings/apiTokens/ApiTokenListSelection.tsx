@@ -56,7 +56,11 @@ export function ApiTokenListSelection(props: Readonly<{
             for (const token of targets) {
                 const revoked = await props.controller.revokeToken(token.tokenId, target, { confirmed: true });
                 if (!target.isCurrent()) return;
-                if (!revoked) failed.push({ tokenId: token.tokenId, label: apiTokenDisplayName(token), code: props.controller.getState().operationError });
+                if (!revoked) {
+                    failed.push({ tokenId: token.tokenId, label: apiTokenDisplayName(token), code: props.controller.getState().operationError });
+                    // The selected list owns these failures and presents each with its token label.
+                    props.controller.clearOperationFeedback();
+                }
             }
             setFailures({ target, rows: failed });
         } finally { setRunning(false); }
