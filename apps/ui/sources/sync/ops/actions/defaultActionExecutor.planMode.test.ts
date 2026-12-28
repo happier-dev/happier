@@ -893,6 +893,54 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/')).map(request => request.path)).toEqual([]);
     expect(outgoing.filter(request => request.method.startsWith('machine-a:'))).toEqual([]);
   });
+  it('sends an uploaded picture when the Home knows the guest computer before the App does', async () => {
+    const sessionId = 'guest-picture-before-machine-list';
+    installSession(sessionId, { path: '/repo', host: 'bob.local', machineId: 'machine-a', flavor: 'claude' });
+    storage.setState({ sessions: {} });
+    await answerExternalActionAccountForHome(homes, serverId, {
+      machineId: 'machine-a', actionId: 'action.spec.get', tokenEpoch: 0,
+      custodian: { accountId: 'bob', displayName: 'Bob' }, sharedMachineRole: 'use',
+      accessClass: 'restricted', sessionStart: 'scoped',
+      execute: () => { throw new Error('The Restricted Machine cannot receive this Action'); },
+    });
+    const baseline = createRootLayoutFeaturesResponse();
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: createRootLayoutFeaturesResponse({ capabilities: {
+      ...baseline.capabilities, session: { ...baseline.capabilities.session, pendingInput: { protocolVersion: 3 } },
+    } }) } });
+    const handle = { v: 1 as const, sessionId, id: 'issued-picture' };
+    const pendingPath = `/v2/sessions/${sessionId}/pending`;
+    homes.answer(serverId, `POST ${pendingPath}`, { body: {
+      requestedAction: { v: 1, kind: 'send_now' }, pending: { localId: 'guest-picture' },
+    } });
+    const previousAnswer = daemonAnswer;
+    daemonAnswer = ({ method, params }) => {
+      if (method !== `${sessionId}:${SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_PREPARE_V1}`) {
+        throw new Error(`Unexpected call: ${method}`);
+      }
+      expect(params).toMatchObject({ localId: 'guest-picture', structuredInput: { sessionAttachments: [handle] } });
+      return { ok: true, text: 'Look at this', structuredInput: { v: 1 }, stagedMediaHandles: [], sessionAttachmentMetadata: {
+        key: 'happier', envelope: { kind: 'attachments.v1', payload: { attachments: [
+          { name: 'picture.png', path: '.happier/uploads/picture.png', sizeBytes: 240 },
+        ] } },
+      } };
+    };
+    try {
+      const { createFrontDoorActionExecute } = await import('./frontDoorRuntimeActionExecutor');
+      const input = { sessionId, message: 'Look at this', localId: 'guest-picture', reply: 'none',
+        requestedAction: { v: 1, kind: 'send_now' }, structuredInput: { v: 1, sessionAttachments: [handle] } };
+      const result = await createFrontDoorActionExecute(undefined, { sessionMessageAuthoringInput: () => input })(
+        'session.message.send', input, context());
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('action.spec.get'))).toHaveLength(1);
+      expect(homes.requestsFor(pendingPath).map(request => request.input)).toMatchObject([{ content: { t: 'plain', v: {
+        content: { type: 'text', text: 'Look at this' }, meta: { happier: { payload: { attachments: [{ name: 'picture.png' }] } } },
+      } } }]);
+      expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/') && !request.path.endsWith('/execution-authorization')))
+        .toEqual([]);
+    } finally { daemonAnswer = previousAnswer; }
+  });
+
   it.each([
     ['the app knows it', 'uploaded', []],
     ['only the Home knows it', 'uploaded', ['action.spec.get']],

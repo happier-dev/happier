@@ -16,7 +16,7 @@ import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessio
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
-import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { isSessionWithoutRequesterSignInCauseV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isSessionMachineNotSharedV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { isMachineAwayUntilOwnDeviceStartsIt, isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
@@ -186,6 +186,9 @@ export function createSessionMessageDelivery(params: Readonly<{
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const startsWithoutSignIn = isMachineStartedByWaitingInput(machine);
       const pendingWithoutSignIn = startsWithoutSignIn && args.requestedAction?.kind !== 'reset_start';
+      const authoredByPerson = params.authoredInApp === true && args.context.surface === 'ui';
+      const hasUploadedComposerFiles = authoredByPerson && !isRecipient && !target.stopped && 'message' in authoredInput
+        && Boolean(authoredInput.structuredInput?.sessionAttachments?.length);
       // While the Session runs, it takes its person's files itself and names them in the message before that waits.
       const takesFiles = (pendingWithoutSignIn || mayWaitForMachine) && !target.stopped;
       // Ordinary Send can use the transport's exact Machine read. Input with a target-schema or upload step
@@ -195,7 +198,6 @@ export function createSessionMessageDelivery(params: Readonly<{
         || authoredInput.idempotencyKey !== undefined || authoredInput.forgeEvidence !== undefined
         || args.actionCaller?.kind === 'plugin' || args.sessionInputSource !== undefined
         || args.context.authority === 'account_automation' || composerSubmission?.legacyAttachments !== undefined;
-      const authoredByPerson = params.authoredInApp === true && args.context.surface === 'ui';
       const checksStoppedMachineVisibility = authoredByPerson && target.stopped && !isRecipient && machineId !== null;
       const hiddenByHome = checksStoppedMachineVisibility
         && (requiresTargetInputSchema || startsWithoutSignIn)
@@ -233,7 +235,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         && supportsAccountPendingForSessionInput({ ...args.authoredInput,
           // The Home is a guest's only way to the Session, and it can't wait: the answer arrives there like any other.
           ...(isRecipient && args.reply !== 'return' ? { reply: undefined, wait: undefined } : {}),
-          ...(takesFiles && args.authoredInput.structuredInput
+          ...((takesFiles || hasUploadedComposerFiles) && args.authoredInput.structuredInput
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
           request: (approvalResultAdmission ?? args.inputAdmission)?.request });
       const waitAtHome = async (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
@@ -330,6 +332,15 @@ export function createSessionMessageDelivery(params: Readonly<{
       if (!machineId || hiddenByHome) return unavailableMachine;
       // The Home didn't take it, and the transport would refuse it. Say so before anything is read or uploaded there.
       if (startsWithoutSignIn) return refuseActionOnSessionWithoutRequesterSignInV1();
+      // The exact Action route can learn this before the App's Machine list. The Home can still take the message.
+      const waitAfterSignInRefusal = (refusal: Pick<ActionExecuteFailure, 'effectAttempted' | 'failureCause'>,
+        files?: Awaited<ReturnType<typeof uploadFiles>>) => {
+        if (!canWaitAtHome || args.requestedAction?.kind === 'reset_start' || refusal.effectAttempted !== false
+          || !isSessionWithoutRequesterSignInCauseV1(refusal.failureCause)) return null;
+        if (isApprovalResult) return queueApprovalResult();
+        const resume = asksForStart ? true : undefined;
+        return composerSubmission?.legacyAttachments ? waitWithFiles(machineId, resume, files) : waitAtHome(resume);
+      };
       // Relay the validated authored variant, not its local text/metadata projection.
       const authoredTargetInput = { ...authoredInput, sessionId };
       let input = authoredTargetInput;
@@ -375,6 +386,8 @@ export function createSessionMessageDelivery(params: Readonly<{
           const refusal = normalizeActionExecutorThrownError(error);
           const queued = isApprovalResult ? await queueIfAway(refusal.errorCode) : null;
           if (queued) return queued;
+          const waiting = waitAfterSignInRefusal(refusal);
+          if (waiting) return await waiting;
           if (waitsAfterRefusal(refusal)) return await waitWithFiles(machineId, asksForStart ? true : undefined);
           const failureCause = projectActionFailureCauseV1(error, 'session.message.input_schema');
           return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', failureCause };
@@ -441,14 +454,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       const queued = failure.success ? await queueIfAway(failure.data.errorCode) : null;
       if (queued) return queued;
       if (failure.success && waitsAfterRefusal(failure.data)) return await waitWithFiles(machineId, asksForStart ? true : undefined, files);
-      // The app's Machine list didn't say yet that this Machine runs the Session without the person's sign-in. Nothing was sent.
-      if (failure.success && isActionRefusedWithoutRequesterSignInV1(failure.data)) {
-        if (canWaitAtHome && args.requestedAction?.kind !== 'reset_start') {
-          if (isApprovalResult) return await queueApprovalResult();
-          return files ? await waitWithFiles(machineId, asksForStart ? true : undefined, files)
-            : await waitAtHome(asksForStart ? true : undefined);
-        }
-      }
+      const waiting = failure.success ? waitAfterSignInRefusal(failure.data, files) : null;
+      if (waiting) return await waiting;
       if (failure.success && failure.data.errorCode === STALE_SESSION_ATTACHMENTS
         && composerSubmission?.legacyAttachments && localId && 'message' in input) {
         forgetStaleFiles(machineId, input.structuredInput?.sessionAttachments ?? []);
