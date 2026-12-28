@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -7,6 +7,10 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { createManagedPresetRecipientCensusFixture, sealManagedPresetForFixtureAccount } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { apiSocket } from '@/sync/api/session/apiSocket';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { storage } from '@/sync/domains/state/storage';
 import type { ManagedMachineCreationProgress } from './managedMachineCreation';
@@ -107,7 +111,7 @@ async function startForeground(name: string, row: Readonly<{ content?: Foregroun
         onProgress: value => progress.push(value), onApprovalPending: () => { throw new Error('Unexpected approval'); } });
     const goesOnline = (id: string) => storage.getState().applyMachines(
         [createMachineFixture({ id, activeAt: Date.now(), daemonStateVersion: 3 })], true, { sourceServerId: serverId });
-    return { result, cancel, progress, machine, homeId, selection, goesOnline };
+    return { result, cancel, progress, machine, homeId, selection, goesOnline, encryption, scope: { serverId, accountId } };
 }
 
 it('hands the retained encrypted Start back with its admitted Setup when this guest daemon comes online', async () => {
@@ -125,6 +129,43 @@ it('hands the retained encrypted Start back with its admitted Setup when this gu
             foregroundCreationSetup: { homeId, managedId: machine.id, creationSetup: { preset: { id: selection.id, revision: 3, setupRevision: 0 }, setup } } });
         expect(homes.requestsFor('/v1/machines/managed/controller/admit')).toHaveLength(0);
         expect(homes.requestsFor('/v1/machines/managed/controller/admit-control')).toHaveLength(0);
+    } finally { cancel.abort(); await result.catch(() => {}); }
+});
+
+it.each([
+    { state: 'nobody named it', name: 'unnamed', displayName: undefined, sent: ['Private setup'], shown: 'Private setup' },
+    { state: 'its person renamed it already', name: 'renamed', displayName: 'My box', sent: [], shown: 'My box' },
+])('gives the computer its own name in its sealed details when $state', async ({ name, displayName, sent, shown }) => {
+    await loadSyncSingletonForTests();
+    const { result, cancel, machine, encryption, scope } = await startForeground(name);
+    const machineId = machine.enrolledMachineId;
+    const sync = getSyncSingleton();
+    const before = { encryption: sync.encryption, state: storage.getState() };
+    onTestFinished(() => { sync.encryption = before.encryption; storage.setState(before.state, true); });
+    sync.encryption = encryption;
+    storage.setState({ profileScope: scope });
+    const dataKey = new Uint8Array(32).fill(23);
+    const dataEncryptionKey = encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'machine' }), 'base64');
+    encryption.captureMachineEncryptionContext(machineId, { dataEncryptionKey, expectedDataEncryptionKey: dataEncryptionKey });
+    await encryption.initializeMachines(new Map([[machineId, dataKey]]));
+    const cipher = encryption.getMachineEncryption(machineId)!;
+    // The socket is the boundary: only sealed details leave this device.
+    const names: unknown[] = [];
+    vi.spyOn(apiSocket, 'emitWithAck').mockImplementation(async (event, request) => {
+        expect(event).toBe('machine-update-metadata');
+        const { metadata, expectedVersion } = request as { metadata: string; expectedVersion: number };
+        expect(metadata).not.toContain('Private setup');
+        names.push((await cipher.decryptRaw(metadata) as { displayName?: string }).displayName);
+        return { result: 'success', version: expectedVersion + 1, metadata };
+    });
+    onTestFinished(() => { vi.restoreAllMocks(); });
+    try {
+        const fixture = createMachineFixture({ id: machineId, activeAt: Date.now(), daemonStateVersion: 3, storageMode: 'e2ee', dataEncryptionKey });
+        storage.getState().applyMachines([{ ...fixture, metadata: { ...fixture.metadata!, host: 'box-node-58e8', displayName } }],
+            true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+        await expect(result).resolves.toMatchObject({ kind: 'enrolled' });
+        await vi.waitFor(() => expect(getMachineDisplayName(storage.getState().machines[machineId])).toBe(shown));
+        expect(names).toEqual(sent);
     } finally { cancel.abort(); await result.catch(() => {}); }
 });
 

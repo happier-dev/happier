@@ -41,9 +41,11 @@ import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/syn
 import { captureActionAccountTransport, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { readForegroundCreationRefusal, readManagedMachineReadSnapshotBasis } from '@/sync/ops/machines/managedMachineReadBasis';
 import { openManagedMachineReadSnapshots, readManagedMachinePresetProjectFiles } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { machineUpdateMetadata } from '@/sync/ops/machineFinitePolicy';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { randomUUID } from '@/platform/randomUUID';
+import { readManagedLaunchName } from '@/utils/sessions/machineDisplayNames';
 import { awaitActionApprovalResult, createActionApprovalContinuation, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import type { ActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
 import { buildManagedInstallationRetryInput, canRetryManagedInstallation, managedCreationSetup } from '@/components/settings/machines/managed/managedCreationPresentation';
@@ -974,6 +976,14 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         const creationSetup = readManagedMachineReadSnapshotBasis(machine)?.foregroundCreationSetup;
         if (creationSetup === undefined) return fail('content_unavailable');
         if (creationSetup) foregroundCreationSetup = { homeId: machine.homeId, managedId: machine.id, creationSetup };
+    }
+    // The Home names an unencrypted Account's computer when it signs in, but can't read this one's name. The person's own
+    // rename wins, and a write that fails leaves the host's name, which they can still change.
+    const name = handsBackWhenReady(machine) ? readManagedLaunchName(machine) : undefined;
+    const guest = name ? resolveServerScopedMachine(storage.getState(), input.scope.serverId, enrolledMachineId) : null;
+    if (name && guest?.metadata && !guest.metadata.displayName?.trim()) {
+        void machineUpdateMetadata(enrolledMachineId, { displayName: name }, guest.metadataVersion,
+            { expectedFields: { displayName: null } }).catch(() => undefined);
     }
     input.onProgress({ kind: 'ready', managedId: machine.id, machineId: enrolledMachineId });
     const projectFiles = readManagedMachinePresetProjectFiles(machine);
