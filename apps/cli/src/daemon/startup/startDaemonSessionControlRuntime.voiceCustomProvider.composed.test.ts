@@ -162,7 +162,7 @@ it.each([
             Object.fromEntries(refused.headers), () => refused.json());
           expect(upstream).toHaveBeenCalledTimes(1);
           expect(failure).toMatchObject(turnRefusal === 'shutdown'
-            ? { ok: false, reasonCode: 'provider_endpoint_unavailable', failureCause: { errorCode: 'execution_run_authority_unavailable' } }
+            ? { ok: false, reasonCode: 'execution_run_authority_unavailable' }
             : { ok: false, reasonCode: 'provider_authorization_changed' });
         } finally { upstream.mockRestore(); }
       }

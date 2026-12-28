@@ -6,6 +6,7 @@ import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
 
 import type { BackgroundTaskBrokerRequest } from './backgroundTaskRequest';
+import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import { createProviderConnectionHttpTransport, type RequestCredentialLease } from './providerConnectionHttpTransport';
 import { sanitizeProviderBrokerRequestV1 } from './requestPolicyV1';
 
@@ -25,7 +26,11 @@ export function bindExternalBackgroundTaskBrokerRequest(input: Readonly<{
     const context = { connectionId: authorization.ticket.connectionId, machineId: authorization.ticket.machineId };
     const requireCurrent = () => {
       if (!input.isCurrent()) {
-        throw input.readUnavailable?.() ?? createProviderErrorV1('provider_authorization_changed', context);
+        // The App reads only the refusal's code: a stopping computer answers with the same one as a managed Provider.
+        if (input.readUnavailable?.()) {
+          throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'execution_run_authority_unavailable' });
+        }
+        throw createProviderErrorV1('provider_authorization_changed', context);
       }
       return true;
     };
