@@ -6,7 +6,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createManagedNativeBootstrapIO } from '@happier-dev/cli-common/machines/managed';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { ExternalActionExecutionAuthorizationV1Schema, parseExternalActionResponseEnvelopeV1,
+  readExternalActionResponseExecutionV1, serializeExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readReviewedManagedEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { describeManagedAcquisitionRefusal } from '../../../../ui/sources/sync/ops/actions/managedAcquisitionFailureCopy';
 import { installRemoteFirstPartyComponentPayload } from '@happier-dev/cli-common/systemTasks';
 import { deliverManagedNativeFile } from './nativeFileDelivery';
 import type { ManagedNativeBootstrapIO } from './enrollment';
@@ -278,6 +283,84 @@ async function lifecycleFixture(root: string, onTestFinished: (cleanup: () => vo
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('public-author Devcontainer lifecycle composition', () => {
+  it.for([
+    { state: 'removed', exitCode: 1, stderr: 'No such container', cause: 'native_resource_absent',
+      reason: 'The managed machine could not be found. Review the selected machine.' },
+    { state: 'stopped', exitCode: 1, stderr: 'Container is not running', cause: 'child_unavailable',
+      reason: 'That Machine is stopped. Try again once it’s running.' },
+    { state: 'alive after the exec connection drops', exitCode: 1, stderr: 'connection reset by peer' },
+    { state: 'alive after a guest exit', exitCode: 7, stderr: 'guest error' },
+  ])('presents the outcome of an admitted command with the container $state', async ({ state, exitCode, stderr, cause, reason }, { onTestFinished }) => {
+    await withTempDir('happier-devcontainer-command-', async root => {
+      const containerId = 'a'.repeat(64);
+      const reviewedEffectDigest = 'b'.repeat(64);
+      const managedId = 'retained-child';
+      const workspaceRoot = '/workspace';
+      const processResult = (status: number, stdout = '', stderr = ''): PluginProcessResult => ({
+        termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: status } },
+        stdout: Buffer.from(stdout), stderr: Buffer.from(stderr), stdoutTruncated: false, stderrTruncated: false,
+      });
+      const f = await lifecycleFixture(root, onTestFinished, async request => {
+        const args = request.args ?? [];
+        if (args[0] === 'exec') {
+          expect(args).toEqual(['exec', '--interactive', '--workdir', workspaceRoot, containerId, 'sh', '-s']);
+          expect(Buffer.from(request.stdin ?? []).toString()).toContain("'/bin/sh' '-c' 'sleep 180'");
+          return processResult(exitCode, 'output before exit\n', stderr);
+        }
+        if (args[0] === 'inspect') {
+          expect(args).toEqual(['inspect', '--type', 'container', containerId]);
+          return state === 'removed' ? processResult(1) : processResult(0, JSON.stringify([{
+            Id: containerId, State: { Running: state !== 'stopped', Paused: false, Status: state === 'stopped' ? 'exited' : 'running' },
+            Config: { Labels: { 'happier.managed-machine': managedId, 'happier.image-review': reviewedEffectDigest } }, Mounts: [],
+          }]));
+        }
+        if (args[0] === 'ps' && state === 'removed') {
+          expect(args).toEqual(['ps', '--all', '--no-trunc', '--filter', `id=${containerId}`, '--format', '{{.ID}}']);
+          return processResult(0);
+        }
+        throw new Error(`Unexpected Docker command: ${args.join(' ')}`);
+      });
+      const launch = { runtime: 'docker', configuration: { kind: 'image', image: 'example:latest' }, reviewedEffectDigest };
+      const row = f.readRow();
+      const machine = ManagedMachineFullV1Schema.parse({ ...row,
+        launch: { ...row.launch, choices: launch }, allocation: 'bound', resource: {
+          contributionRef: row.launch.provider, schemaVersion: 1, value: { ...launch, managedMachineId: managedId,
+            containerId, user: 'coder', workspaceRoot, storage: { kind: 'child', childPath: workspaceRoot }, volumes: [] },
+        },
+      });
+      const driver = createManagedMachineAcquisitionDriver({ ...f.input, readPolicyCurrent: async () => machine });
+      const reference = { homeId, managedId };
+      const requestId = 'admitted-devcontainer-command';
+      const target = { kind: 'machine' as const, machineId: controller.machineId };
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'command-admission', binding: {
+        accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+        serverIdentityId: homeId, actionId: MANAGED_EXEC_ACTION_ID_V1, requestId, ...controller, target,
+        managedAdmission: { actionId: MANAGED_EXEC_ACTION_ID_V1, input: reference }, requestEnvelopeDigest: 'a'.repeat(43),
+      } });
+      const executor = createActionExecutor({ managedMachineAction: ({ actionId, input, context, signal }) =>
+        driver.execute(actionId, input, { requestId, context, signal }) });
+      const execution = await executor.execute(MANAGED_EXEC_ACTION_ID_V1, { ...reference, argv: ['/bin/sh', '-c', 'sleep 180'] }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: requestId,
+        bypassApprovals: true, externalActionExecutionAuthorization: authorization, externalActionTarget: target, externalActionContinuation: true,
+        machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', ...controller, role: 'use', encryptionMode: 'plain' },
+      });
+      const { body } = serializeExternalActionResponseEnvelopeV1({ v: 1, actionId: MANAGED_EXEC_ACTION_ID_V1, requestId, execution });
+      const envelope = parseExternalActionResponseEnvelopeV1(JSON.parse(body));
+      if (!envelope) throw new Error('The App could not read the daemon response');
+      const received = readExternalActionResponseExecutionV1(envelope);
+      if (cause) {
+        expect(received).toMatchObject({ ok: false, errorCode: cause });
+        if (received.ok) throw new Error('Expected a native refusal');
+        expect(describeManagedAcquisitionRefusal(received.errorCode, received.details)).toEqual(reason);
+      } else {
+        expect(received).toEqual({ ok: true, result: { exitCode, stdout: 'output before exit\n', stderr,
+          stdoutTruncated: false, stderrTruncated: false } });
+      }
+      expect(f.requests).toEqual([]);
+      expect(axios.get).not.toHaveBeenCalled();
+    });
+  });
+
   it('delivers a real-size CLI archive through admitted native Actions', async ({ onTestFinished }) => {
     await withTempDir('happier-large-native-archive-', async root => {
       const env = createEnvKeyScope(['HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT']);

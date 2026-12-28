@@ -262,7 +262,10 @@ export function createDevcontainerProvider(input: Readonly<{
       try { await exactRunning(resource); }
       catch (error) {
         // The command keeps its own result when the runtime can't say how the container is.
-        if (['native_resource_absent', 'child_unavailable', 'resource_mismatch'].includes(code(error))) throw error;
+        const failureCode = code(error);
+        if (['native_resource_absent', 'child_unavailable', 'resource_mismatch'].includes(failureCode)) {
+          throw new PluginError({ code: failureCode }, { cause: error });
+        }
       }
     }
     return result;

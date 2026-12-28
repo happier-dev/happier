@@ -51,7 +51,9 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         }
         case 'computer_unreadable': return t('managedMachines.creation.computerUnreadable');
         case 'computer_key_unavailable': return t('managedMachines.creation.computerKeyUnavailable');
-        case 'managed_not_found': return t('session.startFailure.cause.managed_not_found');
+        case 'managed_not_found':
+        case 'native_resource_absent': return t('session.startFailure.cause.managed_not_found');
+        case 'child_unavailable': return t('errors.machineStopped');
         case 'enrollment_retired': return t('session.startFailure.cause.enrollment_retired');
         case 'preset_limit_reached':
         case VERCEL_RESOURCE_STOPPED_CODE: return resolveSystemTaskFailureMessage({ code }) ?? null;
