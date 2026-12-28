@@ -3059,6 +3059,45 @@ describe('serverProfiles', () => {
         }
     });
 
+    it.each([
+        { name: 'another tab without an early read', local: false, earlyRead: false },
+        { name: 'another tab after an early read', local: false, earlyRead: true },
+        { name: 'this tab with a storage echo', local: true, earlyRead: false },
+    ])('publishes the fallback once when the active Home is removed in $name', async ({ local, earlyRead }) => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const web = stubWebRuntime('https://origin.example.test');
+        const writingTab = await importSeparateInstance();
+        for (const seeded of writingTab.listServerProfiles()) await writingTab.removeServerProfile(seeded.id);
+        const fallback = await writingTab.upsertServerProfile({ serverUrl: 'https://fallback.example.test', name: 'Fallback Home' });
+        const active = await writingTab.upsertServerProfile({ serverUrl: 'https://active.example.test', name: 'Active Home' });
+        await writingTab.setActiveServerId(active.id, { scope: 'device' });
+
+        const observingTab = await importSeparateInstance();
+        const initial = observingTab.getActiveServerSnapshot();
+        expect(initial.serverId).toBe(active.id);
+        const changed = vi.fn();
+        const stop = observingTab.subscribeActiveServer(changed);
+        const key = `${scopedStorageId('server-profiles', scope)}:server-state-v1`;
+        try {
+            const oldValue = web.store.get(key) ?? null;
+            await (local ? observingTab : writingTab).removeServerProfile(active.id);
+            if (earlyRead) expect(observingTab.getActiveServerSnapshot().serverId).toBe(fallback.id);
+            expect(changed).toHaveBeenCalledTimes(local ? 1 : 0);
+
+            web.emitStorage(key, oldValue);
+            expect(changed).toHaveBeenCalledExactlyOnceWith(
+                expect.objectContaining({ serverId: fallback.id, serverUrl: fallback.serverUrl }),
+                { followsOtherTab: !local },
+            );
+            expect(observingTab.getActiveServerSnapshot().generation).toBeGreaterThan(initial.generation);
+            web.emitStorage(key, oldValue);
+            expect(changed).toHaveBeenCalledTimes(1);
+        } finally {
+            stop();
+        }
+    });
+
     it('publishes a changed descriptor from another tab without publishing a Home view change', async () => {
         const scope = randomScope();
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;

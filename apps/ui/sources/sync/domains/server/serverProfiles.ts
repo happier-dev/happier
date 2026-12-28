@@ -166,6 +166,8 @@ let activeRuntimeTargetGeneration = 0;
 /** Another tab chose the Home this one now follows: nobody asked for it here. */
 type ActiveServerChange = Readonly<{ followsOtherTab: boolean }>;
 const activeServerListeners = new Set<(snapshot: ActiveServerSnapshot, change?: ActiveServerChange) => void>();
+// A getter can see another tab's write before storage event delivery.
+let lastPublishedActiveServerSnapshot: ActiveServerSnapshot | null = null;
 let activeServerSnapshotCache: ActiveServerSnapshot | null = null;
 /**
  * The one focused-Home transport publication. It is either URL-addressed (an
@@ -274,7 +276,7 @@ function ensureWebPersistedStateObserver(): void {
             || previousState.activeServerId !== nextState.activeServerId
             || previousState.activeServerIdIsExplicit !== nextState.activeServerIdIsExplicit
         ) {
-            emitActiveServerChanged(previousSnapshot, { fromOtherTab: true });
+            emitActiveServerChanged(lastPublishedActiveServerSnapshot ?? previousSnapshot, { fromOtherTab: true });
         }
     });
 }
@@ -1885,7 +1887,7 @@ export function publishActiveServerRuntimeOrigin(params: Readonly<{
     };
     activeServerSnapshotCache = null;
     const snapshot = getActiveServerSnapshot();
-    notifyIndependentListeners(activeServerListeners, [snapshot], 'active_server_changed');
+    publishActiveServerSnapshot(snapshot);
     notifyIndependentListeners(runtimeOriginListeners, [snapshot], 'runtime_origin_changed');
     return true;
 }
@@ -1907,7 +1909,7 @@ export function releaseActiveServerRuntimeOrigin(params: Readonly<{
     activeRuntimeOriginLease = null;
     activeServerSnapshotCache = null;
     const snapshot = getActiveServerSnapshot();
-    notifyIndependentListeners(activeServerListeners, [snapshot], 'active_server_changed');
+    publishActiveServerSnapshot(snapshot);
     notifyIndependentListeners(runtimeOriginListeners, [snapshot], 'runtime_origin_changed');
     return true;
 }
@@ -2006,6 +2008,11 @@ function getStableActiveServerSnapshot(next: ActiveServerSnapshot): ActiveServer
     return next;
 }
 
+function publishActiveServerSnapshot(...args: [snapshot: ActiveServerSnapshot, change?: ActiveServerChange]): void {
+    lastPublishedActiveServerSnapshot = args[0];
+    notifyIndependentListeners(activeServerListeners, args, 'active_server_changed');
+}
+
 function emitActiveServerChanged(
     previous: ActiveServerSnapshot | null,
     options: Readonly<{ force?: boolean; fromOtherTab?: boolean }> = {},
@@ -2048,14 +2055,14 @@ function emitActiveServerChanged(
         || previous.isSelectionPolicyProvided !== next.isSelectionPolicyProvided
         || invalidateRuntimeOrigin;
     if (!materiallyChanged && !options.force) {
-        if (revisionChanged) notifyIndependentListeners(activeServerListeners, [next], 'active_server_changed');
+        if (revisionChanged) publishActiveServerSnapshot(next);
         return;
     }
     activeServerGeneration += 1;
     const emitted: ActiveServerSnapshot = getStableActiveServerSnapshot({ ...next, generation: activeServerGeneration });
     const followsOtherTab = options.fromOtherTab === true && previous !== null
         && !areServerProfileIdentifiersEquivalent(previous.serverId, emitted.serverId);
-    notifyIndependentListeners(activeServerListeners, [emitted, { followsOtherTab }], 'active_server_changed');
+    publishActiveServerSnapshot(emitted, { followsOtherTab });
 }
 
 export function listServerProfiles(): ServerProfile[] {
@@ -3492,9 +3499,10 @@ export function getActiveServerSnapshot(): ActiveServerSnapshot {
 }
 
 export function subscribeActiveServer(listener: (snapshot: ActiveServerSnapshot, change?: ActiveServerChange) => void): () => void {
-    // Establish the comparison basis before the web storage observer can receive
-    // its first cross-tab write. Subscription itself does not publish.
-    getActiveServerSnapshot();
+    // The first listener starts from the current Home. Later subscribers leave
+    // any pending storage event for the existing listeners to observe.
+    const snapshot = getActiveServerSnapshot();
+    if (activeServerListeners.size === 0) lastPublishedActiveServerSnapshot = snapshot;
     activeServerListeners.add(listener);
     ensureWebPersistedStateObserver();
     return () => {
@@ -3618,6 +3626,7 @@ export function resetServerProfilesRuntimeForTests(options?: Readonly<{ preserve
         serverProfilesGeneration = 0;
     }
     activeServerSnapshotCache = null;
+    lastPublishedActiveServerSnapshot = null;
     activeServerSnapshotBasis = null;
     activeRuntimeOriginLease = null;
     admittedWebServerEntry = null;
