@@ -978,7 +978,7 @@ const EXTRAS = [
   more('/features/servers', 'Investigate deploys and runs', '“Fix this deploy” and “Investigate this Run” from the Inbox.', 'rocket'),
   more('/features/reviews', 'Review requests in Inbox', 'Who asked, cleared when the PR closes.', 'bell'),
   more('/features/reviews', 'Reviews and published summaries', 'Preview, then publish to GitHub or GitLab.', 'review'),
-  more('/features/workflows', 'Automations on repo events', 'Issue labelled, PR opened, Sentry issue.', 'workflow'),
+  more('/features/workflows', 'Workflows that start on repo events', 'Issue labelled, PR opened, Sentry issue.', 'workflow'),
   more('/features/software-factory', 'Ready lists and agent queues', 'Take, Ready for review, complete on merge.', 'factory'),
   more('/features/channels', 'Talk through GitHub comments', 'Steer an agent from the issue thread.', 'channels'),
   more('/features/agents#orchestrate', 'Orchestrator sessions', 'Plan with a panel, then Approve and start.', 'subagents'),

@@ -354,7 +354,7 @@ const EV_STEPS = [
     s: 'The plugin names the event. People pick the repository it watches from a list the plugin fills in.',
     keys: ['events', 'subjectKinds'],
     view: `<div class="aui xe__win" aria-hidden="true">
-      ${aHead({ mark: 'workflow', title: 'Release check', sub: 'Automation · payments-api', more: true, pill: { tone: 'ok', text: 'On' } })}
+      ${aHead({ mark: 'workflow', title: 'Release check', sub: 'Workflow · payments-api', more: true, pill: { tone: 'ok', text: 'On' } })}
       <div class="aui-body">
         <p class="xe__rule">When <b>a pull request opens</b> in <b>payments-api</b>, run <b>Release check</b>.</p>
         ${aGroup({
@@ -955,8 +955,8 @@ const GROUPS = [
     items: [
       ['Workflows', ['workflows'], 'Ready-made Workflows people find under From plugins.'],
       ['Webhooks', ['webhooks'], 'Verified deliveries from GitHub, GitLab, Bitbucket or Sentry, or a private link, handed to an Action.'],
-      ['Events', ['events'], 'Event producers and subscriptions that Automations can trigger on.'],
-      ['Subjects and inputs', ['subjectKinds', 'inputTypes'], 'Pickers for your things inside an Automation, and typed input fields with options from your Resources.'],
+      ['Events', ['events'], 'Event producers and subscriptions that can start a Workflow.'],
+      ['Subjects and inputs', ['subjectKinds', 'inputTypes'], 'Pickers for your things inside a Workflow, and typed input fields with options from your Resources.'],
       ['Hooks', ['hooks'], 'Code at the lifecycle and event hooks you declare.'],
       ['Work sources', ['workItems'], 'A source of work for Boards.'],
     ],

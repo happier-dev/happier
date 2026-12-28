@@ -354,7 +354,7 @@ HAPPIER_TOKEN='hap_v1_…' happier list --json`,
   "permissionModes": null,
   "create": null
 }`,
-        note: 'This key can start one Automation on one machine. Any other Action or Automation is refused.',
+        note: 'This key can start one Workflow on one machine. Any other Action or Workflow is refused.',
       },
       {
         id: 'child',

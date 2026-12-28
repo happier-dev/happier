@@ -13,9 +13,22 @@ it('has every chapter a jump link or a saved link points to', () => {
     for (const id of [...jumps, 'one-run', 'automations-everywhere', 'action-checks', 'run-used', 'in-session', 'sentence', 'approvals', 'recipes', 'runs']) expect(document.getElementById(id), id).not.toBeNull();
 });
 
+it('tells one story: an automation is a workflow that starts by itself', () => {
+    document.body.innerHTML = renderEditorialHtml('workflows', workflows);
+    const said = document.body.textContent!.replace(/\s+/g, ' ');
+    for (const text of ['An automation in Happier is a workflow that starts by itself', 'One step is enough', 'There is only one thing: a Workflow']) expect(said).toContain(text);
+    for (const label of document.querySelectorAll('.ed-eyebrow')) expect(['When it starts', 'What it does', 'What it did']).toContain(label.textContent!.trim());
+});
+
 it('reads completely before a script runs', () => {
     document.body.innerHTML = renderEditorialHtml('workflows', workflows);
-    for (const text of ['and wait for my yes', 'A deploy fails', 'When this turn finishes', 'JSON.parse(steps.list.stdout)', 'Two updates are live, one waits in a Task.', 'a judge says done', '0 agent turns', 'All five passed. One pull request to read.', 'You started none of them.', 'The release notes are written. Publish them?', 'Two agents take opposing positions', 'Should the export keep emoji?']) expect(document.body.textContent).toContain(text);
+    for (const text of ['and wait for my yes', 'A deploy fails', 'When this turn finishes', 'JSON.parse(steps.list.stdout)', 'Two updates are live, one waits in a Task.', 'a judge says done', '0 agent turns', 'All five passed. One pull request to read.', 'You started none of them.', 'The release notes are written. Publish them?', 'Two agents take opposing positions', 'Should the export keep emoji?', 'Find what broke', 'pnpm test --changed', 'It holds the notes for your review', 'An empty cart on retry is not covered', 'Try 2']) expect(document.body.textContent).toContain(text);
     expect(document.querySelectorAll('h1')).toHaveLength(1);
     expect(document.querySelectorAll('.tn h3')).toHaveLength(10);
+});
+
+it('says every trigger, agent and place for results it can use', () => {
+    document.body.innerHTML = renderEditorialHtml('workflows', workflows);
+    const row = document.getElementById('workflows-wall')!.textContent!;
+    for (const name of ['Schedules', 'GitHub', 'Sentry', 'PostHog', 'After a turn', 'Before & after Actions', 'Health checks & deploys', 'Databases', 'CI & CLI', 'Claude Code', 'Codex', 'Antigravity', 'OpenCode', 'Any agent', 'Discord', 'Telegram', 'Slack', 'Email']) expect(row).toContain(name);
 });

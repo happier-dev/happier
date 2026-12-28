@@ -1,5 +1,5 @@
 // One sentence across the screen. Its words come apart, each becomes a step, and threads of work run through them from edge to edge
-// until they reach the one step that is yours. The first phrase is the automation, the rest is the workflow.
+// until they reach the one step that is yours. The first phrase is when it starts, the rest is what it does.
 import { mark } from '../markup.js';
 import { STILL, clamp, ease, ink, lerp, press, run, set, typed } from '../scene.js';
 import { sign } from './signs.js';
@@ -34,7 +34,7 @@ const node = (who, yes) => (who === 'you' ? `<button type="button" class="go">${
 const stepsOf = (s) => s.steps.map(([words, who, doing, out], i) => `<li data-s="${i < 4 ? 'done' : 'you'}"><b>${words.replace(/[,.]$/, '')}</b><span class="sp__n${Array.isArray(who) ? ' sp__n--3' : ''}">${node(who, s.yes)}</span><p>${doing}<em>${out}</em></p></li>`).join('');
 
 export const html = `<div class="sp"><canvas class="sp__c" aria-hidden="true"></canvas><p class="sp__q" aria-hidden="true">${SENTENCES[0].steps.map(([words]) => `<span>${words}</span> `).join('')}</p>
-  <p class="sp__p"><span><b>Automation</b> says when</span><span><b>Workflow</b> says what happens</span></p>
+  <p class="sp__p"><span><b>When it starts</b></span><span><b>What it does</b></span></p>
   <ol>${stepsOf(SENTENCES[0])}</ol>
   <div class="sp__k" role="group" aria-label="Say something else">${SENTENCES.map((s, i) => `<button type="button" aria-pressed="${!i}">${s.pick}</button>`).join('')}</div></div>`;
 
@@ -47,7 +47,11 @@ export function mount(host, paintIcons) {
     const box = canvas.getBoundingClientRect(), centre = (n) => { const r = n.getBoundingClientRect(), x = r.x + r.width / 2 - box.x, y = r.y + r.height / 2 - box.y; return down ? [y, x] : [x, y]; };
     const nodes = items.map((n) => n.querySelector('.sp__n')), marks = [...nodes[2].children].map(centre); at = nodes.map((n) => centre(n)[0]); mid = marks[1][1]; fan = marks.map((m) => m[1] - mid);
     words.forEach((w) => { w.style.transform = 'none'; });
-    ends = words.map((w, i) => { const from = w.getBoundingClientRect(), to = items[i].querySelector('b'), r = to.getBoundingClientRect(), k = parseFloat(getComputedStyle(to).fontSize) / parseFloat(getComputedStyle(w).fontSize); return [r.x - from.x, r.y - from.y, k]; });
+    ends = words.map((w, i) => { const from = w.getBoundingClientRect(), to = items[i].querySelector('b'), r = to.getBoundingClientRect(), k = parseFloat(getComputedStyle(to).fontSize) / parseFloat(getComputedStyle(w).fontSize); return [r.x - from.x, r.y - from.y, k, from.y]; });
+    // Who is nearest to where it goes leaves first, line by line, so no phrase flies through another.
+    const rows = [...new Set(ends.map((e) => e[3]))], turn = ([x, y, , top], i) => (y > 0 ? -1 : 1) * rows.indexOf(top) * 20 + (x < 0 ? i : 10 - i);
+    const order = ends.map((e, i) => i).sort((a, b) => turn(ends[a], a) - turn(ends[b], b)); let wait = 0;
+    order.forEach((i, n) => { if (n) wait += ends[order[n - 1]][3] === ends[i][3] ? 0.07 : down ? 0.18 : 0.32; ends[i][4] = wait; });
   }
   function say(i) {
     now = i; said = 0; press(picks, i); const s = SENTENCES[i];
@@ -74,8 +78,8 @@ export function mount(host, paintIcons) {
       const out = said && !STILL ? 1 - ease((t - said - 4.4) / 0.5) : 1, work = t - B;
       let length = 0; const all = s.steps.reduce((n, [x]) => n + x.length, 0), n = clamp((t - 0.2) / 2.1) * all;
       words.forEach((w, i) => {
-        const text = s.steps[i][0], k = ease((t - FLY - i * 0.09) / 0.85), [x, y, size] = ends[i]; typed(w, text, (n - length) / text.length); length += text.length;
-        w.style.transform = `translate(${(x * k).toFixed(1)}px,${(y * k - Math.sin(k * Math.PI) * 26).toFixed(1)}px) scale(${lerp(1, size, k).toFixed(4)})`; w.style.opacity = k < 1 ? out : 0;
+        const text = s.steps[i][0], [x, y, size, , wait] = ends[i], k = ease((t - FLY - wait) / 0.7); typed(w, text, (n - length) / text.length); length += text.length;
+        w.style.transform = `translate(${(x * k).toFixed(1)}px,${(y * (down ? k : k ** 4)).toFixed(1)}px) scale(${lerp(1, size, k).toFixed(4)})`; w.style.opacity = k < 1 ? out : 0;
         items[i].firstElementChild.style.opacity = k < 1 ? 0 : out;
       });
       items.forEach((item, i) => {
