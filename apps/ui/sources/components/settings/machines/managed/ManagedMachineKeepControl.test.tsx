@@ -190,6 +190,36 @@ describe('explicit interrupting deadline', () => {
         await screen.unmount();
     });
 
+    it('refuses a deadline that passes while Keep is open and lets the user correct it', async () => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(at - 60_000);
+        try {
+            const onChange = vi.fn();
+            const screen = await render(onChange, true);
+            await screen.pressByTestIdAsync('keep:choice:deadline');
+            await type(screen, 'keep:deadline-date-input', '2099-01-02');
+            await type(screen, 'keep:deadline-time-input', '18:30');
+            await screen.pressByTestIdAsync('keep:deadline:effect:delete');
+            expect(screen.findByTestId('keep:deadline:review')).not.toBeNull();
+
+            clock.mockReturnValue(at + 1);
+            expect(screen.findByTestId('keep:deadline-past-instant')).toBeNull();
+            await screen.pressByTestIdAsync('keep:deadline:confirm');
+            expect(onChange).not.toHaveBeenCalled();
+            expect(screen.findByTestId('keep:deadline-past-instant')).not.toBeNull();
+
+            await type(screen, 'keep:deadline-time-input', '19:30');
+            await screen.pressByTestIdAsync('keep:deadline:confirm');
+            expect(onChange).toHaveBeenCalledExactlyOnceWith({
+                retention: { kind: 'deadline', at: new Date(2099, 0, 2, 19, 30).getTime(), effect: 'delete' },
+                wakeOnAcceptedMessage: false,
+            });
+            expect(screen.findByTestId('keep:deadline:confirm')).toBeNull();
+            await screen.unmount();
+        } finally {
+            clock.mockRestore();
+        }
+    });
+
     it('names a set deadline once and keeps its interruption in view', async () => {
         const screen = await renderScreen(<ManagedMachineKeepControl
             policy={{ retention: { kind: 'deadline', at, effect: 'stop' }, wakeOnAcceptedMessage: true }}

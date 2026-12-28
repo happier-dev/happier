@@ -574,7 +574,7 @@ type KeepChoiceRow = Readonly<{
 }>;
 
 type DeadlineDraft = Readonly<{
-  /** The instant the editor opened; a reading must be after it. */
+  /** The preview's future bound, advanced if Set finds the deadline has passed. */
   nowMs: number;
   effect: RetentionEffect;
   time: HappierLocalDateTimeDraft;
@@ -661,7 +661,14 @@ function DeadlineEditor(
           title={t('managedRetention.setDeadline')}
           disabled={props.disabled || retention === null}
           onPress={() => {
-            if (retention) props.onConfirm(retention);
+            if (!retention) return;
+            const nowMs = Date.now();
+            const confirmedAt = resolveHappierFutureLocalDateTime(draft.time, nowMs);
+            if (confirmedAt === null) {
+              props.onChange({ ...draft, nowMs });
+              return;
+            }
+            props.onConfirm({ ...retention, at: confirmedAt });
           }}
         />
       </View>
