@@ -192,8 +192,15 @@ describe('the phone summary of a configuration', () => {
             billing: { location: 'local' as const, stoppedBilling: 'not-billed' as const } });
         expect(summary).toBe(['CX32', 'Ubuntu 24.04', describeRetention(retention)].join(' · '));
     });
-    it('says nothing of its own when the provider returned no native dimensions', () => {
-        expect(describeManagedConfigurationSummary(reviewedFacts)).toBeNull();
+    it('still names the Keep rule when the provider returned no native dimensions, after the title it was given', () => {
+        const rule = describeRetention(reviewedFacts.retention);
+        expect(describeManagedConfigurationSummary(reviewedFacts)).toBe(rule);
+        expect(describeManagedConfigurationSummary(reviewedFacts, undefined, { title: 'Small' })).toBe(`Small · ${rule}`);
+    });
+    it('names the provider\'s own end instead of a rule it would not follow', () => {
+        const facts = { ...reviewedFacts, nativeFacts };
+        expect(describeManagedConfigurationSummary(facts, undefined, { nativeEnd: 'Ends after 1 h' })).toBe('CX32 · Falkenstein · Ends after 1 h');
+        expect(describeManagedConfigurationSummary(facts, undefined, { nativeEnd: null })).toBe('CX32 · Falkenstein');
     });
 });
 describe('a preset offered as a new machine in the picker (lab m-pick)', () => {

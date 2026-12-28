@@ -21,6 +21,9 @@ const paramsState = vi.hoisted(() => ({
     path: undefined as string | undefined,
     settingsReturn: undefined as string | undefined,
     draftId: undefined as string | undefined,
+    presetOnly: undefined as string | undefined,
+    presetId: undefined as string | undefined,
+    serverId: undefined as string | undefined,
 }));
 const historyState = vi.hoisted(() => ({ canGoBack: true }));
 const backSpy = vi.hoisted(() => vi.fn());
@@ -42,7 +45,7 @@ afterEach(() => {
     paramsState.category = undefined;
     paramsState.path = undefined;
     paramsState.settingsReturn = undefined;
-    paramsState.draftId = undefined;
+    Object.assign(paramsState, { draftId: undefined, presetOnly: undefined, presetId: undefined, serverId: undefined });
     historyState.canGoBack = true;
     backSpy.mockReset();
     navigateSpy.mockReset();
@@ -126,6 +129,23 @@ describe('settings header Back', () => {
             const back = tree.root.findAll((node) => node.props?.accessibilityLabel === 'common.back' && typeof node.props?.onPress === 'function')[0];
             await act(async () => { back.props.onPress(); });
             expect(dismissToSpy).toHaveBeenCalledWith('/settings/machines/add');
+        } finally {
+            await act(async () => { tree.unmount(); });
+        }
+    });
+
+    it('names Presets, not Add a machine, over a saved preset being edited on a phone and returns to that preset', async () => {
+        pathnameState.value = '/settings/machines/add/acme.compute%2Fvm';
+        Object.assign(paramsState, { presetOnly: 'true', presetId: 'nightly', serverId: 'home-1' });
+        const headerLeft = getSettingsStackScreenDefinitions(identity, { navigator: 'machines' })
+            .find((candidate) => candidate.name === 'add/[provisioner]')?.options.headerLeft;
+        let tree!: ReactTestRenderer;
+        await act(async () => { tree = create(React.createElement(headerLeft as React.ElementType, { tintColor: '#111111' })); });
+        try {
+            const back = tree.root.findAll((node) => node.props?.accessibilityLabel === 'common.back' && typeof node.props?.onPress === 'function')[0];
+            expect(back.props.label).toBe('machinePresets.title');
+            await act(async () => { back.props.onPress(); });
+            expect(dismissToSpy).toHaveBeenCalledWith('/settings/machines/presets/nightly?serverId=home-1');
         } finally {
             await act(async () => { tree.unmount(); });
         }

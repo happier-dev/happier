@@ -180,6 +180,17 @@ describe('settingsRouteRegistry', () => {
         expect(resolveSettingsRouteParentPathname('/settings/machines/add', { path: 'elsewhere' }, { machineAddPushesWays: true })).toBe('/settings/machines');
     });
 
+    it('returns from a preset editor to its preset, or to New preset, instead of Add a machine', () => {
+        const editor = '/settings/machines/add/acme.compute%2Fvm';
+        expect(resolveSettingsRouteParentHref(editor, { presetOnly: 'true', presetId: 'preset/1', serverId: 'home-1' }))
+            .toBe('/settings/machines/presets/preset%2F1?serverId=home-1');
+        expect(resolveSettingsRouteParentHref(editor, { presetOnly: 'true', serverId: 'home-1' }))
+            .toBe('/settings/machines/presets/new?serverId=home-1');
+        // Creating a machine, from a preset or not, still belongs to Add a machine.
+        expect(resolveSettingsRouteParentHref(editor, { serverId: 'home-1' })).toBe('/settings/machines/add');
+        expect(resolveSettingsRouteParentHref(editor, { presetId: 'preset/1', serverId: 'home-1' })).toBe('/settings/machines/add');
+    });
+
     it('returns from an inline Add a machine way to the Machines collection', () => {
         expect(resolveSettingsRouteParentPathname('/settings/machines/add', { path: 'create' })).toBe('/settings/machines');
     });

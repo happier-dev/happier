@@ -281,12 +281,15 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
 /**
  * The phone's summary bar (lab `m-config` Ap): the chosen size, then the place for a cloud machine or
  * the system for a local one (the receipt's own lead fact), then what Keep it does. It reads the same
- * reviewed facts as the receipt; without any native dimension it says nothing of its own.
+ * reviewed facts as the receipt. Without any native dimension `title` leads, when there is one. Keep it is always
+ * said, by the provider's own end (`nativeEnd`, null when it gave none) where that is the rule.
  */
 export function describeManagedConfigurationSummary(facts: ManagedConfigurationFactsV1,
-    localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized): string | null {
+    localized: (value: PluginLocalizedStringV2) => string = fallbackLocalized,
+    options: Readonly<{ title?: string | null; nativeEnd?: string | null }> = {}): string {
     const dimensions = managedSummaryDimensions(facts, localized);
-    return dimensions.length ? [...dimensions, describeRetention(facts.retention)].join(' · ') : null;
+    return [...(dimensions.length ? dimensions : [options.title]),
+        options.nativeEnd === undefined ? describeRetention(facts.retention) : options.nativeEnd].filter(Boolean).join(' · ');
 }
 
 function fallbackLocalized(value: PluginLocalizedStringV2): string {

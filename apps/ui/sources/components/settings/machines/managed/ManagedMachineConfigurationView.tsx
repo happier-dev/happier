@@ -1466,10 +1466,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const selectedTitle = draft?.selected ? localized(provisioner?.contribution.pluginId ?? '', draft.selected.title) : title;
     const summaryLabel = summaryPrice?.label ? localized(provisioner?.contribution.pluginId ?? '', summaryPrice.label) : null;
     // The bar names the rate it shows, then the same size, place and Keep rule as the receipt.
-    const summaryFacts = receiptFacts ? describeManagedConfigurationSummary(keepAs(receiptFacts, keepInherited),
-        value => localized(receiptFacts.launch.provider.pluginId, value)) : null;
     // A preset's selected title is its own name, which the receipt already shows as the machine's: never the spec.
-    const summarySpec = [summaryLabel, summaryFacts ?? (draft?.preset ? null : selectedTitle)].filter(Boolean).join(' · ');
+    const summaryTitle = draft?.preset ? null : selectedTitle;
+    const summaryFacts = receiptFacts ? describeManagedConfigurationSummary(keepAs(receiptFacts, keepInherited),
+        value => localized(receiptFacts.launch.provider.pluginId, value),
+        { title: summaryTitle, ...(finiteOnly ? { nativeEnd: receipt.keep?.nativeExpiry ?? null } : {}) }) : summaryTitle;
+    const summarySpec = [summaryLabel, summaryFacts].filter(Boolean).join(' · ');
     if (props.presetId && (teamDenied || presetQuery.state.error && isMachinePresetAccessLost(presetQuery.state.error)))
         return <SurfaceStateCard kind="denied" title={t('machinePresets.accessLost')} testID="managed-config.error"
             action={{ label: t('managedMachines.actions.tryAgain'), onPress: retry }} />;
