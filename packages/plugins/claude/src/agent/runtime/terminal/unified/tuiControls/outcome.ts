@@ -1,3 +1,5 @@
+import type { PendingPermissionModeCycle } from './permissionMode.js';
+
 import type {
   RuntimeConfigApplyOutcome,
   RuntimeConfigChangeOutcome,
@@ -27,7 +29,12 @@ export type ControlAttemptResult =
       reason?: string | undefined;
     }>
   | Readonly<{ kind: 'already_effective'; effective?: RuntimeConfigOutcomeScalar | undefined }>
-  | Readonly<{ kind: 'scheduled'; timing: ControlScheduleTiming; reason?: string | undefined }>
+  | Readonly<{
+      kind: 'scheduled';
+      timing: ControlScheduleTiming;
+      reason?: string | undefined;
+      modeCycle?: PendingPermissionModeCycle | undefined;
+    }>
   | Readonly<{ kind: 'unreachable'; reason: string }>
   | Readonly<{ kind: 'requires_restart'; reason?: string | undefined }>
   | Readonly<{ kind: 'unsupported'; reason?: string | undefined }>
@@ -38,6 +45,12 @@ export function isControlWaitingForUserDraft(result: Readonly<{
   reason?: string | undefined;
 }>): boolean {
   return result.timing === 'queued_until_safe_window' && result.reason === 'user_draft';
+}
+
+export function isModeWaitingForReadiness(change: RuntimeConfigChangeOutcome): boolean {
+  return (change.key === 'permissionMode' || change.key === 'sessionMode')
+    && change.status === 'applied' && change.timing === 'queued_until_safe_window'
+    && (change.reason === 'user_draft' || change.reason === 'delivered_unverified');
 }
 
 const PUBLIC_STATUSES: ReadonlySet<RuntimeConfigOutcomeStatusV1> = new Set([

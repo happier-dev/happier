@@ -38,11 +38,22 @@ export type PermissionModeDesired = Readonly<{
  */
 export type PermissionModeCycleWindow = 'idle' | 'in_flight_steer';
 
+export type PendingPermissionModeCycle = Readonly<{
+  target: ClaudeTuiModeMarker;
+  visited: ReadonlySet<ClaudeTuiModeMarker>;
+  awaitingChangeFrom: ClaudeTuiModeMarker;
+}>;
+
+function awaitPermissionModePaint(modeCycle: PendingPermissionModeCycle): ControlAttemptResult {
+  return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'delivered_unverified', modeCycle };
+}
+
 export type PermissionModeContext = Readonly<{
   runtime: ControlRuntime;
   telemetry?: ClaudeTuiControlTelemetrySink | undefined;
   maxAttempts?: number | undefined;
   window?: PermissionModeCycleWindow | undefined;
+  pendingCycle?: PendingPermissionModeCycle | undefined;
 }>;
 
 export type TargetModeResolution =
@@ -114,6 +125,12 @@ export async function applyPermissionModeControl(
   if (initial.kind !== 'state') return captureFailureToResult(initial);
 
   let state = initial.state;
+  const previousCycle = ctx.pendingCycle;
+  // A repeated footer immediately after Shift+Tab does not prove a cycle or a lost key.
+  // Resume on the next readiness observation of a changed footer, without repeating that press.
+  if (previousCycle && (state.modeMarker === null || state.modeMarker === previousCycle.awaitingChangeFrom)) {
+    return awaitPermissionModePaint(previousCycle);
+  }
   if (!isSafeWindow(state)) {
     // Generation/dialog/draft/unknown: never cycle blindly. Queue for the next safe window unless the
     // screen is wholly unknown (no interactive composer at all).
@@ -134,8 +151,26 @@ export async function applyPermissionModeControl(
     return { kind: 'already_effective', effective: target.marker };
   }
 
-  const visited = new Set<ClaudeTuiModeMarker>([state.modeMarker]);
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+  const visited = new Set(previousCycle?.target === target.marker ? previousCycle.visited : undefined);
+  while (true) {
+    const marker: ClaudeTuiModeMarker | null = state.modeMarker;
+    if (marker === null) {
+      return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'permission_mode_not_visible' };
+    }
+    if (marker === target.marker) {
+      return { kind: 'applied', effective: target.marker, timing: 'current_window' };
+    }
+    if (visited.has(marker)) {
+      ctx.telemetry?.emit({
+        name: 'unified.control.verification_mismatch',
+        properties: { key: 'permissionMode', expected: target.marker, observed: marker },
+      });
+      return { kind: 'unreachable', reason: `${target.marker}_not_reachable` };
+    }
+    if (visited.size >= maxAttempts) {
+      return { kind: 'unreachable', reason: `${target.marker}_not_reached_within_${maxAttempts}_attempts` };
+    }
+
     if (!isSafeWindow(state)) {
       return {
         kind: 'scheduled',
@@ -144,6 +179,7 @@ export async function applyPermissionModeControl(
       };
     }
 
+    visited.add(marker);
     const sendShiftTab = sendResultToFailure(await port.sendSpecialKey('ShiftTab'));
     if (sendShiftTab) return sendShiftTab;
 
@@ -152,21 +188,8 @@ export async function applyPermissionModeControl(
     if (captured.kind !== 'state') return captureFailureToResult(captured);
     state = captured.state;
 
-    if (state.modeMarker === null) {
-      return { kind: 'scheduled', timing: 'queued_until_safe_window', reason: 'permission_mode_not_visible' };
+    if (state.modeMarker === marker) {
+      return awaitPermissionModePaint({ target: target.marker, visited, awaitingChangeFrom: marker });
     }
-    if (state.modeMarker === target.marker) {
-      return { kind: 'applied', effective: target.marker, timing: 'current_window' };
-    }
-    if (visited.has(state.modeMarker)) {
-      ctx.telemetry?.emit({
-        name: 'unified.control.verification_mismatch',
-        properties: { key: 'permissionMode', expected: target.marker, observed: state.modeMarker },
-      });
-      return { kind: 'unreachable', reason: `${target.marker}_not_reachable` };
-    }
-    visited.add(state.modeMarker);
   }
-
-  return { kind: 'unreachable', reason: `${target.marker}_not_reached_within_${maxAttempts}_attempts` };
 }

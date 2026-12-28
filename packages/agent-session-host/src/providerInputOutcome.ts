@@ -337,6 +337,11 @@ function readIdentity(outcome: HostProviderInputOutcomeEvidence): SessionProvide
     };
 }
 
+/** A local configuration block already has its own user-facing outcome. */
+export function readNativeInputRejectionConfigBlock(diagnostic: NativeInputRejectedEvent['diagnostic']): 'runtime_config_blocked' | undefined {
+    return diagnostic?.code === 'runtime_config_blocked' ? diagnostic.code : undefined;
+}
+
 export function normalizeHostProviderInputOutcome(
     outcome: HostProviderInputOutcomeEvidence,
 ): SessionProviderInputOutcome | null {
@@ -360,10 +365,11 @@ export function normalizeHostProviderInputOutcome(
             return {
                 kind: 'rejected_before_effect',
                 ...identity,
-                reason: retiredUndispatched ? 'host_retired_before_dispatch'
-                    : outcome.retryable ? 'provider_unavailable_before_acceptance'
-                    : outcome.diagnostic?.code === unavailableImageCode ? 'attachment_unavailable'
-                    : 'provider_rejected_before_acceptance',
+                reason: readNativeInputRejectionConfigBlock(outcome.diagnostic)
+                    ?? (retiredUndispatched ? 'host_retired_before_dispatch'
+                        : outcome.retryable ? 'provider_unavailable_before_acceptance'
+                        : outcome.diagnostic?.code === unavailableImageCode ? 'attachment_unavailable'
+                        : 'provider_rejected_before_acceptance'),
                 diagnostic: outcome.diagnostic,
                 retryable: outcome.retryable,
                 ...(outcome.rejectedTurnId ? { rejectedTurnId: outcome.rejectedTurnId } : {}),

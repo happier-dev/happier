@@ -16,6 +16,7 @@ import {
 import {
   applyPermissionModeControl,
   resolveTargetModeMarker,
+  type PendingPermissionModeCycle,
 } from './permissionMode.js';
 import {
   applyEffortControl,
@@ -65,10 +66,14 @@ function isModeOnlyRuntimeConfigChange(desired: ClaudeDesiredRuntimeConfig): boo
     && desired.maxThinkingTokens == null;
 }
 
+type PendingRuntimeConfig = ClaudeDesiredRuntimeConfig & Readonly<{
+  modeCycle?: PendingPermissionModeCycle | undefined;
+}>;
+
 function mergeDesired(
-  base: ClaudeDesiredRuntimeConfig,
-  override: ClaudeDesiredRuntimeConfig,
-): ClaudeDesiredRuntimeConfig {
+  base: PendingRuntimeConfig,
+  override: PendingRuntimeConfig,
+): PendingRuntimeConfig {
   return {
     model: override.model ?? base.model,
     reasoningEffort: override.reasoningEffort ?? base.reasoningEffort,
@@ -76,6 +81,7 @@ function mergeDesired(
     agentModeId: override.agentModeId !== undefined ? override.agentModeId : base.agentModeId,
     maxThinkingTokens: override.maxThinkingTokens ?? base.maxThinkingTokens,
     ultracode: override.ultracode ?? base.ultracode,
+    modeCycle: override.modeCycle ?? base.modeCycle,
   };
 }
 
@@ -121,7 +127,7 @@ export function createClaudeUnifiedTuiControlController(
 
   let disposed = false;
   let lastVerified: ClaudeUnifiedVerifiedRuntimeConfig = EMPTY_VERIFIED;
-  let pending: ClaudeDesiredRuntimeConfig = {};
+  let pending: PendingRuntimeConfig = {};
   // Consecutive unsafe-window deferrals per change key. A persistently blocked safe window
   // (e.g. a stuck overlay) escalates ONCE to requires_interactive_control instead of re-deferring
   // blindly forever; any other result resets the counter.
@@ -189,7 +195,7 @@ export function createClaudeUnifiedTuiControlController(
     key: RuntimeConfigOutcomeChangeKeyV1;
     requested: RuntimeConfigOutcomeScalar;
     run: (batchChanges: readonly RuntimeConfigChangeOutcome[]) => Promise<ControlAttemptResult>;
-    stash: (into: ClaudeDesiredRuntimeConfig) => ClaudeDesiredRuntimeConfig;
+    stash: (into: PendingRuntimeConfig, result: Extract<ControlAttemptResult, { kind: 'scheduled' }>) => PendingRuntimeConfig;
   }>;
 
   /**
@@ -217,7 +223,7 @@ export function createClaudeUnifiedTuiControlController(
     onCommandTyped: deps.onControlCommandTextEntered,
   });
 
-  function buildControlPlans(desired: ClaudeDesiredRuntimeConfig, reason: ApplyRuntimeConfigReason): ControlPlan[] {
+  function buildControlPlans(desired: PendingRuntimeConfig, reason: ApplyRuntimeConfigReason): ControlPlan[] {
     const plans: ControlPlan[] = [];
     const modeOnly = isModeOnlyRuntimeConfigChange(desired);
     const settingsContext = {
@@ -291,6 +297,7 @@ export function createClaudeUnifiedTuiControlController(
             runtime,
             telemetry,
             maxAttempts: deps.maxModeCycleAttempts,
+            pendingCycle: desired.modeCycle,
             // Mode-only changes may cycle in the steer-safe GENERATING window regardless of caller
             // path. Non-mode and mixed changes keep the idle-only window so partial config truth is
             // never reported as fully effective.
@@ -298,7 +305,9 @@ export function createClaudeUnifiedTuiControlController(
           },
           { permissionMode: desired.permissionMode, agentModeId: desired.agentModeId },
         ),
-        stash: (into) => ({ ...into, permissionMode: desired.permissionMode, agentModeId: desired.agentModeId }),
+        stash: (into, result) => ({
+          ...into, permissionMode: desired.permissionMode, agentModeId: desired.agentModeId, modeCycle: result.modeCycle,
+        }),
       });
     }
     if (desired.maxThinkingTokens != null) {
@@ -368,7 +377,7 @@ export function createClaudeUnifiedTuiControlController(
     key: RuntimeConfigOutcomeChangeKeyV1,
     result: ControlAttemptResult,
   ): ControlAttemptResult {
-    if (isUnsafeWindowDeferral(result) && !isControlWaitingForUserDraft(result)) {
+    if (isUnsafeWindowDeferral(result) && !result.modeCycle && !isControlWaitingForUserDraft(result)) {
       consecutiveDialogDeclines.delete(key);
       const count = (consecutiveUnsafeWindowDeferrals.get(key) ?? 0) + 1;
       consecutiveUnsafeWindowDeferrals.set(key, count);
@@ -391,14 +400,15 @@ export function createClaudeUnifiedTuiControlController(
   }
 
   async function applyControls(
-    desired: ClaudeDesiredRuntimeConfig,
+    desired: PendingRuntimeConfig,
     reason: ApplyRuntimeConfigReason,
-  ): Promise<{ changes: RuntimeConfigChangeOutcome[]; scheduled: ClaudeDesiredRuntimeConfig }> {
+  ): Promise<{ changes: RuntimeConfigChangeOutcome[]; scheduled: PendingRuntimeConfig }> {
     const changes: RuntimeConfigChangeOutcome[] = [];
-    let scheduled: ClaudeDesiredRuntimeConfig = {};
+    let scheduled: PendingRuntimeConfig = {};
     for (const plan of buildControlPlans(desired, reason)) {
       let result: ControlAttemptResult;
-      const alreadyVerified = resolveAlreadyVerifiedResult(plan.key, desired);
+      const modeAwaitingPaint = desired.modeCycle && (plan.key === 'sessionMode' || plan.key === 'permissionMode');
+      const alreadyVerified = modeAwaitingPaint ? null : resolveAlreadyVerifiedResult(plan.key, desired);
       if (alreadyVerified) {
         result = alreadyVerified;
         consecutiveUnsafeWindowDeferrals.delete(plan.key);
@@ -428,10 +438,12 @@ export function createClaudeUnifiedTuiControlController(
           recordVerifiedModelAndEffort(null, null);
         } else if (plan.key === 'reasoningEffort' || plan.key === 'launchOption') {
           recordVerifiedModelAndEffort(undefined, null);
+        } else if (result.modeCycle) {
+          lastVerified = { ...lastVerified, modeMarker: null };
         }
       }
       recordVerified(plan.key, change);
-      if (result.kind === 'scheduled') scheduled = plan.stash(scheduled);
+      if (result.kind === 'scheduled') scheduled = plan.stash(scheduled, result);
     }
     return { changes, scheduled };
   }
@@ -495,8 +507,9 @@ export function createClaudeUnifiedTuiControlController(
         // Deliberately no `pending` merge: stashed model/effort are next-idle controls and must
         // never be typed mid-generation. A deferred mode result re-enters the pending stash so the
         // before-next-prompt apply converges it.
-        const { changes, scheduled } = await applyControls(modeDesired, 'in_flight_steer');
-        pending = mergeDesired(pending, scheduled);
+        const { modeCycle, permissionMode, agentModeId, ...otherPending } = pending;
+        const { changes, scheduled } = await applyControls({ ...modeDesired, modeCycle }, 'in_flight_steer');
+        pending = mergeDesired(otherPending, scheduled);
         return buildApplyOutcome(changes, modeDesired);
       });
     },
@@ -504,8 +517,8 @@ export function createClaudeUnifiedTuiControlController(
     async applyPendingPermissionMode() {
       return runExclusive(async () => {
         if (disposed || !deps.featureEnabled || !hasModeChange(pending)) return null;
-        const { permissionMode, agentModeId, ...otherPending } = pending;
-        const desired = { permissionMode, agentModeId };
+        const { permissionMode, agentModeId, modeCycle, ...otherPending } = pending;
+        const desired = { permissionMode, agentModeId, modeCycle };
         pending = otherPending;
         const { changes, scheduled } = await applyControls(desired, 'before_prompt');
         pending = mergeDesired(pending, scheduled);

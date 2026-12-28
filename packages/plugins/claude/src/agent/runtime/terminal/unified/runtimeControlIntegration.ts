@@ -7,6 +7,7 @@ import { readClaudeSessionPermissionModeOverride } from '../../permissionMode.js
 import type { ClaudeProviderConfigurationOutcome } from '../../providerOperations.js';
 import { readClaudeRuntimeConfigModelUpdate } from '../../shared/runtimeHelpers.js';
 import { CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID } from './constants.js';
+import { isModeWaitingForReadiness } from './tuiControls/outcome.js';
 import type {
   ClaudeDesiredRuntimeConfig,
   RuntimeConfigApplyOutcome,
@@ -281,8 +282,9 @@ export function createClaudeUnifiedRuntimeConfigOutcomeEmitter(params: Readonly<
 
   return {
     async emit(outcome: RuntimeConfigApplyOutcome): Promise<void> {
-      const transitionedChanges = outcome.changes.filter(
-        change => lastEmittedChangeSignatures.get(change.key) !== changeSignature(change),
+      // Readiness owns the user-facing draft notice. Publish the mode when it is resolved.
+      const transitionedChanges = outcome.changes.filter(change =>
+        !isModeWaitingForReadiness(change) && lastEmittedChangeSignatures.get(change.key) !== changeSignature(change),
       );
       const grouped = new Map<RuntimeConfigOutcomeStatusV1, RuntimeConfigChangeOutcome[]>();
       for (const change of transitionedChanges) {

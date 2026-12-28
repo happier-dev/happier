@@ -166,7 +166,7 @@ import {
   type RuntimeConfigApplyOutcome,
   type ClaudeUnifiedTuiControlController,
 } from './tuiControls/index.js';
-import { isControlWaitingForUserDraft, isDeferredTiming, isRuntimeConfigChangePromptBlocking, readVerifiedRuntimeConfigEffort } from './tuiControls/outcome.js';
+import { isDeferredTiming, isModeWaitingForReadiness, isRuntimeConfigChangePromptBlocking, readVerifiedRuntimeConfigEffort } from './tuiControls/outcome.js';
 import { createClaudeUnifiedSteerCapabilityPublisher } from './steerCapabilityPublisher.js';
 import { isClaudeUnifiedPendingInputInterruptAndRunEnabled } from './pendingInputInterruptAndRunActivation.js';
 import { captureScreenState } from './tuiControls/controlRuntime.js';
@@ -1391,7 +1391,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     for (const text of unechoedTextLog.snapshot()) ownInjectedTextLog.record(text);
   });
   const recentProviderPromptSubmissions: ClaudeUnifiedProviderAcceptanceEvidence[] = [];
-  type RuntimeConfigDeliveryBlocker = 'user_draft' | 'runtime_config_blocked';
+  type RuntimeConfigDeliveryBlocker = 'mode_pending' | 'runtime_config_blocked';
   let pendingRuntimeConfigDeliveryBlocker: RuntimeConfigDeliveryBlocker | null = null;
   let pendingProviderUnavailableDeliveryBlocker = false;
   let pendingTerminalHostStartupFailurePromptMeta: ClaudeUnifiedPromptDeliveryMeta | null = null;
@@ -1457,7 +1457,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const { desired, outcome } = modeChange;
     if (outcome.status !== 'applied' || isRuntimeConfigChangePromptBlocking(outcome)) {
       setRuntimeConfigDeliveryBlocker(
-        outcome.status === 'applied' && isControlWaitingForUserDraft(outcome) ? 'user_draft' : 'runtime_config_blocked',
+        isModeWaitingForReadiness(outcome) ? 'mode_pending' : 'runtime_config_blocked',
       );
       return;
     }
@@ -1546,9 +1546,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
     if (outcome) {
       rememberRuntimeConfigModeChange(outcome);
       await publishRuntimeConfigOutcome(outcome);
-    } else if (pendingRuntimeConfigDeliveryBlocker === 'user_draft') {
+    } else if (pendingRuntimeConfigDeliveryBlocker === 'mode_pending') {
       // Another apply can consume the pending mode while this call waits for the control lock.
-      // Its outcome settles the same blocker. A draft blocker still present here is unverified.
+      // Its outcome settles the same blocker. A pending mode still present here is unverified.
       setRuntimeConfigDeliveryBlocker('runtime_config_blocked');
     }
     handlePendingRuntimeConfigDeliveryBlockerBeforeDrain();
@@ -1832,7 +1832,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   const arbiter = createClaudeUnifiedInputArbiter({
     preparePromptWrite: () => {
       if (pendingRuntimeConfigDeliveryBlocker === null) return true;
-      if (pendingRuntimeConfigDeliveryBlocker === 'user_draft') return applyModeBeforePromptWrite();
+      if (pendingRuntimeConfigDeliveryBlocker === 'mode_pending') return applyModeBeforePromptWrite();
       rejectCurrentQueuedPromptBeforeProvider('runtime_config_blocked');
       return false;
     },

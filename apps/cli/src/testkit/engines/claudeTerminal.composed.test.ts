@@ -64,6 +64,7 @@ type TerminalVendor = SimulatedVendor & {
   readPermissionMode(): string;
   readModeCaptures(): number;
   readModeChanges(): readonly string[];
+  replayNextModePaint(frames: 'late' | 'without-plan'): void;
   writeDraft(text: string): void;
   readDraft(): string;
   readDraftCaptures(): number;
@@ -107,7 +108,7 @@ const withTerminal = (
   let draftCaptures = 0;
   let appliedEffort: string | null = null;
   let failSettingSubmit = false;
-  const captureComposer = () =>
+  const captureComposer = (renderedMode = permissionMode) =>
     recordedComposer ? [
       ' ▐▛███▛█   Claude Code v2.1.358',
       '▝▜██████▀  Opus 5.6 · API Usage Billing',
@@ -118,12 +119,14 @@ const withTerminal = (
       '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
       `❯ ${draft}`,
       '────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────',
-      permissionMode === 'default'
+      renderedMode === 'default'
         ? draft ? '  ⏸ manual mode on' : '  ⏸ manual mode on · ? for shortcuts · ← for agents'
-        : '  ' + modeMarkers[permissionMode],
+        : '  ' + modeMarkers[renderedMode],
     ].join('\n') :
-    ['╭───────────────────────────────────────────────╮', `│ > ${draft} │`, '╰───────────────────────────────────────────────╯', '  ' + modeMarkers[permissionMode]].join('\n');
+    ['╭───────────────────────────────────────────────╮', `│ > ${draft} │`, '╰───────────────────────────────────────────────╯', '  ' + modeMarkers[renderedMode]].join('\n');
   let permissionMode = 'default';
+  let nextModePaint: 'late' | 'without-plan' | undefined;
+  let staleModePaint: string | undefined;
   const modeChanges: string[] = [];
   let questionScreen: string | undefined;
   let questionViewport: readonly string[] = [];
@@ -155,6 +158,14 @@ const withTerminal = (
         draft = '';
       }
       if (key !== 'ShiftTab') return;
+      const paint = nextModePaint;
+      nextModePaint = undefined;
+      if (paint === 'without-plan') {
+        permissionMode = permissionMode === 'default' ? 'acceptEdits' : 'default';
+        if (permissionMode === 'acceptEdits') nextModePaint = paint;
+        return;
+      }
+      if (paint === 'late') staleModePaint = permissionMode;
       permissionMode = terminalModes[(terminalModes.indexOf(permissionMode) + 1) % terminalModes.length]!;
       modeChanges.push(permissionMode);
     },
@@ -170,7 +181,9 @@ const withTerminal = (
     async captureScreen() {
       const result = await control.captureScreen();
       if (result.status !== 'captured') return result;
-      const text = appliedEffort === null ? captureComposer() : `Set effort level to ${appliedEffort}\n${captureComposer()}`;
+      const screen = captureComposer(staleModePaint);
+      staleModePaint = undefined;
+      const text = appliedEffort === null ? screen : `Set effort level to ${appliedEffort}\n${screen}`;
       return { ...result, capture: { ...result.capture, text: permissionScreen ?? questionScreen ?? text } };
     },
   } : null);
@@ -310,6 +323,7 @@ const withTerminal = (
       readPermissionMode: () => permissionMode,
       readModeCaptures: control.captureCount,
       readModeChanges: () => modeChanges.slice(),
+      replayNextModePaint(frames) { nextModePaint = frames; },
       writeDraft(text) { draft = text; },
       readDraft: () => draft,
       readDraftCaptures: () => draftCaptures,
@@ -920,9 +934,12 @@ it('waits with one draft notice and removes the App pending row when Claude acce
 it.each([
   { draft: 'i was thinking', modeId: 'ask-first', expectedMode: 'default' },
   { draft: '/effort low', modeId: 'ask-first', expectedMode: 'default' },
-  { draft: 'i was thinking', modeId: 'plan', expectedMode: 'plan' },
-])('waits for a terminal draft before the first App message in $modeId ($draft)', ({ draft, modeId, expectedMode }) =>
+  { draft: 'i was thinking', modeId: 'plan', expectedMode: 'plan', paint: 'late', sendFirst: true },
+  { draft: 'i was thinking', modeId: 'plan', expectedMode: 'plan', paint: 'without-plan', sendFirst: true },
+] as const)('waits for a terminal draft before the first App message in $modeId ($draft, $paint)', scenario =>
   withTerminal(async engine => {
+    const { draft, modeId, expectedMode } = scenario;
+    const paint = 'paint' in scenario ? scenario.paint : undefined;
     const { createProtectedFirstInputHomeHarness } = await import('../backends/protectedFirstInputHome.composed.testkit');
     const home = await createProtectedFirstInputHomeHarness();
     try {
@@ -935,9 +952,15 @@ it.each([
           expect(vendor.readPermissionMode()).toBe('default');
           const initialKeys = vendor.readTerminalKeys();
           vendor.writeDraft(draft);
-          await session.chooseMode(modeId);
           const text = 'Start from the App';
-          const localId = await fixture.enqueueOwnerInput(text);
+          let localId: string;
+          if ('sendFirst' in scenario && scenario.sendFirst) {
+            localId = await fixture.enqueueOwnerInput(text);
+            await session.chooseMode(modeId);
+          } else {
+            await session.chooseMode(modeId);
+            localId = await fixture.enqueueOwnerInput(text);
+          }
           const readPendingRow = async () => (await fixture.readPending()).find(row => row.localId === localId);
           const readRows = async () => (await fixture.readTranscript()).flatMap(row => {
             const content = SessionStoredMessageContentSchema.parse(row.content);
@@ -957,19 +980,36 @@ it.each([
             expect(pending).toBeDefined();
             expect(pending?.deliveryState).not.toBe('blocked');
             expect(countDraftNotices(rows)).toBe(1);
+            expect(rows.filter(row => row.role === 'event' && row.content.type === 'runtime-config-outcome'
+              && row.content.reason === 'user_draft')).toEqual([]);
           }, { timeout: 25_000 });
           expect(vendor.readDraft()).toBe(draft);
           expect(vendor.readTerminalKeys()).toEqual(initialKeys);
           expect(vendor.prompts).toEqual([]);
 
+          if (paint) vendor.replayNextModePaint(paint);
           vendor.writeDraft('');
+          if (paint === 'without-plan') {
+            await vi.waitFor(async () => expect(await readPendingRow()).toMatchObject({
+              deliveryState: 'blocked', deliveryBlockedReason: 'runtime_config_blocked',
+            }), { timeout: 35_000 });
+            expect((await readRows()).some(row => readRuntimeIssueMessageMeta(row.meta)?.inputRejected)).toBe(false);
+            expect(vendor.prompts).toEqual([]);
+            return;
+          }
           await vi.waitFor(() => expect(vendor.prompts.map(prompt => [prompt.text, prompt.terminalMode]))
             .toEqual([[text, expectedMode]]), { timeout: 35_000 });
           await vendor.say('The first input reached Claude.');
           await vendor.finishTurn();
           await vi.waitFor(async () => expect(await readPendingRow()).toBeUndefined(), { timeout: 5_000 });
-          expect(countDraftNotices(await readRows())).toBe(1);
+          const rows = await readRows();
+          expect(countDraftNotices(rows)).toBe(1);
+          expect(rows.some(row => readRuntimeIssueMessageMeta(row.meta)?.inputRejected)).toBe(false);
           expect(vendor.prompts).toHaveLength(1);
+          if (paint === 'late') {
+            const modeKeys = vendor.readTerminalKeys().slice(initialKeys.length).filter(key => key === 'ShiftTab');
+            expect(modeKeys).toEqual(['ShiftTab', 'ShiftTab']);
+          }
         } finally {
           fixture.client.prepareForClose();
           await session.dispose();

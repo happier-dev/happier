@@ -800,7 +800,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     identity: ClaudeUnifiedPromptDeliveryIdentity,
     reason = 'Claude rejected the input before provider custody.',
     error?: unknown,
-    code?: ClaudeUnifiedPromptDeliveryOutcome['code'],
+    code?: ClaudeUnifiedPromptDeliveryOutcome['code'] | 'runtime_config_blocked',
   ): void => {
     const delivery = readTerminalPromptDelivery(identity);
     if (!delivery || delivery.decision !== null) return;
@@ -823,7 +823,14 @@ export function createClaudeNativeSessionRuntimeFromOperations(
   };
   unifiedPromptAcceptanceOperations?.setOnPromptAcceptedByProvider(acceptTerminalPromptDelivery);
   unifiedPromptAcceptanceOperations?.setOnPromptTerminallyRejectedBeforeProvider(
-    (identity) => rejectTerminalPromptDelivery(identity),
+    (identity) => {
+      if (identity.deliveryBlockedReason === 'runtime_config_blocked') {
+        rejectTerminalPromptDelivery(identity, "Claude's terminal could not apply the requested session configuration.",
+          undefined, identity.deliveryBlockedReason);
+      } else {
+        rejectTerminalPromptDelivery(identity);
+      }
+    },
   );
   unifiedPromptAcceptanceOperations?.setOnPromptDeliveryOutcome((outcome) => {
     if (outcome.type === 'provider_accepted') {

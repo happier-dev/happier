@@ -7,6 +7,7 @@ import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/ses
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { classifyPrimarySessionRuntimeIssue } from '../errors/classifyPrimarySessionRuntimeIssue';
 import { projectNativeTurnFailureReason } from '../errors/nativeStartupFailureDetail';
+import { readNativeInputRejectionConfigBlock } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { isForegroundTurnRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { commitRequiredRuntimeTranscriptMessage, commitRuntimeTurnFailureMarker,
   type RuntimeTranscriptProjectionSession, type RuntimeTranscriptProjectionResult } from './projectRuntimeTranscriptEvent';
@@ -86,6 +87,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
       return null;
     }
     if (event.kind !== 'turn-failed' && event.kind !== 'input-rejected') return null;
+    if (event.kind === 'input-rejected' && readNativeInputRejectionConfigBlock(event.diagnostic)) return null;
     const causeAlreadyVisible = !projection?.issue.teamCredential
       && event.kind === 'turn-failed' && lastAssistantMessage?.turnId === event.turnId
       && Boolean(event.diagnostic.message?.trim()) && lastAssistantMessage.text === event.diagnostic.message?.trim();
