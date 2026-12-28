@@ -18,7 +18,9 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     encodePlainMachineStoredContent,
     MACHINE_PLAIN_DATA_KEY_MARKER,
+    WORKFLOW_RUN_STORAGE_HTTP_PATH,
 } from '@happier-dev/protocol';
+import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -69,7 +71,7 @@ import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/route
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { ensureOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
-import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveWorkflowSessionInputLocalIdV2, buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { startSocket } from '@/app/api/socket';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
@@ -119,6 +121,7 @@ import { createWorkflowRunStorageClient } from '../../../../../../cli/src/daemon
 import { createProductionWorkflowRunCoordinator } from '../../../../../../cli/src/daemon/workflows/production';
 import { createAutomationClaimClient } from '../../../../../../cli/src/daemon/automation/automationClaimClient';
 import { executeClaimedRun } from '../../../../../../cli/src/daemon/automation/automationRunExecutor';
+import { invalidateActiveAutomationRun } from '../../../../../../cli/src/daemon/automation/automationRunInvalidation';
 import { runWithServerHttpBaseUrl } from '../../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { signPluginInstallationPublisherHeader } from '../../../../../../cli/src/plugins/installations/publisherProof';
 import { observeWorkflowSessionInputResult } from '../../../../../../cli/src/daemon/workflows/stepExecution';
@@ -235,6 +238,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         homeCloud = host;
         app.openHomeCloudPublisher = host.openPublisher;
         app.stopHomeCloudPublisher = host.stopPublisher;
+        app.cancelHomeCloudTurn = host.cancelAdmittedTurn;
     };
     const restartHomeCloud = async (afterClose?: () => void | Promise<void>) => {
         await homeCloud.close();
@@ -298,6 +302,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         homeCloud = createHomeCloud();
         app.decorate('openHomeCloudPublisher', homeCloud.openPublisher);
         app.decorate('stopHomeCloudPublisher', homeCloud.stopPublisher);
+        app.decorate('cancelHomeCloudTurn', homeCloud.cancelAdmittedTurn);
         // The socket-reported Machine association is the transport boundary.
         // Installation proof and grants are resolved from persisted state.
         app.decorate('resolveCurrentSessionMachine', async ({ sessionId }: { sessionId: string }) =>
@@ -392,6 +397,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
             followUp, refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
         } as const)),
+        ...(['running', 'waiting', 'another person', 'provider refuses', 'fail-stop waiting', 'fail-stop running'] as const).map(workflowStop => ({
+            name: `stops a Home Cloud follow-up (${workflowStop})`, workflowStop,
+            followUp: 'Project', refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
+            environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai',
+        } as const)),
         { name: 'reopens Devin Cloud on Home', refusal: undefined, agent: 'devin', service: 'devin-cloud-account',
             environment: 'org-fixture/owner/repo', origin: 'https://api.devin.ai' },
         { name: 'takes up an already-ended Devin turn after a new Home process starts', homeRestart: 'devin_completed', refusal: undefined,
@@ -468,6 +478,9 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const devinCompletedBeforeTakeUp = homeRestart === 'devin_completed';
         const restartingDroid = homeRestart === 'droid_completed' || homeRestart === 'droid_without_answer' || homeRestart === 'droid_stop';
         const stopReopen = 'stopReopen' in delivery ? delivery.stopReopen : undefined;
+        const workflowStop = 'workflowStop' in delivery ? delivery.workflowStop : undefined;
+        const parallelFailure = workflowStop === 'fail-stop waiting' || workflowStop === 'fail-stop running';
+        const queuedWorkflowStop = workflowStop === 'waiting' || workflowStop === 'another person' || workflowStop === 'fail-stop waiting';
         const firstFollowUp = 'followUp' in delivery ? delivery.followUp : undefined;
         const replyCase = 'replyCase' in delivery ? delivery.replyCase : undefined;
         const readsDevinTurn = replyCase || firstFollowUp || restartingDevin || (stopReopen !== undefined && agent === 'devin');
@@ -589,6 +602,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
             }
             if (method === 'POST' && url.pathname === vendorPath + '/sleep') {
                 if (stopReopen === 'accepted' || stopReopen === 'late reply') return Response.json(devin);
+                if (workflowStop === 'running') devinState = { status: 'suspended', status_detail: 'user_request' };
                 return devinStops ? Response.json({ ...devin, status: 'suspended' }) : new Response(null, { status: 403 });
             }
             if (readsDroidTurn && method === 'POST' && url.pathname === vendorPath + '/interrupt') {
@@ -723,8 +737,18 @@ describe('External Home-domain reads on an encrypted Account', () => {
             const invocationDirectory = WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1;
             const prepareFollowUp = async () => {
                 if (!followUpMachine) return undefined;
+                const followUpPrompt = 'Review the changes again';
                 const inline = normalizeWorkflowIngress({
-                    version: 1, defaults: { conversation: { kind: 'origin_session' } }, blocks: ['Review the changes again'],
+                    version: 1, defaults: { conversation: { kind: 'origin_session' } },
+                    blocks: parallelFailure ? [{
+                        kind: 'parallel', id: 'checks', failurePolicy: 'fail_stop', branches: [
+                            { id: 'follow-up', blocks: [followUpPrompt] },
+                            { id: 'check', blocks: [{
+                                kind: 'code', id: 'failing-check', input: [], timeoutMs: 10_000,
+                                code: 'throw Object.assign(new Error("Check failed"), { code: "check_failed" });',
+                            }] },
+                        ],
+                    }] : [followUpPrompt],
                 });
                 if (inline.kind !== 'parsed') throw new Error('Expected a valid inline prompt');
                 const rejectEarlyWrite = async (): Promise<never> => { throw new Error('Follow-ups commit with Session birth'); };
@@ -743,7 +767,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         target: { kind: 'inline', definition: inline.definition },
                         trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
                         project: poolTarget ? { directory: invocationDirectory, sessionPlacement: { kind: 'pool', ...poolTarget } }
-                            : { directory: '/follow-up-project', machineId: followUpMachine.id },
+                            : { directory: parallelFailure ? process.cwd() : '/follow-up-project', machineId: followUpMachine.id },
                     }],
                 });
                 return { preparedFinalSessionId, definitions };
@@ -801,7 +825,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 });
                 const readRuns = () => db.automationRun.findMany({
                     where: { automationId: saved[0]!.id },
-                    select: { id: true, state: true, errorCode: true, causeSessionLifecycleEvent: true,
+                    select: { id: true, state: true, revision: true, workflowCustodyState: true, errorCode: true, causeSessionLifecycleEvent: true,
                         assignments: { select: { machineId: true, admittedMachineInstallationId: true } },
                         causeSourceSessionId: true, causeSourceTurnId: true },
                 });
@@ -824,6 +848,26 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 expect(await readRuns()).toEqual([expectedRun]);
                 expect(submissions).toHaveLength(1);
 
+                if (queuedWorkflowStop) {
+                    let senderHeaders = headers;
+                    if (workflowStop === 'another person') {
+                        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+                        await db.sessionGrant.create({
+                            data: { sessionId, principalKind: 'account', createdByAccountId: owner.id, accountId: guest.id,
+                                accessLevel: 'edit', canApprovePermissions: true },
+                        });
+                        const guestToken = await createAccountTokenForTests(guest.id, { kind: 'account', authority: 'present_user', signIn: 'new' });
+                        senderHeaders = { ...headers, authorization: `Bearer ${guestToken}` };
+                    }
+                    devinPostState = { status: 'running', status_detail: 'working' };
+                    expect((await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, {
+                        sessionId, message: 'Keep working on this message',
+                    }, senderHeaders)).json()).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                    await vi.waitFor(async () => expect((await readTurns()).map(turn => turn.status)).toEqual([
+                        'completed', 'in_progress',
+                    ]), { timeout: 15_000 });
+                }
+
                 const workerToken = await auth.createToken(owner.id, guestSignIn ? { otherComputer: { v: 1, machineId: followUpMachine.id } } : undefined, {
                     signIn: guestSignIn ? { existing: guestSignIn } : { none: 'readiness' },
                     kind: 'terminal', authority: 'account_automation',
@@ -841,13 +885,20 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         });
                         let followUpSend: Parameters<typeof signedStorage.execute>[0] | undefined;
                         let followUpResult: unknown;
+                        let followUpStop: unknown;
+                        const releaseBranchFailure = Promise.withResolvers<void>();
                         const storage = { ...signedStorage, execute: async (...args: Parameters<typeof signedStorage.execute>) => {
+                            // Hold the sibling's real failure write until the Home input reaches the target state.
+                            if (parallelFailure && args[0].operation === 'invocations.fact' && args[0].lifecycle === 'failed') {
+                                await releaseBranchFailure.promise;
+                            }
                             const result = await signedStorage.execute(...args);
                             if (args[0].operation === 'origin-input.home' && args[0].input) {
                                 followUpSend = args[0];
                                 followUpResult = result;
                                 expect(result).toMatchObject({ kind: 'input', sessionId, result: { status: 'accepted' } });
                             }
+                            if (args[0].operation === 'origin-input.home' && args[0].cancel) followUpStop = result;
                             return result;
                         } };
                         const claimed = await claimClient.claimRun({ machineId: workerMachineId, leaseDurationMs: 30_000, scope: 'workflow' });
@@ -876,6 +927,17 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         });
                         devinPostState = { status: 'running', status_detail: 'working' };
                         const worker = new AbortController();
+                        const stopConnection = workflowStop && !parallelFailure ? {
+                            connectionType: 'machine-scoped' as const, userId: machineAccount.id, machineId: workerMachineId,
+                            // Substitute the socket transport; Home publishes and the worker interprets the real update.
+                            socket: createAuthenticatedFakeSocket({ id: randomUUID(), data: {}, emit: vi.fn((event, payload) => {
+                                if (event !== 'update') return;
+                                const update = UpdateContainerSchema.parse(payload);
+                                invalidateActiveAutomationRun({ update, machineId: workerMachineId,
+                                    active: { runId: claimed.run!.id, attempt: claimed.run!.attempt, controller: worker } });
+                            }) }) as unknown as Socket,
+                        } : null;
+                        if (stopConnection) eventRouter.addConnection(machineAccount.id, stopConnection);
                         const completed = executeClaimedRun({
                             machineId: workerMachineId, claimClient, claimed, heartbeatMs: 5_000, leaseDurationMs: 30_000,
                             resolveAutomationAccountEncryption: resolveAccountEncryption, coordinateWorkflowRun: coordinate,
@@ -883,6 +945,71 @@ describe('External Home-domain reads on an encrypted Account', () => {
                         });
                         void completed.catch(() => {});
                         try {
+                            if (workflowStop) {
+                                await vi.waitFor(() => expect(followUpResult).toMatchObject({
+                                    kind: 'input', sessionId, result: { status: 'accepted' },
+                                }), { timeout: 15_000 });
+                                if (followUpSend?.operation !== 'origin-input.home' || !followUpSend.input) {
+                                    throw new Error('Expected the signed follow-up to reach Home Pending');
+                                }
+                                const runId = claimed.run.id;
+                                const localId = deriveWorkflowSessionInputLocalIdV2({
+                                    purpose: 'invocation', runId, invocationRecordId: followUpSend.input.invocationRecordId,
+                                });
+                                const readWaiting = () => db.sessionPendingMessage.findMany({ where: { sessionId, localId, status: 'queued' } });
+                                if (queuedWorkflowStop) expect(await readWaiting()).toHaveLength(1);
+                                else {
+                                    await vi.waitFor(() => expect(devinPrompts.at(-1)?.message).toContain('Review the changes again'), { timeout: 15_000 });
+                                    await vi.waitFor(async () => expect((await readTurns()).at(-1)).toMatchObject({
+                                        status: 'in_progress', initiator: 'workflow',
+                                    }), { timeout: 15_000 });
+                                }
+                                devinStops = workflowStop === 'running' || workflowStop === 'fail-stop running';
+                                if (parallelFailure) {
+                                    releaseBranchFailure.resolve();
+                                } else {
+                                    const revision = (await readRuns()).find(run => run.id === runId)!.revision;
+                                    const stopped = await app.inject({
+                                        method: 'POST', url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers,
+                                        payload: { operation: 'cancel', runId, expectedRevision: revision },
+                                    });
+                                    expect(stopped.statusCode, stopped.body).toBe(200);
+                                    await vi.waitFor(() => expect(worker.signal.aborted).toBe(true));
+                                }
+                                await completed;
+                                expect(followUpStop).toMatchObject({
+                                    kind: 'cancel', sessionId, result: queuedWorkflowStop ? 'withdrawn' : 'unconfirmed',
+                                });
+                                const sleeps = requests.filter(request => request === `POST ${vendorPath}/sleep`);
+                                expect(sleeps).toHaveLength(queuedWorkflowStop ? 0 : 1);
+                                expect(await readWaiting()).toEqual([]);
+                                const pendingStop = workflowStop === 'provider refuses';
+                                const invocation = await db.workflowRunInvocation.findUniqueOrThrow({
+                                    where: { id: followUpSend.input.invocationRecordId },
+                                    select: { lifecycle: true },
+                                });
+                                expect({
+                                    run: (await readRuns()).find(run => run.id === runId),
+                                    invocation,
+                                }).toMatchObject({
+                                    run: {
+                                        state: parallelFailure ? 'failed' : 'cancelled',
+                                        ...(parallelFailure ? { errorCode: 'check_failed' } : {}),
+                                        workflowCustodyState: pendingStop ? 'pending' : 'settled',
+                                    },
+                                    invocation: { lifecycle: pendingStop ? 'cancel_requested' : 'cancelled' },
+                                });
+                                expect((await readTurns()).map(turn => turn.status)).toEqual([
+                                    'completed', devinStops ? 'cancelled' : 'in_progress',
+                                ]);
+                                if (queuedWorkflowStop) {
+                                    expect(devinPrompts.at(-1)?.message).toBe('Keep working on this message');
+                                    devinState = { status: 'running', status_detail: 'finished' };
+                                    await vi.waitFor(async () => expect((await readTurns()).at(-1)?.status).toBe('completed'), { timeout: 30_000 });
+                                    expect(devinPrompts).toHaveLength(2);
+                                }
+                                return;
+                            }
                             await vi.waitFor(() => expect(devinPrompts).toEqual([
                                 expect.objectContaining({ message: 'first prompt' }),
                                 expect.objectContaining({ message: expect.stringContaining('Review the changes again') }),
@@ -942,6 +1069,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
                             });
                             expect(results).toContain('Answer to the follow-up');
                         } finally {
+                            releaseBranchFailure.resolve();
+                            if (stopConnection) eventRouter.removeConnection(machineAccount.id, stopConnection);
                             worker.abort();
                             await completed.catch(() => {});
                         }

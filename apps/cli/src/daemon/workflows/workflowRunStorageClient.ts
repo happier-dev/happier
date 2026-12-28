@@ -1,6 +1,7 @@
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { isWorkflowRunExecutorStorageOperationV1, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginCancelV1, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 export type { WorkflowRunStorageOperation } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -22,6 +23,13 @@ import {
 } from '@/plugins/installations/publisherProof';
 
 export { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+
+export function createWorkflowHomeOriginInput(storage: Pick<ReturnType<typeof createWorkflowRunStorageClient>, 'execute'>) {
+  return async (runId: string, request: Readonly<{ input?: WorkflowRunHomeOriginInputV1; cancel?: WorkflowRunHomeOriginCancelV1 }>,
+    signal?: AbortSignal) =>
+    WorkflowRunHomeOriginResponseV1Schema.parse(await storage.execute({ operation: 'origin-input.home', runId, ...request },
+      signal ? { signal } : {}));
+}
 
 /** Keep the first storage boundary's safe cause when the coordinator parks a Run. */
 export function readWorkflowRunStorageFailure(error: unknown): Readonly<{ failureCause: ActionFailureCauseV1; message: string }> | null {

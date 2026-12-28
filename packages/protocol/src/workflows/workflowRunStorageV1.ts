@@ -136,9 +136,17 @@ export const WorkflowRunHomeOriginInputV1Schema = lazyZodSchema(() => z.strictOb
 }));
 export type WorkflowRunHomeOriginInputV1 = z.infer<typeof WorkflowRunHomeOriginInputV1Schema>;
 
+export const WorkflowRunHomeOriginCancelV1Schema = lazyZodSchema(() => z.strictObject({
+  invocationRecordId: WorkflowInvocationRecordIdSchema,
+  sessionId: z.string().check(z.minLength(1)),
+}));
+export type WorkflowRunHomeOriginCancelV1 = z.infer<typeof WorkflowRunHomeOriginCancelV1Schema>;
+
 export const WorkflowRunHomeOriginResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('machine') }),
   z.strictObject({ kind: z.literal('home'), sessionId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('cancel'), sessionId: z.string().check(z.minLength(1)),
+    result: z.enum(['withdrawn', 'unconfirmed']) }),
   z.strictObject({ kind: z.literal('refused'), code: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('input'), sessionId: z.string().check(z.minLength(1)), result: SessionInputEnqueueResultV1Schema }),
 ]));

@@ -1,7 +1,7 @@
 import { WORKFLOW_PR_HEAD_UNAVAILABLE_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { WorkflowPaidWorkMonthV1Schema, WorkflowRunHomeOriginResponseV1Schema, type WorkflowRunHomeOriginInputV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -124,7 +124,7 @@ import {
   type WorkflowAcceptedAuthorizationCurrentness,
   type WorkflowStepExecutor,
 } from './coordinator';
-import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { materializeAuthorizedWorkflowSessionReview } from './reviewSessionStep';
 import { readWorkflowReviewEndOutcome, settleWorkflowReviewRound } from './reviewRoundSettlement';
 import { createCoordinatorWorkspaceResolver, prepareWorkflowAcceptedWorkspaceTarget, selectManagedWorkflowWorkspaceSource } from './resolveWorkflowWorkspace';
@@ -1373,9 +1373,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         // merging into its refreshed content under the existing custody CAS.
         return await this.commitFactNow(fact);
       }
+      const exactStoppedInput = current.execution?.kind === 'session' && fact.lifecycle === 'cancelled'
+        && (fact.reason === 'workflow_origin_input_withdrawn' || fact.replyOutcome?.kind === 'cancelled');
       if ((fact.lifecycle === 'cancelled' || fact.lifecycle === 'completed' || fact.lifecycle === 'failed')
         && refreshed?.lifecycle === 'cancel_requested'
-        && current.lifecycle !== 'admitting'
+        && (current.lifecycle !== 'admitting' || exactStoppedInput)
         && refreshed.contentRevision !== current.contentRevision
         && sameStrictJsonValue(current.execution, refreshed.execution)
         && (fact.execution === undefined || sameStrictJsonValue(fact.execution, current.execution))) {
@@ -3613,9 +3615,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       ...(sessionStartup ? { sessionStartup } : {}),
     });
     const resolveFrozenRole = (executionParams: Pick<Parameters<WorkflowStepExecutor>[0], 'role'>) => executionParams.role;
-    const homeOrigin = async (input: WorkflowRunHomeOriginInputV1 | undefined, signal: AbortSignal | undefined) =>
-      WorkflowRunHomeOriginResponseV1Schema.parse(await storage.execute({ operation: 'origin-input.home', runId: claim.runId,
-        ...(input ? { input } : {}) }, signal ? { signal } : {}));
+    const homeOrigin = createWorkflowHomeOriginInput(storage);
     const conversations = createProductionWorkflowConversationOwner({
       credentials: params.execution.credentials,
       homeOrigin,

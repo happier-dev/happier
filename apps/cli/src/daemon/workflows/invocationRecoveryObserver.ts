@@ -517,6 +517,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
   now?: () => number;
   observeSession?: typeof observeWorkflowSessionInputResult;
   cancelSession?: typeof cancelSessionInput;
+  homeOrigin?: ReturnType<typeof import('./workflowRunStorageClient').createWorkflowHomeOriginInput>;
   observeRun?: typeof observeWorkflowDetachedExecutionRunInput;
   nativeActionOperations?: Readonly<{
     findAction?: (execution: Extract<NonNullable<WorkflowProgressEnvelopeV1['execution']>, { kind: 'action' }>,
@@ -952,6 +953,7 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         return { kind: 'unresolved', code: 'session_input_result_read_failed' };
       }
       if (!observed.ok) return { kind: 'unresolved', code: observed.code };
+      let homeOrigin = false;
       const completion = input.observationOnly ? {} : {
         // Stop acknowledgement/refusal is not a terminal fact. Keep the same
         // exact input reader attached to its existing event source so a later
@@ -959,7 +961,8 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
         waitForCompletion: async () => {
           const settled = await observeSession({ credentials: params.credentials,
             sessionId: execution.sessionId, localId: execution.localInputId,
-            ...(input.run?.state === 'cancelled' ? { observeReply: false } : {}),
+            ...(homeOrigin ? { observeThroughHomeReplyWait: true }
+              : input.run?.state === 'cancelled' ? { observeReply: false } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
           });
           if (!settled.ok || settled.sessionId !== execution.sessionId || settled.localId !== execution.localInputId
@@ -1005,6 +1008,18 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
       }
       let cancelled: Awaited<ReturnType<typeof cancelSession>>;
       try {
+        if (params.homeOrigin && input.run && input.index?.lifecycle === 'cancel_requested') {
+          const stop = await params.homeOrigin(input.run.id, { cancel: {
+            sessionId: execution.sessionId, invocationRecordId: input.index.id,
+          } }, input.signal);
+          if (stop.kind !== 'machine') {
+            homeOrigin = stop.kind === 'cancel' && stop.sessionId === execution.sessionId;
+            if (homeOrigin && stop.kind === 'cancel' && stop.result === 'withdrawn') {
+              return { kind: 'cancelled', code: 'workflow_origin_input_withdrawn' };
+            }
+            return { kind: 'unresolved', code: 'workflow_origin_input_stop_pending', ...completion };
+          }
+        }
         const machineId = input.progress.workspace?.descriptor?.machineId;
         const authorized = machineId ? await resolveWorkflowAuthorizedSession({ credentials: params.credentials,
           sessionId: execution.sessionId, machineId }) : null;

@@ -266,6 +266,7 @@ declare module 'fastify' {
         ) => Promise<SessionServerStartDispatchResultV1>;
         forwardExternalActionToMachine: ExternalActionDaemonDispatcher;
         stopHomeCloudPublisher: ReturnType<typeof createHomeCloudPublisherHost>['stopPublisher'];
+        cancelHomeCloudTurn: ReturnType<typeof createHomeCloudPublisherHost>['cancelAdmittedTurn'];
         openHomeCloudPublisher: Parameters<typeof startAdmittedHomeCloudSession>[0]['openPublisher'];
         forwardExternalProviderBrokerRequest?: ExternalProviderBrokerDispatch;
         forwardTeamCredentialBrokerResourceTest?: TeamCredentialResourceTestBrokerDispatch;

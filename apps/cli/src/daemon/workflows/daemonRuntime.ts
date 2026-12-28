@@ -89,7 +89,7 @@ import {
   createWorkflowRunRecoveryReader,
 } from './recovery';
 import { createWorkflowInvocationRecoveryObserver, findCommittedWorkflowStartupSession, withEndedWorkflowRunUsage, resolveWorkflowAuthorizedSession, resolveWorkflowSessionConversation } from './invocationRecoveryObserver';
-import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { createWorkflowHomeOriginInput, createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { observeForRunStart } from './missingAgentInstall';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { WorkflowSessionCompositionError } from './sessionStepExecutor';
@@ -869,6 +869,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           credentials: params.credentials,
           machineId: input.machineId,
           actionExecutor,
+          homeOrigin: createWorkflowHomeOriginInput(storage),
           observeApproval: async ({ artifactId, actionRequestId, actionId, signal }) => {
             if (!input.serverIdentityId) throw new Error('approval_context_unavailable');
             return await actionExecutor.observeRecordedApprovalExecution({ artifactId,

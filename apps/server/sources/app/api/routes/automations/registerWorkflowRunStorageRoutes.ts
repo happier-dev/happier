@@ -1,5 +1,5 @@
 import { sendWorkflowHomeOriginInput } from '@/app/workflows/sendWorkflowHomeOriginInput';
-import { WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowPaidWorkObservationV1Schema, WorkflowRunHomeOriginCancelV1Schema, WorkflowRunHomeOriginInputV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { WorkflowCanvasDiscussionSourceV1Schema } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discussions/content';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
@@ -147,7 +147,9 @@ const OperationSchema = lazyZodSchema(() => z.discriminatedUnion("operation", [
     z.strictObject({ operation: z.literal("delivery.pull"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), originSessionId: z.string().check(z.minLength(1)), cursor: z.optional(z.string()), limit: z.optional(z.number().check(z.int(), z.positive(), z.int())), pageByteLimit: PageByteLimitSchema }),
     z.strictObject({ operation: z.literal("delivery.ack"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), revision: z.number().check(z.int(), z.nonnegative(), z.int()) }),
     z.strictObject({ operation: z.literal("origin-input.home"), publisherMachineId: z.string().check(z.minLength(1)),
-        runId: WorkflowRunIdV1Schema, input: z.optional(WorkflowRunHomeOriginInputV1Schema) }),
+        runId: WorkflowRunIdV1Schema, input: z.optional(WorkflowRunHomeOriginInputV1Schema),
+        cancel: z.optional(WorkflowRunHomeOriginCancelV1Schema) })
+        .check(z.refine(value => !value.input || !value.cancel)),
     z.strictObject({ operation: z.literal("origin-input.withdrawn"), publisherMachineId: z.optional(z.string().check(z.minLength(1))), originSessionId: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), invocationRecordId: z.string().check(z.minLength(1)), expectedRevision: z.number().check(z.int(), z.nonnegative(), z.int()), accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema }),
     z.strictObject({ operation: z.literal("recovery.list"), publisherMachineId: z.string().check(z.minLength(1)), runId: z.optional(z.string().check(z.minLength(1))), cursor: z.optional(z.string()), limit: z.optional(z.number().check(z.int(), z.positive(), z.int())), pageByteLimit: PageByteLimitSchema }),
     z.strictObject({ operation: z.literal("invocations.list"), knownProgressRevisions: WorkflowInvocationListRequestV1Schema.shape.knownProgressRevisions, knownContentRevisions: WorkflowInvocationListRequestV1Schema.shape.knownContentRevisions, publisherMachineId: z.optional(z.string().check(z.minLength(1))), runId: z.string().check(z.minLength(1)), cursor: z.optional(z.string()), limit: z.optional(z.number().check(z.int(), z.positive())), invocationId: z.optional(WorkflowInvocationRecordIdSchema), invocationIds: z.optional(z.array(WorkflowInvocationRecordIdSchema).check(z.minLength(1))), parentRecordId: z.optional(z.nullable(z.string())), parentRecordIds: z.optional(z.array(WorkflowInvocationRecordIdSchema).check(z.minLength(1))), memberOrdinal: z.optional(z.string().check(z.regex(/^(0|[1-9][0-9]*)$/))), lifecycles: z.optional(z.array(WorkflowInvocationLifecycleV1Schema).check(z.minLength(1))), progressEnvelopes: z.optional(z.literal(true)), pageByteLimit: PageByteLimitSchema }).check(z.superRefine((value, context) => {
@@ -272,9 +274,9 @@ export function registerWorkflowRunStorageRoutes(
                     if (!signedPublisher || signedPublisher.machineId !== body.publisherMachineId) return reply.code(401).send(null);
                     return await sendWorkflowHomeOriginInput({
                         accountId: request.userId, runId: body.runId, machineId: signedPublisher.machineId,
-                        installationId: signedPublisher.machineInstallationId, input: body.input,
+                        installationId: signedPublisher.machineInstallationId, input: body.input, cancel: body.cancel,
                         authentication: readSessionAccessAuthenticationFromRequest(request),
-                        openPublisher: app.openHomeCloudPublisher,
+                        openPublisher: app.openHomeCloudPublisher, cancelTurn: app.cancelHomeCloudTurn,
                         reportPublicationFailure() { request.log.warn('Home Workflow input publication failed'); },
                     });
                 }

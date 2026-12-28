@@ -1416,6 +1416,11 @@ A replay can recover the same answer by its vendor message ID after a publisher
 restart. An input without an attributed answer settles without a reply result.
 The CLI, Session-to-Session requests, and Workflow steps share that outcome.
 
+Stopping a Workflow Run withdraws its waiting input from a Home-hosted Cloud
+Session. If the input has started, Home targets the native turn linked to that
+input. The Run keeps Stop pending until that input is withdrawn or the turn
+settles.
+
 For plaintext Accounts, Home can materialize the Session owner's saved vendor
 credential when its use grant permits this Cloud Session. Actual execution
 uses the admitted requester context, including a signed agent Session

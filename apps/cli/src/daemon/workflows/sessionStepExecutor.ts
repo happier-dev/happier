@@ -94,7 +94,7 @@ import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/act
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 import { projectSessionAuthoringTerminalForSpawn } from '@/terminal/runtime/terminalConfig';
-import type { WorkflowRunHomeOriginInputV1, WorkflowRunHomeOriginResponseV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import type { createWorkflowHomeOriginInput } from './workflowRunStorageClient';
 import type { WorkflowConversationUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import {
@@ -141,7 +141,7 @@ function workflowSessionResumeOptions(
   };
 }
 
-type SendHomeOriginInput = (input: WorkflowRunHomeOriginInputV1 | undefined, signal: AbortSignal | undefined) => Promise<WorkflowRunHomeOriginResponseV1>;
+type SendHomeOriginInput = ReturnType<typeof createWorkflowHomeOriginInput>;
 
 export type PreparedWorkflowSessionConversation = Readonly<{
   kind: 'workflow_session_conversation';
@@ -954,10 +954,31 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         case 'cancelled': return projectWorkflowSessionReviewResult(params, { ...observed, code: 'session_input_cancelled' });
       }
     };
+    const invocationRecordId = params.invocationRecordId ?? params.invocation.logicalInvocationRecordId;
+    const stopHomeOriginAfterAbort = async (sessionId: string, localId: string): Promise<WorkflowStepExecutionResult> => {
+      if (classifyWorkflowAbort(params.signal) === 'interrupted') throw new WorkflowRuntimeInterruption();
+      const pending = { kind: 'needs_attention', code: 'workflow_origin_input_stop_pending' } as const;
+      try {
+        const stop = await deps.homeOrigin?.(params.runId, { cancel: { invocationRecordId, sessionId } });
+        if (stop?.kind !== 'cancel' || stop.sessionId !== sessionId) return pending;
+        if (stop.result === 'withdrawn') return { kind: 'cancelled', code: 'workflow_origin_input_withdrawn' };
+        const settled = await observeSessionInput({ credentials: deps.credentials, sessionId, localId,
+          observeThroughHomeReplyWait: true, snapshotAtMs: Date.now() });
+        if (!settled.ok || classifyWorkflowSessionInputResult(settled.result, settled.replyOutcome).kind === 'pending') return pending;
+        return await settleObservedInput(sessionId, localId, settled.result, settled.replyOutcome);
+      } catch {
+        return pending;
+      }
+    };
     const sendHomeOriginInput = async (sessionId: string, text: string): Promise<WorkflowStepExecutionResult | undefined> => {
-      const invocationRecordId = params.invocationRecordId ?? params.invocation.logicalInvocationRecordId;
       const permissionMode = requestedPermissionCeiling ? parsePermissionIntentAlias(requestedPermissionCeiling) : null;
-      const sent = await deps.homeOrigin?.({ invocationRecordId, text, ...(permissionMode ? { permissionMode } : {}) }, params.signal);
+      // The exact offer is recorded before send. Let storage finish its admission before any leaf Stop withdraws it.
+      const sent = await deps.homeOrigin?.(params.runId, { input: {
+        invocationRecordId, text, ...(permissionMode ? { permissionMode } : {}),
+      } }).catch(error => {
+        if (!params.signal?.aborted) throw error;
+        return undefined;
+      });
       if (sent?.kind === 'refused') return { kind: 'failed', code: sent.code };
       if (sent?.kind !== 'input' || sent.sessionId !== sessionId) return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
       if (sent.result.status === 'rejected') return { kind: 'failed', code: sent.result.code };
@@ -973,16 +994,23 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       if (params.invocation.execution.kind !== 'session') {
         return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
       }
-      const resumedOrigin = originInput ? await deps.homeOrigin?.(undefined, params.signal) : undefined;
+      const resumedOrigin = originInput ? await deps.homeOrigin?.(params.runId, {},
+        params.signal?.aborted ? undefined : params.signal) : undefined;
       if (resumedOrigin?.kind === 'refused') return { kind: 'failed', code: resumedOrigin.code };
       if (resumedOrigin?.kind === 'home' && resumedOrigin.sessionId !== params.invocation.execution.sessionId) {
         return { kind: 'failed', code: 'workflow_execution_target_mismatch' };
       }
       const observingHomeOrigin = resumedOrigin?.kind === 'home';
+      if (observingHomeOrigin && params.signal?.aborted) {
+        return await stopHomeOriginAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId);
+      }
       if (observingHomeOrigin && params.offeredOriginText !== undefined) {
         await params.beforeInputAdmission();
         assertWorkflowAdmissionSignal(params.signal);
         const failure = await sendHomeOriginInput(resumedOrigin.sessionId, params.offeredOriginText);
+        if (params.signal?.aborted) {
+          return await stopHomeOriginAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId);
+        }
         if (failure) return failure;
       }
       const observed = originInput && !observingHomeOrigin
@@ -1009,7 +1037,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           { kind: 'unavailable', ids: [observed.code] });
       }
       if (!observed.ok) return observed.code === 'cancelled'
-        ? observingHomeOrigin ? settleBeforeAdmissionAfterAbort()
+        ? observingHomeOrigin ? await stopHomeOriginAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId)
           : await settleAcceptedInputAfterAbort(params.invocation.execution.sessionId, params.invocation.execution.localInputId)
         : { kind: 'needs_attention', code: observed.code };
       return settleObservedInput(params.invocation.execution.sessionId, params.invocation.execution.localInputId,
@@ -1110,7 +1138,6 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         await params.onSessionReady({ kind: 'session_ready', sessionId });
         return { kind: 'completed', result: '' };
       }
-      const invocationRecordId = params.invocationRecordId ?? params.invocation.logicalInvocationRecordId;
       const localId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: params.runId, invocationRecordId });
       if (!params.observationOnly) {
         // A Home retains its own runtime controls. Ask when the existing external
@@ -1132,6 +1159,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         if (!onOriginInputOffered) return { kind: 'failed', code: 'workflow_origin_input_offer_unavailable' };
         await onOriginInputOffered({ kind: 'session', sessionId, localInputId: localId }, text);
         const failure = await sendHomeOriginInput(sessionId, text);
+        if (params.signal?.aborted) return await stopHomeOriginAfterAbort(sessionId, localId);
         if (failure) return failure;
       }
       let materialized = false;
@@ -1153,7 +1181,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         observed = await observe(false);
       }
       if (!observed.ok) return observed.code === 'cancelled'
-        ? settleBeforeAdmissionAfterAbort() : { kind: 'needs_attention', code: observed.code };
+        ? await stopHomeOriginAfterAbort(sessionId, localId) : { kind: 'needs_attention', code: observed.code };
       return settleObservedInput(sessionId, localId, observed.result, observed.replyOutcome);
     }
     let conversation: Awaited<ReturnType<typeof deps.materializeConversation>>;
@@ -1569,7 +1597,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         if (!existing) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [selection.sessionId] });
       } else if (selection?.kind === 'origin_session') {
         if (!params.originSessionId) throw workflowConversationUnavailable('origin_session_missing');
-        const origin = await deps.homeOrigin?.(undefined, params.signal);
+        const origin = await deps.homeOrigin?.(params.runId, {}, params.signal);
         if (origin?.kind === 'refused') throw new WorkflowSessionCompositionError(origin.code);
         if (origin?.kind === 'home') {
           if (origin.sessionId !== params.originSessionId) throw new WorkflowSessionCompositionError('workflow_execution_target_mismatch');

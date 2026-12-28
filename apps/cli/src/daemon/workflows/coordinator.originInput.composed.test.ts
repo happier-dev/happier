@@ -144,7 +144,7 @@ describe('origin Session input control', () => {
         credentials: { token: 'test', encryption: null },
         prepareConversation: async () => ({ kind: 'workflow_session_conversation', inputPath: 'origin_session', homeOriginSessionId: 'origin' }),
         materializeConversation: async () => { throw new Error('a Home Session is not opened here'); },
-        homeOrigin: async input => {
+        homeOrigin: async (_runId, { input }) => {
           if (!input) return { kind: 'home', sessionId: 'origin' };
           sent.push({ invocationRecordId: input.invocationRecordId, text: input.text });
           if (generation === 'first') {

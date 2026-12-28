@@ -137,6 +137,7 @@ export function createHomeCloudPublisherHost(
         async cancelAdmittedTurn(input: Readonly<{
             placement: HomeSessionRuntimePlacement;
             requester: HomeCloudRequester;
+            exactInput?: Readonly<{ localId: string; acceptedTurnId: string | null }>;
             signal?: AbortSignal;
         }>) {
             const publisher = await readActive(input.placement, input.signal);
@@ -146,7 +147,19 @@ export function createHomeCloudPublisherHost(
                 return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' } as const;
             }
             try {
-                await opened.runAdmittedEffect(input.requester, input.signal ?? signal, () => opened.runtime.cancelTurn('user'));
+                const exact = input.exactInput;
+                if (exact) {
+                    await opened.runAdmittedEffect(input.requester, input.signal ?? signal, async () => {
+                        const turnId = opened.runtime.readActiveTurnId();
+                        if (!turnId || (exact.acceptedTurnId
+                            ? turnId !== exact.acceptedTurnId
+                            : opened.runtime.readActiveTurnInputId?.() !== exact.localId)) return;
+                        await opened.runtime.cancelTurnById(turnId, undefined, { preserveWaitingWork: true });
+                    });
+                    await opened.publication.drain().catch(params.reportCleanupFailure);
+                } else {
+                    await opened.runAdmittedEffect(input.requester, input.signal ?? signal, () => opened.runtime.cancelTurn('user'));
+                }
             } catch (error) {
                 if (!isPluginError(error)) throw error;
                 return { ok: false, errorCode: error.code, error: error.code } as const;

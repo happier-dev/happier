@@ -98,7 +98,7 @@ import { readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol
 import { type PendingActivationFailureCodeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { type SessionInputSettlementValidationV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
-import { type SessionStoredMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { SessionStoredMessageContentSchema, type SessionStoredMessageContent } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { type SessionAccessErrorCodeV1 } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import {
@@ -4296,6 +4296,42 @@ export async function withdrawWorkflowRunTasksInTx(tx: Tx, input: Readonly<{
         if (record !== undefined && outcome === 'removed') removed.push(record);
     }
     return removed;
+}
+
+/** Find only the input admitted for this invocation, and retire it if Pending still owns it. */
+export async function prepareAdmittedHomeWorkflowInputStop(input: QueuedInput & Readonly<{
+    runId: string;
+    invocationRecordId: string;
+}>): Promise<{ kind: 'withdrawn' | 'unconfirmed' } | { kind: 'turn'; acceptedTurnId: string | null }> {
+    const { sessionId, localId, actorUserId } = input;
+    const matchesInvocation = (provenance: ReturnType<typeof readSessionMessageProvenance>) =>
+        provenance?.kind === 'workflow_invocation' && provenance.runId === input.runId
+        && provenance.invocationRecordId === input.invocationRecordId;
+    return await inTx(async tx => {
+        await acquireSessionAccountCursorLocksInTx(tx, [sessionId]);
+        const pending = await tx.sessionPendingMessage.findUnique({
+            where: { sessionId_localId: { sessionId, localId } },
+            select: { authorAccountId: true, targetExecutionRunId: true, requesterBootstrap: true },
+        });
+        if (pending?.authorAccountId === actorUserId && pending.targetExecutionRunId === null
+            && matchesInvocation(readHomeCloudPendingRequester(pending.requesterBootstrap)?.workflowInvocation ?? null)) {
+            const outcome = await withdrawQueuedInputInTx(tx, { ...input, requiredAuthorAccountId: actorUserId }, 'workflow-run-ended');
+            if (outcome === 'removed') return { kind: 'withdrawn' };
+        }
+        const message = await tx.sessionMessage.findUnique({
+            where: { sessionId_localId: { sessionId, localId } },
+            select: { authorAccountId: true, targetExecutionRunId: true, messageRole: true, content: true,
+                acceptedTurnKind: true, acceptedTurnId: true },
+        });
+        if (message?.authorAccountId !== actorUserId || message.targetExecutionRunId !== null || message.messageRole !== 'user') {
+            return { kind: 'unconfirmed' };
+        }
+        const content = SessionStoredMessageContentSchema.safeParse(message.content);
+        if (!content.success || !matchesInvocation(readSessionMessageProvenance(readPlainMessageMeta(content.data), 'stored'))) {
+            return { kind: 'unconfirmed' };
+        }
+        return { kind: 'turn', acceptedTurnId: message.acceptedTurnKind === 'newTurn' ? message.acceptedTurnId : null };
+    });
 }
 
 async function withdrawQueuedInputInTx(tx: Tx, input: QueuedInput & Readonly<{

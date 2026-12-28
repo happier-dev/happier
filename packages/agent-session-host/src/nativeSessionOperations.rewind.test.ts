@@ -335,6 +335,43 @@ describe('native conversation rewind dispatch', () => {
         }
     });
 
+    it.each([
+        { preserveWaitingWork: false, waitingWork: 'withdraws' },
+        { preserveWaitingWork: true, waitingWork: 'keeps' },
+    ])('$waitingWork a waiting prompt and Goal when stopping by turn ID', async ({ preserveWaitingWork }) => {
+        const session = createSession();
+        try {
+            await session.openTurn(1);
+            const waitingGoal = Promise.withResolvers<void>();
+            const goal = session.operations.setGoal!('Finish the draft', { onWaitsForTurn: waitingGoal.resolve });
+            await waitingGoal.promise;
+            const prompt = session.openTurn(2);
+            const waiting = Promise.allSettled([goal, prompt]);
+
+            const stopped = preserveWaitingWork
+                ? session.operations.cancelTurnById('turn-1', undefined, { preserveWaitingWork: true })
+                : session.operations.cancelTurnById('turn-1');
+            await expect(stopped).resolves.toBe('requested');
+            session.finishWithoutAnswer(1, 'cancelled');
+
+            if (preserveWaitingWork) {
+                expect(await waiting).toEqual([
+                    { status: 'fulfilled', value: { status: 'applied', revision: 'goal' } },
+                    { status: 'fulfilled', value: undefined },
+                ]);
+                expect(session.effects).toEqual(['send:turn-1', 'goal', 'send:turn-2']);
+            } else {
+                expect(await waiting).toMatchObject([
+                    { status: 'fulfilled', value: { ok: false, errorCode: 'native_goal_turn_stopped' } },
+                    { status: 'rejected', reason: { name: 'AbortError' } },
+                ]);
+                expect(session.effects).toEqual(['send:turn-1']);
+            }
+        } finally {
+            await session.close();
+        }
+    });
+
     it('lets Stop withdraw waiting input and close end a hanging provider rewind', async () => {
         const entered = Promise.withResolvers<void>();
         const session = createSession({

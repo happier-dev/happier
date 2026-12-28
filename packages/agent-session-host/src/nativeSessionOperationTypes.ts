@@ -90,7 +90,11 @@ export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{
     isTurnInFlight?: () => boolean;
     readActiveTurnId: () => string | null;
     /** Call onRequest after matching the target. A false result skips a duplicate request. */
-    cancelTurnById: (turnId: string, onRequest?: () => boolean) => Promise<false | 'requested' | 'cancelled_before_start'>;
+    cancelTurnById: (
+        turnId: string,
+        onRequest?: () => boolean,
+        options?: Readonly<{ preserveWaitingWork?: boolean }>,
+    ) => Promise<false | 'requested' | 'cancelled_before_start'>;
     /** Declared new-turn delivery and canonical live/idle admission state. */
     canStartNewTurn?: () => boolean;
     /** Whether the running turn takes steering now; with a message, whether it takes that one. */

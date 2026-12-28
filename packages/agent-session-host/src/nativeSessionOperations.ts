@@ -1928,6 +1928,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             : cloudTranscript ? cloudTranscript.observe : async () => ({ status: 'unsupported', code: 'unsupported_operation' });
     async function cancelTurn(
         reason: NativeTurnCancelReason, expectedTurnId?: string, onRequest?: () => boolean,
+        options?: Parameters<NativeSessionOperations['cancelTurnById']>[2],
     ): ReturnType<NativeSessionOperations['cancelTurnById']> {
         if (disposeStarted || invariant.read().runtimeEnded) return false;
         ensureSubscription();
@@ -1952,7 +1953,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         const targetId = turnId ?? (unstarted ? dispatchedInput?.turnId : undefined);
         if (expectedTurnId !== undefined && expectedTurnId !== targetId) return false;
         if (onRequest?.() === false) return 'requested';
-        if (reason === 'user') {
+        if (reason === 'user' && !options?.preserveWaitingWork) {
             stopWaitingGoals();
             const waiting = startedTurnId
                 ? [...inputCorrelations.values()].find(correlation => isPendingNewTurn(correlation)
@@ -2739,7 +2740,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         ...(controls.cancellation.declared === false && controls.cancellation.explicitCancellationUnsupported
             ? { explicitTurnCancellationSupported: false } : {}),
         async cancelTurn(reason = 'user') { await cancelTurn(reason); },
-        cancelTurnById: (turnId, onRequest) => cancelTurn('user', turnId, onRequest),
+        cancelTurnById: (turnId, onRequest, options) => cancelTurn('user', turnId, onRequest, options),
         readSessionCompactionCapability: () => compaction?.capability ?? null,
         ...(compact ? { compact } : {}),
         ...(compaction?.capability?.manual === true && compact

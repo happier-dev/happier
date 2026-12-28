@@ -54,6 +54,7 @@ export function startHomeCloudPublisherHost(app: Fastify, presence: HostOptions[
     });
     app.openHomeCloudPublisher = host.openPublisher;
     app.stopHomeCloudPublisher = host.stopPublisher;
+    app.cancelHomeCloudTurn = host.cancelAdmittedTurn;
     const takeUp = (sessionIds?: readonly string[]) => {
         void host.takeUpRunningTurns(sessionIds).catch(error =>
             warn({ module: logModule, error }, 'Taking up running Cloud turns failed'));
