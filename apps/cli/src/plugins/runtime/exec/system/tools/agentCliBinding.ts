@@ -173,7 +173,7 @@ export async function resolveDeclaredAgentCliLaunch(params: Readonly<{
     runtimeSpec: AgentCliRuntimeDescriptor;
     definition?: PluginExecSystemToolDefinition;
     processEnv?: NodeJS.ProcessEnv;
-    preferredPath?: string;
+    preferredPath?: string | null;
     cwd?: string;
     signal?: AbortSignal;
 }>): Promise<AgentCliLaunchSpec | null> {
