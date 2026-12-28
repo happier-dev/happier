@@ -763,6 +763,18 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
             execute: effect => executeSessionBoardEntityDrop(controller, effect),
         },
     } : null);
+    const views = snapshot?.views;
+    React.useLayoutEffect(() => {
+        if (viewRects.current.size === 0) return;
+        const liveViewIds = new Set(views?.map(view => view.id));
+        let removed = false;
+        for (const id of viewRects.current.keys()) {
+            if (liveViewIds.has(id)) continue;
+            viewRects.current.delete(id);
+            removed = true;
+        }
+        if (removed) dragRuntime.refresh();
+    }, [dragRuntime, viewRects, views]);
     const onGridLayout = React.useCallback((event: LayoutChangeEvent) => {
         const width = Math.trunc(event.nativeEvent.layout.width);
         recordSectionOrigin(gridContentY, event.nativeEvent.layout.y);
