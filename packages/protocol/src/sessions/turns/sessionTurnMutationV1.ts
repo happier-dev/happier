@@ -12,6 +12,7 @@ import {
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { ExecutionRunIdSchema } from '../idsV1.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
+import { SessionUserActionRequiredRequestKindV1Schema } from '../userActionRequiredOccurrenceV1.js';
 import { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
 import { AutomationSessionLifecycleFactsSchema } from '../../automations/automationSessionLifecycle.js';
 export { SessionTurnLifecycleStatusV1Schema } from './sessionTurnLifecycleStatusV1.js';
@@ -113,6 +114,15 @@ export function isExactSessionTurnEndMutationV1(
   return ExactSessionTurnEndMutationV1Schema.safeParse(value).success;
 }
 
+// Owner-only Usage metadata. Request content remains in AgentState.
+export const SessionTurnUsageWaitsV1Schema = lazyZodSchema(() => z.readonly(z.array(z.strictObject({
+  requestId: z.string().check(z.minLength(1)),
+  kind: SessionUserActionRequiredRequestKindV1Schema,
+  requestedAt: SessionTurnObservedAtV1Schema,
+  decidedAt: z.nullable(SessionTurnObservedAtV1Schema),
+}))));
+export type SessionTurnUsageWaitV1 = z.infer<typeof SessionTurnUsageWaitsV1Schema>[number];
+
 const TurnScopedMutationBaseV1Schema = lazyZodSchema(() => z.extend(SessionTurnMutationBaseV1Schema, {
   turnId: TurnIdSchema,
   agentTurnId: z.optional(SessionTurnAgentTurnIdV1Schema),
@@ -149,19 +159,23 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('complete'),
+    usageWaits: z.optional(SessionTurnUsageWaitsV1Schema),
     automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     transcriptAnchors: z.optional(SessionTurnTranscriptAnchorsV1Schema),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('wait'),
+    usageWaits: z.optional(SessionTurnUsageWaitsV1Schema),
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('fail'),
+    usageWaits: z.optional(SessionTurnUsageWaitsV1Schema),
     automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     issue: SessionRuntimeIssueV1Schema,
   })),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(TurnScopedMutationBaseV1Schema, {
     action: z.literal('cancel'),
+    usageWaits: z.optional(SessionTurnUsageWaitsV1Schema),
     automationLifecycleFacts: z.optional(AutomationSessionLifecycleFactsSchema),
     reason: z.optional(SessionTurnReasonV1Schema),
   })),

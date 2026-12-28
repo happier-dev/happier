@@ -1,5 +1,5 @@
 import { PrimaryTurnStatusV1Schema, sanitizeSessionRuntimeIssueV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, SessionTurnUsageWaitsV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionTurnAuthorityInputV1Schema, type SessionTurnAuthorityInputV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { AutomationSessionLifecycleFactsSchema, type AutomationSessionLifecycleFacts } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
@@ -60,6 +60,11 @@ function parseJsonObject(value: string | null | undefined): unknown {
 
 export function parseStoredSessionRuntimeIssue(value: string | null | undefined): SessionRuntimeIssueV1 | null {
     return sanitizeSessionRuntimeIssueV1(parseJsonObject(value));
+}
+
+export function parseStoredSessionTurnUsageWaits(value: string) {
+    const parsed = SessionTurnUsageWaitsV1Schema.safeParse(parseJsonObject(value));
+    return parsed.success ? parsed.data : undefined;
 }
 
 export function parseStoredSessionTurnTranscriptAnchors(value: string | null | undefined): SessionTurnTranscriptAnchorsV1 | undefined {

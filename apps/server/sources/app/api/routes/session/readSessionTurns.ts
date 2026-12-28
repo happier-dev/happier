@@ -4,7 +4,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { readSessionTranscriptRowsInTx, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
 import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, isSessionTurnVisibleWithinPublication, resolveSessionTranscriptNonOwnerRecencyMs, resolveSessionTurnPublicationCeiling, hasSessionTranscriptPublicationLiveFacts } from '@/app/session/sessionTranscriptPublicationPolicy';
-import { parseStoredSessionTurns, readStoredSessionTurnAuthorityInput, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
+import { parseStoredSessionTurns, parseStoredSessionTurnUsageWaits, readStoredSessionTurnAuthorityInput, type SessionTurnStoredRow } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
@@ -71,24 +71,27 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
     sessionIds: readonly string[];
     recentCommittedTurns?: number;
     turnIds?: readonly string[];
+    includeUsageWaits?: boolean;
 }>) {
     const allowedIds = input.sessionIds.filter(id => input.access.decisions.get(id)?.status === 'allowed');
+    const select = input.includeUsageWaits ? { ...SESSION_TURN_READ_SELECT, usageWaitsJson: true as const }
+        : SESSION_TURN_READ_SELECT;
     const readTurns = (remaining?: number, cursor?: { sessionId: string; turnId: string }) => tx.sessionTurn.findMany({
         where: { sessionId: { in: allowedIds }, ...(remaining === undefined ? {} : { status: { not: 'in_progress' } }) },
         orderBy: remaining === undefined ? [{ updatedAt: 'asc' }, { createdAt: 'asc' }]
             : [{ startedAt: 'desc' }, { createdAt: 'desc' }, { turnId: 'desc' }],
         ...(remaining === undefined ? {} : { take: remaining }),
         ...(cursor ? { cursor: { sessionId_turnId: cursor }, skip: 1 } : {}),
-        select: SESSION_TURN_READ_SELECT,
+        select,
     });
-    const turns: Awaited<ReturnType<typeof readTurns>> = [];
+    const turns: (Awaited<ReturnType<typeof readTurns>>[number] & { usageWaitsJson?: string | null })[] = [];
     if (allowedIds.length) {
         if (input.turnIds !== undefined) {
             for (const chunk of portableQueryChunks({ values: [...new Set(input.turnIds)], bindingsPerValue: 1, fixedBindings: allowedIds.length })) {
                 turns.push(...await tx.sessionTurn.findMany({
                     where: { sessionId: { in: allowedIds }, turnId: { in: [...chunk] } },
                     orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
-                    select: SESSION_TURN_READ_SELECT,
+                    select,
                 }));
             }
         }
@@ -97,7 +100,7 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
                 turns.push(...await tx.sessionTurn.findMany({
                     where: { sessionId: { in: [...chunk] } },
                     orderBy: [{ updatedAt: 'asc' }, { createdAt: 'asc' }],
-                    select: SESSION_TURN_READ_SELECT,
+                    select,
                 }));
             }
         }
@@ -152,7 +155,8 @@ export function projectSessionTurnsBody(
 
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
     rows: TranscriptRows; decisions: ReadonlyMap<string, { status: string }>;
-}>, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number) {
+}>, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number,
+    usageWaitSessionIds?: ReadonlySet<string>) {
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
     for (const sessionId of sessionIds) {
         try {
@@ -161,10 +165,21 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
                 results.set(sessionId, { status: 'fulfilled', value: { status: 404, body: { error: 'Session not found' } } });
                 continue;
             }
-            results.set(sessionId, {
-                status: 'fulfilled',
-                value: { status: 200, body: projectSessionTurnsBody(session, bySession.get(sessionId) ?? [], recentCommittedTurns) },
-            });
+            const rows = bySession.get(sessionId) ?? [];
+            const body = projectSessionTurnsBody(session, rows, recentCommittedTurns);
+            if (usageWaitSessionIds?.has(sessionId)) {
+                const stored = new Map(rows.filter(row => row.usageWaitsJson != null).map(row => [row.turnId, row.usageWaitsJson!]));
+                // Only attach evidence for Turns admitted by the normal publication projection.
+                const turns = body.turns.map(turn => {
+                    const value = stored.get(turn.turnId);
+                    if (value === undefined) return turn;
+                    const usageWaits = parseStoredSessionTurnUsageWaits(value);
+                    return usageWaits === undefined ? turn : { ...turn, usageWaits };
+                });
+                results.set(sessionId, { status: 'fulfilled', value: { status: 200, body: { ...body, turns } } });
+            } else {
+                results.set(sessionId, { status: 'fulfilled', value: { status: 200, body } });
+            }
         }
         catch (reason) {
             results.set(sessionId, { status: 'rejected', reason });
@@ -175,9 +190,10 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
 
 /** Scalar and batch reads share admission, publication and turn parsing. */
 export async function readSessionTurnsBatch(input: TurnsInput & (
-    Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined; turnIds?: undefined; transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness> }>
-    | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number; turnIds?: undefined; transcriptAccess?: undefined }>
-    | Readonly<{ sessionIds: readonly [string]; turnIds: readonly string[]; recentCommittedTurns?: undefined; transcriptAccess?: undefined }>
+    Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined; turnIds?: undefined; transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness>;
+        usageWaitSessionIds?: ReadonlySet<string> }>
+    | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number; turnIds?: undefined; transcriptAccess?: undefined; usageWaitSessionIds?: undefined }>
+    | Readonly<{ sessionIds: readonly [string]; turnIds: readonly string[]; recentCommittedTurns?: undefined; transcriptAccess?: undefined; usageWaitSessionIds?: undefined }>
 )): Promise<ReadonlyMap<string, PromiseSettledResult<SessionTurnsReadResponse>>> {
     const ids = [...new Set(input.sessionIds)];
     const results = new Map<string, PromiseSettledResult<SessionTurnsReadResponse>>();
@@ -208,9 +224,10 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
                     });
                 }
                 return { access, bySession: await readTurnRowsInTx(tx, { access, sessionIds: batch,
-                    recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds }) };
+                    recentCommittedTurns: input.recentCommittedTurns, turnIds: input.turnIds,
+                    includeUsageWaits: batch.some(id => input.usageWaitSessionIds?.has(id)) }) };
             }, { singleStatementRead });
-            for (const [id, result] of projectTurns(batch, access, bySession, input.recentCommittedTurns)) results.set(id, result);
+            for (const [id, result] of projectTurns(batch, access, bySession, input.recentCommittedTurns, input.usageWaitSessionIds)) results.set(id, result);
         } catch (reason) {
             for (const sessionId of batch) results.set(sessionId, { status: 'rejected', reason });
         }

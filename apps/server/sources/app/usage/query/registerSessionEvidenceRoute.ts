@@ -143,6 +143,7 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             const records = await readRecords(batch);
             if (disconnected()) return [];
             const transcriptAccess = new Map<string, SessionTranscriptAccessWitness>();
+            const usageWaitSessionIds = new Set<string>();
             for (const id of batch) {
                 const record = records.get(id);
                 // Saved Work intervals omit native turn provenance. The Run length
@@ -150,11 +151,12 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
                 if (record?.ok && evidenceIds.has(id) && record.records.some(row => row.address.localId === workAddress.localId
                     && (!row.record || workEvidenceIds.has(id)))) {
                     transcriptAccess.set(id, { row: record.session, decision: record.transcriptDecision });
+                    if (record.transcriptDecision.access.level === 'owner') usageWaitSessionIds.add(id);
                 }
             }
             const turns = transcriptAccess.size > 0
                 ? await readSessionTurnsBatch({ userId: request.userId, authentication,
-                    sessionIds: [...transcriptAccess.keys()], transcriptAccess })
+                    sessionIds: [...transcriptAccess.keys()], transcriptAccess, usageWaitSessionIds })
                 : new Map<string, Awaited<ReturnType<typeof readSessionTurnsBatch>> extends Map<string, infer V> ? V : never>();
             return batch.map(sessionId => {
                 const record = records.get(sessionId);
@@ -238,7 +240,8 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             const turnIds = readableIds.filter(id => evidenceIds.has(id));
             const captures = await Promise.allSettled([
                 turnIds.length > 0
-                    ? readSessionTurnsBatch({ userId: request.userId, authentication, transcriptAccess, sessionIds: turnIds })
+                    ? readSessionTurnsBatch({ userId: request.userId, authentication, transcriptAccess, sessionIds: turnIds,
+                        usageWaitSessionIds: privateStateIds })
                     : Promise.resolve(new Map<string, Awaited<ReturnType<typeof readSessionTurnsBatch>> extends Map<string, infer V> ? V : never>()),
                 stateIds.length > 0
                     ? readState()

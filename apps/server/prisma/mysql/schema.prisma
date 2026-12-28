@@ -2289,6 +2289,8 @@ model SessionTurn {
     startedAt               BigInt
     updatedAt               BigInt
     terminalAt              BigInt?
+    /// Clear, owner-only Usage timing; null means the publisher did not witness the waits.
+    usageWaitsJson          String? @db.LongText
     lastRuntimeIssueJson    String?
     transcriptAnchorsJson   String?
     transcriptAnchorProjectionVersion Int @default(0)

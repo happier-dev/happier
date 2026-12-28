@@ -3478,6 +3478,7 @@ type SessionTurnApplicationRow = Readonly<{
     startedAt: bigint | number;
     updatedAt: bigint | number;
     terminalAt: bigint | number | null;
+    usageWaitsJson: string | null;
     lastRuntimeIssueJson: string | null;
     transcriptAnchorsJson: string | null;
     rollbackState: string | null;
@@ -4323,6 +4324,9 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                 authentication: turnRequester.authentication,
             });
         }
+        const usageWaits = 'usageWaits' in params.turnMutation ? params.turnMutation.usageWaits : undefined;
+        const usageWaitWrite = terminalStatus && usageWaits !== undefined && currentTurn?.usageWaitsJson == null
+            ? { usageWaitsJson: JSON.stringify(usageWaits) } : {};
         let appliedTurn: SessionTurnApplicationRow;
         if (!currentTurn) {
             const workDepth = params.turnMutation.action === "begin" ? params.turnMutation.workDepth ?? 0 : 0;
@@ -4359,6 +4363,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                         startedAt: observedAt,
                         updatedAt: observedAt,
                         terminalAt: terminalStatus ? observedAt : null,
+                        ...usageWaitWrite,
                         lastRuntimeIssueJson: terminalStatus ? lastRuntimeIssueJson : null,
                         transcriptAnchorsJson: transcriptAnchorsJson ?? null,
                         ...transcriptAnchorProjection,
@@ -4395,6 +4400,7 @@ async function applySessionTurnMutationWithOwnerAccessInTx(params: {
                     status: nextStatus,
                     updatedAt: observedAt,
                     ...(terminalStatus ? { terminalAt: observedAt } : {}),
+                    ...usageWaitWrite,
                     ...(terminalStatus ? { lastRuntimeIssueJson } : {}),
                     ...(terminalStatus ? { automationLifecycleFactsJson: 'automationLifecycleFacts' in params.turnMutation
                         && params.turnMutation.automationLifecycleFacts !== undefined

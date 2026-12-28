@@ -738,6 +738,51 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
         getCollaboration().appendPage({ tools: collaborationTools, observedSidechainIds });
     }
 
+    function joinTurnUsageWaits(
+        turns: SessionTurnsProjectionV1['turns'],
+        facts: UsageWorkIntervalFact[],
+        permissions: UsageWorkPermissionFact[],
+        machineId: string | null,
+    ): boolean {
+        let permissionIndex: Map<string, number> | undefined;
+        let waitIndex: Map<string, number> | undefined;
+        const key = (work: string, request: string) => JSON.stringify([work, request]);
+        let witnessed = false;
+        for (const turn of turns) {
+            if (turn.usageWaits === undefined) continue;
+            witnessed = true;
+            const id = workId(turn.turnId);
+            for (const wait of turn.usageWaits) {
+                permissionIndex ??= new Map(permissions.map((row, index) => [key(row.workId, row.requestId), index]));
+                const request = key(id, wait.requestId);
+                const index = permissionIndex.get(request);
+                if (index === undefined) {
+                    permissionIndex.set(request, permissions.length);
+                    permissions.push({ workId: id, requestId: wait.requestId, requestKind: wait.kind,
+                        requestedAtMs: wait.requestedAt, decidedAtMs: wait.decidedAt, toolId: null, answeringClientCategory: null });
+                } else {
+                    const current = permissions[index]!;
+                    permissions[index] = { ...current, requestedAtMs: current.requestedAtMs ?? wait.requestedAt,
+                        decidedAtMs: current.decidedAtMs ?? wait.decidedAt };
+                }
+
+                waitIndex ??= new Map(facts.flatMap((row, position) => row.kind === 'permission_wait' || row.kind === 'user_wait'
+                    ? [[key(row.workId, row.evidenceId), position] as const] : []));
+                const position = waitIndex.get(request);
+                if (position !== undefined) {
+                    const current = facts[position]!;
+                    if (current.endMs === null && wait.decidedAt !== null) facts[position] = { ...current, endMs: wait.decidedAt };
+                } else if (wait.decidedAt !== null || turn.status === 'waiting') {
+                    waitIndex.set(request, facts.length);
+                    facts.push({ workId: id, evidenceId: wait.requestId, agentId: turn.agentId ?? null, machineId,
+                        kind: wait.kind === 'user_action' ? 'user_wait' : 'permission_wait',
+                        startMs: wait.requestedAt, endMs: wait.decidedAt });
+                }
+            }
+        }
+        return witnessed;
+    }
+
     function finish(messagesComplete?: boolean): UsageHowYouWorkDetailInput {
         const turns = session.sessionTurns?.sessionId === session.id ? session.sessionTurns.turns : [];
         // A failed host carrier with neither a native turn ID nor elapsed time does not witness a run.
@@ -745,15 +790,21 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
             || (turn.terminalAt !== undefined && turn.terminalAt > turn.startedAt))
             .map(turn => ({ workId: workId(turn.turnId), agentId: turn.agentId ?? null,
                 startMs: turn.startedAt, endMs: timestamp(turn.terminalAt), status: turn.status }));
+        const machineId = session.metadata?.machineId ?? null;
         if (!hasMessages) {
             const saved = readCurrentUsageSessionWorkFactsV1(session);
             // Older saved facts lack native turn provenance; use the current turn reader
             // for this population while retaining the other derived private evidence.
-            if (saved) return session.sessionTurns?.sessionId === session.id ? { ...saved.evidence, closedTurns } : saved.evidence;
+            if (saved) {
+                if (session.sessionTurns?.sessionId !== session.id) return saved.evidence;
+                const facts = [...(saved.evidence.facts ?? [])];
+                const permissions = [...(saved.evidence.permissions ?? [])];
+                return { ...saved.evidence, closedTurns,
+                    ...(joinTurnUsageWaits(turns, facts, permissions, machineId) ? { facts, permissions } : {}) };
+            }
         }
         const facts: NonNullable<UsageHowYouWorkDetailInput['facts']>[number][] = [];
-        const permissions: NonNullable<UsageHowYouWorkDetailInput['permissions']>[number][] = [];
-        const machineId = session.metadata?.machineId ?? null;
+        const permissions: UsageWorkPermissionFact[] = [];
         for (const turn of turns) {
             facts.push({ workId: workId(turn.turnId), evidenceId: turn.turnId, agentId: turn.agentId ?? null,
                 machineId, kind: 'busy', startMs: turn.startedAt, endMs: timestamp(turn.terminalAt) });
@@ -762,6 +813,7 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
             : { known: true, evidence: session.stateEvidence };
         permissions.push(...state.evidence.permissions);
         facts.push(...state.evidence.waits.map(fact => ({ ...fact, machineId })));
+        const hasTurnWaits = joinTurnUsageWaits(turns, facts, permissions, machineId);
         const modelRequests: UsageCoachModelRequest[] = [];
         // A complete opened user/event page is necessary to exclude changed workloads.
         // Terminal completion measures response completion, not quality or native context equivalence.
@@ -784,7 +836,7 @@ function createSessionUsageWorkEvidenceFold(session: OpenedUsageSession, retaine
         }
         // The current retained snapshot/page is not proof of complete historical coverage.
         const hasFacts = session.sessionTurns?.sessionId === session.id || facts.length > 0;
-        const hasPermissions = state.known;
+        const hasPermissions = state.known || hasTurnWaits;
         const collaboration = getCollaboration().finish();
         return { status: hasFacts || hasPermissions || hasMessages || collaboration.length > 0 ? 'partial' : 'unknown',
             ...(hasFacts ? { facts } : {}), ...(hasPermissions ? { permissions } : {}),

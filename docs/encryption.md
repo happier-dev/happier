@@ -78,6 +78,11 @@ details; this list is the overview.
   everybody the Home lists for it. A dishonest Home could name a Team at that moment, also for
   a personal Project, and list readers nobody chose. It can't change the Project or Team named
   in a Review later. See [Encryption for sharing](encryption-sharing.md).
+- **The Home keeps wait metadata for Usage.** For a recorded Turn, the request
+  identifier, whether it was an approval or a question, and the request and
+  decision times are stored in clear metadata. Only the Session owner can
+  retrieve that history through Usage. Commands, arguments, questions and
+  answers follow the Session's encryption mode.
 - **The Home decides when a saved Workflow starts.**
 - **Requests to an AI account through the sharer's computer go to the computer the Home names.**
 - **An older genuine record or request can be repeated.** The content is

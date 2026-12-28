@@ -3811,6 +3811,15 @@ Older strict 0.3 readers of the shared Usage query reject the extra field if a
 caller sends it directly. The stock widget UI uses the matching local reader.
 The inspected 0.2 frontier above has no matching Usage analytics contract.
 
+## Usage Turn wait history (unreleased 0.3)
+
+The existing terminal Turn mutation accepts optional `usageWaits`. Upgrade
+and migrate the Home before starting updated daemons. Earlier strict 0.3
+Homes reject the added field. The migrated Home accepts older mutations that
+omit it. Existing rows retain `NULL` for unknown waits. An empty list records
+that the publishing daemon observed no waits for that Turn. Owner Usage reads
+join the list with retained AgentState by Turn and request ID.
+
 ## Usage retention boundary (unreleased 0.3)
 
 A configured Usage-event sweep retains the newest aged observation for each
